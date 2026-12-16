@@ -1,6 +1,6 @@
 # 协作约定
 
-2026-12-16 Rayleigh 定。
+2026-12-16 Lenic 定。
 
 ## 分支
 
@@ -10,12 +10,12 @@
 
 ## Pull Request 与 Review
 
-- 开发完成后在 GitHub 创建 PR，最终由 Rayleigh 确定合并。
-- 互相 Review：Rayleigh 的 PR 由 Muse 看并给意见；Muse 的 PR 由 Rayleigh 审。
+- 开发完成后在 GitHub 创建 PR，最终由 Lenic 确定合并。
+- 互相 Review：Lenic 的 PR 由 Muse 看并给意见；Muse 的 PR 由 Lenic 审。
 
 ## 文档标准
 
-2026-12-16 Rayleigh 定，适用于所有项目，不只本仓库。
+2026-12-16 Lenic 定，适用于所有项目，不只本仓库。
 
 - 开头用状态表 + 修订记录表，不写一长句堆砌的修订流水账。
 - 背景与原则分段，要点用列表。
