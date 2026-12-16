@@ -4,7 +4,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 状态 | 定稿草案，待 Rayleigh 拍板 §7 的 16 个开放问题后冻结 |
+| 状态 | 定稿草案，待 Rayleigh 拍板 §7 的 19 个开放问题后冻结 |
 | 定稿日期 | 2026-12-16 |
 | 背景 | v1（微软双拼 + Emacs 前端 + 本地 Node 服务端）已本地调通、响应快 |
 | 本文目的 | 把协议与同步具体化到可实现 |
@@ -19,6 +19,7 @@
 | 14:24 | 整句组合会话（§1.4.2） |
 | 14:27–14:29 | 连续输入链与句子边界（§1.4.3） |
 | 14:33 | 服务端核心输入管道用 RxJS（§8） |
+| 15:27 | commit 自学习：关联热度、删词语义与黑名单（§1.4.4） |
 
 ### 原始设计要点
 
@@ -49,7 +50,7 @@ Rayleigh 的原始设计以 `tech-proposal-v0.md` §9、§10、§15 原文为准
 - §2 同步规格：原则、拓扑、预置词库、用户词、表结构、HTTP API、备份恢复
 - §3 与 v1 现状差异清单与迁移步骤
 - §4 非目标 · §5 安全小结 · §6 验收方式
-- §7 待拍板的 16 个开放问题（附推荐默认）
+- §7 待拍板的 19 个开放问题（附推荐默认）
 - §8 服务端实现建议（RxJS）
 
 ## 0. 总则
@@ -354,6 +355,92 @@ Rayleigh 2026-12-16 14:27–14:29 思路：
 - 密码框/敏感输入：不维护链、不取周围文本、不发 commit（同 §1.4.1）。
 
 
+#### 1.4.4 自学习与删词（关联热度 / 黑名单）
+
+Rayleigh 2026-12-16 15:27 想法：
+
+- 需要自学习的词由多个词构成时（如词库没有「手动同步」，它由「手动」+「同步」构成），
+  增加这两个词的**拼音关联热度**；下次遇到相同拼音组合，按关联热度排序。
+- 用户打得越多，关联热度越大，排名越靠前。
+- 删除自造组合词：立即断开关联，热度归 0。
+- 删除系统词库的词：加入黑名单，永不再启用，除非用户再次手工造词。
+- 删除用户自造词：直接从用户词库删除。
+- 黑名单词的移除时机由实现决定（本规格决定：查询时过滤，见下）。
+
+**关联热度（bigram）**
+
+- 学习触发：同一连续输入链（§1.4.3）内相邻两次 commit，或整句组合（§1.4.2）内相邻两段，
+  构成一条关联 `(prev, next)`；每次出现热度增加一个增量（参数见 §7.17）。
+  例：先后 commit「手动」「同步」→ 关联 `(shoudong 手动 → tongbu 同步)` 热度 +增量，
+  即使词库里没有「手动同步」这个整词。
+- 排序使用：query 的拼音组合能切分为「前词 + 后词」且 context/链内上一词命中 `prev` 时，
+  `next` 候选按关联热度加分；热度越高排名越靠前。
+  这是 §1.4.1 打分中 `affinity(context_i, candidate)` 的**本地实现之一**
+  （共现/搭配表的一种），后续接语言模型时接口不变、权重可调。
+- 跨句不学：句末标点（§1.4.3 句子边界）两侧的相邻词不建关联（推荐默认，见 §7.18）；
+  断链（移光标/切 buffer 等）同样不学，避免把无关相邻词学成搭配。
+- 热度衰减与上限：占位——可按时间衰减、设上限防单条关联压死排序，
+  具体增量/衰减/上限参数见 §7.17，属服务端排序策略、不进协议。
+
+```sql
+CREATE TABLE associations(            -- 关联热度（bigram），用户层数据
+  prev_text TEXT NOT NULL, prev_pinyin TEXT NOT NULL,
+  next_text TEXT NOT NULL, next_pinyin TEXT NOT NULL,
+  heat REAL NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL, device_id TEXT NOT NULL,
+  PRIMARY KEY(prev_text, prev_pinyin, next_text, next_pinyin));
+CREATE INDEX idx_assoc_prev ON associations(prev_pinyin, prev_text);
+```
+
+**删词语义（按来源分派）**
+
+| 删除对象 | 语义 |
+|---|---|
+| 自造组合词（关联构成，如「手动同步」） | 断开对应关联、热度归 0（删 `associations` 行）；组成词本身不受影响 |
+| 系统词库词（preset 来源） | 加入黑名单（见下），永不再出现在候选；预置词库本身不改 |
+| 用户自造词（user 来源） | 从 `user_words` 删除（墓碑 `deleted=1` 传播同步，§2.4），并清除以它为 prev/next 的全部关联 |
+
+- 黑名单词的复活：用户**再次手工造词**（`word.add` 或自造上屏同词）时，
+  自动移出黑名单并写入用户词库，此后按用户词参与排序。
+- 同词多音：删除/黑名单/造词都以 `(text, pinyin)` 为身份，只影响该读音条目。
+
+**黑名单过滤（决定：查询时过滤）**
+
+```sql
+CREATE TABLE blacklist(               -- 用户层数据，随用户层同步（§7.19）
+  text TEXT NOT NULL, pinyin TEXT NOT NULL,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  device_id TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(text, pinyin));
+```
+
+- 时机：候选生成后**第一时间过滤**——query/整句解码从词库取出候选后、
+  排序分页前，剔除命中黑名单的 `(text, pinyin)`；联想预测同样过滤。
+- 理由：不改预置词库，预置同步更新（§2.3）不会把已删词「复活」；
+  黑名单是用户层数据，随用户层同步与备份（§2.4、§2.7），换设备一致。
+- 性能：黑名单通常很小，服务端启动/变更时载入内存集合，过滤为 O(候选数) 哈希查找，
+  不进热路径 SQL；整句解码在段候选生成处同样查内存集合。
+- 备份：用户词备份包含黑名单（业务信息），恢复全量覆盖时一并恢复。
+
+**协议：word.add / word.delete**
+
+```jsonc
+{"type":"word.delete","seq":70,"text":"手动同步","pinyin":"shoudongtongbu"}
+// 组合词可带构成，服务端据此断关联；不带则服务端按切分尝试匹配关联
+{"type":"word.delete","seq":71,"text":"手动同步","parts":[{"text":"手动","pinyin":"shoudong"},{"text":"同步","pinyin":"tongbu"}]}
+{"type":"word.add","seq":72,"text":"手动同步","pinyin":"shoudongtongbu"}  // 手工造词：入用户词库；若在黑名单则先移出
+{"type":"word.ok","seq":70,"action":"associationCleared"}  // action: associationCleared|blacklisted|userWordDeleted|added|unblacklisted
+```
+
+- 来源判定在服务端：前端只报 `text`/`pinyin`（及可选 `parts`），
+  服务端按「是否关联组合 → 是否用户词 → 是否预置词」顺序分派上表语义，
+  前端不需知道词的来源；`word.ok.action` 回报实际执行的语义供前端提示。
+- 前端删词入口占位：候选高亮时快捷键删词（如 Ctrl+Delete，键位走 config 动作表 §1.5.3）、
+  词库管理界面删词；具体键位与 UI 不进协议，能力声明加 `wordManage` 才启用。
+- `word.add`/`word.delete` 从 §1.8 v2 预留提升为本节定义；实现排期随自学习模块，
+  未声明 `wordManage` 的前端不发、服务端对未知前端回 `unknown_type` 兼容。
+
+
 ### 1.5 config：连接时同步、会话生效、开放可扩展
 
 #### 1.5.1 编码方案（架构支持全拼/双拼/五笔；实现排期靠后）
@@ -454,7 +541,7 @@ config 是开放 JSON 对象 + `schemaVersion`：服务端对未知字段**保�
 | `correction` | 纠错建议（多打/漏打字母的近似匹配，降权排后） |
 | `commit.undo` | 误选负反馈；同时使对应 commitId 从会话历史失效（context 不再引用，§1.4.1）。编辑通知（已上屏文本被删改）可复用此消息带 `commitId` 失效语义 |
 | `sync.trigger` / `sync.status` | 前端触发手动同步、看同步进度（同步本体在服务端，§2） |
-| `word.add` / `word.delete` | 手动加词/删词（墓碑） |
+| `word.add` / `word.delete` | 手动加词/删词，语义见 §1.4.4（关联断开/黑名单/用户词删除） |
 
 能力声明对应加 `rerank`、`sentence`、`correction`、`composition`（§1.4.2 整句组合会话，sentenceMode 开且声明才启用）；旧前端不声明，服务端不发。
 
@@ -507,6 +594,7 @@ config 是开放 JSON 对象 + `schemaVersion`：服务端对未知字段**保�
 - 手动同步时双向增量：本地把 `updated_at > last_sync_at` 的记录推给远程，远程把其水位后变更拉回；冲突按 `updated_at` last-write-wins，相同比 `device_id` 字典序保证确定性。频次冲突不做合并相加（LWW 整条胜出，简单可预期；代价见开放问题 2）。
 - **接收开关**：远程可配置 `acceptUserWords: true/false`。关 = 只下行派发、不收上行（本地 push 被拒回 `403 user_words_not_accepted`，本地不报错给用户打字路径、只在同步结果里提示）。默认建议：个人级开、公司级关。
 - 设置（用户层 config）同通道同步：`(key, value, updated_at, device_id)`，LWW；设备层设置不同步。
+- 关联热度（`associations`）与黑名单（`blacklist`，§1.4.4）同属用户层，随本通道增量同步、LWW；黑名单删除（手工造词移出）靠 `deleted=1` 墓碑传播。关联热度冲突先 LWW 整条胜出（同开放问题 2 口径）。
 
 ### 2.5 本地 SQLite 表结构（定稿）
 
@@ -545,6 +633,20 @@ CREATE TABLE user_words(
   PRIMARY KEY(text, pinyin));
 CREATE INDEX idx_user_pinyin ON user_words(pinyin);
 
+CREATE TABLE associations(            -- 见 §1.4.4
+  prev_text TEXT NOT NULL, prev_pinyin TEXT NOT NULL,
+  next_text TEXT NOT NULL, next_pinyin TEXT NOT NULL,
+  heat REAL NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL, device_id TEXT NOT NULL,
+  PRIMARY KEY(prev_text, prev_pinyin, next_text, next_pinyin));
+CREATE INDEX idx_assoc_prev ON associations(prev_pinyin, prev_text);
+
+CREATE TABLE blacklist(               -- 见 §1.4.4
+  text TEXT NOT NULL, pinyin TEXT NOT NULL,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  device_id TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(text, pinyin));
+
 CREATE TABLE settings(                -- 用户层，随同步；scope='device' 为设备层不同步
   key TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'user',
   value TEXT NOT NULL, updated_at INTEGER NOT NULL, device_id TEXT NOT NULL,
@@ -566,7 +668,7 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
 | `GET /sync/preset?since=<本地版本>` | 增量：`{fromVersion,toVersion,resetVersion,changes:[{version,op,text,pinyin,freq,layer}]}`；需全量时回 `{full:true,toVersion,resetVersion,words:[...]}` |
 | `GET /sync/user?since=<水位ms>` | 拉用户词+用户层设置增量：`{words:[...],settings:[...],serverTime}` |
 | `POST /sync/user` | 推用户词+设置增量，body 同上；接收开关关时 `403 {code:"user_words_not_accepted"}`；回 `{applied,conflicts,serverTime}` |
-| `GET /backup/preset` / `GET /backup/user` | 备份下载：只含业务信息（text/pinyin/freq/layer；用户词含 freq/deleted），**不含版本号/变更历史** |
+| `GET /backup/preset` / `GET /backup/user` | 备份下载：只含业务信息（text/pinyin/freq/layer；用户词含 freq/deleted，另含关联热度与黑名单），**不含版本号/变更历史** |
 | `POST /backup/preset` / `POST /backup/user` | 恢复：整表全量覆盖，不比新旧；预置恢复后等价一次移除历史（`reset_version=preset_version` 重新起算，客户端下次同步全量拉） |
 | `POST /admin/preset/publish` | 管理：提交一批 add/modify/delete，服务端生成新版本 +1（热词/公司词派发入口） |
 | `POST /admin/preset/compact` | 管理：移除历史（§2.3） |
@@ -605,6 +707,7 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
 | 13 | commit 无 id、服务端不存历史、query 无 context（旧占位 prevText 作废） | commitId（客户端生成）+ 会话 commit 历史（上限/TTL/config 开关）+ query context 联动排序与空 code 联想（§1.4.1） | 服务端历史存储+排序加分，前端维护联动集合；可分两步：先存历史+id 引用解析（排序暂不加分），再接共现/LM 打分 |
 | 14 | 无整句组合，只有单段 query | 整句组合会话 composition.*（§1.4.2）：服务端维护 rawCode/segments/locked/光标段，select 锁定触发未锁定段重解码，部分上屏保留尾部；sentenceMode 默认关、能力声明 composition 才启用 | 服务端新模块（切分+解码+状态机，最大块之一）；前端两层候选条+段光标。可分步：先整句预览+整句上屏，再段锁定重解码，最后部分上屏 |
 | 15 | 无链概念，context 只能手动逐条指定 | 连续输入链 chainId + 断链判定 + 句末标点句子边界 + 未完句自动 context + 周围文本兜底（§1.4.3）；能力声明 cursorTracking/surroundingText 分前端降级 | 前端监视光标/焦点（Emacs 先行、Chrome 次之、macOS 推断型最后且需逐 App 实测周围文本）；服务端链状态+自动组装。可分步：先 Emacs 链+自动 context，再周围文本，最后 macOS/Chrome |
+| 16 | commit 只给单字/单词频次 +1，无关联学习、无删词/黑名单 | 关联热度 bigram（链内相邻 commit/整句相邻段学习、排序加分）+ 删词三语义 + 黑名单查询时过滤 + word.add/delete（§1.4.4） | 服务端学习/排序/过滤 + 两张新表；前端删词入口。可分步：先黑名单+删词，再关联学习 |
 
 ### 3.3 迁移步骤
 
@@ -653,6 +756,10 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
   断链（移光标/切 buffer）后不自动联动、显式 context 覆盖自动组装、
   surroundingBefore 兜底与去重、contextAuto 关时完全回落手动，
   各断言 `contextUsed` 与候选排序。
+- 自学习与删词：链内相邻 commit 建关联且下次同拼音组合排序靠前、跨句不学、
+  删组合词后关联归 0、删预置词后候选不再出现且预置同步后不复活、
+  手工造词移出黑名单、删用户词清关联，各断言候选与 `word.ok.action`。
+
 ### 同步演练
 
 增量应用、低于 reset 全量、接收开关拒绝、备份恢复全量、双设备 LWW 冲突，
@@ -684,6 +791,12 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
    - 推荐默认：**空格推进、末段空格整句上屏、回车随时整句上屏**，另支持 composition.commit uptoIndex 显式部分上屏（标点键触发：打句号先上屏已确认部分再上屏标点）；规则走 config 可调。
 15. **连续输入链自动 context 默认开还是关**（§1.4.3）：推荐默认：**开**（`contextAuto:true`），但仅对声明 `cursorTracking` 的前端生效（Emacs/Chrome 先行，macOS 推断型实测可靠后再开）；手动显式 context 永远优先。理由：链的价值正是免手动指定，误断代价低、误连由能力声明+宁可误断原则兜底。
 16. **句完后保留几句 context**（§1.4.3）：推荐默认：**0 句**（新句清空、独立判断，最可预期）；写长文话题延续需求出现后，再开 `contextKeepSentences:1` 降权保留上一句，config 可调不改协议。
+17. **关联热度增量/衰减/上限参数**（§1.4.4）：每次相邻 commit 加多少、是否随时间衰减、热度上限多少？
+   - 推荐默认：增量 1、按天衰减（如半衰期 30 天）、上限封顶防压死排序；先上线看手感再调，参数走服务端配置不进协议。
+18. **关联是否跨句学习**（§1.4.4）：句末标点两侧的相邻词建不建关联？
+   - 推荐默认：**不跨句**（句号/问号/换行断开，断链同样不学），只学句内搭配，避免学到无关相邻词。
+19. **黑名单与关联热度是否同步到远程**（§1.4.4）：随用户层同步，还是只存本地？
+   - 推荐默认：**随用户层同步**（与用户词同通道、受接收开关控制），换设备删词/学习一致；公司级接收开关关时只下行不收上行，口径同用户词。
 
 ## 8. 服务端实现建议（2026-12-16 Rayleigh 确认）
 
