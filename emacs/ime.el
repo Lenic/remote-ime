@@ -1,5 +1,5 @@
 ;;; ime.el --- 输入法 Emacs 前端 v1（连本地 Node 服务端，微软双拼） -*- lexical-binding: t; -*-
-;; 默认配置对齐 Rayleigh 的 pyim 设置：微软双拼、每页 5 候选、单行候选显示、
+;; 默认配置对齐 Lenic 的 pyim 设置：微软双拼、每页 5 候选、单行候选显示、
 ;; 不用模糊音、关简码联想、光标色中文绿 #88E098 / 英文蓝 #6CA8F0。
 ;; 依赖 websocket.el。用法见 README。
 
