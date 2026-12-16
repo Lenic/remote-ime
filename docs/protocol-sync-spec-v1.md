@@ -21,6 +21,7 @@
 | 14:33 | 服务端核心输入管道用 RxJS（§8） |
 | 15:27 | commit 自学习：关联热度、删词语义与黑名单（§1.4.4） |
 | 16:37 | App 级能力与状态：capabilities 随 App/焦点变化、每 App 中英策略与管理页面、英文补全（§1.2.1） |
+| 17:11 | commit 历史保存与清空规则定稿：capabilities.update / 60 秒无活动 / 句末标点 / context.clear 等触发清空，替代原 TTL 30 分钟口径（§1.4.1、§1.4.3） |
 
 ### 原始设计要点
 
@@ -144,6 +145,7 @@ Lenic 2026-12-16 16:37 指出：切换不同程序后 capabilities 可能改变�
 - 前端在每次激活/焦点切换时重新检测：当前 App、输入框类型、能否取周围文本、能否感知光标移动、是否密码框（密码框一律降为最小能力：不取周围文本、不记 context、不学词）。
 - `query`/`composition.update` 可选带 `appId` 校验：与服务端会话当前 App 不一致说明请求已过期（用户刚切走），服务端按最小能力处理（不启用自动 context/周围文本），回包带 `appId` 供前端丢弃过期候选；不回错误，打字路径不断。
 - 多前端并发时每会话独立维护当前 App 与实际能力（§1.9），互不覆盖。
+- `capabilities.update` 表示切换 App/焦点：服务端收到即**清空该会话近期 commit 历史并断开连续输入链**（§1.4.1 清空规则、§1.4.3），旧 App 的上文不带进新 App；新 App 输入从空 context 起步（周围文本兜底除外）。
 
 **每 App 中英策略**
 
@@ -233,7 +235,7 @@ Lenic 2026-12-16 16:37 指出：切换不同程序后 capabilities 可能改变�
 - 前端选词上屏后发 commit，服务端做用户词学习：`user_words` 中 (text,pinyin) 频次 +1（衰减/最近使用加成是服务端排序策略，不进协议）、更新 `updated_at` 与 `device_id`。
 - 整句/逐词提交时每个词各发一条；用户自造词（候选里没有、自己拼的）同样发，`source:"user"`，服务端新建用户词。
 - `commitId`：每条 commit 的唯一标识，供后续 query 的 `context` 引用（§1.4.1）。**推荐客户端生成**（会话内单调递增即可，如 `c-<递增序号>` 或 UUID）：commit 是单向通知、前端不等待回复，客户端生成则上屏瞬间就拿到 id、可立即用于下一次 query，不依赖 commit.ok 往返；服务端生成则必须等回包才能引用，多一跳且断连重发易重复。服务端只校验会话内不重复，重复 id 以后到为准覆盖。客户端不带 commitId 时服务端代生成并在 commit.ok 回（兼容兜底，此时该 commit 只能等回包后引用）。
-- 服务端按**会话**保存近期 commit 历史（id → text/pinyin/时间），供 context 按 id 解析：上限默认最近 **50 条且总字数 ≤ 512 字**（先到为准，超出淘汰最旧），TTL 默认 **30 分钟**无新 commit 即清空；只存内存、不落库（隐私 §1.4.1）。上限/TTL/开关走 config（§1.5.3 `contextHistory`），`enabled:false` 时不保存、context 的 id 引用全部解析失败（按未知 id 处理）。
+- 服务端按**会话**在内存保存近期 commit 历史，供 context 按 id 解析：结构为有序列表 + 索引 `commitId → {text, pinyin, time, chainId}`（chainId 可空，§1.4.3）；上限默认最近 **50 条且总字数 ≤ 512 字**（先到为准，超出淘汰最旧）；**只存内存、不落库**（隐私 §1.4.1）。保存上限/空闲清空时长/开关走 config（§1.5.3 `contextHistory`），`enabled:false` 时不保存且立即清空已有历史、context 的 id 引用全部解析失败（按未知 id 处理）。清空触发条件见 §1.4.1「保存与清空规则」。
 - 误选纠正（选词后立刻退格重选）v1 不进协议；v2 可加 `commit.undo`（§1.8），同时使对应 commitId 从历史失效。
 
 #### 1.4.1 query 联动 commit 上下文（context）
@@ -243,6 +245,34 @@ Lenic 2026-12-16 14:22 想法：
 - 已 commit 的内容可加入 query，服务端联合之前 commit 的内容生成 candidates。
 - 哪些 query 联动、联动哪些 commit（不只最后一次）由客户端指定。
 - 目的：候选更准。
+
+**保存与清空规则（17:11 定稿，替代原 TTL 30 分钟口径）**
+
+保存方式同 §1.4：按会话内存保存 `commitId → {text, pinyin, time, chainId}`，
+上限 50 条 / 512 字，只存内存不落库。满足任一条件即清空（整表或当前句，见各条）：
+
+| 触发 | 清空范围 | 说明 |
+|---|---|---|
+| 收到 `capabilities.update` | 整表 | 切换 App/焦点/输入框，旧上文不带进新 App；同时断链（§1.4.3） |
+| **60 秒无 query/composition 活动** | 整表 | 滑动计时：每次 `query` / `composition.*` 活动重置计时；到时自动清空并断链。ping、心跳不重置计时 |
+| 句末标点 commit（`。？！…；`、换行） | 当前句 | 一句话写完即清空当前句 context，新句从空 context 起步；链本身可延续到新句。保留策略走 config `contextKeepSentences`（默认 0=清空，>0 时保留最近 K 句降权，§1.4.3、§7.16） |
+| 客户端显式 `context.clear` | 整表 | 客户端判定上文失效时主动发（见下），同时断链 |
+| 断连 | 整表 | 会话结束即丢弃，重连后旧 commitId 全部失效 |
+| config `contextHistory.enabled:false` | 整表 | 关闭历史保存时立即清空，之后只剩 text 直传可用 |
+
+```jsonc
+// 客户端显式清空最近 commit 列表（reason 供调试/日志计数，不记原文）
+{"type":"context.clear","reason":"manual"}
+// reason: manual | cursorMoved | focusChanged | edited | sentenceEnd | idle
+```
+
+- 清空后旧 `commitId` 引用**静默失效**（按未知 id 跳过，不报错，同下文引用规则）；
+  `text` 直传不受影响，仍可作 context（客户端自带上文时兜底）。
+- 全量清空 = 断链：链状态一并释放，新输入起新 `chainId`（§1.4.3）；
+  句末标点只清当前句、不算断链。
+- 变更标注：原「TTL 30 分钟无新 commit 清空」作废，改为上表事件触发 +
+  60 秒无 query/composition 活动滑动清空；config 字段 `ttlMs` 相应改为
+  `idleClearMs`（默认 60000，§1.5.3）。
 
 **引用方式（两种并存，可混排）**
 
@@ -276,7 +306,7 @@ Lenic 2026-12-16 14:22 想法：
 **客户端策略建议（不强制，写给前端实现参考）**
 
 - 组合开始（第一个编码键）时带最近 N 个 commit（推荐默认 **N=3**，§7.11），组合中途 query 沿用同一 context，避免候选跳动；翻页同 context。
-- 跨标点/段落断开：句号、问号、换行后清空联动集合（新句子不带上一句）；逗号可保留但降权。
+- 跨标点/段落断开：句末标点 commit 后服务端已清空当前句 context（上表），客户端联动集合同步清空（新句子不带上一句）；逗号可保留但降权。
 - 切换 buffer/窗口/输入框：清空或按目标分别保存联动集合，不串话。
 - 用户删改已上屏文本时 context 失效：退格删掉刚上屏的词 → 客户端从联动集合移除对应 commitId（并可发 v2 `commit.undo` 通知服务端删历史）；大段编辑/光标跳走 → 直接不带 context 或改用 text 直传光标前文本兜底。
 - 密码框/敏感输入：前端不发 commit、不带 context（宿主标记 secure 时强制）。
@@ -404,13 +434,15 @@ Lenic 2026-12-16 14:27–14:29 思路：
 - 客户端维护 `chainId`（客户端生成，断链换新）：持续输入且光标未移动期间，所有 commit 归入同一链，commit 消息带 `chainId`；query/composition.update 可带 `chainId` 声明「本次输入延续该链」，服务端据此自动组装 context（见下），客户端不必逐条列 commitId。
 - **断链事件**（客户端判定，任一发生即断链）：光标移动（方向键/Home/End/搜索跳转等非输入移动）、鼠标点击移光标、切换 buffer/窗口/输入框/标签页、焦点丢失、用户删改已上屏文本（退格删到链内文本之外或大段编辑）、输入法中英切换后在别处输入。断链时客户端发 `context.reset{"chainId":旧}` 通知服务端（可省略，服务端见新 chainId 即知旧链结束；发 reset 的好处是服务端可立即释放链状态），新输入起新 chainId。
 - 宁可误断、不可误连：感知不确定的前端（macOS 推断型）一旦怀疑光标动过就断链——误断只是少一点 context，误连会把无关上文喂进排序、候选明显变差。
-- 服务端按会话保存链状态：chainId → 链内 commit 序列（引用 §1.4 会话历史，不另存文本副本）；链随 commit 历史上限/TTL 一并淘汰；`context.reset` 或新 chainId 后旧链不再自动联动（手动 context 仍可按 commitId 引用历史内条目）。
+- 服务端按会话保存链状态：chainId → 链内 commit 序列（引用 §1.4 会话历史，不另存文本副本）；链内条目随 commit 历史上限淘汰。
+- **清空与断链关系**（§1.4.1 清空规则）：全量清空（`capabilities.update`、60 秒无活动、`context.clear`、断连、关历史）即断链，链状态一并释放、新输入起新 chainId；`capabilities.update` 同时是断链事件（切换 App/焦点），客户端不必再单独发 `context.reset`。
+- 单纯断链（移光标/切 buffer 等发 `context.reset` 或换新 chainId）只停自动联动，不清历史：手动 context 仍可按 commitId 引用历史内条目，直到触发上表任一清空条件。客户端若判定上文整体失效，应发 `context.clear` 而非只 reset。
 
 **句子边界与自动 context**
 
 - 句末标点判定句完：`。？！…；` 及换行 = 一句话写完；逗号、顿号、冒号（`，、：`）不完句（分句延续）；引号/括号闭合不单独完句，跟随其前标点。标点集走 config `sentenceBoundary` 可调（§1.5.3）。
 - **未完句自动联动**：链内当前未写完的句子，其全部 commit 自动作为 query/composition 的 context（权重按距离衰减，最近最高；服务端组装，客户端只带 chainId）。哪怕这些词已经 commit 上屏，只要句子没写完，就参与判断接下来输入——这是本节核心，等于把 §1.4.1 的手动指定升级为按链自动指定。
-- 句完之后：新句开始，上一句 context 默认清空（新句独立判断）；可 config 保留最近 K 句降权联动（`contextKeepSentences`，§7.16），适合写长段落时保持话题一致。
+- 句完之后：句末标点 commit 触发清空当前句 context（§1.4.1 清空规则），新句独立判断、链可延续；可 config 保留最近 K 句降权联动（`contextKeepSentences` 默认 0，§7.16），适合写长段落时保持话题一致。
 - 与整句模式叠加：composition.update 带 chainId 时，链内未完句已 commit 部分作句首已确定上下文参与整句解码（§1.4.2 的 context 入口不变，只是来源从手动列表换成链自动组装）；整句 commit 的各段归入当前链，句末标点上屏即触发句完判定。
 - 手动 context 优先：query 同时带显式 `context` 数组与 `chainId` 时，以显式数组为准（客户端明确指定时不自动组装），chainId 仅登记链延续。
 - 周围文本兜底/增强：声明 `surroundingText` 的前端可在组合开始时带 `surroundingBefore`（光标前至多 N 字，默认 64）——覆盖非本输入法输入的文本、粘贴内容、链断后重连等 commit 历史没有的上文；服务端将其与链内 commit 合并去重（以周围文本为地面真相、commit 历史补权重信息）。取不到周围文本时纯用 commit 历史（已有设计），功能不缺席、只是上文可能不全。
@@ -420,7 +452,8 @@ Lenic 2026-12-16 14:27–14:29 思路：
 {"type":"commit","seq":60,"commitId":"c-000130","chainId":"ch-0003","text":"今天","pinyin":"jintian"}
 {"type":"query","seq":61,"code":"tq","page":0,"chainId":"ch-0003",
  "surroundingBefore":"我们决定今天"}        // 可选，声明 surroundingText 才带
-{"type":"context.reset","chainId":"ch-0003","reason":"cursorMoved"}  // reason: cursorMoved|focusChanged|bufferChanged|edited|manual
+{"type":"context.reset","chainId":"ch-0003","reason":"cursorMoved"}  // 只断链不清历史；reason: cursorMoved|focusChanged|bufferChanged|edited|manual
+{"type":"context.clear","reason":"manual"}  // 清空最近 commit 列表并断链（§1.4.1）
 ```
 
 **开关与隐私**
@@ -577,7 +610,7 @@ config 是开放 JSON 对象 + `schemaVersion`：服务端对未知字段**保�
 | `skin` | null | 前端展示 | 皮肤/候选条样式下发（普通窗口前端用） |
 | `pageSize` / `candidateLayout` | 5 / "horizontal" | 前端+分页 | 每页数、横竖排 |
 | `mixed` | null | 服务端解码 | 混输方案组合（v2） |
-| `contextHistory` | `{enabled:true,maxItems:50,maxChars:512,ttlMs:1800000}` | 服务端 | commit 历史保存开关与上限（§1.4/§1.4.1）；关闭即清空 |
+| `contextHistory` | `{enabled:true,maxItems:50,maxChars:512,idleClearMs:60000}` | 服务端 | commit 历史保存开关、上限与空闲清空时长（§1.4/§1.4.1）；关闭即清空。原 `ttlMs`（30 分钟）已由 `idleClearMs`（60 秒无 query/composition 活动）替代 |
 | `contextDefaultCount` | 3 | 前端 | query 默认联动最近 commit 条数（§1.4.1 客户端策略） |
 | `contextAuto` | true（§7.15） | 前端+服务端 | 连续输入链自动 context 开关（§1.4.3）；关则回落手动联动 |
 | `contextKeepSentences` | 0 | 服务端 | 句完后保留几句降权联动（§1.4.3，§7.16）；0=新句清空 |
@@ -790,11 +823,11 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
 | 10 | 鉴权失败无限速 | 5 次锁定退避 | 服务端小改 |
 | 11 | 只支持微软双拼，scheme 写死 | 架构上预留全拼/双拼方案表/五笔三版按会话 config 分派解码（config 字段、解码分派接口、codes 表）；各方案实现排期靠后、顺序另定，非第一时间交付 | 先做解码分派骨架 + codes 表；全拼/其他双拼/五笔码表导入与解码实现后续分批 |
 | 12 | config 写死服务端、hello 不带设置 | hello 同步完整 config、config.update 增量、开放字段透传 | 服务端会话层 + 前端 hello 带 config |
-| 13 | commit 无 id、服务端不存历史、query 无 context（旧占位 prevText 作废） | commitId（客户端生成）+ 会话 commit 历史（上限/TTL/config 开关）+ query context 联动排序与空 code 联想（§1.4.1） | 服务端历史存储+排序加分，前端维护联动集合；可分两步：先存历史+id 引用解析（排序暂不加分），再接共现/LM 打分 |
+| 13 | commit 无 id、服务端不存历史、query 无 context（旧占位 prevText 作废） | commitId（客户端生成）+ 会话 commit 历史（上限 50 条/512 字、清空规则、config 开关）+ query context 联动排序与空 code 联想（§1.4.1） | 服务端历史存储+排序加分，前端维护联动集合；可分两步：先存历史+id 引用解析（排序暂不加分），再接共现/LM 打分 |
 | 14 | 无整句组合，只有单段 query | 整句组合会话 composition.*（§1.4.2）：服务端维护 rawCode/segments/locked/光标段，select 锁定触发未锁定段重解码，部分上屏保留尾部；sentenceMode 默认关、能力声明 composition 才启用 | 服务端新模块（切分+解码+状态机，最大块之一）；前端两层候选条+段光标。可分步：先整句预览+整句上屏，再段锁定重解码，最后部分上屏 |
 | 15 | 无链概念，context 只能手动逐条指定 | 连续输入链 chainId + 断链判定 + 句末标点句子边界 + 未完句自动 context + 周围文本兜底（§1.4.3）；能力声明 cursorTracking/surroundingText 分前端降级 | 前端监视光标/焦点（Emacs 先行、Chrome 次之、macOS 推断型最后且需逐 App 实测周围文本）；服务端链状态+自动组装。可分步：先 Emacs 链+自动 context，再周围文本，最后 macOS/Chrome |
 | 16 | commit 只给单字/单词频次 +1，无关联学习、无删词/黑名单 | 关联热度 bigram（链内相邻 commit/整句相邻段学习、排序加分）+ 删词三语义 + 黑名单查询时过滤 + word.add/delete（§1.4.4） | 服务端学习/排序/过滤 + 两张新表；前端删词入口。可分步：先黑名单+删词，再关联学习 |
-| 17 | capabilities 连接时定死、无 App 概念、英文模式无补全 | hello 基线能力 + capabilities.update 按 App/焦点上报实际能力与标识、每 App 中英策略（默认英文/固定中文/记录上次）+ 服务端管理页面 + 英文词库补全（§1.2.1） | 服务端 app_states 表+策略解析+管理页面；前端焦点监视与模式切换。Emacs 先行、Chrome 次之、macOS 标识获取需逐 App 实测 |
+| 17 | capabilities 连接时定死、无 App 概念、英文模式无补全 | hello 基线能力 + capabilities.update 按 App/焦点上报实际能力与标识（收到即清空 commit 历史并断链，§1.4.1）、每 App 中英策略（默认英文/固定中文/记录上次）+ 服务端管理页面 + 英文词库补全（§1.2.1） | 服务端 app_states 表+策略解析+管理页面；前端焦点监视与模式切换。Emacs 先行、Chrome 次之、macOS 标识获取需逐 App 实测 |
 
 ### 3.3 迁移步骤
 
@@ -837,6 +870,10 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
   断言字段与错误码；旧前端连新服务端不断（迁移期）。
 - context 联动：带 id 引用 / 未知 id / text 直传 / 空 code 联想 /
   关闭历史后 id 全失效，各断言候选与 `contextUsed`。
+- commit 历史清空：capabilities.update 后旧 commitId 失效、60 秒无
+  query/composition 活动自动清空（滑动计时，ping 不续命）、句末标点
+  commit 后当前句 context 清空、context.clear 后整表失效且 text 直传
+  仍可用、断连重连后旧 id 失效，各断言 `contextUsed`。
 - 整句组合：append 持续输入、回头 select 改中间段后未锁定段重解码且锁定段不变、
   部分上屏尾部保留、stateVersion 过期操作被拒并回最新 state、cancel 不学习，
   各断言 state。
@@ -875,7 +912,10 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
 8. **config 持久层默认**：hello 同步的设置默认 persist 落库，还是默认仅会话、显式保存才落库？
    - 推荐默认：hello 只建会话层（不落库，防某前端临时设置污染全局），config.update 默认 persist=true（用户主动改设置即保存广播）。
 9. **commitId 谁生成**（§1.4）：推荐默认：**客户端生成**（会话内单调序号或 UUID），上屏即可引用、无往返等待；服务端仅在客户端未带时兜底生成并回 commit.ok。
-10. **commit 历史保留上限**（§1.4）：推荐默认：每会话最近 **50 条 / 总字数 512 字 / TTL 30 分钟**，只存内存，可 config 关闭或调整。
+10. **commit 历史保留上限与清空规则**（§1.4/§1.4.1）：推荐默认按 Lenic 17:11 想法——每会话最近 **50 条 / 总字数 512 字**，只存内存；
+    收到 `capabilities.update` 清空、**60 秒无 query/composition 活动**自动清空（滑动计时）、
+    句末标点 commit 清空当前句、客户端 `context.clear` 显式清空、断连/关历史清空；
+    上限与 `idleClearMs` 可 config 调整。
 11. **query 默认联动条数**（§1.4.1）：推荐默认：前端组合开始时带最近 **3 个** commit、跨句号/换行断开、逗号降权保留；条数与衰减权重均可 config 调（`contextDefaultCount`）。
 12. **整句状态放服务端还是前端**（§1.4.2）：推荐默认：**服务端**——切分/候选/锁定/重解码都在服务端，前端只渲染发操作，多前端手感一致、算法升级不动前端；代价是每键一往返（本地 WS 实测亚毫秒级，可接受）与断连丢锁定状态（rawCode 前端保留可恢复）。
 13. **默认是否开整句模式**（§1.4.2）：推荐默认：config `sentenceMode` 可选、**默认关**，前端声明 composition 能力且用户开启才用；先在 Emacs 前端试手感，稳了再考虑默认开或普通窗口前端跟进。
@@ -902,7 +942,7 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
 
 - **query 竞态**：`switchMap` 取消旧请求、只认最新结果；协议层 seq 保留作保险，服务端内部不再手写过期丢弃。
 - **整句组合状态**（§1.4.2）：编码追加、段锁定、光标移动、重解码用 `scan` 归约成状态流。
-- **上下文链与句子边界**（§1.4.3）：commit 流按 chainId `groupBy`、句末标点 `bufferWhen` 切分、断链重置。
+- **上下文链与句子边界**（§1.4.3）：commit 流按 chainId `groupBy`、句末标点 `bufferWhen` 切分、断链重置；60 秒无活动清空用活动流 `debounceTime`/`timeout` 触发（§1.4.1），capabilities.update / context.clear 作为清空事件并入同一流。
 - **配置下发**（§1.5）：config 用 `BehaviorSubject`，新连接订阅即得当前值，config.update 推送后自动广播所有前端。
 - **LLM rerank 回填**（§1.8 预留）：词典候选流与模型结果流 `merge`，模型超时降级只出词典候选。
 
