@@ -1,1 +1,14 @@
-{"name":"ime-server","version":"0.1.0","private":true,"dependencies":{"ws":"^8"}}
+{
+  "name": "ime-server",
+  "version": "0.1.0",
+  "private": true,
+  "dependencies": {
+    "ws": "^8"
+  },
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}
