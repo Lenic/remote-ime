@@ -4,7 +4,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 状态 | 定稿草案，待 Lenic 拍板 §7 的 19 个开放问题后冻结 |
+| 状态 | 定稿草案，待 Lenic 拍板 §7 的 22 个开放问题后冻结 |
 | 定稿日期 | 2026-12-16 |
 | 背景 | v1（微软双拼 + Emacs 前端 + 本地 Node 服务端）已本地调通、响应快 |
 | 本文目的 | 把协议与同步具体化到可实现 |
@@ -20,6 +20,7 @@
 | 14:27–14:29 | 连续输入链与句子边界（§1.4.3） |
 | 14:33 | 服务端核心输入管道用 RxJS（§8） |
 | 15:27 | commit 自学习：关联热度、删词语义与黑名单（§1.4.4） |
+| 16:37 | App 级能力与状态：capabilities 随 App/焦点变化、每 App 中英策略与管理页面、英文补全（§1.2.1） |
 
 ### 原始设计要点
 
@@ -46,17 +47,17 @@ Lenic 的原始设计以 `tech-proposal-v0.md` §9、§10、§15 原文为准。
 ## 目录
 
 - §0 总则
-- §1 本地协议：传输、hello、query/commit、上下文联动、整句组合、连续输入链、config、心跳、错误、v2 预留、多客户端
+- §1 本地协议：传输、hello 与 App 级能力/状态、query/commit、上下文联动、整句组合、连续输入链、config、心跳、错误、v2 预留、多客户端
 - §2 同步规格：原则、拓扑、预置词库、用户词、表结构、HTTP API、备份恢复
 - §3 与 v1 现状差异清单与迁移步骤
 - §4 非目标 · §5 安全小结 · §6 验收方式
-- §7 待拍板的 19 个开放问题（附推荐默认）
+- §7 待拍板的 22 个开放问题（附推荐默认）
 - §8 服务端实现建议（RxJS）
 
 ## 0. 总则
 
 - 两条链路分开：**本地热路径**（前端 ↔ 本地 Node 服务端，WebSocket）与**同步链路**（本地服务端 ↔ 远程服务端、远程 ↔ 上级，HTTP）。前端永不直连远程。
-- 服务端无组合状态：组合状态机在前端，服务端只按请求查词/排序/学习。唯一例外是按会话保存的近期 commit 历史（§1.4.1），仅供 query 联动上下文排序，不参与组合状态机；多前端并发仍互不干扰（历史按会话隔离）。
+- 服务端无组合状态：组合状态机在前端，服务端只按请求查词/排序/学习。例外是按会话保存的近期 commit 历史（§1.4.1）与当前 App/实际能力（§1.2.1），前者仅供 query 联动上下文排序，后者仅供功能裁剪与中英状态恢复，均不参与组合状态机；多前端并发仍互不干扰（历史按会话隔离）。
 - 兼容原则：消息只增字段、不改已有字段语义；接收方忽略未知字段、未知消息类型（回 `error{code:"unknown_type"}` 或静默，见 §1.7）；破坏性变更升协议主版本。
 - 编码：UTF-8。拼音一律无空格无调全拼、ü 记 `v`（如 `nihao`、`lv`）；分音节形式 `ni hao` 只出现在展示/注释字段。
 
@@ -82,13 +83,13 @@ Lenic 的原始设计以 `tech-proposal-v0.md` §9、§10、§15 原文为准。
 
 - `protocol`：协议主版本整数。服务端支持范围外回 `error{code:"protocol_unsupported","supported":[1]}` 并关连接。
 - `client.kind`：`emacs` | `normal`（普通窗口薄壳）| `chrome`；`deviceId`：本机稳定标识（首次生成后存本地），用于同步冲突裁决与日志，不做鉴权。
-- `capabilities`：前端声明支持的消息/特性，服务端按此裁剪下发
-  （如不支持 `rerank` 就不发回填）。v1 能力词表：
+- `capabilities`：前端声明的**基线能力**（本前端代码最多能支持什么），不是连接期间不变的实际能力。同一前端切换 App/输入框/buffer 后实际能力可变，须按 §1.2.1 用 `capabilities.update` 上报当前 App 的实际能力，服务端按「基线 ∩ 当前实际能力」裁剪下发（如当前 App 不支持 `surroundingText` 就不启用周围文本兜底）。v1 能力词表：
   - `candidates`、`config`、`commit`、`sync-status`：基础能力
   - `context`：query 联动 commit 上下文（§1.4.1）
   - `composition`：整句组合会话（§1.4.2）
   - `cursorTracking`：能感知光标移动/鼠标点击/焦点切换（§1.4.3）
   - `surroundingText`：能取光标前后文本（§1.4.3）
+  - `appState`：能感知 App/焦点切换并上报 App 标识、实际能力与中英状态（§1.2.1）
   - v2 预留能力见 §1.8
   - 不声明 `context` 的前端不带 context 字段，服务端按独立 query 处理，完全兼容。
   - 不声明 `cursorTracking`/`surroundingText` 的前端不启用连续输入链自动 context（§1.4.3），
@@ -107,6 +108,80 @@ Lenic 的原始设计以 `tech-proposal-v0.md` §9、§10、§15 原文为准。
 ```
 
 `presetVersion/resetVersion` 让前端能显示词库状态、判断是否该提醒同步（只展示，不自动同步——手动同步原则）。
+
+#### 1.2.1 App 级能力与状态（16:37 Lenic 想法）
+
+Lenic 2026-12-16 16:37 指出：切换不同程序后 capabilities 可能改变，每次切换到新 App 应重新检查支持哪些能力；记录离开 App 时的中/英状态，切回时恢复或按配置切到目标状态；服务端有页面管理到过的所有 App 及每 App 策略；英文状态用英文词库补全。
+
+**结论：会变，原设计若把 capabilities 当连接级常量会有问题。** 同一前端在不同宿主里的实际能力不同，例如：
+
+| 前端 | 能力为何随 App/焦点变 |
+|---|---|
+| macOS 普通窗口 | 不同 App 对周围文本、光标跟踪、组合文本的支持程度不同，有的只给 marked text，有的拒绝取周围文本 |
+| Chrome | 普通 input/textarea、contenteditable、跨域 iframe、canvas 类编辑器能力各异 |
+| Emacs | 不同 buffer / major mode 下，是否适合中文输入、能否取周围文本、是否密码/代码语境都不同 |
+
+因此分两层：
+
+- **基线能力**：hello 时声明，表示本前端最多能支持什么（§1.2）。
+- **实际能力**：当前 App/输入框里此刻真能用的子集，焦点变化时重新检测上报；服务端只按实际能力启用功能（如自动 context、周围文本、整句），不假设 hello 声明在所有 App 都成立。
+
+```jsonc
+// 前端 → 服务端：App/焦点切换、输入框类型变化、Emacs major mode 变化时发（只在变化时发，去抖）
+{"type":"capabilities.update","seq":45,
+ "app":{"id":"macos:com.apple.Terminal","displayName":"Terminal","kind":"normal"},
+ "capabilities":["candidates","config","commit","appState"],
+ "mode":"en"}
+// 服务端 → 前端：回该 App 的策略与应进入的中英状态，前端据此切换
+{"type":"app.state","seq":45,"appId":"macos:com.apple.Terminal",
+ "policy":"english","mode":"en","capabilities":["candidates","config","commit","appState"]}
+// 用户在 App 内手动切换中英时上报，服务端即时记为该 App 的 last_mode
+{"type":"app.mode","appId":"macos:com.apple.Terminal","mode":"zh"}
+```
+
+- `app.id`：稳定标识，带前端命名空间。macOS 用 bundleId（取不到时进程名兜底），Chrome 用域名（不记完整 URL/路径），Emacs 用 major mode（如 `emacs:org-mode`，默认不记 buffer 名，粒度见 §7.21）。
+- `capabilities.update` 的实际能力必须是 hello 基线的子集；超出基线或未知能力服务端忽略。未声明 `appState` 的旧前端不发本消息，服务端按 hello 基线处理，完全兼容。
+- 前端在每次激活/焦点切换时重新检测：当前 App、输入框类型、能否取周围文本、能否感知光标移动、是否密码框（密码框一律降为最小能力：不取周围文本、不记 context、不学词）。
+- `query`/`composition.update` 可选带 `appId` 校验：与服务端会话当前 App 不一致说明请求已过期（用户刚切走），服务端按最小能力处理（不启用自动 context/周围文本），回包带 `appId` 供前端丢弃过期候选；不回错误，打字路径不断。
+- 多前端并发时每会话独立维护当前 App 与实际能力（§1.9），互不覆盖。
+
+**每 App 中英策略**
+
+服务端记录每个到过的 App 及其策略，激活时按下表决定进入状态（Lenic 原意：默认切换过去就是英文，页面上可调整为英文/中文/记录上次状态，记录上次时第一次使用中文）：
+
+| policy | 激活时状态 | 说明 |
+|---|---|---|
+| `english` | 英文 | 新 App 的默认策略 |
+| `chinese` | 中文 | 固定中文 |
+| `remember` | 上次离开时状态；无记录（首次）为中文 | 靠 `app.mode` 持续记录 last_mode |
+
+- 口径关系：**默认策略 = 英文**；只有选了 `remember` 的 App，首次才为中文，之后恢复上次。两者不冲突，是否如此定稿见 §7.20。
+- 固定英文/中文只约束激活瞬间，用户在 App 内仍可手动切换；切走再回来重新按策略设置。`remember` 则恢复手动切换后的状态。
+- 前端收到 `app.state` 后切换模式并更新光标色等指示；服务端不直接控制前端 UI，只给目标状态。
+
+**服务端管理页面**
+
+- 本地 Web 页面（与服务端同进程，默认只绑回环，单密码鉴权同 §1.2），列出输入法到过的所有 App：显示名、标识、策略（英文/中文/记录上次）、上次状态、最后使用时间。
+- 可逐 App 改策略、删除记录（下次按新 App 处理）、设全局默认策略；改动即时生效，下次激活该 App 时应用。
+- 接口占位：`GET /admin/apps`、`PUT /admin/apps/<appId>`（改 policy）、`DELETE /admin/apps/<appId>`；页面形态与鉴权细节实现时定，不进本地 WS 协议。
+
+**英文状态补全**
+
+- 英文模式下用英文词库（preset 的 en 层 + 用户英文词）做前缀补全：query 的 `code` 为已输入英文前缀，候选 `type:"english"`（不带 pinyin），空格确认选中候选，未选中时空格按原样上屏加空格，标点直接上屏。
+- 大小写：候选保留词库原形，用户首字母大写时首选跟随大写；全大写输入不补全（多为缩写/常量）。
+- config `englishCompletion` 开关（§1.5.3）；密码框、代码类 App 可由前端按实际能力关闭。英文 commit 同样学习频次（用户词，pinyin 字段存英文词本身或空，实现时定）。
+
+**存储与隐私**
+
+- 表 `app_states`（§2.5）：`(app_id, display_name, policy, last_mode, updated_at, device_id, deleted)`。
+- App 列表能反映使用习惯，**只存本地、默认不同步远程**（是否同步见 §7.22）；管理页面需鉴权；不记窗口标题、完整 URL、buffer 名等超出标识粒度的数据；config `appStateTracking` 可整体关闭记录（关后不建新记录、策略一律按全局默认）。
+
+**可行性**
+
+- Emacs：可靠。buffer/major mode、焦点、光标都可感知，是首选验证场；「App」粒度实际是 major mode。
+- Chrome：普通输入框与 contenteditable 可靠（域名、控件类型、选区可感知）；跨域 iframe 只能感知失焦，canvas 类编辑器降级为最小能力。
+- macOS：依赖宿主。App 标识（bundleId）与周围文本/光标能力的获取方式和可靠性需逐 App 实测（InputMethodKit 客户端信息与各 App 实现差异），实测前按推断型降级：标识取不到时用进程名，能力一律从严（宁可少启用，不可误启用）。
+
 
 ### 1.3 query / candidates
 
@@ -508,6 +583,9 @@ config 是开放 JSON 对象 + `schemaVersion`：服务端对未知字段**保�
 | `contextKeepSentences` | 0 | 服务端 | 句完后保留几句降权联动（§1.4.3，§7.16）；0=新句清空 |
 | `sentenceBoundary` | "。？！…；\n" | 服务端 | 句完标点集（§1.4.3）；逗号顿号冒号默认不完句 |
 | `surroundingBeforeMax` | 64 | 前端 | 光标前文本最多取字数（§1.4.3）；0=不取 |
+| `englishCompletion` | true | 服务端+前端 | 英文模式英文词库前缀补全开关（§1.2.1） |
+| `appStateTracking` | true | 前端+服务端 | 记录每 App 策略与上次中英状态（§1.2.1）；关则不记录、按全局默认 |
+| `appDefaultPolicy` | "english" | 服务端 | 新 App 默认策略：english / chinese / remember（§1.2.1，口径见 §7.20） |
 
 ### 1.6 心跳与重连
 
@@ -547,8 +625,8 @@ config 是开放 JSON 对象 + `schemaVersion`：服务端对未知字段**保�
 
 ### 1.9 多客户端并发
 
-- 每连接独立会话（鉴权状态、client 信息、能力集、commit 历史）；`seq`、`commitId` 各连接独立计数/命名空间，互不影响、不可跨会话引用（跨会话用 text 直传兜底）。
-- 学习/config 变更对所有连接生效；config 广播、候选不广播、commit 历史不广播。
+- 每连接独立会话（鉴权状态、client 信息、基线能力、当前 App 与实际能力、commit 历史）；`seq`、`commitId` 各连接独立计数/命名空间，互不影响、不可跨会话引用（跨会话用 text 直传兜底）。
+- 学习/config 变更对所有连接生效；config 广播、候选不广播、commit 历史不广播；App 策略变更对所有连接生效，但当前 App 状态不跨会话共享。
 - 同一 deviceId 多连接（如 Emacs 两个 frame）允许，不互踢。
 
 ## 2. 同步规格
@@ -594,6 +672,7 @@ config 是开放 JSON 对象 + `schemaVersion`：服务端对未知字段**保�
 - 手动同步时双向增量：本地把 `updated_at > last_sync_at` 的记录推给远程，远程把其水位后变更拉回；冲突按 `updated_at` last-write-wins，相同比 `device_id` 字典序保证确定性。频次冲突不做合并相加（LWW 整条胜出，简单可预期；代价见开放问题 2）。
 - **接收开关**：远程可配置 `acceptUserWords: true/false`。关 = 只下行派发、不收上行（本地 push 被拒回 `403 user_words_not_accepted`，本地不报错给用户打字路径、只在同步结果里提示）。默认建议：个人级开、公司级关。
 - 设置（用户层 config）同通道同步：`(key, value, updated_at, device_id)`，LWW；设备层设置不同步。
+- App 状态（`app_states`，§1.2.1）默认只存本地、不同步远程（App 列表属使用习惯，且标识跨设备未必对应）；是否同步见 §7.22。
 - 关联热度（`associations`）与黑名单（`blacklist`，§1.4.4）同属用户层，随本通道增量同步、LWW；黑名单删除（手工造词移出）靠 `deleted=1` 墓碑传播。关联热度冲突先 LWW 整条胜出（同开放问题 2 口径）。
 
 ### 2.5 本地 SQLite 表结构（定稿）
@@ -647,6 +726,13 @@ CREATE TABLE blacklist(               -- 见 §1.4.4
   device_id TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(text, pinyin));
 
+CREATE TABLE app_states(              -- 见 §1.2.1；默认只存本地，不同步远程
+  app_id TEXT PRIMARY KEY,            -- 带命名空间：macos:<bundleId> / chrome:<域名> / emacs:<major-mode>
+  display_name TEXT,
+  policy TEXT NOT NULL DEFAULT 'english',  -- english / chinese / remember
+  last_mode TEXT,                     -- zh / en；remember 策略恢复用，首次为空按中文
+  updated_at INTEGER NOT NULL, device_id TEXT, deleted INTEGER NOT NULL DEFAULT 0);
+
 CREATE TABLE settings(                -- 用户层，随同步；scope='device' 为设备层不同步
   key TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'user',
   value TEXT NOT NULL, updated_at INTEGER NOT NULL, device_id TEXT NOT NULL,
@@ -668,7 +754,7 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
 | `GET /sync/preset?since=<本地版本>` | 增量：`{fromVersion,toVersion,resetVersion,changes:[{version,op,text,pinyin,freq,layer}]}`；需全量时回 `{full:true,toVersion,resetVersion,words:[...]}` |
 | `GET /sync/user?since=<水位ms>` | 拉用户词+用户层设置增量：`{words:[...],settings:[...],serverTime}` |
 | `POST /sync/user` | 推用户词+设置增量，body 同上；接收开关关时 `403 {code:"user_words_not_accepted"}`；回 `{applied,conflicts,serverTime}` |
-| `GET /backup/preset` / `GET /backup/user` | 备份下载：只含业务信息（text/pinyin/freq/layer；用户词含 freq/deleted，另含关联热度与黑名单），**不含版本号/变更历史** |
+| `GET /backup/preset` / `GET /backup/user` | 备份下载：只含业务信息（text/pinyin/freq/layer；用户词含 freq/deleted，另含关联热度与黑名单；App 状态默认不进备份，§1.2.1），**不含版本号/变更历史** |
 | `POST /backup/preset` / `POST /backup/user` | 恢复：整表全量覆盖，不比新旧；预置恢复后等价一次移除历史（`reset_version=preset_version` 重新起算，客户端下次同步全量拉） |
 | `POST /admin/preset/publish` | 管理：提交一批 add/modify/delete，服务端生成新版本 +1（热词/公司词派发入口） |
 | `POST /admin/preset/compact` | 管理：移除历史（§2.3） |
@@ -708,6 +794,7 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
 | 14 | 无整句组合，只有单段 query | 整句组合会话 composition.*（§1.4.2）：服务端维护 rawCode/segments/locked/光标段，select 锁定触发未锁定段重解码，部分上屏保留尾部；sentenceMode 默认关、能力声明 composition 才启用 | 服务端新模块（切分+解码+状态机，最大块之一）；前端两层候选条+段光标。可分步：先整句预览+整句上屏，再段锁定重解码，最后部分上屏 |
 | 15 | 无链概念，context 只能手动逐条指定 | 连续输入链 chainId + 断链判定 + 句末标点句子边界 + 未完句自动 context + 周围文本兜底（§1.4.3）；能力声明 cursorTracking/surroundingText 分前端降级 | 前端监视光标/焦点（Emacs 先行、Chrome 次之、macOS 推断型最后且需逐 App 实测周围文本）；服务端链状态+自动组装。可分步：先 Emacs 链+自动 context，再周围文本，最后 macOS/Chrome |
 | 16 | commit 只给单字/单词频次 +1，无关联学习、无删词/黑名单 | 关联热度 bigram（链内相邻 commit/整句相邻段学习、排序加分）+ 删词三语义 + 黑名单查询时过滤 + word.add/delete（§1.4.4） | 服务端学习/排序/过滤 + 两张新表；前端删词入口。可分步：先黑名单+删词，再关联学习 |
+| 17 | capabilities 连接时定死、无 App 概念、英文模式无补全 | hello 基线能力 + capabilities.update 按 App/焦点上报实际能力与标识、每 App 中英策略（默认英文/固定中文/记录上次）+ 服务端管理页面 + 英文词库补全（§1.2.1） | 服务端 app_states 表+策略解析+管理页面；前端焦点监视与模式切换。Emacs 先行、Chrome 次之、macOS 标识获取需逐 App 实测 |
 
 ### 3.3 迁移步骤
 
@@ -739,6 +826,7 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
   - commit 历史、context
   - 整句组合状态
   - 链状态、周围文本
+- App 列表（`app_states`）只存本地、默认不同步远程，管理页面需鉴权，不记窗口标题/完整 URL/buffer 名（§1.2.1）。
 - 用户词上行受接收开关控制，是否再加密见开放问题 4。
 
 ## 6. 验收方式
@@ -756,6 +844,10 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
   断链（移光标/切 buffer）后不自动联动、显式 context 覆盖自动组装、
   surroundingBefore 兜底与去重、contextAuto 关时完全回落手动，
   各断言 `contextUsed` 与候选排序。
+- App 级能力与状态：切换 App 后 capabilities.update 上报实际能力且服务端按子集裁剪、
+  新 App 默认英文、remember 首次中文且切回恢复上次、固定策略激活时重置、
+  query 带过期 appId 按最小能力处理、英文模式前缀补全与空格确认，
+  各断言 `app.state` 与候选。
 - 自学习与删词：链内相邻 commit 建关联且下次同拼音组合排序靠前、跨句不学、
   删组合词后关联归 0、删预置词后候选不再出现且预置同步后不复活、
   手工造词移出黑名单、删用户词清关联，各断言候选与 `word.ok.action`。
@@ -797,6 +889,12 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
    - 推荐默认：**不跨句**（句号/问号/换行断开，断链同样不学），只学句内搭配，避免学到无关相邻词。
 19. **黑名单与关联热度是否同步到远程**（§1.4.4）：随用户层同步，还是只存本地？
    - 推荐默认：**随用户层同步**（与用户词同通道、受接收开关控制），换设备删词/学习一致；公司级接收开关关时只下行不收上行，口径同用户词。
+20. **新 App 默认策略与首次状态口径**（§1.2.1）：默认切换过去就是英文，与「记录上次状态（第一次使用中文）」如何并存？
+   - 推荐默认：新 App 默认策略 `english`；页面改成 `remember` 后，首次（无 last_mode）为中文，之后恢复上次离开状态。全局默认可在管理页面改（`appDefaultPolicy`）。
+21. **App 标识粒度**（§1.2.1）：macOS 按 bundleId、Chrome 按域名、Emacs 按 major mode，是否够细？要不要细到输入框/buffer/路径？
+   - 推荐默认：就按上述粒度（稳定且不记隐私细节）；同一 App 内中英需求差异大的场景（如终端 vs 编辑器已是不同 bundleId）基本覆盖，细粒度需求出现再加子标识字段，不改协议形状。
+22. **App 状态是否同步到远程**（§1.2.1）：策略与 last_mode 随用户层同步，还是只存本地？
+   - 推荐默认：**只存本地**（App 列表反映使用习惯，标识跨设备未必对应，同步收益低）；将来多设备同 App 策略一致需求明确，再只同步 policy、不传 last_mode 与使用时间。
 
 ## 8. 服务端实现建议（2026-12-16 Lenic 确认）
 
