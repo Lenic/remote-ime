@@ -55,3 +55,9 @@ WebSocket，JSON 一帧一条。`hello{password}` → `hello.ok{config,token}`�
 - `docs/tech-proposal-v0.md`：长期技术方案（双前端、WebSocket、多级同步与词库分发）
 - `docs/protocol-sync-spec-v1.md`：协议与同步规格 v1（含 commit 上下文联动、整句组合、连续输入链、RxJS 实现建议）
 - `docs/v1-implementation-plan.md`：v1 实现方案
+
+## 许可证说明
+
+本仓库代码以 MIT 协议发布（见 LICENSE）。
+
+词库数据不在本仓库内分发：`dict.db` 由构建脚本从雾凇拼音（rime-ice，GPL-3.0）下载生成，仅供本地使用。若分发包含雾凇词库数据的成品（安装包、预构建词库等），须遵守 GPL-3.0（提供源码、保留版权与协议声明等）；如需以 MIT 分发完整产品，应改用协议兼容的词库来源（如 CC-BY-4.0 的万象）或自建词库。
