@@ -4,7 +4,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 状态 | 定稿草案，待 Lenic 拍板 §7 的 22 个开放问题后冻结 |
+| 状态 | 定稿草案，待 Lenic 拍板 §7 的 24 个开放问题后冻结 |
 | 定稿日期 | 2026-12-16 |
 | 背景 | v1（微软双拼 + Emacs 前端 + 本地 Node 服务端）已本地调通、响应快 |
 | 本文目的 | 把协议与同步具体化到可实现 |
@@ -22,6 +22,7 @@
 | 15:27 | commit 自学习：关联热度、删词语义与黑名单（§1.4.4） |
 | 16:37 | App 级能力与状态：capabilities 随 App/焦点变化、每 App 中英策略与管理页面、英文补全（§1.2.1） |
 | 17:11 | commit 历史保存与清空规则定稿：capabilities.update / 60 秒无活动 / 句末标点 / context.clear 等触发清空，替代原 TTL 30 分钟口径（§1.4.1、§1.4.3） |
+| 17:20 | `commit.undo` 由 v2 预留提前为必做：上屏后 2 秒内删词撤回学习，含各客户端触发判定可行性（§1.4.5） |
 
 ### 原始设计要点
 
@@ -48,11 +49,11 @@ Lenic 的原始设计以 `tech-proposal-v0.md` §9、§10、§15 原文为准。
 ## 目录
 
 - §0 总则
-- §1 本地协议：传输、hello 与 App 级能力/状态、query/commit、上下文联动、整句组合、连续输入链、config、心跳、错误、v2 预留、多客户端
+- §1 本地协议：传输、hello 与 App 级能力/状态、query/commit、上下文联动、整句组合、连续输入链、自学习删词、commit.undo、config、心跳、错误、v2 预留、多客户端
 - §2 同步规格：原则、拓扑、预置词库、用户词、表结构、HTTP API、备份恢复
 - §3 与 v1 现状差异清单与迁移步骤
 - §4 非目标 · §5 安全小结 · §6 验收方式
-- §7 待拍板的 22 个开放问题（附推荐默认）
+- §7 待拍板的 24 个开放问题（附推荐默认）
 - §8 服务端实现建议（RxJS）
 
 ## 0. 总则
@@ -78,6 +79,7 @@ Lenic 的原始设计以 `tech-proposal-v0.md` §9、§10、§15 原文为准。
 // 前端 → 服务端（二选一：password 首次/重连兜底，token 常规重连）
 {"type":"hello","protocol":1,"client":{"kind":"emacs","name":"ime.el","version":"0.2.0","deviceId":"macbook-01"},
  "capabilities":["candidates","config","commit","context","cursorTracking","surroundingText"],
+ "commitUndo":"full",
  "config":{ /* 完整 client config，见 §1.5；连接时同步，后续 query 不再重复传 */ },
  "password":"……"}            // 或 "token":"……"
 ```
@@ -91,6 +93,10 @@ Lenic 的原始设计以 `tech-proposal-v0.md` §9、§10、§15 原文为准。
   - `cursorTracking`：能感知光标移动/鼠标点击/焦点切换（§1.4.3）
   - `surroundingText`：能取光标前后文本（§1.4.3）
   - `appState`：能感知 App/焦点切换并上报 App 标识、实际能力与中英状态（§1.2.1）
+  - `commitUndo`（独立字段，非数组项）：上屏后短时删词撤回 commit 的**检测等级**
+    `full` / `partial` / `none`（§1.4.5）；hello 声明基线等级，
+    `capabilities.update` 上报当前 App/控件的实际等级，生效等级取两者较低者
+    （`none` < `partial` < `full`），缺省按 `none`（旧前端兼容）
   - v2 预留能力见 §1.8
   - 不声明 `context` 的前端不带 context 字段，服务端按独立 query 处理，完全兼容。
   - 不声明 `cursorTracking`/`surroundingText` 的前端不启用连续输入链自动 context（§1.4.3），
@@ -132,16 +138,17 @@ Lenic 2026-12-16 16:37 指出：切换不同程序后 capabilities 可能改变�
 {"type":"capabilities.update","seq":45,
  "app":{"id":"macos:com.apple.Terminal","displayName":"Terminal","kind":"normal"},
  "capabilities":["candidates","config","commit","appState"],
- "mode":"en"}
+ "commitUndo":"partial","mode":"en"}
 // 服务端 → 前端：回该 App 的策略与应进入的中英状态，前端据此切换
 {"type":"app.state","seq":45,"appId":"macos:com.apple.Terminal",
- "policy":"english","mode":"en","capabilities":["candidates","config","commit","appState"]}
+ "policy":"english","mode":"en","capabilities":["candidates","config","commit","appState"],
+ "commitUndo":"partial"}
 // 用户在 App 内手动切换中英时上报，服务端即时记为该 App 的 last_mode
 {"type":"app.mode","appId":"macos:com.apple.Terminal","mode":"zh"}
 ```
 
 - `app.id`：稳定标识，带前端命名空间。macOS 用 bundleId（取不到时进程名兜底），Chrome 用域名（不记完整 URL/路径），Emacs 用 major mode（如 `emacs:org-mode`，默认不记 buffer 名，粒度见 §7.21）。
-- `capabilities.update` 的实际能力必须是 hello 基线的子集；超出基线或未知能力服务端忽略。未声明 `appState` 的旧前端不发本消息，服务端按 hello 基线处理，完全兼容。
+- `capabilities.update` 的实际能力必须是 hello 基线的子集；超出基线或未知能力服务端忽略。`commitUndo` 实际等级同理不得高于 hello 基线（§1.4.5），如 Chrome 切到 canvas 编辑器时由 `full` 降为 `partial`/`none`、macOS 切到取不到周围文本的 App 时降为 `partial`。未声明 `appState` 的旧前端不发本消息，服务端按 hello 基线处理，完全兼容。
 - 前端在每次激活/焦点切换时重新检测：当前 App、输入框类型、能否取周围文本、能否感知光标移动、是否密码框（密码框一律降为最小能力：不取周围文本、不记 context、不学词）。
 - `query`/`composition.update` 可选带 `appId` 校验：与服务端会话当前 App 不一致说明请求已过期（用户刚切走），服务端按最小能力处理（不启用自动 context/周围文本），回包带 `appId` 供前端丢弃过期候选；不回错误，打字路径不断。
 - 多前端并发时每会话独立维护当前 App 与实际能力（§1.9），互不覆盖。
@@ -236,7 +243,7 @@ Lenic 2026-12-16 16:37 指出：切换不同程序后 capabilities 可能改变�
 - 整句/逐词提交时每个词各发一条；用户自造词（候选里没有、自己拼的）同样发，`source:"user"`，服务端新建用户词。
 - `commitId`：每条 commit 的唯一标识，供后续 query 的 `context` 引用（§1.4.1）。**推荐客户端生成**（会话内单调递增即可，如 `c-<递增序号>` 或 UUID）：commit 是单向通知、前端不等待回复，客户端生成则上屏瞬间就拿到 id、可立即用于下一次 query，不依赖 commit.ok 往返；服务端生成则必须等回包才能引用，多一跳且断连重发易重复。服务端只校验会话内不重复，重复 id 以后到为准覆盖。客户端不带 commitId 时服务端代生成并在 commit.ok 回（兼容兜底，此时该 commit 只能等回包后引用）。
 - 服务端按**会话**在内存保存近期 commit 历史，供 context 按 id 解析：结构为有序列表 + 索引 `commitId → {text, pinyin, time, chainId}`（chainId 可空，§1.4.3）；上限默认最近 **50 条且总字数 ≤ 512 字**（先到为准，超出淘汰最旧）；**只存内存、不落库**（隐私 §1.4.1）。保存上限/空闲清空时长/开关走 config（§1.5.3 `contextHistory`），`enabled:false` 时不保存且立即清空已有历史、context 的 id 引用全部解析失败（按未知 id 处理）。清空触发条件见 §1.4.1「保存与清空规则」。
-- 误选纠正（选词后立刻退格重选）v1 不进协议；v2 可加 `commit.undo`（§1.8），同时使对应 commitId 从历史失效。
+- 误选纠正（选词后立刻退格重选）走 `commit.undo`，**必做**（17:20 提前，见 §1.4.5）：上屏后 2 秒内删掉该词即撤回本次学习并使 commitId 从历史失效。
 
 #### 1.4.1 query 联动 commit 上下文（context）
 
@@ -308,7 +315,7 @@ Lenic 2026-12-16 14:22 想法：
 - 组合开始（第一个编码键）时带最近 N 个 commit（推荐默认 **N=3**，§7.11），组合中途 query 沿用同一 context，避免候选跳动；翻页同 context。
 - 跨标点/段落断开：句末标点 commit 后服务端已清空当前句 context（上表），客户端联动集合同步清空（新句子不带上一句）；逗号可保留但降权。
 - 切换 buffer/窗口/输入框：清空或按目标分别保存联动集合，不串话。
-- 用户删改已上屏文本时 context 失效：退格删掉刚上屏的词 → 客户端从联动集合移除对应 commitId（并可发 v2 `commit.undo` 通知服务端删历史）；大段编辑/光标跳走 → 直接不带 context 或改用 text 直传光标前文本兜底。
+- 用户删改已上屏文本时 context 失效：退格删掉刚上屏的词 → 客户端从联动集合移除对应 commitId，并在 2 秒窗口内发 `commit.undo` 撤回学习与历史（§1.4.5）；大段编辑/光标跳走 → 直接不带 context 或改用 text 直传光标前文本兜底。
 - 密码框/敏感输入：前端不发 commit、不带 context（宿主标记 secure 时强制）。
 
 **隐私与同步**
@@ -402,7 +409,7 @@ Lenic 2026-12-16 14:24 思路，类似 Windows XP 微软拼音整句输入：
 **与 commit context 的联动与边界**
 
 - 整句/部分 commit 的每段都进 commit 历史，后续 query/composition 的 context 可按 commitId 联动（§1.4.1 不变）；整句上屏后其各段 commitId 连续，客户端通常整组联动或只联动末段，由客户端决定。
-- **上屏后不可改**：已 commit 段不在组合状态内，光标移不回去改；改已上屏文本只能靠宿主编辑 + `commit.undo` 失效对应历史（§1.8），或删掉重打。部分上屏的尾部未上屏段仍可改——这是部分上屏与整句上屏的取舍点。
+- **上屏后不可改**：已 commit 段不在组合状态内，光标移不回去改；改已上屏文本只能靠宿主编辑；2 秒内整段删掉可发 `commit.undo` 撤回该段学习与历史（§1.4.5），超时或改字则删掉重打。部分上屏的尾部未上屏段仍可改——这是部分上屏与整句上屏的取舍点。
 - 隐私同 §1.4.1：组合状态只存本地服务端内存，不落库、不进同步、不上行；断连即丢弃（前端保留 rawCode 可重连后 replace 恢复，锁定信息丢失可接受）。
 
 #### 1.4.3 连续输入链与句子边界（自动 context）
@@ -549,6 +556,106 @@ CREATE TABLE blacklist(               -- 用户层数据，随用户层同步（
   未声明 `wordManage` 的前端不发、服务端对未知前端回 `unknown_type` 兼容。
 
 
+#### 1.4.5 commit.undo：上屏后短时删词撤回（必做）
+
+Lenic 2026-12-16 17:20 决定：`commit.undo` 现在就有必要做，不再放 v2。
+用户不小心提交后，只要在**提交后 2 秒内删除这个词**，就撤回这次 commit；
+判定依据是用户按键/编辑操作——直接按删除键、选中词后删除、选中后覆盖，
+都应能发现「删的是刚上屏的词」并发出 undo。
+
+**语义（撤回学习，不删宿主文本）**
+
+```jsonc
+// 前端 → 服务端：删掉的正是刚上屏的词（reason 供调试/统计，不记原文）
+{"type":"commit.undo","seq":80,"commitId":"c-000123","reason":"backspace"}
+// reason: backspace | selectionDelete | selectionReplace | cut | manual
+// 一次删掉多个刚上屏词（选中整段删除/覆盖）可批量带 commitIds
+{"type":"commit.undo","seq":81,"commitIds":["c-000123","c-000124"],"reason":"selectionDelete"}
+// 服务端 → 前端（可省略，前端不等待；发则回报是否真的撤回）
+{"type":"commit.undo.ok","seq":80,"commitId":"c-000123","applied":true}
+// applied:false 的原因：expired（超窗口）| alreadyUndone | unknown
+```
+
+- **回滚本次学习增量**，且只回滚这一次 commit 造成的增量，不动历史积累：
+  - 用户词频次减去本次增量（下限 0）；该词若由本次 commit 新建且回滚后频次归 0，
+    删除该用户词（墓碑传播同 §1.4.4 删用户词）。
+  - 关联热度（§1.4.4）减去本次增量：含 `prev → 本词` 一条；
+    若后续 commit 已建 `本词 → next` 且未被一并 undo，该条一并回滚
+    （本词已不在文本中，关联不成立）；热度归 0 的关联行删除。
+  - 为能精确回滚，服务端在会话内存中为近期 commit 保存学习增量快照
+    （频次增量、关联增量、是否新建词），至少保留到 undo 窗口过期；
+    快照不落库、不进同步（同 commit 历史口径）。
+  - 若回滚前用户层已手动同步到远程，回滚写新 `updated_at` 版本，
+    下次同步按 LWW 传播，不需特殊通道（2 秒内恰好同步是小概率事件）。
+- **历史与上下文失效**：该 commitId 从会话 commit 历史移除，
+  后续 context/链自动组装不再引用它（§1.4.1、§1.4.3）；
+  客户端同时从本地联动集合移除。链本身不断（用户还在原地改字），
+  但被删词不再作上文；重打的新词 commit 后按正常链延续。
+- **不负责删宿主文本**：undo 发出时词已在宿主里被删掉，
+  服务端只撤学习与历史，不回发任何删字指令，也不要求前端恢复文本。
+- **窗口**：默认上屏后 **2000ms** 内删除才触发，config `commitUndoWindowMs`
+  可调（§1.5.3，口径见 §7.23），0 = 关闭自动 undo。
+  计时以客户端上屏时刻（单调时钟）为准判定是否发 undo；
+  服务端以 commit 接收时刻复核，容忍本地往返的小误差，不因毫秒级偏差拒绝。
+- **幂等与过期**：同一 commitId 重复 undo 只生效一次，后续回
+  `applied:false, reason:"alreadyUndone"`；超窗口、未知/已清空的 commitId
+  一律忽略不报错（`applied:false`），不回滚学习——超窗口删除视为正常编辑，
+  学习保留（用户确实打过这个词）；context 引用失效仍由客户端不再引用保证。
+
+**触发判定（客户端职责）**
+
+- commit 上屏时客户端记录：`commitId`、上屏文本、文本范围（起止位置）、上屏时刻。
+  只需保留窗口内最近若干条（窗口过期即丢弃记录）。
+- 窗口内出现编辑操作，且被删/被覆盖的范围**完整覆盖**该上屏范围时，
+  发 `commit.undo`。典型操作：
+  - **退格逐字删完**：连续退格删掉的正是该词全部字符（中间无其它输入/光标移动）。
+  - **选中后删除**：选区覆盖该词，按 Delete/退格删除。
+  - **选中后覆盖**：选区覆盖该词，直接打字/粘贴替换。此时新输入若走本输入法
+    并再次 commit，客户端应先发（或同批先处理）旧词 undo 再发新词 commit，
+    避免学到「旧词 → 新词」的假关联；undo 的 `reason:"selectionReplace"`。
+  - **剪切**：选区覆盖该词并剪切，同选中删除。
+  - 一次删除覆盖多个刚上屏词：批量带 `commitIds`，逐个按上文回滚。
+- **部分删除/改字不触发**（推荐默认，§7.24）：只删掉词的一部分、或在词中间改字，
+  不发 undo、不回滚学习；客户端仅把该 commitId 移出 context 联动集合
+  （文本已变，不宜再作上文）。占位：将来可按剩余/新文本重新 commit
+  （config `commitUndoPartialDelete:"recommit"`），但剩余片段多半不是完整词，
+  自动学习易污染词库，默认不开。
+- 判定从严：范围对不齐、中间有光标移动/切焦点、删的是否该词不确定时，
+  **宁可不发 undo**——漏撤只多学一次，误撤会把用户真打的词学习抹掉。
+  这与 §1.4.3「宁可误断不可误连」同一原则。
+
+**分客户端可行性（协议全通，检测能力分级）**
+
+结论先行：**所有客户端都能发 `commit.undo`，但「发现删的是刚上屏词」的
+可靠程度分前端**，因此能力分 `full` / `partial` / `none` 三级声明，
+服务端逻辑不分级（收到即按上文语义执行），分级只决定客户端敢不敢自动发。
+
+| 客户端 | 等级 | 退格逐字删 | 选中删除 | 选中覆盖/剪切 | 依据 |
+|---|---|---|---|---|---|
+| Emacs | **full** | 可靠 | 可靠 | 可靠 | buffer 变化钩子（before/after-change-functions）精确给出被删范围与文本，与记录的上屏范围（marker）比对即可；选区、剪切、覆盖都是普通 buffer 编辑，无一漏网 |
+| Chrome 插件 | **full**（普通控件）/ **partial–none**（受限场景） | 可靠 | 可靠 | 可靠 | 普通 input/textarea 用 value+selectionStart/End 前后比对，contenteditable 用 beforeinput/input 事件 + Selection/Range 比对，删除范围可精确判定；canvas 类编辑器（自绘渲染）拿不到文本与选区，只能靠 keydown 退格推断，降 `partial`；跨域 iframe 插件进不去、只能感知失焦，降 `none` |
+| macOS 普通窗口 | **partial** | 推断 | 多不可见 | 多不可见 | 组合外按键感知受限：退格键在输入法激活时通常可感知（**需逐 App 实测**），但无法确认删的正是刚上屏词，只能按「2 秒内、连续退格字数 = 上屏词长、中间无其它操作」推断；鼠标选中后删除/覆盖/剪切发生在宿主内，输入法多半看不见，取得到周围文本（§1.4.3）的 App 可用文本 diff 校验、接近 full，取不到只能放弃该路径 |
+
+- **能力声明**：hello 基线 + `capabilities.update` 实际等级（§1.2/§1.2.1），
+  字段 `commitUndo: "full" | "partial" | "none"`，生效取较低者。
+  例：Chrome 基线 `full`，切到 canvas 编辑器上报 `partial`、跨域 iframe 上报 `none`；
+  macOS 基线 `partial`，个别 App 实测周围文本可靠后可对该 App 上报 `full`
+  （不得超过基线，基线需先在前端版本中放开）。
+- **降级策略**：
+  - `partial` 只做退格推断路径（时间窗 + 字数 + 无中间操作），
+    选中删除/覆盖不猜；推断条件不齐就不发。
+  - `none` 不自动发 undo，用户误选学习只能靠后续正确输入自然稀释、
+    或词库管理手动删词（§1.4.4）；协议与服务端不受影响。
+  - 等级随 App/控件变化时随 `capabilities.update` 一并上报，
+    切换瞬间未过期的上屏记录按新等级判定（降级后不再自动发）。
+- 密码框/敏感输入不发 commit，自然无 undo（同 §1.4.1）。
+
+**与删词（§1.4.4）的区别**：`commit.undo` 是「这次上屏不算数」的短时纠错，
+只回滚一次增量、不进黑名单、词以后照常出现；
+`word.delete` 是「这个词以后不要了」的长期决定（断关联/黑名单/删用户词）。
+两者不互相替代，undo 不触发删词语义。
+
+
 ### 1.5 config：连接时同步、会话生效、开放可扩展
 
 #### 1.5.1 编码方案（架构支持全拼/双拼/五笔；实现排期靠后）
@@ -619,6 +726,8 @@ config 是开放 JSON 对象 + `schemaVersion`：服务端对未知字段**保�
 | `englishCompletion` | true | 服务端+前端 | 英文模式英文词库前缀补全开关（§1.2.1） |
 | `appStateTracking` | true | 前端+服务端 | 记录每 App 策略与上次中英状态（§1.2.1）；关则不记录、按全局默认 |
 | `appDefaultPolicy` | "english" | 服务端 | 新 App 默认策略：english / chinese / remember（§1.2.1，口径见 §7.20） |
+| `commitUndoWindowMs` | 2000 | 前端+服务端 | 上屏后删词触发 `commit.undo` 的窗口（§1.4.5，口径见 §7.23）；0=关闭自动 undo |
+| `commitUndoPartialDelete` | "ignore" | 前端 | 部分删除/改字处理（§1.4.5，§7.24）：ignore=不触发 undo、仅失效 context 引用；recommit=占位 |
 
 ### 1.6 心跳与重连
 
@@ -650,11 +759,10 @@ config 是开放 JSON 对象 + `schemaVersion`：服务端对未知字段**保�
 | `candidates.rerank` | 小模型异步重排回填：同 `seq`、新顺序，前端若已选词/已换组合则丢弃 |
 | `sentence`（query 的 `mode:"sentence"`） | 整句候选，`type:"sentence"` 混排在候选首位 |
 | `correction` | 纠错建议（多打/漏打字母的近似匹配，降权排后） |
-| `commit.undo` | 误选负反馈；同时使对应 commitId 从会话历史失效（context 不再引用，§1.4.1）。编辑通知（已上屏文本被删改）可复用此消息带 `commitId` 失效语义 |
 | `sync.trigger` / `sync.status` | 前端触发手动同步、看同步进度（同步本体在服务端，§2） |
 | `word.add` / `word.delete` | 手动加词/删词，语义见 §1.4.4（关联断开/黑名单/用户词删除） |
 
-能力声明对应加 `rerank`、`sentence`、`correction`、`composition`（§1.4.2 整句组合会话，sentenceMode 开且声明才启用）；旧前端不声明，服务端不发。
+`commit.undo`、`word.add`/`word.delete` 已分别提升为 §1.4.5、§1.4.4 的正式定义，不再是 v2 预留。能力声明对应加 `rerank`、`sentence`、`correction`、`composition`（§1.4.2 整句组合会话，sentenceMode 开且声明才启用）；旧前端不声明，服务端不发。
 
 ### 1.9 多客户端并发
 
@@ -828,6 +936,7 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
 | 15 | 无链概念，context 只能手动逐条指定 | 连续输入链 chainId + 断链判定 + 句末标点句子边界 + 未完句自动 context + 周围文本兜底（§1.4.3）；能力声明 cursorTracking/surroundingText 分前端降级 | 前端监视光标/焦点（Emacs 先行、Chrome 次之、macOS 推断型最后且需逐 App 实测周围文本）；服务端链状态+自动组装。可分步：先 Emacs 链+自动 context，再周围文本，最后 macOS/Chrome |
 | 16 | commit 只给单字/单词频次 +1，无关联学习、无删词/黑名单 | 关联热度 bigram（链内相邻 commit/整句相邻段学习、排序加分）+ 删词三语义 + 黑名单查询时过滤 + word.add/delete（§1.4.4） | 服务端学习/排序/过滤 + 两张新表；前端删词入口。可分步：先黑名单+删词，再关联学习 |
 | 17 | capabilities 连接时定死、无 App 概念、英文模式无补全 | hello 基线能力 + capabilities.update 按 App/焦点上报实际能力与标识（收到即清空 commit 历史并断链，§1.4.1）、每 App 中英策略（默认英文/固定中文/记录上次）+ 服务端管理页面 + 英文词库补全（§1.2.1） | 服务端 app_states 表+策略解析+管理页面；前端焦点监视与模式切换。Emacs 先行、Chrome 次之、macOS 标识获取需逐 App 实测 |
+| 18 | 无 commit.undo，误选上屏即学习、无法撤回 | **必做**（17:20 提前）：上屏后 2 秒内删词发 `commit.undo`，服务端回滚本次频次/关联增量并失效历史；能力分级 `commitUndo: full/partial/none` 随 hello/capabilities.update 上报（§1.4.5） | 服务端学习增量快照+回滚（小改）；前端记录上屏范围并监视删除。Emacs full 先行、Chrome 普通控件 full、macOS partial 只做退格推断且需逐 App 实测 |
 
 ### 3.3 迁移步骤
 
@@ -888,6 +997,11 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
 - 自学习与删词：链内相邻 commit 建关联且下次同拼音组合排序靠前、跨句不学、
   删组合词后关联归 0、删预置词后候选不再出现且预置同步后不复活、
   手工造词移出黑名单、删用户词清关联，各断言候选与 `word.ok.action`。
+- commit.undo：上屏后 2 秒内退格删完/选中删除/选中覆盖各触发 undo 且频次与
+  关联热度回滚到 commit 前、新建用户词被撤销删除、历史中 commitId 失效；
+  超窗口删除不回滚、重复 undo 幂等、未知 commitId 忽略、部分删除不触发、
+  批量 commitIds 逐个回滚，各断言 `commit.undo.ok.applied` 与候选排序；
+  能力分级：`none` 前端不发、macOS partial 只认退格推断路径。
 
 ### 同步演练
 
@@ -935,6 +1049,13 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
    - 推荐默认：就按上述粒度（稳定且不记隐私细节）；同一 App 内中英需求差异大的场景（如终端 vs 编辑器已是不同 bundleId）基本覆盖，细粒度需求出现再加子标识字段，不改协议形状。
 22. **App 状态是否同步到远程**（§1.2.1）：策略与 last_mode 随用户层同步，还是只存本地？
    - 推荐默认：**只存本地**（App 列表反映使用习惯，标识跨设备未必对应，同步收益低）；将来多设备同 App 策略一致需求明确，再只同步 policy、不传 last_mode 与使用时间。
+23. **commit.undo 窗口时长**（§1.4.5）：上屏后多久内删词算误选撤回？
+   - 推荐默认：**2000ms**（Lenic 17:20 想法），config `commitUndoWindowMs` 可调、0 关闭；
+     太短漏撤（反应+选中操作耗时）、太长易把正常改字误判为误选。
+24. **部分删除/改字如何处理**（§1.4.5）：只删词的一部分或词中改字，触发 undo 吗？
+   - 推荐默认：**不触发**（`commitUndoPartialDelete:"ignore"`），不回滚学习、
+     仅把该 commitId 移出 context 联动；按剩余文本重新 commit 的占位默认不开，
+     避免把残缺片段学进词库。
 
 ## 8. 服务端实现建议（2026-12-16 Lenic 确认）
 
@@ -945,6 +1066,7 @@ CREATE TABLE tokens(token_hash TEXT PRIMARY KEY, device_id TEXT, expires_at INTE
 - **上下文链与句子边界**（§1.4.3）：commit 流按 chainId `groupBy`、句末标点 `bufferWhen` 切分、断链重置；60 秒无活动清空用活动流 `debounceTime`/`timeout` 触发（§1.4.1），capabilities.update / context.clear 作为清空事件并入同一流。
 - **配置下发**（§1.5）：config 用 `BehaviorSubject`，新连接订阅即得当前值，config.update 推送后自动广播所有前端。
 - **LLM rerank 回填**（§1.8 预留）：词典候选流与模型结果流 `merge`，模型超时降级只出词典候选。
+- **commit.undo 回滚**（§1.4.5）：undo 作为事件并入会话流，按 commitId 查学习增量快照回滚；窗口过期清理同活动流计时。
 
 **不套流的部分**：同步、备份、词库发布等请求响应式 CRUD 保持 async/await 命令式，硬套流反而绕。
 
