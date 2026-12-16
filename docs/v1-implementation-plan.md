@@ -1,14 +1,30 @@
-# 输入法第一版实现方案（2026-12-16 早上交付）
+# 输入法第一版实现方案
 
-Rayleigh 安排：今晚出第一版，只做微软双拼 + Emacs 前端，其它不管；
-早上给具体实现方案，下午 1 点后交付实现试用。
+## 文档状态
+
+| 项目 | 内容 |
+|---|---|
+| 交付 | 2026-12-16 早上给实现方案，下午 1 点后交付实现试用 |
+| 安排 | Rayleigh 定：今晚出第一版，只做微软双拼 + Emacs 前端，其它不管 |
+| 结果 | 已于 Rayleigh 本机调试通过，Emacs 上响应快 |
 
 ## 范围
 
-做：Node 服务端（WebSocket、单密码鉴权、SQLite 词库约 10 万、微软双拼
-编码层、query/commit 协议、单字母候选规则、用户词学习、键位配置下发）、
-Emacs 前端（参考其 emacs-config 的 pyim 配置，默认设置对齐现状）。
-不做：小鹤/自然码、Chrome 插件、远端同步、普通窗口前端、形码。
+**做：**
+
+- Node 服务端
+  - WebSocket、单密码鉴权
+  - SQLite 词库约 10 万
+  - 微软双拼编码层
+  - query/commit 协议
+  - 单字母候选规则、用户词学习
+  - 键位配置下发
+- Emacs 前端
+  - 参考其 emacs-config 的 pyim 配置
+  - 默认设置对齐现状
+
+**不做（第一版）：** 小鹤/自然码、Chrome 插件、远端同步、普通窗口前端。
+双拼形码辅助码不做；五笔等为架构支持、实现排期靠后（见协议规格 §1.5.1）。
 
 ## 架构与协议
 
@@ -21,17 +37,35 @@ Emacs 前端 --WebSocket/JSON--> 本地 Node 服务端 --SQLite--> dict.db（预
 
 ## 词库
 
-雾凇：8105 单字 8,757 + base 按权重前 70,000 + 英文 21,357 + emoji 2,000
-= 102,114 条，SQLite 8.05MB。freq log 归一化 0–100，英文/emoji 固定低频
-不霸榜。GPL-3.0 个人自用无义务。简繁显示转换 v1 未做（雾凇走 OpenCC，
-后续加）。
+来源为雾凇，构成如下：
+
+| 部分 | 条数 |
+|---|---|
+| 8105 单字 | 8,757 |
+| base 按权重前段 | 70,000 |
+| 英文 | 21,357 |
+| emoji | 2,000 |
+| **合计** | **102,114** |
+
+- SQLite 8.05MB，不进 git 仓库（GPL-3.0 数据，见 README 许可证说明）。
+- freq log 归一化 0–100；英文/emoji 固定低频，不霸榜。
+- 简繁显示转换 v1 未做（雾凇走 OpenCC，后续加）。
 
 ## 双拼编码层
 
-微软双拼：zh=v ch=i sh=u；韵母 iu=q ia/ua=w er/uan=r ue=t uai=y uo=o
-un=p ong=s iang/uang=d en=f eng=g ang=h an=j ai=l ei=z ie=x ui=v ou=b
-in=n iao=c ao=k ing=; ian=m。按键成对解码为全拼音节，多义韵母生成
-拼音串集合匹配；末尾未成对声母按前缀匹配。例 nihk→nihao→你好。
+微软双拼映射：
+
+- 声母：`zh=v`、`ch=i`、`sh=u`
+- 韵母：`iu=q`、`ia/ua=w`、`er/uan=r`、`ue=t`、`uai=y`、`uo=o`、`un=p`、
+  `ong=s`、`iang/uang=d`、`en=f`、`eng=g`、`ang=h`、`an=j`、`ai=l`、
+  `ei=z`、`ie=x`、`ui=v`、`ou=b`、`in=n`、`iao=c`、`ao=k`、`ing=;`、`ian=m`
+
+解码规则：
+
+- 按键成对解码为全拼音节。
+- 多义韵母生成拼音串集合匹配。
+- 末尾未成对声母按前缀匹配。
+- 例：`nihk → nihao → 你好`。
 
 ## 候选规则
 
@@ -40,18 +74,32 @@ in=n iao=c ao=k ing=; ian=m。按键成对解码为全拼音节，多义韵母�
 
 ## Emacs 前端（对齐 pyim 现状）
 
-其配置核实：microsoft-shuangpin、pyim-page-length 5、one-line 单行候选、
-tooltip 关、模糊音关、简码联想关、光标色中文 #88E098/英文 #6CA8F0、
-动态英文探针。v1 前端：minor mode 拦截字母与 ;，overlay 显示组合串，
-echo area 单行候选，数字/空格选词，C-f/b 移动、C-n/p 翻页（无组合透传），
-退格/回车/C-g，中英文切换改光标色，断连英文直通。依赖 websocket.el。
+其 pyim 配置核实结果：
+
+- microsoft-shuangpin、pyim-page-length 5、one-line 单行候选
+- tooltip 关、模糊音关、简码联想关
+- 光标色中文 `#88E098` / 英文 `#6CA8F0`
+- 动态英文探针
+
+v1 前端：
+
+- minor mode 拦截字母与 `;`，overlay 显示组合串
+- echo area 单行候选，数字/空格选词
+- C-f/b 移动、C-n/p 翻页（无组合透传）
+- 退格/回车/C-g，中英文切换改光标色，断连英文直通
+- 依赖 websocket.el
 
 ## 自测结果
 
-服务端实测（本机）：未鉴权拒绝、错密码拒绝、正确密码 hello.ok；
-nihk→你好、vsgo→中国、womf→我们、xtxi→学习 首选正确；
-单字母 z 第一页 3 单字+2 词、第三页全单字；commit 学习生效；
-查询耗时 0–1ms。Emacs 前端当时本机无 Emacs 环境未字节编译，
+服务端实测（本机）：
+
+- 鉴权：未鉴权拒绝、错密码拒绝、正确密码 hello.ok
+- 首选正确：`nihk→你好`、`vsgo→中国`、`womf→我们`、`xtxi→学习`
+- 单字母 z：第一页 3 单字+2 词，第三页全单字
+- commit 学习生效
+- 查询耗时 0–1ms
+
+Emacs 前端当时本机无 Emacs 环境未字节编译，
 已于同日上午补上字节编译与端到端实测，见下节。
 
 ## 试用前复查修复（2026-12-16 上午）
@@ -77,8 +125,12 @@ ime.el 已装 Emacs 29.3 字节编译通过（无警告），10 项逻辑测试�
 
 ## 交付物
 
-~/workspace/ime/：server/（server.js、shuangpin.js、dict.db、package.json）、
-emacs/ime.el、tools/build-dict.js、README.md（启动与试用步骤）。
+本仓库内：
+
+- `server/`：server.js、shuangpin.js、package.json（dict.db 本地生成，不进仓库）
+- `emacs/ime.el`
+- `tools/build-dict.js`
+- `README.md`：启动与试用步骤
 
 ## 前端路线决定（2026-12-16 Rayleigh 授权自选）
 

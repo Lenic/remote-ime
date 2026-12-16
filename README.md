@@ -1,7 +1,10 @@
 # 输入法 v1（Node 服务端 + Emacs 前端，微软双拼）
 
-范围：只做微软双拼、Emacs 前端、本地服务端。词库 MVP 约 10 万条
-（雾凇单字 + base 前 7 万 + 英文 + emoji，GPL-3.0，个人自用）。
+第一版范围：
+
+- 只做微软双拼、Emacs 前端、本地服务端。
+- 词库 MVP 约 10 万条：雾凇单字 + base 前 7 万 + 英文 + emoji。
+- 词库数据为 GPL-3.0，个人自用，不随仓库分发（见文末许可证说明）。
 
 ## 启动服务端
 
@@ -31,22 +34,39 @@ node tools/build-dict.js ./rime-ice server/dict.db
 (global-set-key (kbd "C-\\") #'ime-mode)
 ```
 
-`M-x ime-mode` 开启后自动连接。默认对齐 pyim 现有设置：微软双拼、
-每页 5 候选、单行候选、光标色中文绿/英文蓝。
+`M-x ime-mode` 开启后自动连接。默认对齐 pyim 现有设置：
+微软双拼、每页 5 候选、单行候选、光标色中文绿/英文蓝。
 
-操作：打双拼出候选；数字选词，空格选当前高亮；C-f/C-b 左右移动，
-C-n/C-p 翻页（无组合时透传原命令）；退格删编码；回车上屏原始编码；
-C-g 取消组合；`M-x ime-toggle-chinese` 中英文切换；断连自动英文直通。
-中文状态下标点转全角（，。？！：、；“”‘’《》（）——……），行首或紧跟标点时半角，
-同 pyim 现状；组合中按标点先上屏当前候选。关掉 ime-mode 恢复主题光标色。
+### 操作
 
-单字母规则：每页前 3/5 单字、其余词，第二页次级，第三页起只单字。
+| 按键 | 作用 |
+|---|---|
+| 打双拼 | 出候选 |
+| 数字 | 选词 |
+| 空格 | 选当前高亮 |
+| C-f / C-b | 左右移动 |
+| C-n / C-p | 翻页（无组合时透传原命令） |
+| 退格 | 删编码 |
+| 回车 | 上屏原始编码 |
+| C-g | 取消组合 |
+| `M-x ime-toggle-chinese` | 中英文切换 |
+
+- 断连自动英文直通；关掉 ime-mode 恢复主题光标色。
+- 中文状态下标点转全角（，。？！：、；“”‘’《》（）——……）；
+  行首或紧跟标点时半角，同 pyim 现状。
+- 组合中按标点，先上屏当前候选。
+- 单字母规则：每页前 3/5 单字、其余词，第二页次级，第三页起只单字。
 
 ## 协议
 
-WebSocket，JSON 一帧一条。`hello{password}` → `hello.ok{config,token}`；
-`query{seq,code,page,pageSize}` → `candidates{seq,items,hasMore}`；
-`commit{word,pinyin}` 学习用户词。未鉴权/密码错返回 `error`。
+WebSocket，JSON 一帧一条。核心消息：
+
+- `hello{password}` → `hello.ok{config,token}`
+- `query{seq,code,page,pageSize}` → `candidates{seq,items,hasMore}`
+- `commit{word,pinyin}`：学习用户词
+- 未鉴权/密码错返回 `error`
+
+完整协议见 `docs/protocol-sync-spec-v1.md`。
 
 注：Emacs 前端为独立实现（不挂载 pyim），MVP 先验证手感，理由见实现方案文档。
 
@@ -60,4 +80,10 @@ WebSocket，JSON 一帧一条。`hello{password}` → `hello.ok{config,token}`�
 
 本仓库代码以 MIT 协议发布（见 LICENSE）。
 
-词库数据不在本仓库内分发：`dict.db` 由构建脚本从雾凇拼音（rime-ice，GPL-3.0）下载生成，仅供本地使用。若分发包含雾凇词库数据的成品（安装包、预构建词库等），须遵守 GPL-3.0（提供源码、保留版权与协议声明等）；如需以 MIT 分发完整产品，应改用协议兼容的词库来源（如 CC-BY-4.0 的万象）或自建词库。
+词库数据不在本仓库内分发：
+
+- `dict.db` 由构建脚本从雾凇拼音（rime-ice，GPL-3.0）下载生成，仅供本地使用。
+- 若分发包含雾凇词库数据的成品（安装包、预构建词库等），须遵守 GPL-3.0
+  （提供源码、保留版权与协议声明等）。
+- 如需以 MIT 分发完整产品，应改用协议兼容的词库来源
+  （如 CC-BY-4.0 的万象）或自建词库。
