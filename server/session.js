@@ -14,7 +14,7 @@ const DEFAULT_CONFIG = {
   scheme: 'microsoft-shuangpin',
   pageSize: 5,
   keybindings: {
-    next: 'C-f', prev: 'C-b', pageNext: 'C-n', pagePrev: 'C-p',
+    next: 'C-n', prev: 'C-p', pageNext: 'M-n', pagePrev: 'M-p',
     select: 'SPC', cancel: 'C-g', toggleChinese: 'C-\\',
   },
 };
@@ -61,6 +61,19 @@ function shiftLocks(locks, editAt, removed, inserted) {
     else if (l.start >= oldEnd) out.push({ ...l, start: l.start + delta, end: l.end + delta });
   }
   return out;
+}
+
+// 每个字在编码里的起点（C-f/C-b 按字移动、C-d 删字用）：汉字段每两个键一个字；
+// 原样段（解不出的按键、落单的声母键）每个键显示成一个字母；字数和音节数对不上的段（英文、表情）整段算一个。
+function charStops(segments) {
+  const stops = [];
+  for (const sg of segments) {
+    const keys = sg.end - sg.start;
+    if (sg.raw) for (let p = sg.start; p < sg.end; p++) stops.push(p);
+    else if (keys % 2 === 0 && [...sg.text].length === keys / 2) for (let p = sg.start; p < sg.end; p += 2) stops.push(p);
+    else stops.push(sg.start);
+  }
+  return stops;
 }
 
 function createSessionManager({
@@ -289,17 +302,35 @@ function createSessionManager({
           if (!c.rawCode) session.comp = null;
           return sendCompState(msg.seq);
         }
-        case 'composition.move': { // 光标按词（段）移动：delta 为 -1 / +1，总停在词的开头
-          // 停在词中间时，从光标开始的词只剩几个音节，候选会只剩单字；改词的边界靠在词开头选更短的候选。
-          // 光标在末尾时最后一段就是当前编辑段，所以 M-b 直接退到倒数第二段；M-f 走到最后一段时回到末尾。
-          const starts = compView().segments.map(sg => sg.start);
+        case 'composition.move': { // 移光标：to=start/end 到头尾；unit=char 按字；否则按词（段）
+          const segs = compView().segments;
           const len = c.rawCode.length;
-          const lastStart = starts.length ? starts[starts.length - 1] : 0;
-          const current = c.cursor >= len ? lastStart : c.cursor;
           let target;
-          if (msg.delta < 0) target = [...starts].reverse().find(p => p < current);
-          else { target = starts.find(p => p > current); if (target === undefined || target === lastStart) target = len; }
+          if (msg.to === 'start') target = 0;
+          else if (msg.to === 'end') target = len;
+          else if (msg.unit === 'char') {
+            // 按字：停在每个字的开头，光标在末尾时 C-b 退到最后一个字上；走过最后一个字回到末尾
+            const stops = charStops(segs);
+            if (msg.delta < 0) target = [...stops].reverse().find(p => p < c.cursor);
+            else { target = stops.find(p => p > c.cursor); if (target === undefined) target = len; }
+          } else {
+            // 按词：总停在词的开头。光标在末尾时最后一段就是当前编辑段，
+            // 所以 M-b 直接退到倒数第二段；M-f 走到最后一段时回到末尾。
+            const starts = segs.map(sg => sg.start);
+            const lastStart = starts.length ? starts[starts.length - 1] : 0;
+            const current = c.cursor >= len ? lastStart : c.cursor;
+            if (msg.delta < 0) target = [...starts].reverse().find(p => p < current);
+            else { target = starts.find(p => p > current); if (target === undefined || target === lastStart) target = len; }
+          }
           if (target !== undefined && target !== c.cursor) { c.cursor = target; c.selected = 0; c.selecting = false; c.version += 1; }
+          return sendCompState(msg.seq);
+        }
+        case 'composition.delete': { // C-d 删光标处的字（to=char）；C-k 删光标到末尾（to=end）；删空等于取消
+          const len = c.rawCode.length;
+          let end = len;
+          if (msg.to === 'char') { end = charStops(compView().segments).find(p => p > c.cursor); if (end === undefined) end = len; }
+          if (c.cursor < len) compEdit(c, c.rawCode.slice(0, c.cursor) + c.rawCode.slice(end), c.cursor, end - c.cursor, 0, c.cursor);
+          if (!c.rawCode) session.comp = null;
           return sendCompState(msg.seq);
         }
         case 'composition.highlight': { // 换高亮（delta）或翻页（page）
@@ -332,6 +363,16 @@ function createSessionManager({
           const lock = { start: at, end: at + cand.keys, word: cand.word, pinyin: cand.pinyin };
           c.history.push(c.locks);
           c.locks = [...c.locks.filter(l => l.end <= lock.start || l.start >= lock.end), lock];
+          // 在词中间选字（C-f/C-b 停在词里）：同一个词里光标左边的字按原样锁住，
+          // 不然它会单独重新解码成别的字（「实践」改「践」时「实」变成「是」）
+          const host = segs.find(sg => sg.start < at && at < sg.end && !sg.raw);
+          if (host) {
+            const syl = engine.splitSyllables(c.rawCode, host.start, host.end, host.pinyin, host.text);
+            if (syl) {
+              const k = (at - host.start) / 2;
+              c.locks.push({ start: host.start, end: at, word: [...host.text].slice(0, k).join(''), pinyin: syl.slice(0, k).join('') });
+            }
+          }
           c.cursor = Math.min(c.rawCode.length, lock.end);
           c.selected = 0; c.selecting = false; c.version += 1;
           return c.cursor >= c.rawCode.length ? compCommit(msg.seq) : sendCompState(msg.seq);
@@ -357,4 +398,4 @@ function createSessionManager({
   return { handleConnection };
 }
 
-module.exports = { createSessionManager, candidateOut, mergeConfig, shiftLocks, DEFAULT_CONFIG, SERVER_CAPABILITIES };
+module.exports = { createSessionManager, candidateOut, mergeConfig, shiftLocks, charStops, DEFAULT_CONFIG, SERVER_CAPABILITIES };

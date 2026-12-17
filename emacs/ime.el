@@ -81,8 +81,8 @@
     (scheme . "microsoft-shuangpin")
     (pageSize . ,ime-page-size)
     (sentenceMode . ,(if ime-sentence-mode t :json-false))
-    (keybindings . ((next . "C-f") (prev . "C-b")
-                    (pageNext . "C-n") (pagePrev . "C-p")
+    (keybindings . ((next . "C-n") (prev . "C-p")
+                    (pageNext . "M-n") (pagePrev . "M-p")
                     (select . "SPC") (cancel . "C-g")))))
 
 (defun ime--cancel-timers ()
@@ -639,34 +639,77 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
     (ime--reset)
     (message ""))))
 
+(defun ime--local-move (target)
+  "逐词模式：组合光标移到 TARGET（按键下标，nil 为末尾）并重查。最多退到第一个音节后面。"
+  (let ((first (car (ime--boundaries))))
+    (ime--set-cursor (and target (max first target)))
+    (ime--refresh)))
+
 (defun ime-backward-syllable ()
-  "组合中光标后退一个音节，最多退到第一个音节后面（同 Lenic 的 my/pyim-backward-imelem）；
-不在组合中时照常 `backward-word'。"
+  "组合中光标后退：整句模式按词（段），逐词模式按音节、最多退到第一个音节后面
+（同 Lenic 的 my/pyim-backward-imelem）。只在组合中生效（见 `ime--composing-map'）。"
   (interactive)
-  (cond
-   ((ime--comp-active-p) (ime--comp-op "composition.move" '(delta . -1)))
-   ((string-empty-p ime--code)
-    (call-interactively #'backward-word))
-   (t
-    (let* ((pos (ime--cursor-pos))
-           (first (car (ime--boundaries)))
-           (target (car (last (seq-filter (lambda (b) (< b pos)) (ime--boundaries))))))
-      (ime--set-cursor (max first (or target first)))
-      (ime--refresh)))))
+  (if (ime--comp-active-p)
+      (ime--comp-op "composition.move" '(delta . -1))
+    (ime--local-move (or (car (last (seq-filter (lambda (b) (< b (ime--cursor-pos))) (ime--boundaries)))) 0))))
 
 (defun ime-forward-syllable ()
-  "组合中光标前进一个音节；不在组合中时照常 `forward-word'。"
+  "组合中光标前进：整句模式按词（段），逐词模式按音节。"
   (interactive)
-  (cond
-   ((ime--comp-active-p) (ime--comp-op "composition.move" '(delta . 1)))
-   ((string-empty-p ime--code)
-    (call-interactively #'forward-word))
-   (t
-    (let* ((pos (ime--cursor-pos))
-           (target (seq-find (lambda (b) (> b pos)) (ime--boundaries))))
-      (if target
-          (progn (ime--set-cursor target) (ime--refresh))
-        (ime--render))))))
+  (if (ime--comp-active-p)
+      (ime--comp-op "composition.move" '(delta . 1))
+    (ime--local-move (seq-find (lambda (b) (> b (ime--cursor-pos))) (ime--boundaries)))))
+
+(defun ime-backward-char ()
+  "组合中光标后退一个字（C-b）：整句模式按字，逐词模式按音节。"
+  (interactive)
+  (if (ime--comp-active-p)
+      (ime--comp-op "composition.move" '(unit . "char") '(delta . -1))
+    (ime-backward-syllable)))
+
+(defun ime-forward-char ()
+  "组合中光标前进一个字（C-f）。"
+  (interactive)
+  (if (ime--comp-active-p)
+      (ime--comp-op "composition.move" '(unit . "char") '(delta . 1))
+    (ime-forward-syllable)))
+
+(defun ime-beginning ()
+  "组合光标到开头（C-a）。逐词模式到第一个音节后面。"
+  (interactive)
+  (if (ime--comp-active-p)
+      (ime--comp-op "composition.move" '(to . "start"))
+    (ime--local-move 0)))
+
+(defun ime-end ()
+  "组合光标到末尾（C-e）。"
+  (interactive)
+  (if (ime--comp-active-p)
+      (ime--comp-op "composition.move" '(to . "end"))
+    (ime--local-move nil)))
+
+(defun ime--local-delete (end)
+  "逐词模式：删掉组合光标到 END 的编码，删空即结束组合。"
+  (let ((pos (ime--cursor-pos)))
+    (when (< pos (length ime--code))
+      (setq ime--code (concat (substring ime--code 0 pos) (substring ime--code end)))
+      (ime--set-cursor pos)
+      (if (> (length ime--code) 0) (ime--refresh) (ime--reset)))))
+
+(defun ime-delete-char ()
+  "删掉组合光标处的字（C-d）；光标在末尾时不动，删空即取消。"
+  (interactive)
+  (if (ime--comp-active-p)
+      (ime--comp-op "composition.delete" '(to . "char"))
+    (ime--local-delete (or (seq-find (lambda (b) (> b (ime--cursor-pos))) (ime--boundaries))
+                           (length ime--code)))))
+
+(defun ime-kill ()
+  "删掉组合光标处到末尾的所有字（C-k）；删空即取消。"
+  (interactive)
+  (if (ime--comp-active-p)
+      (ime--comp-op "composition.delete" '(to . "end"))
+    (ime--local-delete (length ime--code))))
 
 (defun ime--composing-p ()
   "是否有还没上屏的输入（逐词或整句模式）。"
@@ -677,12 +720,40 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
   (let ((cmd (let ((ime-mode nil)) (key-binding key))))
     (when (commandp cmd) (call-interactively cmd))))
 
-(defun ime--ignore-when-composing (key)
-  "组合中忽略按键 KEY（如 M-n/M-p，免得宿主命令在未上屏时翻历史、移光标）；
-不在组合中照常执行 KEY 的原绑定。"
-  (if (ime--composing-p)
-      (ime--render) ; 什么都不做，只把候选重画回来（按键可能清掉了 echo area）
-    (ime--passthrough key)))
+(defun ime--commit-then (fn)
+  "把屏幕上现在的组合原样上屏，再执行 FN。整句模式上屏要等服务端回文字，FN 在插入后执行。"
+  (cond
+   ((and (ime--comp-active-p) ime--authed) (ime--comp-commit fn))
+   (ime--comp-id ; 断连：按最后的预览上屏
+    (let ((text (ime--comp-text))) (ime--reset) (insert text))
+    (funcall fn))
+   (t (ime--commit-or-flush) (funcall fn))))
+
+(defun ime-toggle-input-method-committing ()
+  "组合中按 C-\\：把屏幕上的组合原样上屏，再照常切换输入法。"
+  (interactive)
+  (let ((keys (this-command-keys-vector))
+        (buf (current-buffer)))
+    (ime--commit-then (lambda () (with-current-buffer buf (ime--passthrough keys))))))
+
+(defconst ime--system-events
+  '(switch-frame select-window focus-in focus-out mouse-movement delete-frame
+    iconify-frame make-frame-visible move-frame config-changed-event)
+  "组合中照常处理的系统事件（窗口/frame 切换、焦点等）；鼠标点击和滚轮不在其中。")
+
+(defun ime--system-event-p (event)
+  (let ((type (if (consp event) (car event) event)))
+    (and (symbolp type)
+         (or (memq type ime--system-events)
+             (string-prefix-p "ns-" (symbol-name type))))))
+
+(defun ime--swallow ()
+  "组合中屏蔽我们没定义的按键：什么都不做，只把候选重画回来（按键可能清掉了 echo area）。
+系统事件（切换窗口/frame、焦点、macOS 的 ns-* 事件）照常交给原绑定。"
+  (interactive)
+  (if (ime--system-event-p last-input-event)
+      (ime--passthrough (this-command-keys-vector))
+    (ime--render)))
 
 (defun ime--move (delta)
   (if (ime--comp-active-p)
@@ -767,18 +838,53 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
     (define-key map (kbd "C-g") #'ime--cancel)
     ;; 同 Lenic 的 pyim 配置（M-j 绑 pyim-convert-string-at-point）
     (define-key map (kbd "M-j") #'ime-convert-string-at-point)
-    (define-key map (kbd "M-b") #'ime-backward-syllable)
-    (define-key map (kbd "M-f") #'ime-forward-syllable)
-    ;; 组合中忽略 M-n/M-p；不在组合中照常执行原绑定
-    (define-key map (kbd "M-n") (lambda () (interactive) (ime--ignore-when-composing (kbd "M-n"))))
-    (define-key map (kbd "M-p") (lambda () (interactive) (ime--ignore-when-composing (kbd "M-p"))))
-    ;; 组合中捕获的 Ctrl 方向键（服务端配置下发同款键位）
-    ;; 无组合时透传原命令，不干预。按组合串判断而非候选：候选未回来时也不透传。
-    (define-key map (kbd "C-f") (lambda () (interactive) (if (> (length ime--code) 0) (ime--move 1) (call-interactively #'forward-char))))
-    (define-key map (kbd "C-b") (lambda () (interactive) (if (> (length ime--code) 0) (ime--move -1) (call-interactively #'backward-char))))
-    (define-key map (kbd "C-n") (lambda () (interactive) (if (> (length ime--code) 0) (ime--page-turn 1) (call-interactively #'next-line))))
-    (define-key map (kbd "C-p") (lambda () (interactive) (if (> (length ime--code) 0) (ime--page-turn -1) (call-interactively #'previous-line))))
     map))
+
+;;; 组合中专用键位：有还没上屏的输入（预览带下划线）时生效，屏蔽其余所有按键。
+;; 每个绑定都带 :filter，不在组合中时过滤成 nil，按键照常落到其他 keymap 的原绑定，
+;; 所以这些命令不必自己判断「不在组合中就透传」。父 keymap 是 `ime-mode-map'，
+;; 字母、数字、空格、退格、回车、C-g、M-j 等明确绑定优先于这里的默认绑定 [t]。
+
+(defun ime--when-composing (cmd)
+  "keymap 过滤器：组合中返回 CMD，否则 nil（当作没绑定）。"
+  (and (ime--composing-p) cmd))
+
+(defun ime-next-candidate () "组合中高亮下一个候选（C-n）。" (interactive) (ime--move 1))
+(defun ime-previous-candidate () "组合中高亮上一个候选（C-p）。" (interactive) (ime--move -1))
+(defun ime-next-page () "组合中候选下一页（M-n）。" (interactive) (ime--page-turn 1))
+(defun ime-previous-page () "组合中候选上一页（M-p）。" (interactive) (ime--page-turn -1))
+
+(defvar ime--composing-map
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map ime-mode-map)
+    ;; 终端里 Meta 键以 ESC 前缀发来，逐个屏蔽 ESC + 可打印字符。不能用默认绑定 [?\e t]：
+    ;; 那样 `ESC [' 就成了完整按键，终端转义序列（kkp 的 `ESC [ 98 ; 3 u'、方向键等）
+    ;; 还没读完就被吞掉，剩下的数字、分号被当成选词和标点。所以跳过序列开头 `[' `O'，
+    ;; 也不碰 ESC ESC；M-j 留给父 keymap。
+    (dolist (ch (number-sequence 32 127))
+      (unless (memq ch '(?\[ ?O ?j))
+        (define-key map (vector ?\e ch) '(menu-item "" ime--swallow :filter ime--when-composing))))
+    (dolist (b `(([t] . ime--swallow)
+                 (,(kbd "C-f") . ime-forward-char)
+                 (,(kbd "C-b") . ime-backward-char)
+                 (,(kbd "M-f") . ime-forward-syllable)
+                 (,(kbd "M-b") . ime-backward-syllable)
+                 (,(kbd "C-a") . ime-beginning)
+                 (,(kbd "C-e") . ime-end)
+                 (,(kbd "C-d") . ime-delete-char)
+                 (,(kbd "C-k") . ime-kill)
+                 (,(kbd "C-n") . ime-next-candidate)
+                 (,(kbd "C-p") . ime-previous-candidate)
+                 (,(kbd "M-n") . ime-next-page)
+                 (,(kbd "M-p") . ime-previous-page)
+                 (,(kbd "C-\\") . ime-toggle-input-method-committing)))
+      (define-key map (car b) `(menu-item "" ,(cdr b) :filter ime--when-composing)))
+    map)
+  "组合中专用键位，见上方说明。")
+
+(defvar ime--emulation-alist `((ime-mode . ,ime--composing-map))
+  "放进 `emulation-mode-map-alists'，优先级高于其他 minor mode 的 keymap。")
+(add-to-list 'emulation-mode-map-alists 'ime--emulation-alist)
 
 ;;; 光标颜色（同 Lenic 的 my/pyim-indicator-with-cursor-color）
 ;; 主题色 = 当前 buffer 没开 ime-mode；蓝色 = 开着、输入英文；绿色 = 开着、输入中文。
@@ -923,7 +1029,10 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
                       (propertize (or ime--comp-typed "") 'face 'ime-preview-face)))
          (off (alist-get 'cursorOffset ime--comp)))
     (when (and (integerp off) (< off (length str)))
-      (put-text-property off (1+ off) 'cursor t str))
+      ;; 用整数 1 而不是 t：值为 t 时，光标后面还有正文（行中间，如 `<!-- … -->' 里）
+      ;; Emacs 不认，光标仍画在预览末尾；整数 N 表示 point 在 [overlay 起点, 起点+N) 时
+      ;; 光标画在这个字上，行中间、行尾都生效（tmux 里量 cursor_x 验证过）。
+      (put-text-property off (1+ off) 'cursor 1 str))
     str))
 
 (defun ime--comp-render ()

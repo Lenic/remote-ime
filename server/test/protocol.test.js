@@ -84,7 +84,7 @@ test('hello 协商：能力取交集、config 合并保留未知字段、token 3
   assert.ok(ok.capabilities.includes('candidates'));
   assert.equal(ok.config.pageSize, 5);
   assert.equal(ok.config.customField, 'keep-me', '未知字段透传保留');
-  assert.equal(ok.config.keybindings.next, 'C-f', '默认键位补齐为新动作名');
+  assert.equal(ok.config.keybindings.next, 'C-n', '默认键位补齐为新动作名');
   assert.equal(typeof ok.presetVersion, 'number');
   c.close();
 });
@@ -270,6 +270,67 @@ test('组合：按词移光标（停在词开头、候选是完整的词）', as
   st = await op(c, { type: 'composition.move', compositionId: 'm1', delta: 1 });
   assert.strictEqual(st.cursor, 14, '走到最后一段回到末尾');
   assert.strictEqual(st.candidates[0].text, '去吃饭');
+  c.close();
+});
+
+test('组合：C-f/C-b 按字移动、C-a/C-e 到头尾', async () => {
+  const c = await connect();
+  await helloComp(c);
+  await typeKeys(c, 'ch', 'womfxmzlquiifj'); // 我们|现在|去吃饭
+  let st = await op(c, { type: 'composition.move', compositionId: 'ch', unit: 'char', delta: -1 });
+  assert.strictEqual(st.cursor, 12, '末尾按 C-b 退到最后一个字上');
+  assert.strictEqual(st.cursorOffset, 6);
+  st = await op(c, { type: 'composition.move', compositionId: 'ch', to: 'start' });
+  assert.strictEqual(st.cursor, 0);
+  st = await op(c, { type: 'composition.move', compositionId: 'ch', unit: 'char', delta: -1 });
+  assert.strictEqual(st.cursor, 0, '已在开头不动');
+  st = await op(c, { type: 'composition.move', compositionId: 'ch', unit: 'char', delta: 1 });
+  assert.strictEqual(st.cursor, 2, '停在词中间（们）');
+  assert.strictEqual(st.cursorOffset, 1);
+  st = await op(c, { type: 'composition.move', compositionId: 'ch', to: 'end' });
+  assert.strictEqual(st.cursor, 14);
+  assert.strictEqual(st.cursorOffset, null);
+  st = await op(c, { type: 'composition.move', compositionId: 'ch', unit: 'char', delta: -1 });
+  st = await op(c, { type: 'composition.move', compositionId: 'ch', unit: 'char', delta: 1 });
+  assert.strictEqual(st.cursor, 14, '走过最后一个字回到末尾');
+  c.close();
+});
+
+test('组合：在词中间选字，同一个词里左边的字按原样锁住', async () => {
+  const c = await connect();
+  await helloComp(c);
+  await typeKeys(c, 'mid', 'womfxmzlquiifj');
+  await op(c, { type: 'composition.move', compositionId: 'mid', to: 'start' });
+  let st;
+  for (let k = 0; k < 3; k++) st = await op(c, { type: 'composition.move', compositionId: 'mid', unit: 'char', delta: 1 });
+  assert.strictEqual(st.cursor, 6, '光标在「现在」的「在」上');
+  const zai = st.candidates.findIndex(x => x.text === '再' && x.keys === 2);
+  assert.ok(zai >= 0, JSON.stringify(st.candidates.map(x => x.text)));
+  st = await op(c, { type: 'composition.select', compositionId: 'mid', index: zai });
+  assert.strictEqual(view(st), '我们|[现]|[再]|去吃饭');
+  assert.strictEqual(st.cursor, 8);
+  st = await op(c, { type: 'composition.escape', compositionId: 'mid' }); // 一次撤销连左半边一起撤
+  assert.strictEqual(view(st), '我们|现在|去吃饭');
+  c.close();
+});
+
+test('组合：C-d 删光标处的字、C-k 删到末尾，删空即取消', async () => {
+  const c = await connect();
+  await helloComp(c);
+  await typeKeys(c, 'del', 'womfxmzlquiifj');
+  await op(c, { type: 'composition.move', compositionId: 'del', to: 'start' });
+  let st = await op(c, { type: 'composition.move', compositionId: 'del', unit: 'char', delta: 1 });
+  st = await op(c, { type: 'composition.delete', compositionId: 'del', to: 'char' });
+  assert.strictEqual(st.rawCode, 'woxmzlquiifj', '删掉「们」的两个键');
+  assert.strictEqual(st.cursor, 2);
+  st = await op(c, { type: 'composition.delete', compositionId: 'del', to: 'end' });
+  assert.strictEqual(st.rawCode, 'wo');
+  assert.strictEqual(st.cursorOffset, null, '光标到了末尾');
+  st = await op(c, { type: 'composition.delete', compositionId: 'del', to: 'char' });
+  assert.strictEqual(st.rawCode, 'wo', '末尾按 C-d 不动');
+  await op(c, { type: 'composition.move', compositionId: 'del', to: 'start' });
+  st = await op(c, { type: 'composition.delete', compositionId: 'del', to: 'end' });
+  assert.strictEqual(st.active, false);
   c.close();
 });
 

@@ -330,12 +330,26 @@
     (should-not ime--cursor)))
 
 (ert-deftest ime-test-syllable-keys-pass-through-when-idle ()
-  "不在组合中时 M-b/M-f 照常按词移动。"
+  "不在组合中时 M-b/M-f 等组合键位不生效，照常落到原绑定。"
   (ime-test-with-buffer "hello world"
-    (ime-backward-syllable)
-    (should (= (point) 7))
-    (ime-forward-syllable)
-    (should (= (point) 12))))
+    (should (eq (key-binding (kbd "M-b") t) 'backward-word))
+    (should (eq (key-binding (kbd "C-f") t) 'forward-char))
+    (should (eq (key-binding (kbd "C-x C-s") t) 'save-buffer))))
+
+(ert-deftest ime-test-local-mode-edit-keys ()
+  "逐词模式：C-a 到第一个音节后、C-e 到末尾、C-d 删光标后一个音节、C-k 删到末尾。"
+  (ime-test-with-buffer "你"
+    (ime-test-type "nihkuiji")
+    (ime-beginning)
+    (should (equal (ime--before) "ni"))
+    (ime-delete-char)
+    (should (equal ime--code "niuiji"))
+    (ime-kill)
+    (should (equal ime--code "ni"))
+    (should-not ime--cursor)
+    (ime-test-type "hk")
+    (ime-beginning) (ime-end)
+    (should-not ime--cursor)))
 
 (ert-deftest ime-test-type-and-backspace-at-cursor ()
   (ime-test-with-buffer "你"
@@ -535,18 +549,18 @@
       (should (equal (substring-no-properties p) "我们现在"))
       (should (eq (get-text-property 0 'face p) 'ime-preview-locked-face))
       (should (eq (get-text-property 2 'face p) 'ime-preview-face))
-      (should (get-text-property 2 'cursor p)))
+      (should (eql (get-text-property 2 'cursor p) 1)))
     (should (equal ime--code "womfxmzl"))
     (should (equal (buffer-string) "我"))))
 
 (ert-deftest ime-test-comp-keys-map-to-ops ()
-  "按键对应的操作：空格/数字选、回车上屏、C-g 分层、C-f/C-n 高亮翻页、M-b/M-f 移光标、退格。"
+  "按键对应的操作：空格/数字选、回车上屏、C-g 分层、C-n/M-n 高亮翻页、M-b/M-f 按词、C-f/C-b 按字、C-a/C-e、C-d/C-k、退格。"
   (ime-test-with-comp "我"
     (ime-test-type "n")
     (ime-test-state '(rawCode . "n") '(preview . [((text . "n"))]))
     (setq ime-test--sent nil)
     (ime-test-type " 3")
-    (ime--move 1) (ime--page-turn 1)
+    (ime-next-candidate) (ime-next-page)
     (ime-backward-syllable) (ime-forward-syllable)
     (ime--backspace)
     (call-interactively (lookup-key ime-mode-map (kbd "C-g")))
@@ -554,7 +568,30 @@
                    '(("composition.select") ("composition.select" . 2)
                      ("composition.highlight" . 1) ("composition.highlight" . 1)
                      ("composition.move" . -1) ("composition.move" . 1)
-                     ("composition.backspace") ("composition.escape"))))))
+                     ("composition.backspace") ("composition.escape"))))
+    (setq ime-test--sent nil)
+    (ime-backward-char) (ime-forward-char) (ime-beginning) (ime-end) (ime-delete-char) (ime-kill)
+    (should (equal (mapcar (lambda (m) (seq-remove (lambda (kv) (memq (car kv) '(seq compositionId))) m))
+                           (reverse ime-test--sent))
+                   '(((type . "composition.move") (unit . "char") (delta . -1))
+                     ((type . "composition.move") (unit . "char") (delta . 1))
+                     ((type . "composition.move") (to . "start"))
+                     ((type . "composition.move") (to . "end"))
+                     ((type . "composition.delete") (to . "char"))
+                     ((type . "composition.delete") (to . "end")))))))
+
+(ert-deftest ime-test-comp-toggle-input-method-commits-first ()
+  "组合中按 C-\\：先把屏幕上的组合上屏（等服务端回文字），插入后再切换输入法。"
+  (let ((toggled nil))
+    (ime-test-with-comp "我"
+      (cl-letf (((symbol-function 'ime--passthrough) (lambda (_k) (setq toggled (buffer-string)))))
+        (ime-test-type "womf")
+        (ime-test-state '(rawCode . "womf") '(preview . [((text . "我们"))]))
+        (call-interactively #'ime-toggle-input-method-committing)
+        (should (equal (car (car (last (ime-test-ops)))) "composition.commit"))
+        (should-not toggled)
+        (ime--comp-on-committed `((type . "composition.committed") (compositionId . ,(car ime--comp-committing)) (text . "我们")))
+        (should (equal toggled "我我们"))))))
 
 (ert-deftest ime-test-comp-commit-inserts-server-text ()
   "回车：发 commit，服务端回上屏文字后前端插入；学习在服务端完成，前端不发 commit。"
@@ -628,27 +665,51 @@
     (should-not ime--comp-id)
     (should-not (ime-test-preview))))
 
-(ert-deftest ime-test-m-n-p-ignored-when-composing ()
-  "组合中 M-n/M-p 忽略（逐词与整句模式都是）；不在组合中照常执行原绑定。"
-  (let ((called nil))
-    (ime-test-with-buffer "你"
-      (local-set-key (kbd "M-n") (lambda () (interactive) (setq called 'n)))
-      (local-set-key (kbd "M-p") (lambda () (interactive) (setq called 'p)))
-      (ime-test-type "hk")
-      (call-interactively (lookup-key ime-mode-map (kbd "M-n")))
-      (should-not called)
-      (should (equal ime--code "hk"))
-      (ime--reset)
-      (call-interactively (lookup-key ime-mode-map (kbd "M-p")))
-      (should (eq called 'p)))
-    (setq called nil)
-    (ime-test-with-comp "我"
-      (local-set-key (kbd "M-n") (lambda () (interactive) (setq called 'n)))
-      (ime-test-type "n")
-      (setq ime-test--sent nil)
-      (call-interactively (lookup-key ime-mode-map (kbd "M-n")))
-      (should-not called)
-      (should-not (ime-test-ops)))))
+(ert-deftest ime-test-composing-map-blocks-other-keys ()
+  "组合中只认我们定义的键，其余按键（含 C-x 前缀、M-x）都被屏蔽；不在组合中照常。"
+  (ime-test-with-buffer "你"
+    (should (eq (key-binding (kbd "C-x") t) 'Control-X-prefix))
+    (ime-test-type "hk")
+    (dolist (k '(("C-x" . ime--swallow) ("M-x" . ime--swallow) ("M-<" . ime--swallow)
+                 ("C-y" . ime--swallow) ("<mouse-1>" . ime--swallow) ("<wheel-up>" . ime--swallow)
+                 ("a" . ime--self-insert) ("1" . ime--select-digit) ("SPC" . ime--space)
+                 ("DEL" . ime--backspace) ("RET" . ime--return) ("C-g" . ime--cancel)
+                 ("C-f" . ime-forward-char) ("C-b" . ime-backward-char)
+                 ("M-f" . ime-forward-syllable) ("M-b" . ime-backward-syllable)
+                 ("C-a" . ime-beginning) ("C-e" . ime-end)
+                 ("C-d" . ime-delete-char) ("C-k" . ime-kill)
+                 ("C-n" . ime-next-candidate) ("C-p" . ime-previous-candidate)
+                 ("M-n" . ime-next-page) ("M-p" . ime-previous-page)
+                 ("C-\\" . ime-toggle-input-method-committing)))
+      (should (equal (cons (car k) (key-binding (kbd (car k)) t)) k)))
+    ;; 被屏蔽的键什么都不做
+    (let ((last-input-event ?\C-y)) (call-interactively #'ime--swallow))
+    (should (equal ime--code "hk"))
+    (should (equal (buffer-string) "你"))
+    (ime--reset)
+    (should (eq (key-binding (kbd "C-x") t) 'Control-X-prefix))
+    (should (eq (key-binding (kbd "C-n") t) 'next-line))))
+
+(ert-deftest ime-test-composing-map-keeps-terminal-sequences ()
+  "组合中 `ESC [' / `ESC O' 不能有绑定：终端转义序列（kkp 的 ESC [ 98 ; 3 u、方向键）要等读完再解码，
+否则数字和分号会漏成选词和标点（实际踩过：M-b 把整句上屏成「我们现在齿番」）。"
+  (ime-test-with-buffer "你"
+    (ime-test-type "hk")
+    (should-not (lookup-key ime--composing-map (kbd "ESC [")))
+    (should-not (lookup-key ime--composing-map (kbd "ESC O")))
+    (should-not (lookup-key ime--composing-map (kbd "ESC ESC")))
+    (should (eq (lookup-key ime--composing-map (kbd "ESC x")) 'ime--swallow))
+    (should (eq (lookup-key ime--composing-map (kbd "ESC b")) 'ime-backward-syllable))
+    (should (eq (key-binding (kbd "ESC j") t) 'ime-convert-string-at-point))))
+
+(ert-deftest ime-test-system-events-pass-through ()
+  "窗口/frame 切换、焦点、macOS ns-* 事件照常处理；鼠标点击和滚轮屏蔽。"
+  (should (ime--system-event-p '(switch-frame nil)))
+  (should (ime--system-event-p '(select-window nil)))
+  (should (ime--system-event-p 'ns-application-activated))
+  (should-not (ime--system-event-p '(mouse-1 nil)))
+  (should-not (ime--system-event-p '(wheel-up nil)))
+  (should-not (ime--system-event-p ?\C-x)))
 
 ;;; 光标颜色
 

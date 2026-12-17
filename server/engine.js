@@ -447,6 +447,24 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     };
   }
 
+  // 把一段 [start, end) 的拼音串拆成逐音节的拼音（每两个按键一个音节）。
+  // 多义韵母按段里实际的拼音串回溯匹配；字数和音节数对不上（英文、表情）或拆不开时返回 null。
+  function splitSyllables(code, start, end, pinyin, text) {
+    if (start % 2 || end % 2 || end <= start) return null;
+    const n = (end - start) / 2;
+    if (text !== undefined && [...text].length !== n) return null;
+    const { options } = decode(code.slice(start, end));
+    const out = [];
+    const dfs = (i, pos) => {
+      if (i === n) return pos === pinyin.length;
+      for (const o of options[i] || []) {
+        if (pinyin.startsWith(o, pos)) { out.push(o); if (dfs(i + 1, pos + o.length)) return true; out.pop(); }
+      }
+      return false;
+    };
+    return dfs(0, 0) ? out : null;
+  }
+
   // 组合上屏学习：逐段按顺序学（原样段不学），段间记关联；返回最后一个学到的词
   function learnSegments(segments, prev) {
     let last = prev || null;
@@ -458,7 +476,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     return last;
   }
 
-  return { queryCandidates, firstWordKeys, learn, compose, learnSegments, clearCache: () => exactCache.clear() };
+  return { queryCandidates, firstWordKeys, learn, compose, learnSegments, splitSyllables, clearCache: () => exactCache.clear() };
 }
 
 module.exports = { createEngine, ensureSchema };
