@@ -72,8 +72,19 @@ WebSocket，JSON 一帧一条。核心消息：
 
 ## 文档
 
+先读拆分后的短文档（2026-12-17 拆分）：
+
+- `docs/v1/00-大纲.md`：v1 范围、架构、模块、数据流、决断摘要（只大纲）
+- `docs/v1/01-协议接口.md`：TypeScript 接口定义与属性说明
+- `docs/v1/02-服务端设计.md`：本地服务端实现细节
+- `docs/v1/03-Emacs前端设计.md`：Emacs 前端实现细节
+- `docs/v1/04-同步与远程.md`：本地拉取、备份/导入、形态边界、表结构
+- `docs/v2/后续规划.md`：整句、其他前端、五笔/全拼、远程实现、模型等后续
+
+拆分来源原文（保留备查）：
+
 - `docs/tech-proposal-v0.md`：长期技术方案（双前端、WebSocket、多级同步与词库分发）
-- `docs/protocol-sync-spec-v1.md`：协议与同步规格 v1（含 commit 上下文联动、整句组合、连续输入链、RxJS 实现建议）
+- `docs/protocol-sync-spec-v1.md`：协议与同步规格（含决断记录）
 - `docs/v1-implementation-plan.md`：v1 实现方案
 
 ## 许可证说明
