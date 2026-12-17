@@ -140,7 +140,17 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     const a = assocEntry(prev, next);
     return a ? decay(a.heat, a.updatedAt, now()) : 0;
   }
-  const ctxBonus = (prev, r) => ASSOC_RANK_W * Math.log2(1 + assocHeat(prev, r));
+  // 上下文为多项 contexts（句内全保留/逗号降权，02 §7）：
+  // 每项 {word,pinyin,weight}，关联加分按权重叠加；学习仍只记相邻一对。
+  const normContexts = (ctx) => {
+    if (Array.isArray(ctx)) return ctx.filter(c => c && c.word && c.pinyin);
+    if (ctx && Array.isArray(ctx.contexts)) return ctx.contexts.filter(c => c && c.word && c.pinyin);
+    if (ctx && ctx.word && ctx.pinyin) return [ctx];
+    return [];
+  };
+  const assocHeatCtx = (contexts, next) =>
+    contexts.reduce((a, c) => a + (c.weight ?? 1) * assocHeat(c, next), 0);
+  const ctxBonus = (prev, r) => ASSOC_RANK_W * Math.log2(1 + assocHeatCtx(normContexts(prev), r));
 
   // 黑名单常驻内存集合（02 §5.2）：候选生成时 O(1) 过滤，不进热路径 SQL。
   const blacklist = new Set(user.prepare('SELECT word,pinyin FROM blacklist').all()
@@ -330,9 +340,12 @@ function createEngine({ dict, user, now = () => Date.now() }) {
 
   // 整句切分：带关联的束搜索。代价 = Σ词代价 − 关联加分；prev 为上一次上屏的词（句首上下文）
   function segment(options, prev) {
+    const contexts = normContexts(prev);
     const n = options.length;
     const beams = Array.from({ length: n + 1 }, () => []);
-    beams[0] = [{ cost: 0, words: [], last: prev || null, assocV: Infinity, assocUses: Infinity }];
+    // 句首上下文是多项 contexts（句内全保留/降权），只影响第一个词的切分代价；
+    // 组合自身的学习证据（assocV/assocUses）仍只看内部段间，不被上下文污染
+    beams[0] = [{ cost: 0, words: [], last: null, assocV: Infinity, assocUses: Infinity }];
     const spanUser = spanUserFreq(options);
     for (let i = 0; i < n; i++) {
       if (!beams[i].length) continue;
@@ -341,10 +354,11 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         if (!words.length) continue;
         for (const path of beams[i]) {
           for (const w of words) {
-            const a = assocEntry(path.last, w);
-            const heat = a ? decay(a.heat, a.updatedAt, now()) : 0;
+            const a = path.last ? assocEntry(path.last, w) : null;
+            const heat = a ? decay(a.heat, a.updatedAt, now())
+              : (path.words.length ? 0 : assocHeatCtx(contexts, w));
             const cost = path.cost + wordCost(w, j - i) - assocDpBonus(path.last, w, heat, spanUser, i, path.words.length > 0);
-            // 组合自身的学习证据只看内部段间（prev 上下文那一对只影响切分代价）：
+            // 组合自身的学习证据只看内部段间（上下文那一对只影响切分代价）：
             // 取各段间热度与次数的最小值——整条组合被用过几次，与自造词的频次/次数同口径
             const internal = path.words.length > 0;
             beams[j].push({ cost, words: [...path.words, { ...w, syllables: j - i }], last: w,
@@ -453,9 +467,63 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       .map(([r]) => { const { coverage, ...rest } = r; return rest; });
   }
 
-  // ctx.prev：上一次上屏的词 {word, pinyin}，由会话层在上下文有效时传入
+  // ctx.contexts：句内多项上下文（带权重）；旧 ctx.prev 已退场。
+  // 空 code + context = 联想下一词（01 §6）：候选由关联表生成。
+  function predictNext(contexts, page, pageSize) {
+    const m = new Map();
+    for (const c of contexts) {
+      const nexts = assoc.get(wkey(c.word, c.pinyin));
+      if (!nexts) continue;
+      for (const [nk, a] of nexts) {
+        const [word, pinyin] = nk.split('\t');
+        if (isBlacklisted(word, pinyin)) continue; // 删词黑名单全覆盖，联想也不露面
+        const heat = (c.weight ?? 1) * decay(a.heat, a.updatedAt, now());
+        // 与关联组合同一 learnedScore（试用期/转正/衰减，02 §5.2），不另设联想档；
+        // 权重只缩放热度证据，不改使用次数。降权单字同口径减分、排在词后
+        const score = learnedScore(heat, a.uses, false)
+          - (isDemoted(word, pinyin) ? DEMOTE_PENALTY : 0);
+        const old = m.get(nk);
+        if (!old || score > old.score) m.set(nk, { word, pinyin, layer: 'user', heat, score });
+      }
+    }
+    const list = [...m.values()].sort((a, b) =>
+      isChar(a) - isChar(b) || b.score - a.score);
+    return { items: list.slice(page * pageSize, page * pageSize + pageSize),
+             hasMore: list.length > (page + 1) * pageSize, total: list.length };
+  }
+
+  // surroundingBefore 文本 -> 上下文词：从尾部按已知词（用户词优先、长词优先）
+  // 切出最后几个词。周围文本没有拼音，靠词面反查；查不到的尾字跳过。
+  const qByWord = dict.prepare('SELECT word,pinyin,freq,layer FROM dict WHERE word=? ORDER BY freq DESC LIMIT 5');
+  const qUserByWord = user.prepare('SELECT word,pinyin FROM user_words WHERE deleted=0 AND word=? LIMIT 1');
+  function contextsFromText(text, maxItems = 8, sentenceBoundary = '。？！…；\n') {
+    const chars = [...String(text || '')];
+    const out = [];
+    let end = chars.length;
+    let weight = 0.5; // 周围文本是参考逻辑，权重低于链内 commit；跨逗号再降权
+    while (end > 0 && out.length < maxItems) {
+      // 句末标点之前的不再取（跨句断开）；文本正好以句末标点结尾时无上下文
+      if (sentenceBoundary.includes(chars[end - 1])) break;
+      if ('，、'.includes(chars[end - 1])) { weight *= 0.35; end -= 1; continue; }
+      let found = null;
+      for (let len = Math.min(8, end); len >= 1; len--) {
+        const w = chars.slice(end - len, end).join('');
+        if ([...w].some(ch => sentenceBoundary.includes(ch) || '，、'.includes(ch))) continue; // 词不跨标点边界
+        const ur = qUserByWord.get(w);
+        const r = (ur && !isBlacklisted(w, ur.pinyin)) ? ur
+          : qByWord.all(w).find(x => !isBlacklisted(w, x.pinyin));
+        if (r) { found = { word: w, pinyin: r.pinyin, weight }; end -= len; break; }
+      }
+      if (!found) end -= 1; // 标点/未知字：跳过继续往前找
+      else out.unshift(found);
+    }
+    return out;
+  }
+
   function queryCandidates(code, page, pageSize, ctx = {}) {
-    const prev = ctx.prev || null;
+    const contexts = normContexts(ctx);
+    const prev = contexts.length ? contexts : null;
+    if (!code) return predictNext(contexts, page, pageSize);
     // 单字母：同样词语总在单字前——词按频次排完才轮到单字（各自预计算缓存序列）
     if (code.length === 1 && singleCache[code]) {
       const { chars, words } = singleCache[code];
@@ -723,15 +791,19 @@ function createEngine({ dict, user, now = () => Date.now() }) {
 
   // 带锁定约束的束搜索切分，返回覆盖整串的段
   function composeSegments(code, options, partialKey, locks, prev) {
+    const contexts = normContexts(prev);
     const n = options.length;
     const lockAt = new Map(locks.map(l => [l.start, l]));
     const nextLockStart = (from) => { let m = Infinity; for (const l of locks) if (l.start > from && l.start < m) m = l.start; return m; };
     const beams = Array.from({ length: n + 1 }, () => []);
-    beams[0] = [{ cost: 0, segs: [], last: prev || null }];
+    // 多项 contexts 只给第一段加分（原样段之后 last=null 不再重复加）
+    beams[0] = [{ cost: 0, segs: [], last: null }];
     const spanUser = spanUserFreq(options);
     // 前一段是本次组合里未锁定的段：锁定段（及以锁定段结尾的边）的跨度不能
     // 被别的词覆盖，同跨度的双字词不构成对手，不做 assocDpBonus 的证据比较
     const innerFree = path => path.segs.length > 0 && !path.segs[path.segs.length - 1].locked;
+    const headHeat = (path, w) => path.last ? assocHeat(path.last, w)
+      : (path.segs.length ? 0 : assocHeatCtx(contexts, w));
     const prune = (j) => {
       const seen = new Set();
       beams[j] = beams[j].sort((a, b) => a.cost - b.cost)
@@ -745,7 +817,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         const j = lock.end / 2;
         const w = { word: lock.word, pinyin: lock.pinyin };
         for (const path of beams[i])
-          beams[j].push({ cost: path.cost - assocDpBonus(path.last, w, assocHeat(path.last, w), spanUser, i, false),
+          beams[j].push({ cost: path.cost - assocDpBonus(path.last, w, headHeat(path, w), spanUser, i, false),
                           segs: [...path.segs, { start: 2 * i, end: lock.end, word: lock.word, pinyin: lock.pinyin, locked: true,
                                                  ...(lock.artificial && { artificial: true }) }],
                           last: w });
@@ -761,7 +833,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         any = true;
         for (const path of beams[i])
           for (const w of words)
-            beams[j].push({ cost: path.cost + wordCost(w, j - i) - assocDpBonus(path.last, w, assocHeat(path.last, w), spanUser, i, innerFree(path)),
+            beams[j].push({ cost: path.cost + wordCost(w, j - i) - assocDpBonus(path.last, w, headHeat(path, w), spanUser, i, innerFree(path)),
                             segs: [...path.segs, { start: 2 * i, end: 2 * j, word: w.word, pinyin: w.pinyin, layer: w.layer, score: w.score }],
                             last: w });
         prune(j);
@@ -838,7 +910,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       if (host) {
         const subEnd = Math.min(stop, 2 * n);
         if (subEnd - at >= 4) {
-          for (const r of queryCandidates(code.slice(at, subEnd), 0, 200, { prev: ctx }).items) {
+          for (const r of queryCandidates(code.slice(at, subEnd), 0, 200, { contexts: ctx ? [ctx] : [] }).items) {
             const keys = r.consumed;
             if (!(keys >= 4 && keys % 2 === 0 && keys <= subEnd - at) || hanChars(r.word) !== keys / 2) continue;
             const combo = r.parts && r.parts.length > 1;
@@ -1147,7 +1219,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     return { ok: true, action, text: word, pinyin: py, blacklisted: true };
   }
 
-  return { queryCandidates, firstWordKeys, learn, rollbackLearn, assocHeat, addWord, deleteWord, compose, learnSegments, splitSyllables, clearCache: () => exactCache.clear() };
+  return { queryCandidates, firstWordKeys, learn, rollbackLearn, assocHeat, addWord, deleteWord, compose, learnSegments, splitSyllables, contextsFromText, predictNext, clearCache: () => exactCache.clear() };
 }
 
 module.exports = { createEngine, ensureSchema };

@@ -78,7 +78,7 @@ test('hello 协商：能力取交集、config 合并保留未知字段、token 3
   assert.equal(ok.type, 'hello.ok');
   assert.equal(ok.protocol, 1);
   assert.match(ok.token, /^[0-9a-f]{64}$/);
-  assert.ok(!ok.capabilities.includes('context'), '未实现的能力不宣称');
+  assert.ok(ok.capabilities.includes('context'), 'context 已实现');
   assert.ok(!ok.capabilities.includes('sync-status'), 'sync-status 未实现不宣称');
   assert.equal(ok.config.fuzzy, undefined, '未实现字段不给默认值');
   assert.ok(ok.capabilities.includes('candidates'));
@@ -179,7 +179,7 @@ test('旧前端兼容：只发 password 的 hello、只读 word 的候选', asyn
   c.close();
 });
 
-test('长串候选透传 consumed/parts/rest，firstWord 与 prev 生效', async () => {
+test('长串候选透传 consumed/parts/rest，firstWord 与 context 生效', async () => {
   const c = await connect();
   await hello(c);
   c.send({ type: 'query', seq: 10, code: 'nihkuiji', page: 0, pageSize: 10, firstWord: true });
@@ -190,7 +190,7 @@ test('长串候选透传 consumed/parts/rest，firstWord 与 prev 生效', async
   assert.strictEqual(typeof r.firstWord, 'number');
   const sentence = r.items.find(i => i.parts);
   if (sentence) assert.ok(sentence.parts.length > 1);
-  c.send({ type: 'query', seq: 11, code: 'vsgo', page: 0, prev: { word: '我们', pinyin: 'women' } });
+  c.send({ type: 'query', seq: 11, code: 'vsgo', page: 0, context: [{ text: '我们', pinyin: 'women' }] });
   const r2 = await c.waitFor(m => m.type === 'candidates' && m.seq === 11);
   assert.equal(r2.items[0].text, '中国');
   c.close();
@@ -846,4 +846,160 @@ test('组合：末尾跨段整词带 start，选中覆盖前一段并整句上�
   assert.strictEqual(done.text, '马上');
   assert.strictEqual(done.coined, undefined, '整词上屏不触发含单字段的自动造词');
   c.close();
+});
+
+// ---- 上下文联动完整版（02 §7）----
+async function helloCtx(c, config) {
+  return hello(c, { capabilities: ['candidates','config','commit','composition','wordManage','context','cursorTracking','surroundingText'],
+    ...(config ? { config } : {}) });
+}
+async function commit(c, seq, commitId, text, pinyin, chainId='chain-1') {
+  c.send({ type:'commit', seq, commitId, text, pinyin, chainId });
+  await c.waitFor(m => m.type==='commit.ok' && m.seq===seq);
+}
+async function queryCtx(c, seq, extra={}) {
+  c.send({ type:'query', seq, code:'ksxi', page:0, pageSize:10, chainId:'chain-1', ...extra });
+  return c.waitFor(m => m.type==='candidates' && m.seq===seq);
+}
+
+test('context：句内全保留、逗号降权、句末清空、显式 ContextRef', async () => {
+  const c = await connect(); await helloCtx(c);
+  await commit(c, 1, 'ctx-1', '空', 'kong');
+  await commit(c, 2, 'ctx-2', '隙', 'xi');
+  let r = await queryCtx(c, 3);
+  assert.equal(r.contextUsed, 2, '句内两个 commit 全保留');
+  assert.ok(r.items.some(i => i.text==='空隙'), '关联组合露面');
+  c.send({ type:'context.event', seq:4, kind:'comma' });
+  r = await queryCtx(c, 5);
+  assert.equal(r.contextUsed, 2, '逗号后仍参考（降权）');
+  c.send({ type:'context.reset', seq:6, chainId:'chain-1', reason:'bufferChanged' });
+  r = await queryCtx(c, 7);
+  assert.equal(r.contextUsed, 0, '断链停自动联动');
+  r = await queryCtx(c, 8, { context:[{ commitId:'ctx-1' }, { commitId:'unknown' }] });
+  assert.equal(r.contextUsed, 1, '显式引用仍可用，未知 id 静默跳过');
+  c.send({ type:'context.clear', seq:9, reason:'sentenceEnd' });
+  r = await queryCtx(c, 10, { context:[{ commitId:'ctx-1' }] });
+  assert.equal(r.contextUsed, 0, '句末清空后旧 id 失效');
+  c.close();
+});
+
+test('context：删除/左右移动推断、上下鼠标只参考、capabilities.update 清空', async () => {
+  const c = await connect(); await helloCtx(c);
+  await commit(c, 1, 'd-1', '我们', 'women');
+  await commit(c, 2, 'd-2', '中国', 'zhongguo');
+  c.send({ type:'context.event', seq:3, kind:'moveUpDownMouse' });
+  assert.equal((await queryCtx(c, 4)).contextUsed, 2, '上下/鼠标不断链');
+  c.send({ type:'context.event', seq:5, kind:'delete', deletedChars:2 });
+  assert.equal((await queryCtx(c, 6)).contextUsed, 1, '删除推断废弃被删 commit');
+  c.send({ type:'context.event', seq:7, kind:'moveLeftRight', distance:2 });
+  assert.equal((await queryCtx(c, 8)).contextUsed, 0, '左移推断废弃');
+  await commit(c, 9, 'd-3', '你好', 'nihao');
+  c.send({ type:'capabilities.update', seq:10, app:{id:'macos:example',displayName:'Example',kind:'normal'},
+           capabilities:['candidates','config','commit','context'], commitUndo:'full', mode:'zh' });
+  const st = await c.waitFor(m => m.type==='app.state');
+  assert.equal(st.appId, 'macos:example');
+  assert.equal((await queryCtx(c, 11)).contextUsed, 0, 'capabilities.update 整表清空');
+  c.close();
+});
+
+test('context：surroundingBefore、空 code 联想、历史上限与 idle 清空', async () => {
+  const c = await connect(); await helloCtx(c);
+  await commit(c, 1, 's-1', '我们', 'women');
+  await commit(c, 2, 's-2', '中国', 'zhongguo');
+  let r = await queryCtx(c, 3, { code:'', context:[{ text:'我们', pinyin:'women' }] });
+  assert.ok(r.items.some(i => i.text==='中国'), '空 code + context 联想下一词');
+  r = await queryCtx(c, 4, { surroundingBefore:'我去大阪，我们' });
+  assert.ok(r.contextUsed >= 1, 'surroundingBefore 解析出上下文词');
+  c.close();
+
+  const c2 = await connect();
+  await helloCtx(c2, { schemaVersion:1, scheme:'microsoft-shuangpin', pageSize:5,
+    contextHistory:{ enabled:true, maxItems:2, maxChars:512, idleClearMs:60000 } });
+  await commit(c2, 1, 'cap-1', '你好', 'nihao');
+  await commit(c2, 2, 'cap-2', '世界', 'shijie');
+  await commit(c2, 3, 'cap-3', '中国', 'zhongguo');
+  assert.equal((await queryCtx(c2, 4)).contextUsed, 2, 'maxItems 上限');
+  c2.close();
+
+  const c3 = await connect();
+  await helloCtx(c3, { schemaVersion:1, scheme:'microsoft-shuangpin', pageSize:5,
+    contextHistory:{ enabled:true, maxItems:50, maxChars:512, idleClearMs:1 } });
+  await commit(c3, 1, 'idle-1', '你好', 'nihao');
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal((await queryCtx(c3, 2)).contextUsed, 0, 'idle 超时清空');
+  c3.close();
+});
+
+test('context：segments 整批 commit 逐段进历史，undo 整批废弃；逗号后不记相邻关联', async () => {
+  const c = await connect(); await helloCtx(c);
+  c.send({ type: 'commit', seq: 1, commitId: 'seg-1', chainId: 'chain-1', text: '空隙', pinyin: 'kongxi',
+           autoCoin: true, segments: [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }] });
+  const ok = await c.waitFor(m => m.type === 'commit.ok' && m.seq === 1);
+  assert.strictEqual(ok.coined, '空隙', '整批造词判断保留');
+  let r = await queryCtx(c, 2);
+  assert.equal(r.contextUsed, 2, 'segments 逐段进句内历史');
+  r = await queryCtx(c, 3, { context: [{ commitId: 'seg-1#0' }, { commitId: 'seg-1#1' }] });
+  assert.equal(r.contextUsed, 2, '段历史可用 commitId#i 引用');
+  c.send({ type: 'context.event', seq: 4, kind: 'comma' });
+  await commit(c, 5, 'seg-2', '中国', 'zhongguo');
+  r = await queryCtx(c, 6, { code: '', context: [{ text: '隙', pinyin: 'xi' }] });
+  assert.ok(!r.items.some(i => i.text === '中国'), '跨逗号不记相邻关联');
+  c.send({ type: 'commit.undo', seq: 7, commitId: 'seg-1', deletedChars: 2 });
+  const undo = await c.waitFor(m => m.type === 'commit.undo.ok');
+  assert.strictEqual(undo.applied, true);
+  r = await queryCtx(c, 8, { context: [{ commitId: 'seg-1#0' }] });
+  assert.equal(r.contextUsed, 0, 'undo 后段历史废弃');
+  c.close();
+});
+
+test('context：整句组合换新链 + surroundingBefore，不把旧链尾当相邻 prev 学习', async () => {
+  const c = await connect(); await helloCtx(c);
+  await commit(c, 1, 'old-1', '我们', 'women', 'chain-old');
+  c.send({ type: 'composition.start', seq: 2, compositionId: 'ctx-comp', code: 'ksxi',
+           chainId: 'chain-new', surroundingBefore: '我们' });
+  await c.waitFor(m => m.type === 'composition.state' && m.seq === 2);
+  c.send({ type: 'composition.commit', seq: 3, compositionId: 'ctx-comp' });
+  const done = await c.waitFor(m => m.type === 'composition.committed');
+  assert.strictEqual(done.text, '空隙');
+  let r = await queryCtx(c, 4, { chainId: 'chain-new' });
+  assert.ok(r.contextUsed >= 1, '整句上屏段进新链历史');
+  r = await queryCtx(c, 5, { code: '', context: [{ text: '我们', pinyin: 'women' }] });
+  assert.ok(!r.items.some(i => i.text === '空' || i.text === '空隙'),
+    'surroundingBefore 是参考，不记 我们→空 相邻关联');
+  c.close();
+});
+
+test('context：word.delete 后历史与联想都不再带被删词', async () => {
+  const c = await connect(); await helloCtx(c);
+  await commit(c, 1, 'del-1', '我们', 'women');
+  await commit(c, 2, 'del-2', '中国', 'zhongguo');
+  c.send({ type: 'word.delete', seq: 3, text: '中国', pinyin: 'zhongguo' });
+  const ok = await c.waitFor(m => m.type === 'word.ok' && m.seq === 3);
+  assert.strictEqual(ok.action, 'blacklisted');
+  assert.equal((await queryCtx(c, 4)).contextUsed, 1, '被删词从句内历史清掉');
+  const r = await queryCtx(c, 5, { code: '', context: [{ text: '我们', pinyin: 'women' }] });
+  assert.ok(!r.items.some(i => i.text === '中国'), '黑名单词联想不露面');
+  c.close();
+});
+
+test('context：上下移动降权后恢复相邻学习；keepSentences 保留句降权联动', async () => {
+  const c = await connect(); await helloCtx(c);
+  await commit(c, 1, 'ref-1', '我们', 'women');
+  c.send({ type: 'context.event', seq: 2, kind: 'moveUpDownMouse' });
+  await commit(c, 3, 'ref-2', '中国', 'zhongguo');
+  await commit(c, 4, 'ref-3', '学习', 'xuexi');
+  let r = await queryCtx(c, 5, { code: '', context: [{ text: '我们', pinyin: 'women' }] });
+  assert.ok(!r.items.some(i => i.text === '中国'), '不跨参考点记关联');
+  r = await queryCtx(c, 6, { code: '', context: [{ text: '中国', pinyin: 'zhongguo' }] });
+  assert.ok(r.items.some(i => i.text === '学习'), '参考后新 commit 之间恢复记关联');
+  c.close();
+
+  const c2 = await connect();
+  await helloCtx(c2, { schemaVersion: 1, scheme: 'microsoft-shuangpin', pageSize: 5, contextKeepSentences: 1 });
+  await commit(c2, 1, 'keep-1', '我们', 'women', 'chain-a');
+  c2.send({ type: 'context.clear', seq: 2, reason: 'sentenceEnd' });
+  await commit(c2, 3, 'keep-2', '中国', 'zhongguo', 'chain-b');
+  r = await queryCtx(c2, 4, { chainId: 'chain-b' });
+  assert.equal(r.contextUsed, 2, '保留的上一句降权参与新链联动');
+  c2.close();
 });

@@ -4,7 +4,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 状态 | v1 使用说明，跟随代码更新（分支 `feat/sentence-input`） |
+| 状态 | v1 使用说明，跟随代码更新（分支 `feat/context-linkage-v2`，上下文联动完整版待合并） |
 | 本文职责 | 总览、启动、Emacs 配置、操作、协议概要、测试与许可证 |
 | 细节去向 | 设计见 `docs/v1/00-大纲.md` 至 `04-同步与远程.md`；代码现状见 `docs/v1/05-实现现状.md`；后续见 `docs/v2/后续规划.md` |
 | 协作约定 | 分支、PR、文档与测试规则见 [CONTRIBUTING.md](CONTRIBUTING.md) |
@@ -15,6 +15,7 @@
 |---|---|
 | 2026-12-18 | 整理：补状态表、目录与总览；候选排序、造词/删词、光标三色、Emacs 边界与今晚决定对齐 |
 | 2026-12-18 | 候选改统一层级统一评分（Lenic 定）：预置词、自造词、关联组合同一池排序，取消分类配比；关联热度与自造词同公式进用户档，单字在所有词之后（§4.2） |
+| 2026-12-18 | 上下文联动完整版并入：句内 commit 历史、chainId、ContextRef、surroundingBefore、逗号降权、删除/移动推断；Emacs 切 buffer 只断链、不发 capabilities.update（无 App 状态） |
 
 ## 目录
 
@@ -167,10 +168,11 @@ node tools/build-dict.js ./rime-ice server/dict.db
 
 自造词的管理与类型转换后续在 Node 端以网页工具提供
 （不只手工添加），见 [v2 后续规划 §8](docs/v2/后续规划.md#8-自造词工具node-端网页管理页)；
-Emacs 前端不做管理界面。上下文联动的完整版
-（commit 历史、输入链推断）后续从 main 新开分支重写（参考归档标签 `archive/context-linkage`），
-现状只有上一次上屏词的最小上下文，见
-[v2 后续规划 §10](docs/v2/后续规划.md#10-上下文联动完整版参考归档标签-archivecontext-linkage)。
+Emacs 前端不做管理界面。上下文联动完整版已实现：
+句内 commit 全保留参与排序与整句解码，逗号降权、句末断开、
+删除/左右移动推断、上下/鼠标只参考，历史只存内存
+（上限 50 条/512 字，60 秒无活动清空），见
+[05-实现现状](docs/v1/05-实现现状.md) 与 02 §7。
 
 ### 4.4 整句模式
 
@@ -191,11 +193,11 @@ Emacs 前端不做管理界面。上下文联动的完整版
 WebSocket，JSON 一帧一条。核心消息：
 
 - `hello{protocol,client,capabilities,config,password|token}` → `hello.ok{token,capabilities,config,…}`
-- `query{seq,code,page,pageSize}` → `candidates{seq,items,hasMore}`（逐词模式）
-- `commit{commitId,text,pinyin,segments?,autoCoin?}`：学习用户词与搭配；普通模式整批带 `segments` + `autoCoin`，服务端判断造词/关联
-- `commit.undo{commitId,deletedChars}`：2 秒内删字回滚学习增量
-- `word.add` / `word.delete` → `word.ok`：手工造词 / 删词全清+统一黑名单
-- `context.clear` / `context.reset`：句子结束 / 断链
+- `query{seq,code,page,pageSize,context?,chainId?,surroundingBefore?}`：显式 context 优先，其次周围文本，再次链自动组装；空 code + context 联想下一词
+- `commit{commitId,chainId?,text,pinyin,segments?,autoCoin?}`：学习用户词与搭配；普通模式整批带 `segments` + `autoCoin`，服务端判断造词/关联，逐段进句内历史
+- `commit.undo{commitId,deletedChars}`：2 秒内删字回滚学习增量并废弃对应历史
+- `word.add` / `word.delete` → `word.ok`：手工造词 / 删词全清+统一黑名单（被删词同时清出历史）
+- `context.clear` / `context.reset` / `context.event`：句末清空 / 只断链 / 逗号降权与光标删除推断；`capabilities.update`（其它前端）切 App 清历史，Emacs 不发
 - `composition.*` → `composition.state` / `composition.committed`：整句组合会话（整句模式）
 - 出错返回 `error{code,message}`
 
@@ -220,7 +222,7 @@ emacs --batch -Q -L <websocket.el 目录> -L emacs -l emacs/test/ime-test.el -f 
 - `docs/v1/03-Emacs前端设计.md`：Emacs 前端实现细节
 - `docs/v1/04-同步与远程.md`：本地拉取、备份/导入、形态边界、表结构
 - `docs/v1/05-实现现状.md`：代码当前实际行为、实际协议、与 v1 规格对照、测试
-- `docs/v2/后续规划.md`：整句模式收尾、英文 symbol 分段补全、上下文联动完整版、自造词网页工具、其他前端、全拼/其他双拼、远程实现、模型等后续
+- `docs/v2/后续规划.md`：整句模式收尾、英文 symbol 分段补全、自造词网页工具、其他前端、全拼/其他双拼、远程实现、模型等后续
 
 拆分来源原文（保留备查）：
 
