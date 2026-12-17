@@ -62,7 +62,7 @@ function decode(code) {
     combos = next.slice(0, 64);
     if (!combos.length) break;
   }
-  return { pinyinList: combos, partial, syllableCount: pairs.length };
+  return { pinyinList: combos, partial, syllableCount: pairs.length, pairs, options };
 }
 
 module.exports = { decode, INITIALS, FINALS };

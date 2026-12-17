@@ -49,8 +49,10 @@
     (pcase (alist-get 'type msg)
       ("hello.ok" (setq ime--authed t) (message "ime: 已连接"))
       ("candidates"
-       ;; 只认最新 seq，旧回复丢弃
-       (when (= (alist-get 'seq msg) ime--seq)
+       ;; 只认最新 seq 且编码与当前组合一致的回复；组合已清空/已变化时丢弃
+       (when (and (= (alist-get 'seq msg) ime--seq)
+                  (equal (alist-get 'code msg) ime--code)
+                  (> (length ime--code) 0))
          (setq ime--candidates (append (alist-get 'items msg) nil)
                ime--page (alist-get 'page msg)
                ime--has-more (eq (alist-get 'hasMore msg) t)
@@ -88,14 +90,31 @@
   (setq ime--code "" ime--candidates nil ime--page 0 ime--selected 0)
   (ime--clear-overlay))
 
-(defun ime--commit (index)
-  (let ((item (nth index ime--candidates)))
-    (when item
-      (insert (alist-get 'word item))
+(defun ime--learn (item)
+  "上屏后通知服务端学习；整句候选按 parts 逐词各发一条（协议 §1.3）。"
+  (let ((parts (append (alist-get 'parts item) nil)))
+    (dolist (p (or parts (list item)))
       (ime--send `((type . "commit") (seq . ,ime--seq)
-                   (word . ,(alist-get 'word item))
-                   (pinyin . ,(alist-get 'pinyin item)))))
-    (ime--reset)))
+                   (word . ,(alist-get 'word p))
+                   (pinyin . ,(alist-get 'pinyin p)))))))
+
+(defun ime--commit (index)
+  "上屏第 INDEX 个候选。候选只覆盖编码前段（consumed）时，剩余编码继续组合。"
+  (let ((item (nth index ime--candidates)))
+    (if (not item)
+        (ime--reset)
+      (let* ((consumed (alist-get 'consumed item))
+             (rest (if (and (integerp consumed) (< consumed (length ime--code)))
+                       (substring ime--code consumed)
+                     "")))
+        (insert (alist-get 'word item))
+        (ime--learn item)
+        (if (string-empty-p rest)
+            (ime--reset)
+          (setq ime--code rest ime--page 0 ime--candidates nil ime--selected 0)
+          (ime--render)
+          (message "%s" ime--code)
+          (ime--query))))))
 
 (defun ime--self-insert ()
   (interactive)
@@ -143,8 +162,9 @@
   (let ((ch last-command-event))
     (if (or (not ime--chinese) (not ime--authed))
         (insert ch)
-      ;; 组合中先上屏当前候选，再出标点
+      ;; 组合中先上屏当前候选，再出标点；候选只覆盖前段时，剩余编码按原样上屏，不丢按键
       (when ime--candidates (ime--commit ime--selected))
+      (when (> (length ime--code) 0) (insert ime--code))
       (ime--reset)
       (let ((half-width (or (<= (point) (save-excursion (back-to-indentation) (point)))
                             (let ((before (char-before)))
