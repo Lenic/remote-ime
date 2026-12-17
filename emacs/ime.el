@@ -29,25 +29,106 @@
   (when (and ime--ws (websocket-openp ime--ws))
     (websocket-send-text ime--ws (json-encode obj))))
 
+(defcustom ime-reconnect-delays '(1 2 5 30)
+  "断连后的退避重连间隔（秒），用完后一直用最后一个（03 §5）。" :type '(repeat number))
+(defcustom ime-ping-interval 25 "心跳间隔（秒）。" :type 'number)
+(defcustom ime-pong-timeout 60 "多少秒收不到 pong 视为断连。" :type 'number)
+
+(defvar ime--want-connection nil "非 nil 时断连后自动重连；`ime-disconnect' 清除。")
+(defvar ime--reconnect-attempt 0)
+(defvar ime--reconnect-timer nil)
+(defvar ime--ping-timer nil)
+(defvar ime--last-pong 0)
+(defvar ime--session-password nil
+  "本次 Emacs 会话里输入过的密码，只存内存；`ime-password' 未设时用于自动重连。")
+
+(defun ime--password ()
+  (or ime-password ime--session-password
+      (setq ime--session-password (read-passwd "输入法密码: "))))
+
+(defun ime--cancel-timers ()
+  (when (timerp ime--reconnect-timer) (cancel-timer ime--reconnect-timer))
+  (when (timerp ime--ping-timer) (cancel-timer ime--ping-timer))
+  (setq ime--reconnect-timer nil ime--ping-timer nil))
+
+(defun ime--schedule-reconnect ()
+  "按退避间隔安排下一次重连。"
+  (when (and ime--want-connection (not (timerp ime--reconnect-timer)))
+    (let ((delay (nth (min ime--reconnect-attempt (1- (length ime-reconnect-delays)))
+                      ime-reconnect-delays)))
+      (setq ime--reconnect-attempt (1+ ime--reconnect-attempt))
+      (message "ime: 连接已断开，英文直通；%s 秒后重连" delay)
+      (setq ime--reconnect-timer
+            (run-at-time delay nil (lambda ()
+                                     (setq ime--reconnect-timer nil)
+                                     (ime--open)))))))
+
+(defun ime--ping ()
+  "发心跳；超过 `ime-pong-timeout' 没有 pong 就主动断开，交给重连逻辑。"
+  (if (> (- (float-time) ime--last-pong) ime-pong-timeout)
+      (when ime--ws (websocket-close ime--ws))
+    (ime--send `((type . "ping") (seq . 0)))))
+
+(defun ime--open ()
+  "建立一次连接；失败时安排重连。"
+  (let ((old ime--ws))
+    (setq ime--ws nil ime--authed nil)
+    (when (and old (websocket-openp old)) (websocket-close old)))
+  (condition-case err
+      (setq ime--ws
+            (websocket-open
+             ime-server-url
+             :on-open (lambda (ws)
+                        (when (eq ws ime--ws)
+                          (ime--send `((type . "hello")
+                                       (client . ((kind . "emacs") (name . "ime.el")))
+                                       (password . ,(ime--password))))))
+             :on-message #'ime--on-message
+             :on-close (lambda (ws)
+                         ;; 只处理当前连接；主动替换掉的旧连接关闭时不触发重连
+                         (when (eq ws ime--ws)
+                           (setq ime--authed nil ime--ws nil)
+                           (when (timerp ime--ping-timer) (cancel-timer ime--ping-timer))
+                           (setq ime--ping-timer nil)
+                           (if ime--want-connection
+                               (ime--schedule-reconnect)
+                             (message "ime: 连接已断开，英文直通"))))))
+    (error
+     (setq ime--ws nil)
+     (if ime--want-connection
+         (ime--schedule-reconnect)
+       (message "ime: 连接失败：%s" (error-message-string err))))))
+
+(defun ime--on-authed ()
+  "鉴权通过：重置退避、启动心跳；组合串还在就重发 query。"
+  (setq ime--authed t ime--reconnect-attempt 0 ime--last-pong (float-time))
+  (when (timerp ime--ping-timer) (cancel-timer ime--ping-timer))
+  (setq ime--ping-timer (run-at-time ime-ping-interval ime-ping-interval #'ime--ping))
+  (message "ime: 已连接")
+  (when (> (length ime--code) 0) (ime--query)))
+
 (defun ime-connect ()
-  "连接服务端并鉴权。"
+  "连接服务端并鉴权；之后断连会自动退避重连。"
   (interactive)
-  (when (and ime--ws (websocket-openp ime--ws)) (websocket-close ime--ws))
-  (setq ime--authed nil
-        ime--ws (websocket-open
-                 ime-server-url
-                 :on-open (lambda (_ws)
-                            (ime--send `((type . "hello")
-                                         (password . ,(or ime-password
-                                                           (read-passwd "输入法密码: "))))))
-                 :on-message #'ime--on-message
-                 :on-close (lambda (_ws) (setq ime--authed nil)
-                             (message "ime: 连接已断开，英文直通")))))
+  (ime--cancel-timers)
+  (setq ime--want-connection t ime--reconnect-attempt 0)
+  (ime--open))
+
+(defun ime-disconnect ()
+  "断开服务端并停止自动重连。"
+  (interactive)
+  (setq ime--want-connection nil)
+  (ime--cancel-timers)
+  (let ((ws ime--ws))
+    (setq ime--ws nil ime--authed nil)
+    (when (and ws (websocket-openp ws)) (websocket-close ws)))
+  (message "ime: 已断开"))
 
 (defun ime--on-message (_ws frame)
   (let ((msg (json-read-from-string (websocket-frame-text frame))))
     (pcase (alist-get 'type msg)
-      ("hello.ok" (setq ime--authed t) (message "ime: 已连接"))
+      ("hello.ok" (ime--on-authed))
+      ("pong" (setq ime--last-pong (float-time)))
       ("candidates"
        ;; 只认最新 seq 且编码与当前组合一致的回复；组合已清空/已变化时丢弃
        (when (and (= (alist-get 'seq msg) ime--seq)
@@ -58,7 +139,12 @@
                ime--has-more (eq (alist-get 'hasMore msg) t)
                ime--selected 0)
          (ime--render)))
-      ("error" (message "ime: %s" (alist-get 'message msg))))))
+      ("error"
+       (message "ime: %s" (alist-get 'message msg))
+       ;; 鉴权失败：清掉本会话缓存的密码，下次重连重新询问；不再自动重连以免反复报错
+       (unless ime--authed
+         (setq ime--session-password nil ime--want-connection nil)
+         (ime--cancel-timers))))))
 
 (defun ime--query ()
   (setq ime--seq (1+ ime--seq))
