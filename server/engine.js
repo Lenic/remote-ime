@@ -32,7 +32,8 @@ const wkey = (text, pinyin) => text + '\t' + pinyin;
 function ensureSchema(user) {
   user.exec(`CREATE TABLE IF NOT EXISTS user_words(
       id INTEGER PRIMARY KEY, word TEXT, pinyin TEXT, freq REAL DEFAULT 1,
-      updated_at INTEGER, deleted INTEGER DEFAULT 0, UNIQUE(word, pinyin));
+      updated_at INTEGER, deleted INTEGER DEFAULT 0,
+      manual INTEGER DEFAULT 0, UNIQUE(word, pinyin));
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
     -- 用户关联热度：列名与 docs/v1/04 §6 的 ime.db associations 一致，便于以后迁移
     CREATE TABLE IF NOT EXISTS associations(
@@ -41,6 +42,9 @@ function ensureSchema(user) {
       heat REAL NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL,
       PRIMARY KEY(prev_text, prev_pinyin, next_text, next_pinyin));
     CREATE INDEX IF NOT EXISTS idx_assoc_prev ON associations(prev_pinyin, prev_text);`);
+  // 旧 user.db 没有 manual 列（手工造词标记）：补列，已有行默认 0（自动学习）
+  const cols = user.prepare('PRAGMA table_info(user_words)').all().map(r => r.name);
+  if (!cols.includes('manual')) user.exec('ALTER TABLE user_words ADD COLUMN manual INTEGER DEFAULT 0');
 }
 
 function createEngine({ dict, user, now = () => Date.now() }) {
@@ -48,11 +52,14 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   const qExact = dict.prepare('SELECT word,pinyin,freq,layer FROM dict WHERE pinyin=? ORDER BY freq DESC LIMIT ?');
   const qPrefix = dict.prepare('SELECT word,pinyin,freq,layer FROM dict WHERE pinyin>=? AND pinyin<? ORDER BY freq DESC LIMIT ?');
   const hi = p => p.slice(0, -1) + String.fromCharCode(p.charCodeAt(p.length - 1) + 1);
-  const qUser = user.prepare('SELECT word,pinyin,freq,updated_at FROM user_words WHERE deleted=0 AND pinyin LIKE ? ORDER BY freq DESC LIMIT ?');
-  const qUserExact = user.prepare('SELECT word,pinyin,freq,updated_at FROM user_words WHERE deleted=0 AND pinyin=? ORDER BY freq DESC LIMIT ?');
-  const qUserGet = user.prepare('SELECT freq,updated_at FROM user_words WHERE word=? AND pinyin=?');
+  const qUser = user.prepare('SELECT word,pinyin,freq,updated_at,manual FROM user_words WHERE deleted=0 AND pinyin LIKE ? ORDER BY freq DESC LIMIT ?');
+  const qUserExact = user.prepare('SELECT word,pinyin,freq,updated_at,manual FROM user_words WHERE deleted=0 AND pinyin=? ORDER BY freq DESC LIMIT ?');
+  const qUserGet = user.prepare('SELECT freq,updated_at,manual FROM user_words WHERE word=? AND pinyin=?');
   const qUserPut = user.prepare(`INSERT INTO user_words(word,pinyin,freq,updated_at,deleted) VALUES(?,?,?,?,0)
     ON CONFLICT(word,pinyin) DO UPDATE SET freq=excluded.freq, updated_at=excluded.updated_at, deleted=0`);
+  // 手工造词（word.add）：manual=1 是与自动学习的区别——同词是预置词时也进用户档
+  const qAddPut = user.prepare(`INSERT INTO user_words(word,pinyin,freq,updated_at,deleted,manual) VALUES(?,?,?,?,0,1)
+    ON CONFLICT(word,pinyin) DO UPDATE SET freq=excluded.freq, updated_at=excluded.updated_at, deleted=0, manual=1`);
   const qPresetGet = dict.prepare('SELECT word,pinyin,freq,layer FROM dict WHERE word=? AND pinyin=? ORDER BY freq DESC LIMIT 1');
   const qAssocPut = user.prepare(`INSERT INTO associations(prev_text,prev_pinyin,next_text,next_pinyin,heat,updated_at) VALUES(?,?,?,?,?,?)
     ON CONFLICT(prev_text,prev_pinyin,next_text,next_pinyin) DO UPDATE SET heat=excluded.heat, updated_at=excluded.updated_at`);
@@ -119,7 +126,10 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     }
     for (const r of qUserExact.all(py, 10)) {
       const p = m.get(r.word);
-      if (p) { // 预置词：只在档内加分，layer 仍是预置层
+      if (p && r.manual) { // 手工造过的预置词：进用户档（明确动作注册，v2 §8.1）
+        m.set(r.word, { word: r.word, pinyin: r.pinyin, layer: 'user', score: userScore(r.freq, r.updated_at),
+                        presetFreq: p.presetFreq, userFreq: decay(r.freq, r.updated_at, now()) });
+      } else if (p) { // 预置词自动学习：只在档内加分，layer 仍是预置层
         m.set(r.word, { ...p, score: presetLearnScore(p.presetFreq, r.freq, r.updated_at),
                         userFreq: decay(r.freq, r.updated_at, now()) });
       } else { // 自造词：进用户档
@@ -243,11 +253,11 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       }
       for (const r of (partial ? partials : ['']).flatMap(pp => qUser.all(py + pp + '%', 20))) { // 末尾声母键也要参与学习记录前缀匹配
         const preset = qPresetGet.get(r.word, r.pinyin);
-        const score = preset ? presetLearnScore(preset.freq, r.freq, r.updated_at)
+        const score = preset && !r.manual ? presetLearnScore(preset.freq, r.freq, r.updated_at)
                              : userScore(r.freq, r.updated_at);
         const prevSeen = seen.get(r.word);
         if (!prevSeen || score > prevSeen.score)
-          seen.set(r.word, { word: r.word, pinyin: r.pinyin, layer: preset ? preset.layer : 'user',
+          seen.set(r.word, { word: r.word, pinyin: r.pinyin, layer: preset && !r.manual ? preset.layer : 'user',
                              score, exact: !partial && r.pinyin === py });
       }
     }
@@ -576,7 +586,31 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     return last;
   }
 
-  return { queryCandidates, firstWordKeys, learn, compose, learnSegments, splitSyllables, clearCache: () => exactCache.clear() };
+  // 手工造词（word.add，01 §9；分工见 v2 §8.1）：普通（逐词）模式与网页工具的明确动作，
+  // 整句模式不设造词入口、只用关联。用户词进 101 档（含同词是预置词时，manual 标记区分
+  // 自动学习）；已存在则衰减后计数 +1 加分。编码归一为全拼无调（00 §5.4）：
+  // 去空格/分隔符/声调数字，ü 记 v。长度 2–8 字，防把整句存成词。
+  // 返回 {ok:true, text, pinyin, score} 或 {ok:false, error}（会话层转 bad_request）。
+  function addWord(text, pinyin) {
+    if (typeof text !== 'string' || typeof pinyin !== 'string')
+      return { ok: false, error: 'word.add 需要 text 与 pinyin' };
+    const word = text.trim();
+    const py = pinyin.trim().toLowerCase()
+      .replace(/ü/g, 'v').replace(/u:/g, 'v')
+      .replace(/[\s'’\-]/g, '').replace(/[1-5]/g, '');
+    const len = [...word].length;
+    if (len < 2 || len > 8) return { ok: false, error: `造词长度须为 2–8 字（当前 ${len} 字）` };
+    if (/\s/.test(word)) return { ok: false, error: '造词不能含空白' };
+    if (!/^[a-z]+$/.test(py)) return { ok: false, error: 'pinyin 须为全拼无调字母（ü 记 v）' };
+    const t = now();
+    const old = qUserGet.get(word, py);
+    const freq = (old ? decay(old.freq, old.updated_at, t) : 0) + 1;
+    qAddPut.run(word, py, freq, t);
+    exactCache.delete(py);
+    return { ok: true, text: word, pinyin: py, score: userScore(freq, t) };
+  }
+
+  return { queryCandidates, firstWordKeys, learn, addWord, compose, learnSegments, splitSyllables, clearCache: () => exactCache.clear() };
 }
 
 module.exports = { createEngine, ensureSchema };

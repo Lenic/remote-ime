@@ -550,3 +550,27 @@ test('组合：单字平时有上限，M-n 翻过末页才接上剩下的单字�
   assert.ok(st.type === 'composition.committed' ? st.text === '空隙' : view(st).includes('隙'), JSON.stringify(st));
   c.close();
 });
+
+test('word.add：声明 wordManage 后造词回 word.ok 并首选；未声明与超长拒绝', async () => {
+  const c = await connect();
+  const ok = await hello(c, { capabilities: ['candidates', 'config', 'commit', 'wordManage'] });
+  assert.ok(ok.capabilities.includes('wordManage'));
+  c.send({ type: 'word.add', seq: 2, text: '空隙', pinyin: 'kongxi' });
+  const r = await c.waitFor(m => m.type === 'word.ok' || m.type === 'error');
+  assert.deepStrictEqual([r.type, r.action, r.text], ['word.ok', 'added', '空隙']);
+  c.send({ type: 'query', seq: 3, code: 'ksxi', page: 0 });
+  const q = await c.waitFor(m => m.type === 'candidates');
+  assert.strictEqual(q.items[0].text, '空隙', '造词后首选');
+  assert.strictEqual(q.items[0].source, 'user');
+  c.send({ type: 'word.add', seq: 4, text: '我吃过晚饭了呀好吗', pinyin: 'wochiguowanfanleyahaoma' });
+  const err = await c.waitFor(m => m.type === 'error');
+  assert.strictEqual(err.code, 'bad_request', '超长拒绝');
+  c.close();
+
+  const c2 = await connect();
+  await hello(c2); // 默认 capabilities 不含 wordManage
+  c2.send({ type: 'word.add', seq: 2, text: '空隙', pinyin: 'kongxi' });
+  const err2 = await c2.waitFor(m => m.type === 'error');
+  assert.strictEqual(err2.code, 'bad_request', '未声明 wordManage 拒绝');
+  c2.close();
+});

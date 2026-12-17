@@ -23,7 +23,7 @@
 (defcustom ime-keybindings
   '((next . "C-n") (prev . "C-p") (pageNext . "M-n") (pagePrev . "M-p")
     (select . "SPC") (backspace . "DEL") (commit . "RET") (cancel . "C-g")
-    (convert . "M-j") (toggleChinese . "C-\\")
+    (convert . "M-j") (toggleChinese . "C-\\") (addWord . "C-t")
     (forwardChar . "C-f") (backwardChar . "C-b")
     (forwardWord . "M-f") (backwardWord . "M-b")
     (beginning . "C-a") (end . "C-e") (deleteChar . "C-d") (kill . "C-k"))
@@ -136,7 +136,7 @@
                              (protocol . 1)
                              (client . ((kind . "emacs") (name . "ime.el")
                                         (version . "0.1.0")))
-                             (capabilities . ["candidates" "config" "commit" "composition"])
+                             (capabilities . ["candidates" "config" "commit" "composition" "wordManage"])
                              (commitUndo . "none")
                              (config . ,(ime--config))
                              ,@(if ime--token
@@ -223,6 +223,7 @@
        (ime--on-authed))
       ("composition.state" (ime--comp-on-state msg))
       ("composition.committed" (ime--comp-on-committed msg))
+      ("word.ok" (message "ime: 已存词「%s」" (alist-get 'text msg)))
       ("pong" (setq ime--last-pong (float-time)))
       ("candidates"
        ;; 只认最新 seq 且编码与当前组合一致的回复；组合已清空/已变化时丢弃
@@ -807,6 +808,30 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
     (when (and (>= next 0) (or (< delta 0) ime--has-more))
       (setq ime--page next ime--selecting t) (ime--query)))))
 
+(defun ime-add-word ()
+  "把当前已选结果 + 高亮候选存为用户词（命令 addWord，默认 C-t，`ime-keybindings' 可改）。
+只在普通（逐词）模式：如已选「空」、高亮「隙」时按 C-t，存「空隙」进用户档，
+下次同编码首选。整句模式不造词、只用关联（v2 §8.1，Lenic 2026-12-18 定），
+组合中按了只提示、不发消息。长度 2–8 字，服务端再校验一次。"
+  (interactive)
+  (cond
+   ((ime--comp-active-p)
+    (message "ime: 整句模式只用关联，不造词（切到逐词模式再存词）"))
+   ((not ime--authed) (message "ime: 未连接服务端"))
+   (t
+    (let* ((item (nth ime--selected ime--candidates))
+           (items (append ime--pending (and item (list item))))
+           (text (mapconcat (lambda (i) (alist-get 'word i)) items ""))
+           (pinyin (mapconcat (lambda (i) (or (alist-get 'pinyin i) "")) items "")))
+      (cond
+       ((null items) (message "ime: 没有可存的词（先选好字再按造词键）"))
+       ((or (< (length text) 2) (> (length text) 8))
+        (message "ime: 造词长度须为 2–8 字（当前 %d 字）" (length text)))
+       ((string-empty-p pinyin) (message "ime: 候选没有拼音，存不了"))
+       (t (setq ime--seq (1+ ime--seq))
+          (ime--send `((type . "word.add") (seq . ,ime--seq)
+                       (text . ,text) (pinyin . ,pinyin)))))))))
+
 (defun ime--find-entered-at-point ()
   "同 pyim-process--find-entered-at-point：取光标前（行首到光标）末尾一串编码字符，
 允许夹 ' 和 - 以及尾随空格。返回 (编码 . 要删的字符数)。"
@@ -932,6 +957,8 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
     (ime--bind map 'pageNext #'ime-next-page t)
     (ime--bind map 'pagePrev #'ime-previous-page t)
     (ime--bind map 'toggleChinese #'ime-toggle-input-method-committing t)
+    ;; addWord 只在逐词模式生效；整句组合中按了由命令本身提示不造词
+    (ime--bind map 'addWord #'ime-add-word t)
     map))
 
 (defvar ime--composing-map (ime--build-composing-map)

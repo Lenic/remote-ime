@@ -934,3 +934,43 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
 
 (provide 'ime-test)
 ;;; ime-test.el ends here
+
+;;; 手工造词（普通模式 addWord，默认 C-t；整句模式不造词）
+
+(defun ime-test-word-adds ()
+  (seq-filter (lambda (m) (equal (alist-get 'type m) "word.add")) (reverse ime-test--sent)))
+
+(ert-deftest ime-test-add-word-pending-plus-candidate ()
+  "逐词模式：已选「空」+ 高亮「隙」按造词键，存「空隙」。"
+  (ime-test-with-buffer "你"
+    (ime-test-type "ksxi")
+    (setq ime--pending (list '((word . "空") (pinyin . "kong")))
+          ime--candidates (list '((word . "隙") (pinyin . "xi"))))
+    (should (eq (key-binding (kbd "C-t") t) 'ime-add-word))
+    (ime-add-word)
+    (let ((adds (ime-test-word-adds)))
+      (should (= (length adds) 1))
+      (should (equal (alist-get 'text (car adds)) "空隙"))
+      (should (equal (alist-get 'pinyin (car adds)) "kongxi")))))
+
+(ert-deftest ime-test-add-word-length-rejected ()
+  "单字与超长不发 word.add。"
+  (ime-test-with-buffer "你"
+    (ime-test-type "ks")
+    (setq ime--pending nil
+          ime--candidates (list '((word . "空") (pinyin . "kong"))))
+    (ime-add-word)
+    (should-not (ime-test-word-adds))
+    (setq ime--candidates
+          (list '((word . "我吃过晚饭了呀好吗") (pinyin . "wochiguowanfanleyahaoma"))))
+    (ime-add-word)
+    (should-not (ime-test-word-adds))))
+
+(ert-deftest ime-test-add-word-not-in-sentence-mode ()
+  "整句模式只用关联：组合中按造词键不发 word.add。"
+  (ime-test-with-buffer "你"
+    (let ((ime-sentence-mode t) (ime--comp-unsupported nil))
+      (ime-test-type "ksxi")
+      (should ime--comp-id)
+      (ime-add-word)
+      (should-not (ime-test-word-adds)))))

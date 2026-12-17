@@ -5,7 +5,7 @@ const crypto = require('crypto');
 
 // 服务端当前实际启用的能力；context/appState/wordManage 等随后续批次再加，
 // 不提前宣称未实现的能力。
-const SERVER_CAPABILITIES = ['candidates', 'config', 'commit', 'composition'];
+const SERVER_CAPABILITIES = ['candidates', 'config', 'commit', 'composition', 'wordManage'];
 
 // 只给已实现字段的默认值；未实现功能（模糊音、简繁、App 策略、context 历史、
 // commit.undo 等）不预置默认值，前端在 hello 里带了仍按开放对象透传保留。
@@ -184,6 +184,14 @@ function createSessionManager({
           engine.learn(text, msg.pinyin, prevWord());
           session.last = { word: text, pinyin: msg.pinyin, at: Date.now() };
           send({ type: 'commit.ok', seq: msg.seq, ...(msg.commitId ? { commitId: msg.commitId } : {}) });
+        } else if (msg.type === 'word.add') {
+          // 手工造词（01 §9）：普通（逐词）模式与网页工具入口；整句模式不造词、只用关联（v2 §8.1）
+          if (!session.capabilities.includes('wordManage')) {
+            return sendError('bad_request', 'word.add 需在 hello.capabilities 声明 wordManage', msg.seq);
+          }
+          const r = engine.addWord(msg.text, msg.pinyin);
+          if (!r.ok) return sendError('bad_request', r.error, msg.seq);
+          send({ type: 'word.ok', seq: msg.seq, action: 'added', text: r.text, pinyin: r.pinyin });
         } else if (msg.type.startsWith('composition.')) {
           handleComposition(msg);
         } else if (msg.type === 'context.clear' || msg.type === 'context.reset') {

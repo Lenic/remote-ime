@@ -321,3 +321,30 @@ test('前缀缓存：重复查询结果一致，缓存后学习立即生效', { 
   assert.ok(xiAfter.score > xiBefore.score && xiAfter.score <= 100,
     `洗 ${xiBefore.score} → ${xiAfter.score}`);
 });
+
+test('手工造词：空隙造词后首选进用户档，已存在再造加分，编码归一', { skip: !hasDict }, () => {
+  const e = mk();
+  assert.notStrictEqual(words(e, 'ksxi')[0], '空隙');
+  const r = e.addWord('空隙', 'kong1 xi4'); // 带调带空格，归一为全拼无调
+  assert.deepStrictEqual([r.ok, r.pinyin], [true, 'kongxi']);
+  const top = e.queryCandidates('ksxi', 0, 5).items[0];
+  assert.strictEqual(top.word, '空隙', '造词后首选');
+  assert.strictEqual(top.layer, 'user');
+  assert.ok(top.score >= 101, `用户档分数 ${top.score}`);
+  const again = e.addWord('空隙', 'kongxi');
+  assert.ok(again.score > r.score, '已存在再造加分');
+  // 手工造过的预置词也进用户档（与自动学习区分）
+  e.addWord('空袭', 'kongxi');
+  const preset = e.queryCandidates('ksxi', 0, 5).items.find(i => i.word === '空袭');
+  assert.strictEqual(preset.layer, 'user');
+  assert.ok(preset.score >= 101);
+});
+
+test('手工造词：长度 2–8 字校验，单字与整句拒绝', { skip: !hasDict }, () => {
+  const e = mk();
+  assert.strictEqual(e.addWord('空', 'kong').ok, false, '单字拒绝');
+  assert.strictEqual(e.addWord('我吃过晚饭了呀好吗', 'wochiguowanfanleyahaoma').ok, false, '9 字拒绝');
+  assert.strictEqual(e.addWord('空隙', 'kong xi!').ok, false, '拼音非法拒绝');
+  assert.strictEqual(e.addWord('空 隙', 'kongxi').ok, false, '含空白拒绝');
+  assert.ok(!words(e, 'ksxi').includes('空隙'), '被拒的造词不落库');
+});
