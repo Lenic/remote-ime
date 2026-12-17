@@ -113,3 +113,26 @@ test('学习持久化：重建引擎后用户词与关联仍在', { skip: !hasDi
   const e2 = createEngine({ dict, user });
   assert.strictEqual(e2.queryCandidates('womfuixm', 0, 5).items[0].word, '我们事先');
 });
+
+test('预览：只覆盖前段的候选带剩余编码的全拼显示（rest）', { skip: !hasDict }, () => {
+  const items = mk().queryCandidates('nihkuiji', 0, 10).items;
+  const nihao = items.find(i => i.word === '你好');
+  assert.strictEqual(nihao.rest, "shi'ji");
+  assert.strictEqual(items[0].rest, undefined, '整句覆盖全部编码，没有 rest');
+});
+
+test('displayPinyin：多义取第一种、末尾声母键按声母显示', () => {
+  const { displayPinyin } = require('../shuangpin');
+  assert.strictEqual(displayPinyin('uiji'), "shi'ji");
+  assert.strictEqual(displayPinyin('uijiu'), "shi'ji'sh");
+  assert.strictEqual(displayPinyin('nihk'), "ni'hao");
+});
+
+test('逐词确认：首选里第一个词占的按键数', { skip: !hasDict }, () => {
+  const e = mk();
+  assert.strictEqual(e.firstWordKeys('womfxmzlquiifj'), 4);  // 我们|现在|去吃饭
+  assert.strictEqual(e.firstWordKeys('nihk'), 4);            // 一个词
+  assert.strictEqual(e.firstWordKeys('n'), 1);
+  const top = e.queryCandidates('womfxmzlquiifj', 0, 1).items[0];
+  assert.deepStrictEqual(top.parts.map(p => p.keys), [4, 4, 6]);
+});

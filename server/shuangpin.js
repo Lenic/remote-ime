@@ -65,4 +65,13 @@ function decode(code) {
   return { pinyinList: combos, partial, syllableCount: pairs.length, pairs, options };
 }
 
-module.exports = { decode, INITIALS, FINALS };
+// 把双拼按键串转成给人看的全拼（音节间用 ' 隔开，同 pyim 预览的剩余拼音）。
+// 多义韵母取第一种；解不出的按键对原样保留；末尾未成对的声母键按声母显示（u→sh）。
+function displayPinyin(code) {
+  const { pairs, options, partial } = decode(code);
+  const parts = pairs.map((p, i) => (options[i] && options[i][0]) || p);
+  if (partial) parts.push(INITIALS[partial] || partial);
+  return parts.join("'");
+}
+
+module.exports = { decode, displayPinyin, INITIALS, FINALS };

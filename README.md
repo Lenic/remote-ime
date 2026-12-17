@@ -32,33 +32,44 @@ node tools/build-dict.js ./rime-ice server/dict.db
 ```elisp
 (add-to-list 'load-path "/path/to/ime/emacs")  ; 改成你 clone 的路径
 (require 'ime)
-(setq ime-password "你的密码")   ; 不设则连接时询问
+(setq ime-password "你的密码")   ; 不设则连接时询问（本次会话内记住）
 ;; (setq ime-server-url "ws://127.0.0.1:17321")  ; 默认值
-(global-set-key (kbd "C-\\") #'ime-mode)
+(setq default-input-method "ime")                              ; C-\ 切换，同 pyim
+(global-set-key (kbd "M-j") #'ime-convert-string-at-point)     ; 不论是否开着 ime 都能转换
 ```
 
-`M-x ime-mode` 开启后自动连接。默认对齐 pyim 现有设置：
-微软双拼、每页 5 候选、单行候选、光标色中文绿/英文蓝。
+`C-\` 开启后自动连接，断连自动退避重连。操作对齐 pyim（含 Lenic 的 pyim 补丁）：
+微软双拼、每页 5 候选、单行候选；中文后面接着打才是中文，英文后面、行首是英文；
+光标处显示首选并带下划线；光标色主题色/中文绿/英文蓝。
 
 ### 操作
 
 | 按键 | 作用 |
 |---|---|
-| 打双拼 | 出候选 |
-| 数字 | 选词 |
-| 空格 | 选当前高亮 |
-| C-f / C-b | 左右移动 |
-| C-n / C-p | 翻页（无组合时透传原命令） |
-| 退格 | 删编码 |
-| 回车 | 上屏原始编码 |
-| C-g | 取消组合 |
-| `M-x ime-toggle-chinese` | 中英文切换 |
+| 打双拼 | 出候选，光标处显示首选（长串给整句首选 + 逐词候选） |
+| 数字 / 空格 | 选词 / 选当前高亮；多步选词时选好的词留在预览里，整串确认完才上屏 |
+| `M-j` | 把光标前的英文串转成编码并进入待确认；光标前是标点时全/半角互换 |
+| `M-b` / `M-f` | 组合中按音节移动光标，只转换光标前那段（无组合时照常按词移动） |
+| `C-f` / `C-b` | 移动候选高亮（无组合时透传） |
+| `C-n` / `C-p` | 翻页（无组合时透传） |
+| 退格 | 删光标前的编码键 |
+| 回车 | 已选结果 + 原样编码上屏 |
+| `C-g` | 取消组合（丢弃已选结果） |
+| `M-x ime-toggle-chinese` | 手动切英文/恢复自动判断 |
+| `M-x ime-disconnect` | 断开并停止自动重连 |
 
-- 断连自动英文直通；关掉 ime-mode 恢复主题光标色。
-- 中文状态下标点转全角（，。？！：、；“”‘’《》（）——……）；
-  行首或紧跟标点时半角，同 pyim 现状。
-- 组合中按标点，先上屏当前候选。
+- 标点同 pyim 默认表：中文环境出全角，英文环境、行首或紧跟半角标点时出半角。
 - 单字母规则：每页前 3/5 单字、其余词，第二页次级，第三页起只单字。
+- 选过的词排在同编码词库词之前；连续上屏的词记搭配，整句越用越准。
+
+详细行为见 `docs/v1/05-实现现状.md`。
+
+### 测试
+
+```bash
+pnpm --filter ime-server test   # 服务端引擎（需要本地 dict.db）
+emacs --batch -Q -L <websocket.el 目录> -L emacs -l emacs/test/ime-test.el -f ert-run-tests-batch-and-exit
+```
 
 ## 协议
 
@@ -66,10 +77,11 @@ WebSocket，JSON 一帧一条。核心消息：
 
 - `hello{password}` → `hello.ok{config,token}`
 - `query{seq,code,page,pageSize}` → `candidates{seq,items,hasMore}`
-- `commit{word,pinyin}`：学习用户词
+- `commit{word,pinyin}`：学习用户词与搭配
+- `context.clear` / `context.reset`：句子结束 / 断链
 - 未鉴权/密码错返回 `error`
 
-完整协议见 `docs/protocol-sync-spec-v1.md`。
+目标协议见 `docs/v1/01-协议接口.md`；当前实际字段与扩展见 `docs/v1/05-实现现状.md` §2。
 
 注：Emacs 前端为独立实现（不挂载 pyim），MVP 先验证手感，理由见实现方案文档。
 
@@ -82,6 +94,7 @@ WebSocket，JSON 一帧一条。核心消息：
 - `docs/v1/02-服务端设计.md`：本地服务端实现细节
 - `docs/v1/03-Emacs前端设计.md`：Emacs 前端实现细节
 - `docs/v1/04-同步与远程.md`：本地拉取、备份/导入、形态边界、表结构
+- `docs/v1/05-实现现状.md`：代码当前实际行为、实际协议、与 v1 规格对照、测试
 - `docs/v2/后续规划.md`：整句、其他前端、全拼/其他双拼、远程实现、模型等后续
 
 拆分来源原文（保留备查）：

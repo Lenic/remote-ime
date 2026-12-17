@@ -5,7 +5,7 @@
 //   用户档按半衰期 30 天衰减，但不跌破 101。
 // - 关联热度见 02 §6.2：先后上屏的两个词记 (prev → next) 热度，只记关联、不造新词条；
 //   排序与整句切分都参考它，上一次上屏的词作为句首上下文。
-const { decode, INITIALS } = require('./shuangpin');
+const { decode, displayPinyin, INITIALS } = require('./shuangpin');
 
 const MAX_WORD_SYLLABLES = 8;   // 单个词最多跨几个音节
 const MAX_SPAN_COMBOS = 16;     // 多义韵母在一个跨度内最多展开几种拼音
@@ -152,7 +152,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         for (const path of beams[i]) {
           for (const w of words) {
             const cost = path.cost + wordCost(w, j - i) - ASSOC_DP_W * Math.log2(1 + assocHeat(path.last, w));
-            beams[j].push({ cost, words: [...path.words, w], last: w });
+            beams[j].push({ cost, words: [...path.words, { ...w, syllables: j - i }], last: w });
           }
         }
         // 剪枝：按代价保留前 BEAM 条，同一末词只留最优
@@ -222,10 +222,12 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     } else {
       const out = [];
       const seen = new Set();
+      // rest：候选只覆盖前段时，剩余编码的全拼显示（前端光标处预览用，同 pyim）
       const push = (r, consumed, parts) => {
         if (seen.has(r.word)) return;
         seen.add(r.word);
-        out.push({ ...r, consumed, parts });
+        const rest = consumed < code.length ? displayPinyin(code.slice(consumed)) : undefined;
+        out.push({ ...r, consumed, parts, rest });
       };
       // 1. 整串精确匹配（一个词就覆盖全部音节）
       for (const r of whole) if (r.exact) push(r, code.length);
@@ -234,7 +236,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       if (seg && seg.words.length > 1) {
         push({ word: seg.words.map(w => w.word).join(''), pinyin: seg.words.map(w => w.pinyin).join(''), layer: 'sentence' },
              seg.reach === options.length && !partialKey ? code.length : seg.reach * 2,
-             seg.words.map(w => ({ word: w.word, pinyin: w.pinyin })));
+             // keys：该词占的按键数（音节数 × 2），前端「逐词确认」时用来移动光标
+             seg.words.map(w => ({ word: w.word, pinyin: w.pinyin, keys: w.syllables * 2 })));
       }
       // 3. 整串前缀补全（比输入更长的词，或带末尾声母的匹配）
       for (const r of whole) if (!r.exact) push(r, code.length);
@@ -269,7 +272,16 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     exactCache.clear();
   }
 
-  return { queryCandidates, learn, clearCache: () => exactCache.clear() };
+  // 首选里第一个词占的按键数（同 Lenic pyim 补丁的 my/pyim-next-word-imelem-count）：
+  // 首选是整句时取第一个词，否则首选覆盖多少就是多少。
+  function firstWordKeys(code, ctx = {}) {
+    const top = queryCandidates(code, 0, 1, ctx).items[0];
+    if (!top) return code.length;
+    if (top.parts && top.parts.length) return Math.min(code.length, top.parts[0].keys);
+    return Math.min(code.length, top.consumed || code.length);
+  }
+
+  return { queryCandidates, firstWordKeys, learn, clearCache: () => exactCache.clear() };
 }
 
 module.exports = { createEngine, ensureSchema };

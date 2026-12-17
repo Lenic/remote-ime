@@ -71,13 +71,17 @@ wss.on('connection', (ws) => {
     if (!authed) return send({ type: 'error', seq: msg.seq, message: '未鉴权' });
     if (msg.type === 'query') {
       const t = Date.now();
-      const r = queryCandidates(String(msg.code || ''), msg.page || 0, msg.pageSize || CONFIG.pageSize,
-                                { prev: prevWord() });
+      // 上下文：前端显式给的 prev（多步选词里已选、还没插入的词）优先，否则用本会话上一次上屏的词
+      const ctx = { prev: msg.prev && msg.prev.word && msg.prev.pinyin ? msg.prev : prevWord() };
+      const r = queryCandidates(String(msg.code || ''), msg.page || 0, msg.pageSize || CONFIG.pageSize, ctx);
       send({ type: 'candidates', seq: msg.seq, code: msg.code, page: msg.page || 0,
              items: r.items.map(i => ({ word: i.word, pinyin: i.pinyin, layer: i.layer,
                                        ...(i.consumed !== undefined && { consumed: i.consumed }),
-                                       ...(i.parts && { parts: i.parts }) })),
-             hasMore: r.hasMore, total: r.total, ms: Date.now() - t });
+                                       ...(i.parts && { parts: i.parts }),
+                                       ...(i.rest && { rest: i.rest }) })),
+             hasMore: r.hasMore, total: r.total, ms: Date.now() - t,
+             // 前端逐词确认时问：这段编码首选里第一个词占几个按键
+             ...(msg.firstWord && { firstWord: engine.firstWordKeys(String(msg.code || ''), ctx) }) });
     } else if (msg.type === 'commit') {
       if (msg.word && msg.pinyin) {
         engine.learn(msg.word, msg.pinyin, prevWord());

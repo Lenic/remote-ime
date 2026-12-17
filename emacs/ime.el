@@ -3,6 +3,8 @@
 ;; 不用模糊音、关简码联想、光标色中文绿 #88E098 / 英文蓝 #6CA8F0。
 ;; 依赖 websocket.el。用法见 README。
 
+(require 'cl-lib)
+(require 'seq)
 (require 'json)
 (require 'websocket)
 
@@ -23,7 +25,16 @@
 (defvar ime--has-more nil)
 (defvar ime--selected 0)
 (defvar ime--overlay nil)
-(defvar ime--chinese t "t=中文，nil=英文直通。")
+(defvar ime--force-chinese nil "M-j 转换时强制中文，组合结束清除（同 pyim-process--force-input-chinese）。")
+(defvar ime-mode)
+(defvar ime--cursor nil
+  "组合编码里的光标位置（按键下标）；nil 表示在末尾。M-b/M-f 按音节移动（同 Lenic 的 pyim 补丁），
+只转换光标前那段，光标后的编码先保留。")
+(defvar ime--pending nil
+  "本次组合里已选好、还没插入正文的候选（按选择顺序）。同 pyim 的 outcome：
+多步选词时选好的词留在预览里带下划线，整串确认完才一次性插入并学习；C-g 丢弃。")
+(defvar ime--render-timer nil "候选迟迟不回时的兜底重画（避免中间状态闪烁）。")
+(defvar ime--awaiting-first-word nil "逐词确认：等服务端告诉剩余编码首选里第一个词的长度。")
 
 (defun ime--send (obj)
   (when (and ime--ws (websocket-openp ime--ws))
@@ -124,6 +135,30 @@
     (when (and ws (websocket-openp ws)) (websocket-close ws)))
   (message "ime: 已断开"))
 
+(defun ime--handle-candidates (msg)
+  "处理 candidates 回包：只认最新 seq 且编码与当前要转换的那段一致的回复。"
+  (when (and (= (alist-get 'seq msg) ime--seq) (> (length ime--code) 0))
+    (cond
+     ;; 逐词确认：拿到剩余编码首选里第一个词的长度，把光标挪到它后面再查
+     ((and ime--awaiting-first-word (alist-get 'firstWord msg)
+           (equal (alist-get 'code msg) ime--code))
+      (setq ime--awaiting-first-word nil)
+      (ime--set-cursor (alist-get 'firstWord msg))
+      (ime--query))  ; 不重画：等这段的候选回来再一次画好
+     ;; 旧服务端不回 firstWord：退回转换剩余整串，照常显示这批候选，不卡住
+     ((and ime--awaiting-first-word (equal (alist-get 'code msg) ime--code))
+      (setq ime--awaiting-first-word nil)
+      (ime--set-cursor nil)
+      (ime--handle-candidates msg))
+     ((and (not ime--awaiting-first-word) (equal (alist-get 'code msg) (ime--before)))
+      (setq ime--candidates (append (alist-get 'items msg) nil)
+            ime--page (alist-get 'page msg)
+            ime--has-more (eq (alist-get 'hasMore msg) t)
+            ime--selected 0)
+      (when (timerp ime--render-timer) (cancel-timer ime--render-timer))
+      (setq ime--render-timer nil)
+      (ime--render)))))
+
 (defun ime--on-message (_ws frame)
   (let ((msg (json-read-from-string (websocket-frame-text frame))))
     (pcase (alist-get 'type msg)
@@ -131,14 +166,7 @@
       ("pong" (setq ime--last-pong (float-time)))
       ("candidates"
        ;; 只认最新 seq 且编码与当前组合一致的回复；组合已清空/已变化时丢弃
-       (when (and (= (alist-get 'seq msg) ime--seq)
-                  (equal (alist-get 'code msg) ime--code)
-                  (> (length ime--code) 0))
-         (setq ime--candidates (append (alist-get 'items msg) nil)
-               ime--page (alist-get 'page msg)
-               ime--has-more (eq (alist-get 'hasMore msg) t)
-               ime--selected 0)
-         (ime--render)))
+       (ime--handle-candidates msg))
       ("error"
        (message "ime: %s" (alist-get 'message msg))
        ;; 鉴权失败：清掉本会话缓存的密码，下次重连重新询问；不再自动重连以免反复报错
@@ -146,21 +174,88 @@
          (setq ime--session-password nil ime--want-connection nil)
          (ime--cancel-timers))))))
 
-(defun ime--query ()
+(defun ime--cursor-pos () (or ime--cursor (length ime--code)))
+(defun ime--before () "光标前要转换的编码。" (substring ime--code 0 (ime--cursor-pos)))
+(defun ime--after () "光标后暂不转换的编码。" (substring ime--code (ime--cursor-pos)))
+
+(defun ime--set-cursor (pos)
+  "把光标放到 POS；到末尾或越界时记为 nil。"
+  (setq ime--cursor (and pos (> pos 0) (< pos (length ime--code)) pos)))
+
+(defun ime--boundaries ()
+  "编码里各音节的结束位置：每两个按键一个音节，末尾落单的声母键单独算一个。"
+  (let ((n (length ime--code)) out)
+    (let ((i 2)) (while (<= i n) (push i out) (setq i (+ i 2))))
+    (when (cl-oddp n) (push n out))
+    (nreverse out)))
+
+(defun ime--query (&optional first-word)
+  "查光标前那段编码的候选。FIRST-WORD 非 nil 时查整串，并问首选里第一个词的长度。"
   (setq ime--seq (1+ ime--seq))
-  (ime--send `((type . "query") (seq . ,ime--seq) (code . ,ime--code)
-               (page . ,ime--page) (pageSize . ,ime-page-size))))
+  (ime--send `((type . "query") (seq . ,ime--seq)
+               (code . ,(if first-word ime--code (ime--before)))
+               (page . ,ime--page) (pageSize . ,ime-page-size)
+               ,@(when first-word '((firstWord . t)))
+               ;; 已选但还没插入的最后一个词，作为上下文（服务端优先于会话里的上一次上屏）
+               ,@(let ((last (car (last ime--pending))))
+                   (when last
+                     (let ((p (car (last (append (alist-get 'parts last) nil)))))
+                       `((prev . ((word . ,(alist-get 'word (or p last)))
+                                  (pinyin . ,(alist-get 'pinyin (or p last))))))))))))
+
+(defun ime--refresh ()
+  "编码或光标变了：作废旧候选、重新查询。不立即重画，等回包一次画好（同 pyim 一步到位，
+不闪烁）；80ms 还没回来再先显示编码，服务端慢时按键也看得见。"
+  (setq ime--candidates nil ime--page 0 ime--selected 0)
+  (when (timerp ime--render-timer) (cancel-timer ime--render-timer))
+  (setq ime--render-timer
+        (run-with-timer 0.08 nil (let ((buf (current-buffer)))
+                                   (lambda ()
+                                     (setq ime--render-timer nil)
+                                     (when (and (buffer-live-p buf) (> (length ime--code) 0)
+                                                (not ime--candidates))
+                                       (with-current-buffer buf (ime--render)))))))
+  (ime--query ime--awaiting-first-word))
+
+;; 光标处预览（同 pyim-preview）：显示「当前高亮候选 + 剩余拼音」，带下划线；
+;; 候选还没回来时显示编码。用空 overlay 的 before-string 显示，不改 buffer 内容，
+;; 光标落在预览之后（终端里实测，同 pyim）。
+(defface ime-preview-face '((t (:underline t))) "光标处预览的 face（同 pyim-preview-face）。")
+
+(defun ime--preview-string ()
+  "同 pyim：只预览光标前那段（候选 + 这段里没转换的拼音）；光标后的编码只在选词框里显示。"
+  (let ((item (nth ime--selected ime--candidates))
+        (before (ime--before))
+        (done (mapconcat (lambda (i) (alist-get 'word i)) ime--pending "")))
+    (if (not item)
+        (concat done before)
+      (let* ((consumed (alist-get 'consumed item))
+             (rest (cond ((alist-get 'rest item))
+                         ((and (integerp consumed) (< consumed (length before)))
+                          (substring before consumed))
+                         (t ""))))
+        (concat done (alist-get 'word item) rest)))))
+
+(defun ime--spaced (code)
+  "按两个按键一组用空格隔开（同 pyim 双拼选词框）。"
+  (mapconcat #'identity (seq-partition code 2) " "))
+
+(defun ime--code-display ()
+  "选词框里的编码：光标在中间时显示「ni hk | ui jx」（同 Lenic 的 pyim 补丁）。"
+  (if (string-empty-p (ime--after))
+      (ime--spaced ime--code)
+    (concat (ime--spaced (ime--before)) " | " (ime--spaced (ime--after)))))
 
 (defun ime--render ()
-  "组合串用 overlay 显示在光标处，候选单行显示在 echo area（同 pyim one-line）。"
+  "光标处显示预览（同 pyim），候选单行显示在 echo area（同 pyim one-line）。"
   (ime--clear-overlay)
   (when (> (length ime--code) 0)
     (setq ime--overlay (make-overlay (point) (point)))
-    (overlay-put ime--overlay 'after-string
-                 (propertize ime--code 'face 'underline)))
+    (overlay-put ime--overlay 'before-string
+                 (propertize (ime--preview-string) 'face 'ime-preview-face)))
   (when ime--candidates
     (message "%s %s"
-             ime--code
+             (ime--code-display)
              (mapconcat
               (lambda (i)
                 (let ((w (alist-get 'word (nth i ime--candidates))))
@@ -173,8 +268,22 @@
   (when (overlayp ime--overlay) (delete-overlay ime--overlay) (setq ime--overlay nil)))
 
 (defun ime--reset ()
-  (setq ime--code "" ime--candidates nil ime--page 0 ime--selected 0)
+  (setq ime--code "" ime--candidates nil ime--page 0 ime--selected 0 ime--force-chinese nil
+        ime--cursor nil ime--awaiting-first-word nil ime--pending nil)
+  (when (timerp ime--render-timer) (cancel-timer ime--render-timer))
+  (setq ime--render-timer nil)
   (ime--clear-overlay))
+
+(defun ime--finish (&optional raw)
+  "结束组合：把已选结果（和原样上屏的 RAW 编码）一次性插入正文，再逐个通知服务端学习。"
+  (let ((items ime--pending)
+        (text (concat (mapconcat (lambda (i) (alist-get 'word i)) ime--pending "") (or raw ""))))
+    (ime--reset)
+    (unless (string-empty-p text)
+      (ime--chain-check)
+      (insert text)
+      (ime--chain-advance)
+      (mapc #'ime--learn items))))
 
 (defvar ime--chain-end nil
   "上一次上屏（或句内标点）结束处的 marker。下次上屏时光标不在这里、或换了 buffer，
@@ -204,38 +313,189 @@
                    (pinyin . ,(alist-get 'pinyin p)))))))
 
 (defun ime--commit (index)
-  "上屏第 INDEX 个候选。候选只覆盖编码前段（consumed）时，剩余编码继续组合。"
+  "上屏第 INDEX 个候选（只针对光标前那段），之后按 Lenic 的 pyim 补丁放光标：
+- 光标前那段还有没转换的：光标停在它们之后，光标后的编码继续保留；
+- 光标前那段全部转换完、光标后还有：光标只向后移一个词（逐词确认），
+  避免把后面整段拼成的整句首选一次性上屏；
+- 没有编码了：结束组合，已选结果一次性插入。
+选好的词先攒在 `ime--pending' 里，留在预览中带下划线（同 pyim）。"
   (let ((item (nth index ime--candidates)))
     (if (not item)
-        (ime--reset)
-      (let* ((consumed (alist-get 'consumed item))
-             (rest (if (and (integerp consumed) (< consumed (length ime--code)))
-                       (substring ime--code consumed)
-                     "")))
-        (ime--chain-check)
-        (insert (alist-get 'word item))
-        (ime--chain-advance)
-        (ime--learn item)
-        (if (string-empty-p rest)
-            (ime--reset)
-          (setq ime--code rest ime--page 0 ime--candidates nil ime--selected 0)
-          (ime--render)
-          (message "%s" ime--code)
-          (ime--query))))))
+        (ime--finish)
+      (let* ((before (ime--before))
+             (after (ime--after))
+             (consumed (alist-get 'consumed item))
+             (used (if (and (integerp consumed) (< consumed (length before))) consumed (length before)))
+             (untranslated (- (length before) used)))
+        (setq ime--pending (append ime--pending (list item))
+              ime--code (concat (substring before used) after))
+        (cond
+         ((string-empty-p ime--code) (ime--finish))
+         ((> untranslated 0)
+          (ime--set-cursor untranslated)
+          (ime--refresh))
+         (t
+          (ime--set-cursor nil)
+          (setq ime--awaiting-first-word t)
+          (ime--refresh)))))))
+
+;;; 中英文判断（与 pyim 一致）
+;; pyim 的判断分两层（pyim-process-input-chinese-p）：
+;; 1. 环境：没有手动切英文（ime--input-ascii），且探针没有判为英文；M-j 转换时强制中文。
+;; 2. 按键：组合串为空时按键要是首字符（a-z），组合中要是后续字符（a-z 和 ;）。
+;; 标点的全/半角也跟环境走：环境是英文时标点一律半角（pyim-process--punctuation-full-width-p）。
+
+(defconst ime--first-chars "abcdefghijklmnopqrstuvwxyz" "微软双拼首字符（同 pyim）。")
+(defconst ime--rest-chars "abcdefghijklmnopqrstuvwxyz;" "微软双拼后续字符（同 pyim）。")
+
+(defvar ime--input-ascii nil "手动切到英文（同 pyim-process--input-ascii）；`ime-toggle-chinese' 切换。")
+
+(defun ime--char-before-to-string (offset)
+  "光标前第 OFFSET+1 个字符（同 pyim-char-before-to-string）。"
+  (let ((pos (- (point) offset)))
+    (when (> pos (point-min))
+      (char-to-string (char-before pos)))))
+
+(defun ime-probe-dynamic-english ()
+  "同 `pyim-probe-dynamic-english'：
+1. 从光标往前找第一个非数字字符，是中文就输入中文，否则输入英文；
+2. 光标在行首（缩进之前）时，往前找第一个非空白字符判断；
+3. 组合中一律中文。返回非 nil 表示输入英文。"
+  (let* ((offset 0)
+         (before (ime--char-before-to-string offset)))
+    (while (and before (cl-search before "0123456789"))
+      (cl-incf offset)
+      (setq before (ime--char-before-to-string offset)))
+    (if (<= (point) (save-excursion (back-to-indentation) (point)))
+        (not (or (string-match-p "\\cc" (or (save-excursion
+                                              (when (re-search-backward "[^[:space:]\n]" nil t)
+                                                (char-to-string (char-after (point)))))
+                                            ""))
+                 (> (length ime--code) 0)))
+      (not (or (string-match-p "\\cc" (or before ""))
+               (> (length ime--code) 0))))))
+
+(defun ime-probe-dynamic-english-bol ()
+  "同 Lenic 配置里的 `my/pyim-probe-dynamic-english'：行首（缩进之前）强制英文，
+不再向上一行找字符；其余同 `ime-probe-dynamic-english'。"
+  (if (<= (point) (save-excursion (back-to-indentation) (point)))
+      (not (> (length ime--code) 0))
+    (ime-probe-dynamic-english)))
+
+(defun ime-probe-org-structure-template ()
+  "同 `pyim-probe-org-structure-template'：org-mode 里输入 <s 这类结构模板时用英文。"
+  (when (eq major-mode 'org-mode)
+    (let ((line-string (buffer-substring (line-beginning-position) (point))))
+      (and (looking-at "[ \t]*$")
+           (string-match "^[ \t]*<\\([a-zA-Z]*\\)$" line-string)))))
+
+(defcustom ime-english-input-switch-functions
+  '(ime-probe-dynamic-english-bol ime-probe-org-structure-template)
+  "任一函数返回非 nil 时输入英文（同 `pyim-english-input-switch-functions'）。
+默认对齐 Lenic 的 pyim 配置；想要 pyim 原版行首行为，把第一项换成 `ime-probe-dynamic-english'。"
+  :type '(repeat function))
+
+(defun ime--auto-english-p ()
+  (cl-some (lambda (f) (and (functionp f) (funcall f))) ime-english-input-switch-functions))
+
+(defun ime--chinese-env-p ()
+  "环境层判断（同 pyim-process--input-chinese-predicate-1），光标颜色也用它。"
+  (or ime--force-chinese
+      (and (not ime--input-ascii) (not (ime--auto-english-p)))))
+
+(defun ime--input-chinese-p (ch)
+  "按键 CH 是否进入中文组合（同 pyim-process-input-chinese-p）。"
+  (and (ime--chinese-env-p)
+       (if (string-empty-p ime--code)
+           (seq-contains-p ime--first-chars ch)
+         (seq-contains-p ime--rest-chars ch))))
+
+;;; 标点（同 pyim-punctuation-dict 默认值；成对的引号左右交替）
+
+(defvar ime--punctuation-dict
+  '((?' "‘" "’") (?\" "“" "”") (?_ "——") (?^ "…") (?\] "】") (?\[ "【")
+    (?@ "◎") (?? "？") (?> "》") (?= "＝") (?< "《") (?\; "；") (?: "：")
+    (?/ "、") (?. "。") (?- "－") (?, "，") (?+ "＋") (?* "×") (?\) "）")
+    (?\( "（") (?& "※") (?% "％") (?$ "￥") (?# "＃") (?! "！") (?` "・")
+    (?~ "～") (?} "』") (?| "÷") (?{ "『"))
+  "半角 → 全角标点表，与 pyim-punctuation-dict 默认值一致。")
+
+(defvar ime--pair-open (make-hash-table) "成对标点（引号）下一次是否出左半边。")
+
+(defun ime--punct-p (ch) (assq ch ime--punctuation-dict))
+
+(defun ime--half-width-p (ch)
+  "同 pyim-punctuation-half-width-functions 的两个探针：行首、紧跟半角标点。"
+  (and (ime--punct-p ch)
+       (or (string-match-p "^[ \t]*$" (buffer-substring (line-beginning-position) (point)))
+           (let ((before (char-before)))
+             (and before (ime--punct-p before))))))
+
+(defun ime--full-width (ch)
+  "CH 对应的全角标点；引号左右交替。"
+  (let ((entry (cdr (ime--punct-p ch))))
+    (if (cdr entry)
+        (let ((open (gethash ch ime--pair-open t)))
+          (puthash ch (not open) ime--pair-open)
+          (if open (car entry) (cadr entry)))
+      (car entry))))
+
+(defun ime--handle-char (ch was-composing)
+  "上屏单个按键（同 pyim-process-select-handle-char）：标点按环境决定全/半角。
+WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点时环境恒为中文）。"
+  (if (and (ime--punct-p ch)
+           (not ime--input-ascii)
+           (or was-composing (not (ime--auto-english-p)))
+           (not (ime--half-width-p ch)))
+      (insert (ime--full-width ch))
+    (insert ch))
+  (when (ime--punct-p ch)
+    ;; 句末标点断句；其他标点链不断，只把链尾推进到标点之后
+    (if (memq ch '(?. ?! ??)) (ime--chain-end-sentence) (ime--chain-advance))))
+
+;;; 按键
+
+(defun ime--commit-or-flush ()
+  "组合中：有候选就上屏当前候选，没候选就把编码原样上屏（同 pyim 候选退化为编码本身）。
+返回是否处于组合中。剩余编码（候选只覆盖前段时）也原样上屏，不丢按键。"
+  (when (> (length ime--code) 0)
+    (if ime--candidates
+        (let ((item (nth ime--selected ime--candidates))
+              (before (ime--before)))
+          (let* ((consumed (alist-get 'consumed item))
+                 (used (if (and (integerp consumed) (< consumed (length before))) consumed (length before))))
+            (setq ime--pending (append ime--pending (list item)))
+            (ime--finish (concat (substring before used) (ime--after)))))
+      (ime--finish ime--code))
+    t))
 
 (defun ime--self-insert ()
+  "字母、; 和标点键（同 pyim-self-insert-command）。"
   (interactive)
-  (let ((ch (string last-command-event)))
-    (if (or (not ime--chinese) (not ime--authed))
-        (insert ch)                       ; 英文/断连直通
-      (setq ime--code (concat ime--code ch) ime--page 0)
-      (ime--query))))
+  (let ((ch last-command-event))
+    (cond
+     ;; 断连：英文直通（03 §5，打字不能断）
+     ((not ime--authed)
+      (when (> (length ime--code) 0) (ime--finish ime--code))
+      (insert ch))
+     ((ime--input-chinese-p ch)
+      ;; 插在光标处（同 pyim 在 entered buffer 的光标处插入）
+      (let ((pos (ime--cursor-pos)))
+        (setq ime--code (concat (substring ime--code 0 pos) (string ch) (substring ime--code pos))
+              ime--page 0)
+        (when ime--cursor (ime--set-cursor (1+ pos))))
+      (ime--refresh))
+     (t (ime--handle-char ch (ime--commit-or-flush))))))
 
 (defun ime--backspace ()
   (interactive)
   (if (> (length ime--code) 0)
-      (progn (setq ime--code (substring ime--code 0 -1) ime--page 0)
-             (if (> (length ime--code) 0) (ime--query) (ime--reset)))
+      (let ((pos (ime--cursor-pos)))
+        (setq ime--code (concat (substring ime--code 0 (1- pos)) (substring ime--code pos))
+              ime--page 0)
+        ;; 光标退到开头时改为转换整串（同 pyim 光标在开头的行为）
+        (ime--set-cursor (and ime--cursor (1- pos)))
+        (if (> (length ime--code) 0) (ime--refresh) (ime--reset)))
     (call-interactively #'backward-delete-char-untabify)))
 
 (defun ime--select-digit ()
@@ -255,46 +515,36 @@
          (message "ime: 无候选，退格删编码或 C-g 取消"))
         (t (insert " "))))
 
-;; 中文标点（对齐 pyim 现状）：中文状态下转全角；行首（缩进前）或紧跟标点时用半角，
-;; 同 pyim-punctuation-half-width-functions 的两个探针。引号左右交替。
-(defvar ime--punctuation-alist
-  '((?, . "，") (?. . "。") (?/ . "、") (?! . "！") (?: . "：")
-    (?\( . "（") (?\) . "）") (?< . "《") (?> . "》") (?- . "——")
-    (?_ . "——") (?^ . "……") (?` . "·") (?~ . "～") (?$ . "￥")
-    ;; 以下按 pyim-punctuation-dict 默认值补齐（原先漏掉，按下去是英文半角）
-    (?? . "？") (?\[ . "【") (?\] . "】") (?{ . "『") (?} . "』")
-    (?@ . "◎") (?# . "＃") (?% . "％") (?& . "※") (?* . "×")
-    (?+ . "＋") (?= . "＝") (?| . "÷")))
-(defvar ime--quote-open t)
-(defvar ime--single-quote-open t)
-
-(defun ime--punctuation ()
+(defun ime--return ()
+  "组合中回车：已选结果 + 编码原样上屏；否则照常换行。
+（pyim 回车会丢掉多步选词里已选的词，这里保留，免得白选。）"
   (interactive)
-  (let ((ch last-command-event))
-    (if (or (not ime--chinese) (not ime--authed))
-        (insert ch)
-      ;; 组合中先上屏当前候选，再出标点；候选只覆盖前段时，剩余编码按原样上屏，不丢按键
-      (when ime--candidates (ime--commit ime--selected))
-      (when (> (length ime--code) 0) (insert ime--code))
-      (ime--reset)
-      (let ((half-width (or (<= (point) (save-excursion (back-to-indentation) (point)))
-                            (let ((before (char-before)))
-                              (and before (string-match-p "[[:punct:]]" (string before)))))))
-        (insert (cond (half-width (string ch))
-                      ((eq ch ?\") (prog1 (if ime--quote-open "“" "”")
-                                     (setq ime--quote-open (not ime--quote-open))))
-                      ((eq ch ?') (prog1 (if ime--single-quote-open "‘" "’")
-                                    (setq ime--single-quote-open (not ime--single-quote-open))))
-                      (t (or (alist-get ch ime--punctuation-alist) (string ch))))))
-      ;; 句末标点断句；句内标点（逗号等）链不断，只把链尾推进到标点之后
-      (if (memq ch '(?. ?! ??)) (ime--chain-end-sentence) (ime--chain-advance)))))
+  (if (> (length ime--code) 0)
+      (ime--finish ime--code)
+    (call-interactively (or (lookup-key (current-global-map) (kbd "RET")) #'newline))))
 
-(defun ime--semicolon ()
-  "微软双拼 ; 是 ing 韵母键；不在组合中时出中文分号。"
+(defun ime-backward-syllable ()
+  "组合中光标后退一个音节，最多退到第一个音节后面（同 Lenic 的 my/pyim-backward-imelem）；
+不在组合中时照常 `backward-word'。"
   (interactive)
-  (if (and ime--chinese ime--authed (= (length ime--code) 0))
-      (progn (insert "；") )
-    (ime--self-insert)))
+  (if (string-empty-p ime--code)
+      (call-interactively #'backward-word)
+    (let* ((pos (ime--cursor-pos))
+           (first (car (ime--boundaries)))
+           (target (car (last (seq-filter (lambda (b) (< b pos)) (ime--boundaries))))))
+      (ime--set-cursor (max first (or target first)))
+      (ime--refresh))))
+
+(defun ime-forward-syllable ()
+  "组合中光标前进一个音节；不在组合中时照常 `forward-word'。"
+  (interactive)
+  (if (string-empty-p ime--code)
+      (call-interactively #'forward-word)
+    (let* ((pos (ime--cursor-pos))
+           (target (seq-find (lambda (b) (> b pos)) (ime--boundaries))))
+      (if target
+          (progn (ime--set-cursor target) (ime--refresh))
+        (ime--render)))))
 
 (defun ime--move (delta)
   (when ime--candidates
@@ -306,38 +556,85 @@
     (when (and (>= next 0) (or (< delta 0) ime--has-more))
       (setq ime--page next) (ime--query))))
 
-(defun ime-toggle-chinese ()
-  "中英文切换（同 pyim 光标色指示）。"
+(defun ime--find-entered-at-point ()
+  "同 pyim-process--find-entered-at-point：取光标前（行首到光标）末尾一串编码字符，
+允许夹 ' 和 - 以及尾随空格。返回 (编码 . 要删的字符数)。"
+  (let ((case-fold-search nil)
+        (line (buffer-substring-no-properties (line-beginning-position) (point))))
+    (when (string-match "[abcdefghijklmnopqrstuvwxyz;'-]+ *$" line)
+      (let* ((raw (replace-regexp-in-string "^[-']+" "" (match-string 0 line)))
+             (code (replace-regexp-in-string "[ '-]+" "" raw)))
+        (when (> (length code) 0)
+          (cons code (length raw)))))))
+
+;;;###autoload
+(defun ime-convert-string-at-point ()
+  "把光标前的英文串转成编码，立即进入待确认（同 `pyim-convert-string-at-point'）。
+光标前是标点时改为全/半角互换。没开 `ime-mode' 时先打开。"
   (interactive)
-  (setq ime--chinese (not ime--chinese))
+  ;; 同 pyim--activate-pyim：没开就先打开输入法
+  (unless ime-mode (activate-input-method "ime"))
+  (let* ((before (char-before))
+         (full (and before (ime--half-of-full before))))
+    (cond
+     ((> (length ime--code) 0) (message "ime: 正在组合中"))
+     ;; 光标前是半角标点 → 全角
+     ((and before (ime--punct-p before))
+      (delete-char -1) (insert (ime--full-width before)))
+     ;; 光标前是全角标点 → 半角
+     (full (delete-char -1) (insert full))
+     ;; 刚打开、连接还在建立时不拒绝：编码先挂着，鉴权通过后 `ime--on-authed' 会重发 query
+     ((and (not ime--authed) (not ime--want-connection)) (message "ime: 未连接服务端"))
+     (t
+      (let ((found (ime--find-entered-at-point)))
+        (if (not found)
+            (message "ime: 光标前没有可转换的编码")
+          (delete-char (- (cdr found)))
+          (setq ime--code (car found) ime--page 0 ime--force-chinese t)
+          (ime--render)
+          (ime--query)))))))
+
+(defun ime--half-of-full (char)
+  "CHAR 是全角标点时返回对应的半角字符串。"
+  (let ((s (char-to-string char)) result)
+    (dolist (e ime--punctuation-dict result)
+      (when (member s (cdr e)) (setq result (char-to-string (car e)))))))
+
+(defun ime-toggle-chinese ()
+  "手动切换中英文（同 pyim-process-toggle-input-ascii）。"
+  (interactive)
+  (setq ime--input-ascii (not ime--input-ascii))
   (ime--reset)
-  (set-cursor-color (if ime--chinese ime-cursor-color-chinese ime-cursor-color-english))
-  (message "ime: %s" (if ime--chinese "中文" "英文")))
+  (ime--indicator)
+  (message "ime: %s" (if ime--input-ascii "英文" "中文（按上下文自动切换）")))
 
 (defvar ime-mode-map
   (let ((map (make-sparse-keymap)))
-    (dolist (ch (number-sequence ?a ?z))
+    (dolist (ch (append (number-sequence ?a ?z) (number-sequence ?A ?Z)
+                        (mapcar #'car ime--punctuation-dict)))
       (define-key map (string ch) #'ime--self-insert))
-    (define-key map ";" #'ime--semicolon) ; 微软双拼 ing 键；无组合时中文分号
-    (dolist (ch '(?, ?. ?/ ?! ?: ?\( ?\) ?< ?> ?- ?_ ?^ ?` ?~ ?$ ?\" ?'
-                  ?? ?\[ ?\] ?{ ?} ?@ ?# ?% ?& ?* ?+ ?= ?|))
-      (define-key map (string ch) #'ime--punctuation))
     (dolist (ch (number-sequence ?1 ?9))
       (define-key map (string ch) #'ime--select-digit))
     (define-key map (kbd "SPC") #'ime--space)
     (define-key map (kbd "DEL") #'ime--backspace)
+    (define-key map (kbd "RET") #'ime--return)
+    ;; C-g：已选结果与编码一起丢弃（同 pyim-quit-clear）
     (define-key map (kbd "C-g") (lambda () (interactive) (ime--reset) (message "")))
-    (define-key map (kbd "RET") (lambda () (interactive)
-                                  (if (> (length ime--code) 0)
-                                      (progn (insert ime--code) (ime--reset))
-                                    (newline))))
+    ;; 同 Lenic 的 pyim 配置（M-j 绑 pyim-convert-string-at-point）
+    (define-key map (kbd "M-j") #'ime-convert-string-at-point)
+    (define-key map (kbd "M-b") #'ime-backward-syllable)
+    (define-key map (kbd "M-f") #'ime-forward-syllable)
     ;; 组合中捕获的 Ctrl 方向键（服务端配置下发同款键位）
     ;; 无组合时透传原命令，不干预。按组合串判断而非候选：候选未回来时也不透传。
-    (define-key map (kbd "C-f") (lambda () (interactive) (if (> (length ime--code) 0) (ime--move 1) (forward-char))))
-    (define-key map (kbd "C-b") (lambda () (interactive) (if (> (length ime--code) 0) (ime--move -1) (backward-char))))
+    (define-key map (kbd "C-f") (lambda () (interactive) (if (> (length ime--code) 0) (ime--move 1) (call-interactively #'forward-char))))
+    (define-key map (kbd "C-b") (lambda () (interactive) (if (> (length ime--code) 0) (ime--move -1) (call-interactively #'backward-char))))
     (define-key map (kbd "C-n") (lambda () (interactive) (if (> (length ime--code) 0) (ime--page-turn 1) (call-interactively #'next-line))))
     (define-key map (kbd "C-p") (lambda () (interactive) (if (> (length ime--code) 0) (ime--page-turn -1) (call-interactively #'previous-line))))
     map))
+
+;;; 光标颜色（同 Lenic 的 my/pyim-indicator-with-cursor-color）
+;; 主题色 = 当前 buffer 没开 ime-mode；蓝色 = 开着、输入英文；绿色 = 开着、输入中文。
+;; 和 pyim 一样挂在 post-command-hook 上，每条命令后按当前环境重设。
 
 (defun ime--theme-cursor-color ()
   "当前主题的光标颜色（同 pyim 配置里的做法）：cursor face 背景色，缺省用前景色。"
@@ -346,19 +643,54 @@
         color
       (face-foreground 'default nil t))))
 
+(defun ime--indicator-color ()
+  (cond ((not ime-mode) (ime--theme-cursor-color))
+        ;; 断连时打字是英文直通，显示英文色，免得绿色误导
+        ((and ime--authed (ime--chinese-env-p)) ime-cursor-color-chinese)
+        (t ime-cursor-color-english)))
+
+(defun ime--indicator ()
+  (ignore-errors
+    (let ((color (ime--indicator-color)))
+      ;; 图形界面下颜色没变不重设，避免无谓刷新；终端下照常设
+      ;; （Lenic 的 pkg-terminal.el 靠它把颜色同步到终端，并已按终端去重）
+      (unless (and (display-graphic-p) (equal color (frame-parameter nil 'cursor-color)))
+        (set-cursor-color color)))))
+
+(defun ime--any-buffer-on-p ()
+  (seq-some (lambda (b) (buffer-local-value 'ime-mode b)) (buffer-list)))
+
 ;;;###autoload
 (define-minor-mode ime-mode
-  "本地 Node 输入法（微软双拼）。开启时自动连接服务端。"
+  "本地 Node 输入法（微软双拼），中英文切换规则同 pyim 动态英文探针。开启时自动连接服务端。"
   :lighter " IME"
   :keymap ime-mode-map
   (if ime-mode
-      (progn (unless ime--authed (ime-connect))
-             (set-cursor-color (if ime--chinese
-                                   ime-cursor-color-chinese
-                                 ime-cursor-color-english)))
+      (progn (unless (or ime--authed ime--want-connection) (ime-connect))
+             (add-hook 'post-command-hook #'ime--indicator)
+             (ime--indicator))
     (ime--reset)
-    ;; 关掉后恢复主题光标色（主题色=没开输入法，同 pyim 现状）
-    (set-cursor-color (ime--theme-cursor-color))))
+    (setq ime--force-chinese nil)
+    ;; 直接 M-x ime-mode 关掉时，同步清掉输入法状态（不调 deactivate-input-method，免得递归）
+    (when (equal current-input-method "ime")
+      (setq current-input-method nil current-input-method-title nil))
+    ;; 其他 buffer 都没开时停掉指示器，恢复主题光标色（同 pyim-indicator--stop-daemon）
+    (unless (ime--any-buffer-on-p) (remove-hook 'post-command-hook #'ime--indicator))
+    (ime--indicator)))
+
+;;; 注册为 Emacs 输入法（同 pyim）：(setq default-input-method "ime") 后用 C-\ 切换
+
+;;;###autoload
+(defun ime-activate (&optional _name)
+  "`register-input-method' 的激活函数：打开 `ime-mode'。"
+  (ime-mode 1)
+  (setq-local deactivate-current-input-method-function #'ime-deactivate))
+
+(defun ime-deactivate ()
+  (ime-mode -1))
+
+;;;###autoload
+(register-input-method "ime" "Chinese-GB" #'ime-activate "中" "本地 Node 输入法（微软双拼）")
 
 (provide 'ime)
 ;;; ime.el ends here
