@@ -305,3 +305,19 @@ test('候选配比：词组40% 关联40% 单字20%，某类消失后重新分配
   assert.strictEqual(new Set(all).size, all.length);
   assert.ok(allWords(e, 'xiks').includes('隙'), '单字不限量，翻页能到低频字');
 });
+
+test('前缀缓存：重复查询结果一致，缓存后学习立即生效', { skip: !hasDict }, () => {
+  const e = mk();
+  // 先查 xi 把预置前缀行进缓存，重复查询应完全一致
+  const before = words(e, 'xi');
+  assert.deepStrictEqual(words(e, 'xi'), before);
+  // 用户行不进缓存：缓存后学的自造词下一次查询立即出现并排最前
+  e.learn('夕夕', 'xixi');
+  assert.strictEqual(words(e, 'xixi')[0], '夕夕');
+  // 预置词档内加分也不被缓存挡住：学过的预置词分数上升但不进用户档
+  const xiBefore = e.queryCandidates('xi', 0, 30).items.find(i => i.word === '洗');
+  for (let k = 0; k < 5; k++) e.learn('洗', 'xi');
+  const xiAfter = e.queryCandidates('xi', 0, 30).items.find(i => i.word === '洗');
+  assert.ok(xiAfter.score > xiBefore.score && xiAfter.score <= 100,
+    `洗 ${xiBefore.score} → ${xiAfter.score}`);
+});

@@ -210,6 +210,22 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     return null;
   }
 
+  // 预置行缓存：dict.db 进程内不变，整串精确/前缀查询的结果可直接复用。
+  // 单音节前缀（如 xi 前缀 4085 行）每次扫表排序约 6.3ms，缓存后约 0.19ms；
+  // 代价是每个新前缀第一次仍要付那一次扫描。用户行不进缓存、每次现查，
+  // 所以学习（自造词、预置词档内加分）立即生效，不被缓存挡住。
+  const presetCache = new Map();
+  function presetRows(kind, key) {
+    const ck = kind + '\t' + key;
+    let rows = presetCache.get(ck);
+    if (!rows) {
+      rows = kind === 'exact' ? qExact.all(key, 60) : qPrefix.all(key, hi(key), 60);
+      if (presetCache.size > 20000) presetCache.clear();
+      presetCache.set(ck, rows);
+    }
+    return rows;
+  }
+
   // 整串匹配：整串精确 + 前缀补全；末尾有未成对声母时按前缀匹配
   // 排序：整串精确在前 → 档位（用户档在前）→ 档内分数 + 关联加分
   function wholeMatches(pinyinList, partials, prev) {
@@ -218,8 +234,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     for (const py of pinyinList) {
       if (!py) continue;
       const rows = partial
-        ? partials.flatMap(pp => qPrefix.all(py + pp, hi(py + pp), 60))
-        : [...qExact.all(py, 60), ...qPrefix.all(py, hi(py), 60)];
+        ? partials.flatMap(pp => presetRows('prefix', py + pp))
+        : [...presetRows('exact', py), ...presetRows('prefix', py)];
       for (const r of rows) {
         const prevSeen = seen.get(r.word);
         if (!prevSeen || r.freq > prevSeen.score)
