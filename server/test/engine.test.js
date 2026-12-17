@@ -98,6 +98,20 @@ test('关联：只在给出 prev 时记录，跨句（无 prev）不学', { skip
   assert.strictEqual(first(e, 'womfuixm').word, '我们实现');
 });
 
+test('关联组合：手动组词一次后作为第二梯度候选出现，不造词条', { skip: !hasDict }, () => {
+  const e = mk();
+  // 学之前：词库无「空隙」，候选里不应出现这个组合
+  assert.ok(!words(e, 'ksxi').includes('空隙'));
+  // 手动逐字组「空→隙」上屏一次，只记关联热度
+  e.learn('空', 'kong');
+  e.learn('隙', 'xi', W('空', 'kong'));
+  const items = e.queryCandidates('ksxi', 0, 5).items;
+  assert.strictEqual(items[0].word, '空袭', '整串精确词仍排第一');
+  assert.strictEqual(items[2].word, '空隙', '词组配额 2 个之后是关联组合');
+  assert.deepStrictEqual(items[2].parts.map(p => p.word), ['空', '隙'],
+    '带构成 parts，选中后逐段学习、不造新词条');
+});
+
 test('切分：常用单字进用户档后不把整句拆碎', { skip: !hasDict }, () => {
   const e = mk();
   for (let k = 0; k < 5; k++) { e.learn('现', 'xian'); e.learn('在', 'zai'); }
@@ -105,12 +119,13 @@ test('切分：常用单字进用户档后不把整句拆碎', { skip: !hasDict 
   assert.ok(top.parts.some(p => p.word === '现在'), `整句为 ${top.parts.map(p => p.word).join('|')}`);
 });
 
-test('短编码行为不变：nihk→你好，vsgo→中国，单字母 3 单字 + 2 词', { skip: !hasDict }, () => {
+test('短编码：nihk→你好，vsgo→中国，单字母按配比 3 词 + 2 单字（词在字前）', { skip: !hasDict }, () => {
   const e = mk();
   assert.strictEqual(words(e, 'nihk')[0], '你好');
   assert.strictEqual(words(e, 'vsgo')[0], '中国');
   const z = e.queryCandidates('z', 0, 5).items;
-  assert.strictEqual(z.filter(i => i.layer === 'char').length, 3);
+  assert.strictEqual(z.filter(i => i.layer === 'char').length, 2);
+  assert.ok(z.slice(0, 3).every(i => [...i.word].length > 1), '词在单字前');
 });
 
 test('学习持久化：重建引擎后用户词与关联仍在', { skip: !hasDict }, () => {
@@ -274,4 +289,19 @@ test('单字平时有上限，翻页翻过末页才补齐：低频字（隙，xi
   assert.ok(full.candidates.some(c => c.word === '隙' && c.keys === 2));
   assert.ok(full.candidates.length >= nChars);
   assert.strictEqual(full.moreCandidates, false);
+});
+
+test('候选配比：词组40% 关联40% 单字20%，某类消失后重新分配', { skip: !hasDict }, () => {
+  const e = mk();
+  e.learn('空', 'kong'); e.learn('隙', 'xi', W('空', 'kong'));
+  const p0 = e.queryCandidates('ksxi', 0, 5).items;
+  // 页内：2 词组 + 1 关联（不足 2，空缺由词组补）+ 1 单字，单字在最后
+  assert.deepStrictEqual(p0.map(i => i.word), ['空袭', '空闲', '空隙', '空心', '空']);
+  // 无关联时词:字=2:1（单字母 z：3 词 2 字）
+  const z = e.queryCandidates('z', 0, 5).items;
+  assert.strictEqual(z.filter(i => [...i.word].length === 1).length, 2);
+  // 翻页不重复、单字不限量最终能翻到低频字
+  const all = allWords(e, 'ksxi');
+  assert.strictEqual(new Set(all).size, all.length);
+  assert.ok(allWords(e, 'xiks').includes('隙'), '单字不限量，翻页能到低频字');
 });

@@ -182,7 +182,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   function segment(options, prev) {
     const n = options.length;
     const beams = Array.from({ length: n + 1 }, () => []);
-    beams[0] = [{ cost: 0, words: [], last: prev || null }];
+    beams[0] = [{ cost: 0, words: [], last: prev || null, assoc: 0 }];
     for (let i = 0; i < n; i++) {
       if (!beams[i].length) continue;
       for (let j = i + 1; j <= Math.min(n, i + MAX_WORD_SYLLABLES); j++) {
@@ -190,8 +190,10 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         if (!words.length) continue;
         for (const path of beams[i]) {
           for (const w of words) {
-            const cost = path.cost + wordCost(w, j - i) - ASSOC_DP_W * Math.log2(1 + assocHeat(path.last, w));
-            beams[j].push({ cost, words: [...path.words, { ...w, syllables: j - i }], last: w });
+            const heat = assocHeat(path.last, w);
+            const cost = path.cost + wordCost(w, j - i) - ASSOC_DP_W * Math.log2(1 + heat);
+            beams[j].push({ cost, words: [...path.words, { ...w, syllables: j - i }], last: w,
+                            assoc: path.assoc + heat });
           }
         }
         // 剪枝：按代价保留前 BEAM 条，同一末词只留最优
@@ -201,7 +203,10 @@ function createEngine({ dict, user, now = () => Date.now() }) {
           .slice(0, BEAM);
       }
     }
-    for (let k = n; k > 0; k--) if (beams[k].length) return { reach: k, words: beams[k][0].words };
+    // paths：同覆盖范围的备选切分（已按代价排序）；候选生成用它把关联组合
+    // 作为第二梯度候选给出，而不是只让最优切分露面（02 §6.2）
+    for (let k = n; k > 0; k--) if (beams[k].length)
+      return { reach: k, words: beams[k][0].words, paths: beams[k] };
     return null;
   }
 
@@ -239,20 +244,55 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     tier(b) - tier(a) ||
     (b.score + ctxBonus(prev, b)) - (a.score + ctxBonus(prev, a));
 
+  // 候选配比（Lenic 2026-12-17）：系统词组 40%、关联组合 40%、单字 20%，
+  // 按页分配名额，页内顺序词组 > 关联 > 单字（词语总在单字前）。
+  // 某类消失后剩余类别按原权重比重新分配（无关联时词:字=2:1）；
+  // 某类在页内不足时，空缺名额按 词组 > 关联 > 单字 顺序由其余类别补满。
+  // 类内保持原有排序（整串精确/整句首选仍是词组类第一）。
+  function mergeQuota(list, pageSize) {
+    const pools = [[], [], []]; // 词组 / 关联组合 / 单字
+    for (const r of list) pools[r.assocCombo ? 1 : ([...r.word].length === 1 ? 2 : 0)].push(r);
+    const weights = [2, 2, 1];
+    const out = [];
+    const idx = [0, 0, 0];
+    const remain = k => pools[k].length - idx[k];
+    while (remain(0) + remain(1) + remain(2) > 0) {
+      const present = [0, 1, 2].filter(k => remain(k) > 0);
+      const totalW = present.reduce((a, k) => a + weights[k], 0);
+      const quota = [0, 0, 0];
+      let assigned = 0;
+      for (const k of present) { quota[k] = Math.floor(pageSize * weights[k] / totalW); assigned += quota[k]; }
+      // 余数按小数部分大者优先，同分按类别顺序
+      const frac = present.map(k => [pageSize * weights[k] / totalW - quota[k], k])
+        .sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+      for (let i = 0; assigned < pageSize && i < frac.length; i++, assigned++) quota[frac[i][1]]++;
+      // 输出顺序：词组配额、关联配额、补满的词组/关联、单字配额、补满的单字。
+      // 这样某类不足时其余类别补满，但关联组合仍紧随词组配额之后、单字仍在最后。
+      const take = [0, 1, 2].map(k => Math.min(quota[k], remain(k)));
+      let leftover = pageSize - take.reduce((a, b) => a + b, 0);
+      const fill = [0, 0, 0];
+      for (const k of [0, 1, 2]) { fill[k] = Math.min(leftover, remain(k) - take[k]); leftover -= fill[k]; }
+      const emit = (k, n) => { out.push(...pools[k].slice(idx[k], idx[k] + n)); idx[k] += n; };
+      emit(0, take[0]); emit(1, take[1]); emit(0, fill[0]); emit(1, fill[1]); emit(2, take[2]); emit(2, fill[2]);
+    }
+    return out;
+  }
+
   // ctx.prev：上一次上屏的词 {word, pinyin}，由会话层在上下文有效时传入
   function queryCandidates(code, page, pageSize, ctx = {}) {
     const prev = ctx.prev || null;
-    // 单字母规则：每页前3/5单字、其余词；第二页次级；第三页起只单字
+    // 单字母：同样走配比（无关联组合，词:字=2:1，词在字前）
     if (code.length === 1 && singleCache[code]) {
       const { chars, words } = singleCache[code];
-      const charCount = Math.round(pageSize * 3 / 5);
-      let items;
-      if (page >= 2) items = chars.slice(page * charCount, page * charCount + pageSize);
-      else items = [
-        ...chars.slice(page * charCount, page * charCount + charCount),
-        ...words.slice(page * (pageSize - charCount), page * (pageSize - charCount) + (pageSize - charCount)),
-      ];
-      return { items, hasMore: chars.length > (page + 1) * charCount };
+      const cache = singleCache[code].merged ??= new Map();
+      let list = cache.get(pageSize);
+      if (!list) {
+        const seenW = new Set(words.map(r => r.word));
+        list = mergeQuota([...words, ...chars.filter(r => !seenW.has(r.word))], pageSize);
+        cache.set(pageSize, list);
+      }
+      return { items: list.slice(page * pageSize, page * pageSize + pageSize),
+               hasMore: list.length > (page + 1) * pageSize, total: list.length };
     }
     const { pinyinList, partial: partialKey, options } = decode(code);
     // 末尾未成对的是声母键，u/i/v 要先映射成 sh/ch/zh 才能做拼音前缀匹配
@@ -266,22 +306,31 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       const out = [];
       const seen = new Set();
       // rest：候选只覆盖前段时，剩余编码的全拼显示（前端光标处预览用，同 pyim）
-      const push = (r, consumed, parts) => {
+      const push = (r, consumed, parts, assocCombo = false) => {
         if (seen.has(r.word)) return;
         seen.add(r.word);
         const rest = consumed < code.length ? displayPinyin(code.slice(consumed)) : undefined;
-        out.push({ ...r, consumed, parts, rest });
+        out.push({ ...r, consumed, parts, rest, ...(assocCombo ? { assocCombo: true } : {}) });
       };
       // 1. 整串精确匹配（一个词就覆盖全部音节）
       for (const r of whole) if (r.exact) push(r, code.length);
-      // 2. 整句：切分覆盖到的部分（末尾的单个声母键留给下一轮）
+      // 2. 整句与关联组合：最优切分照旧；带关联热度的备选切分作为第二梯度
+      // 候选紧随整串精确词之后（组合词不造词条，靠 parts 逐段学习，02 §6.2）。
+      // 无关联的备选切分不给，避免候选被任意切法淹没；关联备选最多 2 条。
       const seg = segment(options, prev);
-      if (seg && seg.words.length > 1) {
-        push({ word: seg.words.map(w => w.word).join(''), pinyin: seg.words.map(w => w.pinyin).join(''), layer: 'sentence',
-               score: Math.min(100, seg.words.reduce((a, w) => a + Math.min(100, w.score ?? w.freq ?? 0), 0) / seg.words.length) },
-             seg.reach === options.length && !partialKey ? code.length : seg.reach * 2,
-             // keys：该词占的按键数（音节数 × 2），前端「逐词确认」时用来移动光标
-             seg.words.map(w => ({ word: w.word, pinyin: w.pinyin, keys: w.syllables * 2 })));
+      if (seg) {
+        let assocGiven = 0;
+        seg.paths.forEach((path, idx) => {
+          if (path.words.length < 2) return;
+          if (idx > 0 && !(path.assoc > 0) ) return;
+          if (idx > 0 && ++assocGiven > 2) return;
+          push({ word: path.words.map(w => w.word).join(''), pinyin: path.words.map(w => w.pinyin).join(''), layer: 'sentence',
+                 score: Math.min(100, path.words.reduce((a, w) => a + Math.min(100, w.score ?? w.freq ?? 0), 0) / path.words.length) },
+               seg.reach === options.length && !partialKey ? code.length : seg.reach * 2,
+               // keys：该词占的按键数（音节数 × 2），前端「逐词确认」时用来移动光标
+               path.words.map(w => ({ word: w.word, pinyin: w.pinyin, keys: w.syllables * 2 })),
+               idx > 0); // 备选切分 = 关联组合（第二梯度），最优切分算系统词组
+        });
       }
       // 3. 整串前缀补全（比输入更长的词，或带末尾声母的匹配）
       for (const r of whole) if (!r.exact) push(r, code.length);
@@ -294,6 +343,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       }
       list = out;
     }
+    // 配比用于多音节候选；单音节保持精确匹配优先（否则常用字被前缀词挤出第一页）
+    if (options.length >= 2) list = mergeQuota(list, pageSize);
     // 单字平时有上限；翻页翻到最后一页（及以后）时才把首音节剩下的单字接在末尾，
     // 前面各页不变，任何字都能翻页选到（单个落单声母键不补）
     if ((page + 1) * pageSize >= list.length && options.length >= 1 && !(options.length === 1 && partialKey)) {
