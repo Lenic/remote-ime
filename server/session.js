@@ -190,6 +190,23 @@ function createSessionManager({
           if (typeof text !== 'string' || !text || typeof msg.pinyin !== 'string' || !msg.pinyin) {
             return sendError('bad_request', 'commit 需要 text/word 与 pinyin', msg.seq);
           }
+          // 普通（逐词）模式整批上屏带 segments（本次选好的段）+ autoCoin：
+          // 服务端 commit 时判断造词还是只记关联（02 §6.1）。无 segments 的
+          // 旧式单段 commit 照旧只学本词。整句模式走 composition，不进这里。
+          if (msg.segments !== undefined) {
+            if (!Array.isArray(msg.segments) || !msg.segments.length || msg.segments.length > 32
+                || msg.segments.some(sg => !sg || typeof sg.text !== 'string' || !sg.text
+                                           || typeof sg.pinyin !== 'string' || !sg.pinyin)) {
+              return sendError('bad_request', 'commit.segments 须为 [{text,pinyin}] 非空数组', msg.seq);
+            }
+            const { last, snapshot, coined } =
+              engine.learnSegments(msg.segments, prevWord(), { autoCoin: msg.autoCoin === true });
+            rememberUndo(msg.commitId, snapshot);
+            if (last) session.last = { ...last, at: Date.now() };
+            return send({ type: 'commit.ok', seq: msg.seq,
+                          ...(msg.commitId ? { commitId: msg.commitId } : {}),
+                          ...(coined ? { coined } : {}) });
+          }
           rememberUndo(msg.commitId, engine.learn(text, msg.pinyin, prevWord()));
           session.last = { word: text, pinyin: msg.pinyin, at: Date.now() };
           send({ type: 'commit.ok', seq: msg.seq, ...(msg.commitId ? { commitId: msg.commitId } : {}) });

@@ -475,7 +475,12 @@
     (setq ime--candidates (list '((word . "世界") (pinyin . "shijie") (consumed . 4))))
     (ime-test-type " ")
     (should (equal (buffer-string) "我你好世界"))
-    (should (equal (ime-test-commits) '("你好" "世界")))))
+    ;; 整批一条 commit，segments 带两段（服务端判断造词/关联）
+    (should (equal (ime-test-commits) '("你好世界")))
+    (let ((commit (car (seq-filter (lambda (m) (equal (alist-get 'type m) "commit"))
+                                   (reverse ime-test--sent)))))
+      (should (= (length (alist-get 'segments commit)) 2))
+      (should (alist-get 'autoCoin commit)))))
 
 (ert-deftest ime-test-pending-discarded-by-c-g ()
   "C-g 丢弃已选结果，不插入也不学习（同 pyim-quit-clear）。"
@@ -877,7 +882,12 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
                               ((word . "世界") (pinyin . "shijie"))]))))
       (ime--return)
       (should (equal (buffer-string) "我你好世界"))
-      (should (equal (ime-test-commits) '("你好" "世界"))))))
+      ;; 整批一条 commit 带 segments；整句模式不带 autoCoin（只用关联）
+      (should (equal (ime-test-commits) '("你好世界")))
+      (let ((commit (car (seq-filter (lambda (m) (equal (alist-get 'type m) "commit"))
+                                     (reverse ime-test--sent)))))
+        (should (= (length (alist-get 'segments commit)) 2))
+        (should-not (alist-get 'autoCoin commit))))))
 
 (ert-deftest ime-test-sentence-return-cursor-middle ()
   "整句模式开、光标不在末尾：回车查整串，候选回来整句上屏。"
@@ -935,18 +945,18 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
 (provide 'ime-test)
 ;;; ime-test.el ends here
 
-;;; 手工造词（普通模式 addWord，默认 C-t；整句模式不造词）
+;;; 造词（普通模式 commit 自动判断；addWord 命令保留无默认键，整句模式不造词）
 
 (defun ime-test-word-adds ()
   (seq-filter (lambda (m) (equal (alist-get 'type m) "word.add")) (reverse ime-test--sent)))
 
 (ert-deftest ime-test-add-word-pending-plus-candidate ()
-  "逐词模式：已选「空」+ 高亮「隙」按造词键，存「空隙」。"
+  "兜底命令：已选「空」+ 高亮「隙」调用存「空隙」；默认不绑 C-t。"
   (ime-test-with-buffer "你"
     (ime-test-type "ksxi")
     (setq ime--pending (list '((word . "空") (pinyin . "kong")))
           ime--candidates (list '((word . "隙") (pinyin . "xi"))))
-    (should (eq (key-binding (kbd "C-t") t) 'ime-add-word))
+    (should-not (eq (key-binding (kbd "C-t") t) 'ime-add-word))
     (ime-add-word)
     (let ((adds (ime-test-word-adds)))
       (should (= (length adds) 1))
@@ -967,7 +977,7 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
     (should-not (ime-test-word-adds))))
 
 (ert-deftest ime-test-add-word-not-in-sentence-mode ()
-  "整句模式只用关联：组合中按造词键不发 word.add。"
+  "整句模式只用关联：组合中调用造词命令不发 word.add。"
   (ime-test-with-buffer "你"
     (let ((ime-sentence-mode t) (ime--comp-unsupported nil))
       (ime-test-type "ksxi")

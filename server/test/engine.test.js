@@ -385,3 +385,56 @@ test('commit.undo 回滚：按删除字数回滚涉及的段间关联，逐字�
   r = e.rollbackLearn(snapshot, 4);
   assert.strictEqual(r.rolledSegments, 1);
 });
+
+test('普通模式自动造词：空+隙 commit 后 ksxi 首选空隙（用户档）', { skip: !hasDict }, () => {
+  const e = mk();
+  assert.notStrictEqual(words(e, 'ksxi')[0], '空隙');
+  const r = e.learnSegments(
+    [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null, { autoCoin: true });
+  assert.strictEqual(r.coined, '空隙');
+  const top = e.queryCandidates('ksxi', 0, 5).items[0];
+  assert.strictEqual(top.word, '空隙', '自动造词后首选');
+  assert.strictEqual(top.layer, 'user');
+  assert.ok(top.score >= 101);
+  // 关联也照记
+  assert.ok(e.assocHeat(W('空', 'kong'), W('隙', 'xi')) > 0);
+});
+
+test('普通模式多词连接只记关联不造词：我们+学习', { skip: !hasDict }, () => {
+  const e = mk();
+  const r = e.learnSegments(
+    [{ text: '我们', pinyin: 'women' }, { text: '学习', pinyin: 'xuexi' }], null, { autoCoin: true });
+  assert.strictEqual(r.coined, null, '无单字段不造词');
+  assert.ok(e.assocHeat(W('我们', 'women'), W('学习', 'xuexi')) > 0, '关联照记');
+  const items = e.queryCandidates('womfxmxi', 0, 10).items;
+  const combo = items.find(i => i.word === '我们学习');
+  assert.ok(!combo || combo.layer !== 'user', '我们学习不进用户档');
+});
+
+test('普通模式自动造词边界：单字不上、超8字不造、无 autoCoin 不造', { skip: !hasDict }, () => {
+  const e = mk();
+  // 单字一段：总长 1，不造
+  assert.strictEqual(e.learnSegments([{ text: '空', pinyin: 'kong' }], null, { autoCoin: true }).coined, null);
+  // 超 8 字且含单字段：不造
+  const long = e.learnSegments(
+    [{ text: '我们', pinyin: 'women' }, { text: '学习', pinyin: 'xuexi' },
+     { text: '中文', pinyin: 'zhongwen' }, { text: '输入', pinyin: 'shuru' },
+     { text: '法', pinyin: 'fa' }], null, { autoCoin: true });
+  assert.strictEqual(long.coined, null, '9 字不造');
+  // 整句模式（不传 autoCoin）：空+隙只记关联不造词
+  const e2 = mk();
+  const r2 = e2.learnSegments(
+    [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null);
+  assert.strictEqual(r2.coined, null);
+  assert.notStrictEqual(words(e2, 'ksxi')[0], '空隙', '整句模式不造词，空隙不首选');
+});
+
+test('自动造词删字回滚：2秒内删字撤掉新词', { skip: !hasDict }, () => {
+  const e = mk();
+  const { snapshot } = e.learnSegments(
+    [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null, { autoCoin: true });
+  assert.strictEqual(words(e, 'ksxi')[0], '空隙');
+  const r = e.rollbackLearn(snapshot, 1);
+  assert.ok(r.applied);
+  assert.notStrictEqual(words(e, 'ksxi')[0], '空隙', '删字后新词撤掉');
+});

@@ -438,6 +438,19 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     });
     const t = now();
     let rolledSegments = 0, rolledAssocs = 0;
+    // 自动造的词（普通模式 commit 判断，见 learnSegments）：删掉任一字词就 broken，
+    // 回滚本次造词增量；本次新建且归 0 的删行（manual 是造词时打的，不保护）。
+    if (snapshot.coined && !snapshot.coined.rolled) {
+      const cg = snapshot.coined;
+      cg.rolled = true; rolledSegments++;
+      const cur = qUserGet.get(cg.word, cg.pinyin);
+      if (cur) {
+        const freq = decay(cur.freq, cur.updated_at, t) - cg.freqDelta;
+        if (freq <= 1e-9 && !cg.existed) qUserDel.run(cg.word, cg.pinyin);
+        else qUserPut.run(cg.word, cg.pinyin, Math.max(0, freq), t);
+        exactCache.delete(cg.pinyin);
+      }
+    }
     snapshot.segments.forEach((sg, i) => {
       if (!touched.has(i) || sg.rolled || !sg.freqDelta) return;
       sg.rolled = true; rolledSegments++;
@@ -635,7 +648,11 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   // 组合上屏学习：只在整句最终确认（上屏）时调用，组合/锁定过程中不记关联
   // （Lenic 2026-12-18 定）。逐段按顺序学（原样段不学但占字数，供按删除
   // 字数定位），段间记关联；返回 {last, snapshot}，snapshot 供 commit.undo。
-  function learnSegments(segments, prev) {
+  // opts.autoCoin（普通/逐词模式 commit，Lenic 2026-12-18 定，不用快捷键）：
+  // 本次上屏组合总长 2–8 字且包含单字段（如空+隙）→ 拼成的整体记为新词
+  // 进用户档；多个词连接（如我们+学习，无单字段）→ 只记关联不造词。
+  // 整句模式不传 autoCoin，只用关联。造词增量进 snapshot.coined，删字回滚。
+  function learnSegments(segments, prev, opts = {}) {
     let last = prev || null, lastSeg = -1;
     const snapshot = { segments: [], assocs: [] };
     segments.forEach((sg, i) => {
@@ -648,7 +665,24 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       for (const a of one.assocs) snapshot.assocs.push({ ...a, prevSeg: lastSeg, nextSeg: i });
       last = { word: sg.text, pinyin: sg.pinyin }; lastSeg = i;
     });
-    return { last, snapshot };
+    let coined = null;
+    if (opts.autoCoin && segments.length >= 2 && segments.every(sg => !sg.raw && sg.pinyin)) {
+      const text = segments.map(sg => sg.text).join('');
+      const pinyin = segments.map(sg => sg.pinyin).join('');
+      const len = [...text].length;
+      if (len >= 2 && len <= 8 && segments.some(sg => [...sg.text].length === 1)
+          && !/\s/.test(text) && /^[a-z]+$/.test(pinyin)) {
+        const t = now();
+        const old = qUserGet.get(text, pinyin);
+        const freq = (old ? decay(old.freq, old.updated_at, t) : 0) + 1;
+        qAddPut.run(text, pinyin, freq, t); // manual=1：同词是预置词时也进用户档
+        exactCache.delete(pinyin);
+        coined = text;
+        snapshot.coined = { word: text, pinyin, chars: len, freqDelta: 1,
+                            existed: !!old, manual: !!(old && old.manual) };
+      }
+    }
+    return { last, snapshot, coined };
   }
 
   // 手工造词（word.add，01 §9；分工见 v2 §8.1）：普通（逐词）模式与网页工具的明确动作，

@@ -23,7 +23,7 @@
 (defcustom ime-keybindings
   '((next . "C-n") (prev . "C-p") (pageNext . "M-n") (pagePrev . "M-p")
     (select . "SPC") (backspace . "DEL") (commit . "RET") (cancel . "C-g")
-    (convert . "M-j") (toggleChinese . "C-\\") (addWord . "C-t")
+    (convert . "M-j") (toggleChinese . "C-\\") (addWord . nil)
     (forwardChar . "C-f") (backwardChar . "C-b")
     (forwardWord . "M-f") (backwardWord . "M-b")
     (beginning . "C-a") (end . "C-e") (deleteChar . "C-d") (kill . "C-k"))
@@ -425,7 +425,8 @@
       (setq ime--undo-records (nreverse keep)))))
 
 (defun ime--finish (&optional raw)
-  "结束组合：把已选结果（和原样上屏的 RAW 编码）一次性插入正文，再逐个通知服务端学习。"
+  "结束组合：把已选结果（和原样上屏的 RAW 编码）一次性插入正文，
+再整批通知服务端学习（带 segments，服务端 commit 时判断造词/关联）。"
   (let ((items ime--pending)
         (text (concat (mapconcat (lambda (i) (alist-get 'word i)) ime--pending "") (or raw "")))
         (start (point)))
@@ -434,12 +435,11 @@
       (ime--chain-check)
       (insert text)
       (ime--chain-advance)
-      ;; 逐段学习并记录上屏范围，窗口内删字按段撤回
-      (let ((pos start))
-        (dolist (item items)
-          (dolist (id-part (ime--learn item))
-            (ime--record-undo (car id-part) pos (length (alist-get 'word (cdr id-part))))
-            (setq pos (+ pos (length (alist-get 'word (cdr id-part)))))))))))
+      ;; 整批学习并记录上屏范围，窗口内删字按字数撤回（含自动造的词）
+      (when items
+        (let ((id (ime--learn items (and (not ime-sentence-mode)
+                                         (or (null raw) (string-empty-p raw))))))
+          (ime--record-undo id start (length text)))))))
 
 (defvar ime--chain-end nil
   "上一次上屏（或句内标点）结束处的 marker。下次上屏时光标不在这里、或换了 buffer，
@@ -460,18 +460,28 @@
   (ime--send '((type . "context.clear")))
   (setq ime--chain-end nil))
 
-(defun ime--learn (item)
-  "上屏后通知服务端学习；整句候选按 parts 逐词各发一条（协议 §1.3）。
-返回 ((commitId . part) ...)，供记录上屏范围撤回。"
-  (let ((parts (append (alist-get 'parts item) nil)) out)
-    (dolist (p (or parts (list item)) (nreverse out))
-      (setq ime--commit-counter (1+ ime--commit-counter))
-      (let ((id (format "emacs-%d" ime--commit-counter)))
-        (ime--send `((type . "commit") (seq . ,ime--seq)
-                     (commitId . ,id)
-                     (text . ,(alist-get 'word p))
-                     (pinyin . ,(alist-get 'pinyin p))))
-        (push (cons id p) out)))))
+(defun ime--learn (items auto-coin)
+  "上屏后整批通知服务端学习：ITEMS 展开为 segments（整句候选按 parts 展开），
+一条 commit 发出。AUTO-COIN 非 nil（普通模式、无原样编码）时服务端判断：
+总长 2–8 字且含单字段记新词，多词连接只记关联（02 §6.1）。返回 commitId。"
+  (let ((segments (apply #'append
+                         (mapcar (lambda (item)
+                                   (let ((parts (append (alist-get 'parts item) nil)))
+                                     (or parts (list item))))
+                                 items))))
+    (setq ime--commit-counter (1+ ime--commit-counter))
+    (let ((id (format "emacs-%d" ime--commit-counter)))
+      (ime--send `((type . "commit") (seq . ,ime--seq)
+                   (commitId . ,id)
+                   (text . ,(mapconcat (lambda (p) (alist-get 'word p)) segments ""))
+                   (pinyin . ,(mapconcat (lambda (p) (or (alist-get 'pinyin p) "")) segments ""))
+                   (segments . ,(vconcat
+                                 (mapcar (lambda (p)
+                                           `((text . ,(alist-get 'word p))
+                                             (pinyin . ,(alist-get 'pinyin p))))
+                                         segments)))
+                   ,@(when auto-coin '((autoCoin . t)))))
+      id)))
 
 (defun ime--commit (index)
   "上屏第 INDEX 个候选（只针对光标前那段），之后按 Lenic 的 pyim 补丁放光标：
@@ -869,10 +879,11 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
       (setq ime--page next ime--selecting t) (ime--query)))))
 
 (defun ime-add-word ()
-  "把当前已选结果 + 高亮候选存为用户词（命令 addWord，默认 C-t，`ime-keybindings' 可改）。
-只在普通（逐词）模式：如已选「空」、高亮「隙」时按 C-t，存「空隙」进用户档，
-下次同编码首选。整句模式不造词、只用关联（v2 §8.1，Lenic 2026-12-18 定），
-组合中按了只提示、不发消息。长度 2–8 字，服务端再校验一次。"
+  "把当前已选结果 + 高亮候选存为用户词（命令 addWord，默认不绑键）。
+普通模式造词已改为 commit 时自动判断（02 §6.1），不用快捷键；
+本命令保留作兜底，用户可在 `ime-keybindings' 里自行绑键。
+整句模式不造词、只用关联（v2 §8.1，Lenic 2026-12-18 定），
+组合中调用只提示、不发消息。长度 2–8 字，服务端再校验一次。"
   (interactive)
   (cond
    ((ime--comp-active-p)
@@ -1017,7 +1028,7 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
     (ime--bind map 'pageNext #'ime-next-page t)
     (ime--bind map 'pagePrev #'ime-previous-page t)
     (ime--bind map 'toggleChinese #'ime-toggle-input-method-committing t)
-    ;; addWord 只在逐词模式生效；整句组合中按了由命令本身提示不造词
+    ;; addWord 默认不绑键（造词走 commit 自动判断）；用户绑了也只在逐词模式生效
     (ime--bind map 'addWord #'ime-add-word t)
     map))
 

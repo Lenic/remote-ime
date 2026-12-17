@@ -625,3 +625,26 @@ test('commit.undo：整句上屏后 2 秒内删字按字数回滚关联，重复
   assert.strictEqual(ok.applied, false);
   c.close();
 });
+
+test('commit segments + autoCoin：空+隙自动造词首选；多词连接不造；segments 非法拒绝', async () => {
+  const c = await connect();
+  await hello(c, { capabilities: ['candidates', 'config', 'commit', 'wordManage'] });
+  c.send({ type: 'commit', seq: 2, commitId: 'auto-1', text: '空隙', pinyin: 'kongxi', autoCoin: true,
+           segments: [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }] });
+  const ok = await c.waitFor(m => m.type === 'commit.ok' || m.type === 'error');
+  assert.strictEqual(ok.coined, '空隙');
+  c.send({ type: 'query', seq: 3, code: 'ksxi', page: 0 });
+  const q = await c.waitFor(m => m.type === 'candidates');
+  assert.strictEqual(q.items[0].text, '空隙', '自动造词后首选');
+  assert.strictEqual(q.items[0].source, 'user');
+  // 多词连接：只记关联，commit.ok 不带 coined
+  c.send({ type: 'commit', seq: 4, commitId: 'auto-2', text: '我们学习', pinyin: 'womenxuexi', autoCoin: true,
+           segments: [{ text: '我们', pinyin: 'women' }, { text: '学习', pinyin: 'xuexi' }] });
+  const ok2 = await c.waitFor(m => m.type === 'commit.ok' || m.type === 'error');
+  assert.strictEqual(ok2.coined, undefined);
+  // segments 非法
+  c.send({ type: 'commit', seq: 5, text: '空隙', pinyin: 'kongxi', segments: [{ text: '空' }] });
+  const err = await c.waitFor(m => m.type === 'error');
+  assert.strictEqual(err.code, 'bad_request');
+  c.close();
+});
