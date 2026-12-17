@@ -133,6 +133,20 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     return rows;
   }
 
+  // 一个音节的全部单字（不限条数，按词频）：候选列表末尾补齐用，保证任何字都能翻页选到。
+  // 切分仍用 exactWords（有上限，保证速度）；这里只给候选列表。
+  const qChars = dict.prepare("SELECT word,pinyin,freq,layer FROM dict WHERE layer='char' AND pinyin=? ORDER BY freq DESC");
+  const charsCache = new Map();
+  function syllableChars(options, i) {
+    const m = new Map();
+    for (const py of spanPinyins(options, i, i + 1)) {
+      let rows = charsCache.get(py);
+      if (!rows) { rows = qChars.all(py); charsCache.set(py, rows); }
+      for (const r of rows) if (!m.has(r.word) || r.freq > m.get(r.word).score) m.set(r.word, { ...r, score: r.freq });
+    }
+    return [...m.values()].sort((a, b) => b.score - a.score);
+  }
+
   // options[i..j) 的拼音展开（多义韵母），封顶
   function spanPinyins(options, i, j) {
     let combos = [''];
@@ -280,6 +294,15 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       }
       list = out;
     }
+    // 单字平时有上限；翻页翻到最后一页（及以后）时才把首音节剩下的单字接在末尾，
+    // 前面各页不变，任何字都能翻页选到（单个落单声母键不补）
+    if ((page + 1) * pageSize >= list.length && options.length >= 1 && !(options.length === 1 && partialKey)) {
+      const seen = new Set(list.map(r => r.word));
+      const rest = options.length > 1 ? displayPinyin(code.slice(2)) : undefined;
+      const tail = syllableChars(options, 0).filter(r => !seen.has(r.word))
+        .map(r => (options.length > 1 ? { ...r, consumed: 2, rest } : { ...r, exact: true }));
+      if (tail.length) list = [...list, ...tail];
+    }
     return {
       items: list.slice(page * pageSize, page * pageSize + pageSize),
       hasMore: list.length > (page + 1) * pageSize, total: list.length,
@@ -392,13 +415,14 @@ function createEngine({ dict, user, now = () => Date.now() }) {
 
   // 光标处的候选：从 at 开始的各种长度的词。当前段同长度的在前（当前文字排第一），
   // 其余长度长的在前；不跨过后面锁定段的起点。keys 为候选占的按键数。
-  function composeCandidates(code, options, partialKey, locks, segs, at, prev) {
+  function composeCandidates(code, options, partialKey, locks, segs, at, prev, fullChars) {
     const n = options.length;
     const seg = segs.find(sg => sg.start === at);
     const before = segs.find(sg => sg.end === at && !sg.raw);
     const ctx = before ? { word: before.word, pinyin: before.pinyin } : prev;
     const out = [];
     const seen = new Set();
+    let moreChars = false;
     const push = (r, keys) => {
       if (seen.has(r.word)) return;
       seen.add(r.word);
@@ -420,17 +444,25 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         const words = spanWords(options, i, i + L).sort(rankCmp(ctx));
         words.slice(0, L === curL ? 10 : (L === 1 ? 20 : 8)).forEach(r => push(r, 2 * L));
       }
+      // 单字平时有上限；fullChars（翻页翻过了末页）时把这个音节剩下的单字接在末尾
+      if (maxL >= 1) {
+        const rest = syllableChars(options, i).filter(r => !seen.has(r.word));
+        if (fullChars) rest.forEach(r => push(r, 2));
+        else moreChars = rest.length > 0;
+      }
     }
     // 当前段文字排第一（空格 = 确认当前）
     if (seg) {
       const k = out.findIndex(c => c.word === seg.word && c.keys === seg.end - seg.start);
       if (k > 0) out.unshift(...out.splice(k, 1));
     }
-    return out.slice(0, 60);
+    if (fullChars) return { list: out, more: false };
+    return { list: out.slice(0, 60), more: moreChars || out.length > 60 };
   }
 
   // 组合解码：返回段、光标处候选及候选起点。cursor 在末尾时候选给最后一段。
-  function compose(code, locks = [], cursor = code.length, prev = null) {
+  // opts.fullChars：候选不设单字上限（会话层在翻页翻过末页时才传）
+  function compose(code, locks = [], cursor = code.length, prev = null, opts = {}) {
     if (!code) return { segments: [], candidates: [], candidatesAt: 0 };
     const { options, partial: partialKey } = decode(code);
     const n = options.length;
@@ -439,11 +471,12 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     let at;
     if (cursor >= code.length) at = segs.length ? segs[segs.length - 1].start : 0;
     else at = Math.min(cursor - (cursor % 2), partialKey ? 2 * n : 2 * n - 2);
-    const candidates = composeCandidates(code, options, partialKey, vlocks, segs, at, prev);
+    const { list: candidates, more: moreCandidates } =
+      composeCandidates(code, options, partialKey, vlocks, segs, at, prev, !!opts.fullChars);
     return {
       segments: segs.map(sg => ({ start: sg.start, end: sg.end, code: code.slice(sg.start, sg.end),
                                   text: sg.word, pinyin: sg.pinyin, locked: !!sg.locked, raw: !!sg.raw })),
-      candidates, candidatesAt: at, locks: vlocks,
+      candidates, moreCandidates, candidatesAt: at, locks: vlocks,
     };
   }
 

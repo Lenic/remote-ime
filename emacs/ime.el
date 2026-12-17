@@ -228,20 +228,33 @@
        ;; 只认最新 seq 且编码与当前组合一致的回复；组合已清空/已变化时丢弃
        (ime--handle-candidates msg))
       ("error"
-       (if (and ime--comp-id (string-match-p "composition" (or (alist-get 'message msg) "")))
-           ;; 服务端不认组合消息：整句模式退回逐词方式，当前编码按逐词重查
-           (progn (setq ime--comp-unsupported t ime--comp-id nil ime--comp nil)
-                  (message "ime: 服务端不支持整句组合，已退回逐词方式")
-                  (when (> (length ime--code) 0) (ime--refresh)))
-       (if (and (equal (alist-get 'code msg) "unauthorized") ime--token
-                (not ime--authed))
-           ;; token 失效（服务端重启）：清掉后用密码重连一次
-           (progn (setq ime--token nil) (ime--open))
+       (cond
+        ((and ime--comp-id (ime--comp-unsupported-error-p msg))
+         ;; 服务端不认组合消息：整句模式退回逐词方式，当前编码按逐词重查
+         (setq ime--comp-unsupported t ime--comp-id nil ime--comp nil)
+         (message "ime: 服务端不支持整句组合，已退回逐词方式")
+         (when (> (length ime--code) 0) (ime--refresh)))
+        ((and ime--comp-id (string-prefix-p "composition." (or (alist-get 'message msg) "")))
+         ;; 组合操作参数被拒（bad_request）：组合状态没变，只提示，不降级
+         (message "ime: %s" (alist-get 'message msg)))
+        ((and (equal (alist-get 'code msg) "unauthorized") ime--token
+              (not ime--authed))
+         ;; token 失效（服务端重启）：清掉后用密码重连一次
+         (setq ime--token nil)
+         (ime--open))
+        (t
          (message "ime: %s" (alist-get 'message msg))
          ;; 鉴权失败：清掉本会话缓存的密码，下次重连重新询问；不再自动重连以免反复报错
          (unless ime--authed
            (setq ime--session-password nil ime--want-connection nil)
            (ime--cancel-timers))))))))
+
+(defun ime--comp-unsupported-error-p (msg)
+  "MSG 是否表示服务端不支持整句组合：不认识组合消息类型（旧服务端），
+或者 hello 没协商到 composition 能力。参数校验失败（bad_request）不算，不能因此降级。"
+  (let ((code (alist-get 'code msg)) (text (or (alist-get 'message msg) "")))
+    (or (and (equal code "unknown_type") (string-match-p "composition\\." text))
+        (and (equal code "bad_request") (string-match-p "hello\\.capabilities" text)))))
 
 (defun ime--cursor-pos () (or ime--cursor (length ime--code)))
 (defun ime--before () "光标前要转换的编码。" (substring ime--code 0 (ime--cursor-pos)))
@@ -315,6 +328,18 @@
       (ime--spaced ime--code)
     (concat (ime--spaced (ime--before)) " | " (ime--spaced (ime--after)))))
 
+(defface ime-candidate-selected-face '((t (:inverse-video t)))
+  "选词框里当前高亮的候选。默认反色：有些主题（如 zenburn）的 `highlight'
+背景和默认背景几乎一样，C-n/C-p 换了高亮也看不出来。")
+
+(defun ime--echo-line (code cands)
+  "选词框一行：编码用 [] 包起来，与候选之间空两格，如「[wo mf | xm zl]  1.现在 2.先」。"
+  (concat "[" (string-trim (or code "")) "]  " cands))
+
+(defun ime--echo-candidates (code cands)
+  "在 echo area 显示选词框，见 `ime--echo-line'。"
+  (message "%s" (ime--echo-line code cands)))
+
 (defun ime--render ()
   "光标处显示预览（同 pyim），候选单行显示在 echo area（同 pyim one-line）。"
   (if (ime--comp-active-p)
@@ -325,15 +350,15 @@
     (overlay-put ime--overlay 'before-string
                  (propertize (ime--preview-string) 'face 'ime-preview-face)))
   (when ime--candidates
-    (message "%s %s"
-             (ime--code-display)
-             (mapconcat
-              (lambda (i)
-                (let ((w (alist-get 'word (nth i ime--candidates))))
-                  (if (= i ime--selected)
-                      (propertize (format "%d.%s" (1+ i) w) 'face 'highlight)
-                    (format "%d.%s" (1+ i) w))))
-              (number-sequence 0 (1- (length ime--candidates))) " ")))))
+    (ime--echo-candidates
+     (ime--code-display)
+     (mapconcat
+      (lambda (i)
+        (let ((w (alist-get 'word (nth i ime--candidates))))
+          (if (= i ime--selected)
+              (propertize (format "%d.%s" (1+ i) w) 'face 'ime-candidate-selected-face)
+            (format "%d.%s" (1+ i) w))))
+      (number-sequence 0 (1- (length ime--candidates))) " ")))))
 
 (defun ime--clear-overlay ()
   (when (overlayp ime--overlay) (delete-overlay ime--overlay) (setq ime--overlay nil)))
@@ -1081,11 +1106,12 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
   (let ((cands (append (alist-get 'candidates ime--comp) nil))
         (sel (alist-get 'selected ime--comp)))
     (when cands
-      (message "%s %s" (alist-get 'codeDisplay ime--comp)
-               (mapconcat (lambda (i)
-                            (let ((w (format "%d.%s" (1+ i) (alist-get 'text (nth i cands)))))
-                              (if (eql i sel) (propertize w 'face 'highlight) w)))
-                          (number-sequence 0 (1- (length cands))) " ")))))
+      (ime--echo-candidates
+       (alist-get 'codeDisplay ime--comp)
+       (mapconcat (lambda (i)
+                    (let ((w (format "%d.%s" (1+ i) (alist-get 'text (nth i cands)))))
+                      (if (eql i sel) (propertize w 'face 'ime-candidate-selected-face) w)))
+                  (number-sequence 0 (1- (length cands))) " ")))))
 
 ;;; 注册为 Emacs 输入法（同 pyim）：(setq default-input-method "ime") 后用 C-\ 切换
 

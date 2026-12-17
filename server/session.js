@@ -220,7 +220,9 @@ function createSessionManager({
       const c = session.comp;
       // 不在这里丢掉暂时没对齐的锁定：在中间逐键补打一个音节时，打第一个键后后面的锁定
       // 会错开半个音节，打第二个键又对齐了。解码只用有效的（engine 内部过滤），状态里保留。
-      return engine.compose(c.rawCode, c.locks, c.cursor, prevWord());
+      // 单字平时有上限；翻页翻过末页后（fullVersion 等于当前版本）才不设上限。
+      // 任何编辑、移光标、确认都会让 version 变化，自动回到有上限的列表。
+      return engine.compose(c.rawCode, c.locks, c.cursor, prevWord(), { fullChars: c.fullVersion === c.version });
     }
 
     function sendCompState(seq, r) {
@@ -246,9 +248,9 @@ function createSessionManager({
         type: 'composition.state', seq, active: true, compositionId: c.id, stateVersion: c.version,
         rawCode: c.rawCode, cursor: c.cursor, cursorOffset,
         preview: r.segments.map(sg => ({ text: sg.text, locked: sg.locked })),
-        codeDisplay: after ? `${spaced(before)} | ${spaced(after)}` : spaced(c.rawCode),
+        codeDisplay: after ? [spaced(before), '|', spaced(after)].filter(Boolean).join(' ') : spaced(c.rawCode),
         candidates: r.candidates.slice(page * size, page * size + size).map(i => ({ ...candidateOut(i), keys: i.keys })),
-        page, hasMore: r.candidates.length > (page + 1) * size,
+        page, hasMore: r.candidates.length > (page + 1) * size || !!r.moreCandidates,
         selected: c.selected - page * size, selecting: c.selecting, canUndo: c.history.length > 0,
       });
     }
@@ -343,12 +345,17 @@ function createSessionManager({
           if (hasPage === hasDelta || (hasPage && (!Number.isInteger(msg.page) || msg.page === 0))
               || (hasDelta && (!Number.isInteger(msg.delta) || msg.delta === 0)))
             return sendError('bad_request', 'composition.highlight 需要非零整数 delta 或 page（二选一）', msg.seq);
-          const n = compView().candidates.length;
+          let r = compView();
+          const n = r.candidates.length;
           if (n) {
             if (Number.isInteger(msg.page)) {
               const size = pageSizeOf();
               const p = Math.floor(c.selected / size) + msg.page;
-              if (p >= 0 && p * size < n) c.selected = p * size;
+              if (p * size >= n && r.moreCandidates) { // 翻过末页：接上剩下的单字再翻
+                c.fullVersion = c.version;
+                r = compView();
+              }
+              if (p >= 0 && p * size < r.candidates.length) c.selected = p * size;
             } else if (Number.isInteger(msg.delta)) c.selected = ((c.selected + msg.delta) % n + n) % n;
             c.selecting = true;
           }
@@ -357,11 +364,14 @@ function createSessionManager({
         case 'composition.select': { // 确认：index 为当前页内下标（数字键），缺省为高亮项（空格）
           const r = compView();
           const size = pageSizeOf();
-          if (msg.index !== undefined && (!Number.isInteger(msg.index) || msg.index < 0 || msg.index >= size))
-            return sendError('bad_request', 'composition.select 的 index 必须是页内下标', msg.seq);
+          if (msg.index !== undefined && (!Number.isInteger(msg.index) || msg.index < 0))
+            return sendError('bad_request', 'composition.select 的 index 必须是非负整数', msg.seq);
+          // 按了这一页没有的数字键（如每页 5 个时按 7、末页不满），或没有候选时按空格：
+          // 是正常的用户操作，同 pyim 什么都不做，照常回状态，不当作协议错误
+          if (msg.index !== undefined && msg.index >= size) return sendCompState(msg.seq, r);
           const idx = Number.isInteger(msg.index) ? Math.floor(c.selected / size) * size + msg.index : c.selected;
           const cand = r.candidates[idx];
-          if (!cand) return sendError('bad_request', 'composition.select 的 index 超出候选范围', msg.seq);
+          if (!cand) return sendCompState(msg.seq, r);
           const at = r.candidatesAt;
           const segs = r.segments;
           const isLast = segs.length && segs[segs.length - 1].start === at;

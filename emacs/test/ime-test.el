@@ -642,6 +642,77 @@
     (should-not (ime-test-ops))
     (should (ime-test-queries))))
 
+;; 模拟服务端回一个错误（对应最近一次操作）
+(defun ime-test-server-error (code text)
+  (ime--on-message nil (make-websocket-frame :opcode 'text :payload
+                                             (json-encode `((type . "error") (seq . ,ime--seq)
+                                                            (code . ,code) (message . ,text))))))
+
+(ert-deftest ime-test-comp-bad-request-does-not-downgrade ()
+  "组合操作参数被拒（bad_request）只提示，不能把整句模式降级成逐词。
+回归：每页 5 个候选时按 7，服务端回 bad_request，前端曾因消息里含 composition 而永久降级。"
+  (ime-test-with-comp "我"
+    (ime-test-type "nihk")
+    (ime-test-state '(rawCode . "nihk") '(preview . [((text . "你好"))])
+                    '(candidates . [((text . "你好"))]) '(selected . 0))
+    (let ((last-command-event ?7)) (call-interactively #'ime--select-digit))
+    (ime-test-server-error "bad_request" "composition.select 的 index 必须是非负整数")
+    (should-not ime--comp-unsupported)
+    (should ime--comp-id)
+    (should (equal ime--code "nihk"))))
+
+(ert-deftest ime-test-comp-unsupported-errors-downgrade ()
+  "真正不支持整句时才降级：旧服务端不认组合消息类型，或 hello 没协商到 composition。"
+  (dolist (e '(("unknown_type" . "未知消息类型: composition.key")
+               ("bad_request" . "整句组合需在 hello.capabilities 声明 composition")))
+    (ime-test-with-comp "我"
+      (cl-letf (((symbol-function 'ime--refresh) #'ignore))
+        (ime-test-type "ni")
+        (ime-test-server-error (car e) (cdr e))
+        (should ime--comp-unsupported)
+        (should-not ime--comp-id)))))
+
+(ert-deftest ime-test-echo-code-bracketed ()
+  "选词框：编码用 [] 包起来，和候选之间空两格；服务端编码首尾的空格去掉。"
+  (let (shown)
+    (cl-letf (((symbol-function 'ime--echo-candidates)
+               (lambda (code cands) (setq shown (substring-no-properties (ime--echo-line code cands))))))
+      (ime-test-with-comp "我"
+        (ime-test-type "w")
+        (ime-test-state '(rawCode . "womfxmzl") '(codeDisplay . "wo mf | xm zl")
+                        '(preview . [((text . "我们现在"))])
+                        '(candidates . [((text . "现在")) ((text . "先"))]) '(selected . 0))
+        (should (equal shown "[wo mf | xm zl]  1.现在 2.先"))
+        (ime-test-state '(rawCode . "womf") '(codeDisplay . " | wo mf")
+                        '(preview . [((text . "我们"))]) '(candidates . [((text . "我们"))]))
+        (should (equal shown "[| wo mf]  1.我们"))))))
+
+(ert-deftest ime-test-echo-selected-candidate-visible ()
+  "当前高亮候选用专用 face（默认反色），不用 `highlight'：zenburn 等主题下后者看不出来。"
+  (let (shown)
+    (cl-letf (((symbol-function 'ime--echo-candidates)
+               (lambda (code cands) (setq shown (ime--echo-line code cands)))))
+      (ime-test-with-comp "我"
+        (ime-test-type "w")
+        (ime-test-state '(rawCode . "glhydcle") '(codeDisplay . "gl | hy dc le")
+                        '(preview . [((text . "改坏掉了"))])
+                        '(candidates . [((text . "坏掉")) ((text . "坏"))]) '(selected . 1))
+        (let ((i (string-search "2.坏" shown)))
+          (should i)
+          (should (eq (get-text-property i 'face shown) 'ime-candidate-selected-face))
+          (should-not (get-text-property (string-search "1.坏掉" shown) 'face shown)))))))
+
+(ert-deftest ime-test-echo-code-bracketed-word-mode ()
+  "逐词模式的选词框同样格式。"
+  (let (shown)
+    (cl-letf (((symbol-function 'ime--echo-candidates)
+               (lambda (code cands) (setq shown (substring-no-properties (ime--echo-line code cands))))))
+      (ime-test-with-buffer "我"
+        (let ((ime-sentence-mode nil))
+          (setq ime--code "nihk" ime--candidates '(((word . "你好")) ((word . "你"))))
+          (ime--render)
+          (should (equal shown "[ni hk]  1.你好 2.你")))))))
+
 (ert-deftest ime-test-comp-disconnected-flushes-preview ()
   "断连后继续打字：最后的预览原样上屏，然后英文直通。"
   (ime-test-with-comp "我"

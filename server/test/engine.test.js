@@ -239,3 +239,39 @@ test('零声母：单按 o 与末尾落单的 o 覆盖 a/e/o 开头的音节', {
   assert.ok(tail.includes('我爱') || tail.includes('我安') || tail.some(w => w.startsWith('我') && w.length === 2),
             `wo + 落单 o 应能前缀匹配到 我a…/我e… 的词，实际 ${tail.slice(0, 10).join(' ')}`);
 });
+
+// 翻页取完全部候选
+function allWords(e, code) {
+  const out = [];
+  for (let p = 0, r; p < 300; p++) {
+    r = e.queryCandidates(code, p, 5);
+    out.push(...r.items.map(i => i.word));
+    if (!r.hasMore) break;
+  }
+  return out;
+}
+
+test('单字平时有上限，翻页翻过末页才补齐：低频字（隙，xi 单字里排第 27）能选到', { skip: !hasDict }, () => {
+  const e = mk();
+  const nChars = dict.prepare("SELECT count(*) n FROM dict WHERE layer='char' AND pinyin='xi'").get().n;
+  assert.ok(nChars > 60, '前提：xi 的单字多于旧上限');
+  // 逐词：第一页不变；一路翻页能翻到隙，且不重复
+  for (const code of ['xi', 'xiks']) {
+    const all = allWords(e, code);
+    assert.ok(all.includes('隙'), code);
+    assert.strictEqual(new Set(all).size, all.length, `${code} 候选不重复`);
+  }
+  assert.strictEqual(e.queryCandidates('xi', 0, 5).items[0].word, '洗', '第一页不受影响');
+  // 整句组合：光标在 xi 上（空袭的「袭」）
+  const capped = e.compose('ksxi', [], 2, null);
+  assert.strictEqual(capped.candidatesAt, 2);
+  assert.ok(!capped.candidates.some(c => c.word === '隙'), '平时仍有上限');
+  assert.ok(capped.candidates.length <= 60);
+  assert.strictEqual(capped.moreCandidates, true, '告诉会话层还有更多单字');
+  const full = e.compose('ksxi', [], 2, null, { fullChars: true });
+  assert.deepStrictEqual(full.candidates.slice(0, capped.candidates.length).map(c => c.word),
+                         capped.candidates.map(c => c.word), '补齐只接在末尾，前面不变');
+  assert.ok(full.candidates.some(c => c.word === '隙' && c.keys === 2));
+  assert.ok(full.candidates.length >= nChars);
+  assert.strictEqual(full.moreCandidates, false);
+});

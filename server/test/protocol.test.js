@@ -461,8 +461,8 @@ test('组合：非法参数返回 bad_request，不静默默认', async () => {
     { type: 'composition.delete', compositionId: 'bad1', to: 'word' },
     { type: 'composition.highlight', compositionId: 'bad1' },
     { type: 'composition.highlight', compositionId: 'bad1', delta: 1, page: 1 },
-    { type: 'composition.select', compositionId: 'bad1', index: 99 },
     { type: 'composition.select', compositionId: 'bad1', index: -1 },
+    { type: 'composition.select', compositionId: 'bad1', index: 1.5 },
   ]) {
     const r = await op(c, msg);
     assert.strictEqual(r.type, 'error', JSON.stringify(msg));
@@ -470,5 +470,83 @@ test('组合：非法参数返回 bad_request，不静默默认', async () => {
   }
   const st = await op(c, { type: 'composition.move', compositionId: 'bad1', to: 'end' });
   assert.strictEqual(st.rawCode, 'nihk', '非法参数不改组合状态');
+  c.close();
+});
+
+test('组合：按了本页没有的数字键、没候选时按空格，什么都不做（不是协议错误）', async () => {
+  const c = await connect();
+  await helloComp(c);
+  let st = await typeKeys(c, 'oob1', 'nihk');
+  const before = JSON.stringify(view(st));
+  for (const msg of [
+    { type: 'composition.select', compositionId: 'oob1', index: 6 },   // 每页 5 个时按 7
+    { type: 'composition.select', compositionId: 'oob1', index: 99 },
+  ]) {
+    st = await op(c, msg);
+    assert.strictEqual(st.type, 'composition.state', JSON.stringify(msg));
+    assert.strictEqual(st.rawCode, 'nihk');
+    assert.strictEqual(JSON.stringify(view(st)), before, '组合不变');
+  }
+  // 翻到末页，按末页不存在的下标
+  while (st.hasMore) st = await op(c, { type: 'composition.highlight', compositionId: 'oob1', page: 1 });
+  const n = st.candidates.length;
+  if (n < 5) {
+    st = await op(c, { type: 'composition.select', compositionId: 'oob1', index: n });
+    assert.strictEqual(st.type, 'composition.state', '末页不满时按空位数字');
+    assert.strictEqual(st.rawCode, 'nihk');
+  }
+  c.close();
+});
+
+test('组合：M-b 回到前面后 C-n/C-p 换高亮、M-n/M-p 翻页仍可用；光标在开头时编码显示不带多余空格', async () => {
+  const c = await connect();
+  await helloComp(c);
+  await typeKeys(c, 'hl1', 'womfxmzlquiifj');
+  let st = await op(c, { type: 'composition.move', compositionId: 'hl1', unit: 'word', delta: -1 });
+  assert.strictEqual(st.cursor, 4);
+  const first = st.candidates.map(x => x.text);
+  st = await op(c, { type: 'composition.highlight', compositionId: 'hl1', delta: 1 });
+  assert.strictEqual(st.selected, 1);
+  st = await op(c, { type: 'composition.highlight', compositionId: 'hl1', delta: -1 });
+  assert.strictEqual(st.selected, 0);
+  assert.ok(st.hasMore, '这一段候选多于一页');
+  st = await op(c, { type: 'composition.highlight', compositionId: 'hl1', page: 1 });
+  assert.strictEqual(st.page, 1);
+  assert.notDeepStrictEqual(st.candidates.map(x => x.text), first);
+  st = await op(c, { type: 'composition.highlight', compositionId: 'hl1', page: -1 });
+  assert.deepStrictEqual(st.candidates.map(x => x.text), first);
+  st = await op(c, { type: 'composition.move', compositionId: 'hl1', to: 'start' });
+  assert.strictEqual(st.codeDisplay, '| wo mf xm zl qu ii fj');
+  c.close();
+});
+
+test('组合：单字平时有上限，M-n 翻过末页才接上剩下的单字；C-n 循环与移光标后恢复上限', async () => {
+  const c = await connect();
+  await helloComp(c);
+  await typeKeys(c, 'fc1', 'ksxi');                        // 空袭
+  let st = await op(c, { type: 'composition.move', compositionId: 'fc1', unit: 'char', delta: -1 });
+  assert.strictEqual(st.cursor, 2, '光标在「袭」上');
+  // C-p 从第一个绕回：只在有上限的列表里循环（不会绕到第 100 多个）
+  st = await op(c, { type: 'composition.highlight', compositionId: 'fc1', delta: -1 });
+  const cappedLast = st.page;
+  assert.ok(cappedLast <= 12, `C-p 绕到有上限列表的末页（第 ${cappedLast} 页）`);
+  // 一直 M-n 翻，直到出现「隙」
+  let found = false, pages = 0, prevPage = -1;
+  st = await op(c, { type: 'composition.move', compositionId: 'fc1', unit: 'char', delta: 1 });
+  st = await op(c, { type: 'composition.move', compositionId: 'fc1', unit: 'char', delta: -1 });
+  while (!found && pages++ < 60) {
+    found = st.candidates.some(x => x.text === '隙');
+    if (found) break;
+    assert.ok(st.hasMore, `第 ${st.page} 页之后还有`);
+    st = await op(c, { type: 'composition.highlight', compositionId: 'fc1', page: 1 });
+    assert.ok(st.page > prevPage, '翻页前进');
+    prevPage = st.page;
+  }
+  assert.ok(found, '翻页能翻到隙');
+  assert.ok(st.page > cappedLast, '隙在原来上限之外');
+  // 选中它：锁定为「隙」
+  const i = st.candidates.findIndex(x => x.text === '隙');
+  st = await op(c, { type: 'composition.select', compositionId: 'fc1', index: i });
+  assert.ok(st.type === 'composition.committed' ? st.text === '空隙' : view(st).includes('隙'), JSON.stringify(st));
   c.close();
 });
