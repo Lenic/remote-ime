@@ -176,6 +176,25 @@
   (setq ime--code "" ime--candidates nil ime--page 0 ime--selected 0)
   (ime--clear-overlay))
 
+(defvar ime--chain-end nil
+  "上一次上屏（或句内标点）结束处的 marker。下次上屏时光标不在这里、或换了 buffer，
+就是断链（02 §6.2 断链不学、03 §7），先发 context.reset。")
+
+(defun ime--chain-check ()
+  "上屏前检查是否断链。"
+  (unless (and (markerp ime--chain-end)
+               (eq (marker-buffer ime--chain-end) (current-buffer))
+               (= (point) ime--chain-end))
+    (ime--send '((type . "context.reset")))))
+
+(defun ime--chain-advance ()
+  (setq ime--chain-end (copy-marker (point))))
+
+(defun ime--chain-end-sentence ()
+  "句末标点：通知服务端句子结束，跨句不学关联。"
+  (ime--send '((type . "context.clear")))
+  (setq ime--chain-end nil))
+
 (defun ime--learn (item)
   "上屏后通知服务端学习；整句候选按 parts 逐词各发一条（协议 §1.3）。"
   (let ((parts (append (alist-get 'parts item) nil)))
@@ -193,7 +212,9 @@
              (rest (if (and (integerp consumed) (< consumed (length ime--code)))
                        (substring ime--code consumed)
                      "")))
+        (ime--chain-check)
         (insert (alist-get 'word item))
+        (ime--chain-advance)
         (ime--learn item)
         (if (string-empty-p rest)
             (ime--reset)
@@ -264,7 +285,9 @@
                                      (setq ime--quote-open (not ime--quote-open))))
                       ((eq ch ?') (prog1 (if ime--single-quote-open "‘" "’")
                                     (setq ime--single-quote-open (not ime--single-quote-open))))
-                      (t (or (alist-get ch ime--punctuation-alist) (string ch)))))))))
+                      (t (or (alist-get ch ime--punctuation-alist) (string ch))))))
+      ;; 句末标点断句；句内标点（逗号等）链不断，只把链尾推进到标点之后
+      (if (memq ch '(?. ?! ??)) (ime--chain-end-sentence) (ime--chain-advance)))))
 
 (defun ime--semicolon ()
   "微软双拼 ; 是 ing 韵母键；不在组合中时出中文分号。"

@@ -5,16 +5,13 @@ const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { DatabaseSync } = require('node:sqlite');
-const { createEngine } = require('./engine');
+const { createEngine, ensureSchema } = require('./engine');
 
 const PORT = Number(process.argv[2] || process.env.IME_PORT || 17321);
 const DIR = __dirname;
 const dict = new DatabaseSync(path.join(DIR, 'dict.db'), { readOnly: true });
 const user = new DatabaseSync(path.join(DIR, 'user.db'));
-user.exec(`CREATE TABLE IF NOT EXISTS user_words(
-    id INTEGER PRIMARY KEY, word TEXT, pinyin TEXT, freq REAL DEFAULT 1,
-    updated_at INTEGER, deleted INTEGER DEFAULT 0, UNIQUE(word, pinyin));
-  CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);`);
+ensureSchema(user); // 表结构见 engine.js
 
 // ---- 密码：首次启动用 IME_PASSWORD 设置，之后只存 scrypt 哈希 ----
 function getSetting(k) {
@@ -50,6 +47,10 @@ const queryCandidates = engine.queryCandidates;
 const wss = new WebSocketServer({ host: '127.0.0.1', port: PORT });
 wss.on('connection', (ws) => {
   let authed = false;
+  // 上下文（只存内存，02 §2）：上一次上屏的词；60 秒无新上屏、句末标点、断链时清空
+  const CONTEXT_TTL = 60e3;
+  let last = null; // { word, pinyin, at }
+  const prevWord = () => (last && Date.now() - last.at < CONTEXT_TTL ? last : null);
   // 单个连接的协议错误（如 websocket.el 关闭时发未加掩码的帧）只断开该连接；
   // 不监听 error 时 Node 会把它当未处理异常，整个服务端进程退出。
   ws.on('error', (err) => {
@@ -70,7 +71,8 @@ wss.on('connection', (ws) => {
     if (!authed) return send({ type: 'error', seq: msg.seq, message: '未鉴权' });
     if (msg.type === 'query') {
       const t = Date.now();
-      const r = queryCandidates(String(msg.code || ''), msg.page || 0, msg.pageSize || CONFIG.pageSize);
+      const r = queryCandidates(String(msg.code || ''), msg.page || 0, msg.pageSize || CONFIG.pageSize,
+                                { prev: prevWord() });
       send({ type: 'candidates', seq: msg.seq, code: msg.code, page: msg.page || 0,
              items: r.items.map(i => ({ word: i.word, pinyin: i.pinyin, layer: i.layer,
                                        ...(i.consumed !== undefined && { consumed: i.consumed }),
@@ -78,12 +80,13 @@ wss.on('connection', (ws) => {
              hasMore: r.hasMore, total: r.total, ms: Date.now() - t });
     } else if (msg.type === 'commit') {
       if (msg.word && msg.pinyin) {
-        user.prepare(`INSERT INTO user_words(word,pinyin,freq,updated_at) VALUES(?,?,1,?)
-          ON CONFLICT(word,pinyin) DO UPDATE SET freq=freq+1, updated_at=excluded.updated_at`)
-          .run(msg.word, msg.pinyin, Date.now());
-        engine.clearCache();
+        engine.learn(msg.word, msg.pinyin, prevWord());
+        last = { word: msg.word, pinyin: msg.pinyin, at: Date.now() };
       }
       send({ type: 'commit.ok', seq: msg.seq });
+    } else if (msg.type === 'context.clear' || msg.type === 'context.reset') {
+      // clear：句子结束；reset：断链（切 buffer、移动光标）。v1 两者都清空上一次上屏的词
+      last = null;
     } else if (msg.type === 'ping') send({ type: 'pong', seq: msg.seq });
   });
 });
