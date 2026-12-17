@@ -514,5 +514,74 @@
     (should (memq #'ime--indicator post-command-hook)))
   (should-not (memq #'ime--indicator post-command-hook)))
 
+
+;;; 整句模式键位对齐（微软拼音式，决断 #14）
+
+(ert-deftest ime-test-sentence-return-commits-conversion ()
+  "整句模式开：回车上屏整句转换结果，不上屏编码。"
+  (ime-test-with-buffer "我"
+    (let ((ime-sentence-mode t))
+      (ime-test-type "nihkuiji")
+      (setq ime--candidates
+            (list '((word . "你好世界") (pinyin . "nihaoshijie") (consumed . 8)
+                    (parts . [((word . "你好") (pinyin . "nihao"))
+                              ((word . "世界") (pinyin . "shijie"))]))))
+      (ime--return)
+      (should (equal (buffer-string) "我你好世界"))
+      (should (equal (ime-test-commits) '("你好" "世界"))))))
+
+(ert-deftest ime-test-sentence-return-cursor-middle ()
+  "整句模式开、光标不在末尾：回车查整串，候选回来整句上屏。"
+  (ime-test-with-buffer "我"
+    (let ((ime-sentence-mode t))
+      (ime-test-type "nihkuiji")
+      (ime-backward-syllable) (ime-backward-syllable)
+      (ime--return)
+      (should ime--pending-enter)
+      (should (equal (alist-get 'code (ime-test-last-query)) "nihkuiji"))
+      (ime--handle-candidates
+       `((type . "candidates") (seq . ,ime--seq) (code . "nihkuiji")
+         (items . [((word . "你好世界") (pinyin . "nihaoshijie") (consumed . 8))])))
+      (should (equal (buffer-string) "我你好世界"))
+      (should-not ime--pending-enter))))
+
+(ert-deftest ime-test-sentence-off-return-raw ()
+  "整句模式关：回车保留 pyim 手感，编码原样上屏。"
+  (ime-test-with-buffer "我"
+    (let ((ime-sentence-mode nil))
+      (ime-test-type "nihk")
+      (ime--return)
+      (should (equal (buffer-string) "我nihk")))))
+
+(ert-deftest ime-test-sentence-space-advances-segment ()
+  "空格确认当前段推进、末段整句上屏（决断 #14，现有行为锁定）。"
+  (ime-test-with-buffer "我"
+    (let ((ime-sentence-mode t))
+      (ime-test-type "nihkuiji")
+      (setq ime--candidates (list '((word . "你好") (pinyin . "nihao") (consumed . 4) (rest . "uiji"))))
+      (ime-test-type " ")
+      (should (equal ime--code "uiji"))
+      (should (equal (buffer-string) "我"))
+      (setq ime--candidates (list '((word . "世界") (pinyin . "shijie") (consumed . 4))))
+      (ime-test-type " ")
+      (should (equal (buffer-string) "我你好世界")))))
+
+(ert-deftest ime-test-sentence-c-g-layered ()
+  "C-g 分层：候选选择中先退回组合，再按取消整句。"
+  (ime-test-with-buffer "我"
+    (let ((ime-sentence-mode t))
+      (ime-test-type "nihk")
+      (setq ime--candidates (list '((word . "你好") (consumed . 4))
+                                  '((word . "你号") (consumed . 4))))
+      (ime--move 1)
+      (should ime--selecting)
+      (ime--cancel)
+      (should (equal ime--code "nihk"))
+      (should-not ime--selecting)
+      (should (= ime--selected 0))
+      (ime--cancel)
+      (should (equal ime--code ""))
+      (should (equal (buffer-string) "我")))))
+
 (provide 'ime-test)
 ;;; ime-test.el ends here

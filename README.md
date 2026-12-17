@@ -53,8 +53,8 @@ node tools/build-dict.js ./rime-ice server/dict.db
 | `C-f` / `C-b` | 移动候选高亮（无组合时透传） |
 | `C-n` / `C-p` | 翻页（无组合时透传） |
 | 退格 | 删光标前的编码键 |
-| 回车 | 已选结果 + 原样编码上屏 |
-| `C-g` | 取消组合（丢弃已选结果） |
+| 回车 | 已选结果 + 原样编码上屏；整句模式（`ime-sentence-mode`）开时整句上屏转换结果 |
+| `C-g` | 取消组合（丢弃已选结果）；整句模式开时分层取消，先退候选选择 |
 | `M-x ime-toggle-chinese` | 手动切英文/恢复自动判断 |
 | `M-x ime-disconnect` | 断开并停止自动重连 |
 

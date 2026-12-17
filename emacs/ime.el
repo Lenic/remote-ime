@@ -13,6 +13,11 @@
 (defcustom ime-server-url "ws://127.0.0.1:17321" "服务端地址。" :type 'string)
 (defcustom ime-password nil "连接密码（单密码，无用户名）。" :type '(choice (const nil) string))
 (defcustom ime-page-size 5 "每页候选数（同 pyim-page-length）。" :type 'integer)
+(defcustom ime-sentence-mode nil
+  "整句模式（微软拼音式，决断 #13/#14）：开时回车整句上屏当前转换结果，
+空格确认当前段推进、末段整句上屏，C-g 分层取消；
+关时保留 pyim 手感，回车把已选结果 + 编码原样上屏。默认关，试手感时打开。"
+  :type 'boolean)
 (defcustom ime-cursor-color-chinese "#88E098" "中文输入光标色。" :type 'string)
 (defcustom ime-cursor-color-english "#6CA8F0" "英文输入光标色。" :type 'string)
 
@@ -37,6 +42,10 @@
 多步选词时选好的词留在预览里带下划线，整串确认完才一次性插入并学习；C-g 丢弃。")
 (defvar ime--render-timer nil "候选迟迟不回时的兜底重画（避免中间状态闪烁）。")
 (defvar ime--awaiting-first-word nil "逐词确认：等服务端告诉剩余编码首选里第一个词的长度。")
+(defvar ime--selecting nil
+  "是否正在候选选择中（移动过高亮或翻过页）。C-g 分层取消第一层退回组合、清掉它。")
+(defvar ime--pending-enter nil
+  "整句模式回车时光标不在末尾/候选只覆盖前段：等整串候选回来后整句上屏。")
 
 (defun ime--send (obj)
   (when (and ime--ws (websocket-openp ime--ws))
@@ -64,6 +73,7 @@
   `((schemaVersion . 1)
     (scheme . "microsoft-shuangpin")
     (pageSize . ,ime-page-size)
+    (sentenceMode . ,(if ime-sentence-mode t :json-false))
     (keybindings . ((next . "C-f") (prev . "C-b")
                     (pageNext . "C-n") (pagePrev . "C-p")
                     (select . "SPC") (cancel . "C-g")))))
@@ -169,6 +179,10 @@
       (setq ime--awaiting-first-word nil)
       (ime--set-cursor nil)
       (ime--handle-candidates msg))
+     ((and ime--pending-enter (equal (alist-get 'code msg) ime--code))
+      (setq ime--pending-enter nil
+            ime--candidates (append (alist-get 'items msg) nil))
+      (ime--finish-sentence))
      ((and (not ime--awaiting-first-word) (equal (alist-get 'code msg) (ime--before)))
       (setq ime--candidates (append (alist-get 'items msg) nil)
             ime--page (alist-get 'page msg)
@@ -229,7 +243,7 @@
 (defun ime--refresh ()
   "编码或光标变了：作废旧候选、重新查询。不立即重画，等回包一次画好（同 pyim 一步到位，
 不闪烁）；80ms 还没回来再先显示编码，服务端慢时按键也看得见。"
-  (setq ime--candidates nil ime--page 0 ime--selected 0)
+  (setq ime--candidates nil ime--page 0 ime--selected 0 ime--selecting nil)
   (when (timerp ime--render-timer) (cancel-timer ime--render-timer))
   (setq ime--render-timer
         (run-with-timer 0.08 nil (let ((buf (current-buffer)))
@@ -292,7 +306,8 @@
 
 (defun ime--reset ()
   (setq ime--code "" ime--candidates nil ime--page 0 ime--selected 0 ime--force-chinese nil
-        ime--cursor nil ime--awaiting-first-word nil ime--pending nil)
+        ime--cursor nil ime--awaiting-first-word nil ime--pending nil
+        ime--selecting nil ime--pending-enter nil)
   (when (timerp ime--render-timer) (cancel-timer ime--render-timer))
   (setq ime--render-timer nil)
   (ime--clear-overlay))
@@ -540,13 +555,47 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
          (message "ime: 无候选，退格删编码或 C-g 取消"))
         (t (insert " "))))
 
+(defun ime--finish-sentence ()
+  "整句上屏：已选结果 + 当前整串首选（无候选时编码原样，不丢按键），并学习。"
+  (let ((item (car ime--candidates)))
+    (if item
+        (progn (setq ime--pending (append ime--pending (list item)))
+               (ime--finish))
+      (ime--finish ime--code))))
+
 (defun ime--return ()
-  "组合中回车：已选结果 + 编码原样上屏；否则照常换行。
-（pyim 回车会丢掉多步选词里已选的词，这里保留，免得白选。）"
+  "组合中回车：整句模式开时整句上屏当前转换结果（决断 #14，光标不在末尾也可以，
+先查整串候选再上屏）；关时已选结果 + 编码原样上屏（pyim 手感）。
+不在组合中照常换行，仅组合激活时拦截回车。"
   (interactive)
-  (if (> (length ime--code) 0)
-      (ime--finish ime--code)
-    (call-interactively (or (lookup-key (current-global-map) (kbd "RET")) #'newline))))
+  (cond
+   ((string-empty-p ime--code)
+    (call-interactively (or (lookup-key (current-global-map) (kbd "RET")) #'newline)))
+   ((not ime-sentence-mode) (ime--finish ime--code))
+   ;; 候选已覆盖整串且光标在末尾：直接整句上屏
+   ((and ime--candidates (string-empty-p (ime--after))
+         (let ((consumed (alist-get 'consumed (car ime--candidates))))
+           (or (not (integerp consumed)) (>= consumed (length ime--code)))))
+    (ime--finish-sentence))
+   ;; 光标在中间或候选只覆盖前段：查整串，回来再整句上屏
+   (t (setq ime--pending-enter t ime--awaiting-first-word nil)
+      (ime--set-cursor nil)
+      (setq ime--page 0)
+      (ime--query)
+      (message "ime: 整句上屏…"))))
+
+(defun ime--cancel ()
+  "C-g 分层取消（微软拼音 Esc 语义，Emacs 里用 C-g 承接）：
+候选选择中先退回组合（高亮/页码复位，组合与已选结果保留）；
+否则取消整句（丢弃已选结果，不插入不学习，同 pyim-quit-clear）。
+局部编辑回滚层等服务端组合状态落地时补（v2 §1）。整句模式关时保持一层取消。"
+  (interactive)
+  (if (and ime-sentence-mode ime--selecting (> (length ime--code) 0))
+      (progn (setq ime--selecting nil ime--selected 0 ime--page 0)
+             (ime--query)
+             (ime--render))
+    (ime--reset)
+    (message "")))
 
 (defun ime-backward-syllable ()
   "组合中光标后退一个音节，最多退到第一个音节后面（同 Lenic 的 my/pyim-backward-imelem）；
@@ -573,13 +622,14 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
 
 (defun ime--move (delta)
   (when ime--candidates
-    (setq ime--selected (mod (+ ime--selected delta) (length ime--candidates)))
+    (setq ime--selected (mod (+ ime--selected delta) (length ime--candidates))
+          ime--selecting t)
     (ime--render)))
 
 (defun ime--page-turn (delta)
   (let ((next (+ ime--page delta)))
     (when (and (>= next 0) (or (< delta 0) ime--has-more))
-      (setq ime--page next) (ime--query))))
+      (setq ime--page next ime--selecting t) (ime--query))))
 
 (defun ime--find-entered-at-point ()
   "同 pyim-process--find-entered-at-point：取光标前（行首到光标）末尾一串编码字符，
@@ -643,8 +693,8 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
     (define-key map (kbd "SPC") #'ime--space)
     (define-key map (kbd "DEL") #'ime--backspace)
     (define-key map (kbd "RET") #'ime--return)
-    ;; C-g：已选结果与编码一起丢弃（同 pyim-quit-clear）
-    (define-key map (kbd "C-g") (lambda () (interactive) (ime--reset) (message "")))
+    ;; C-g：整句模式下分层取消；关时已选结果与编码一起丢弃（同 pyim-quit-clear）
+    (define-key map (kbd "C-g") #'ime--cancel)
     ;; 同 Lenic 的 pyim 配置（M-j 绑 pyim-convert-string-at-point）
     (define-key map (kbd "M-j") #'ime-convert-string-at-point)
     (define-key map (kbd "M-b") #'ime-backward-syllable)
