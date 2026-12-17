@@ -50,6 +50,12 @@ const queryCandidates = engine.queryCandidates;
 const wss = new WebSocketServer({ host: '127.0.0.1', port: PORT });
 wss.on('connection', (ws) => {
   let authed = false;
+  // 单个连接的协议错误（如 websocket.el 关闭时发未加掩码的帧）只断开该连接；
+  // 不监听 error 时 Node 会把它当未处理异常，整个服务端进程退出。
+  ws.on('error', (err) => {
+    console.error(`连接错误，已断开该连接: ${err.code || err.message}`);
+    ws.terminate();
+  });
   ws.on('message', (data) => {
     let msg;
     try { msg = JSON.parse(data); } catch { return; }
@@ -81,4 +87,5 @@ wss.on('connection', (ws) => {
     } else if (msg.type === 'ping') send({ type: 'pong', seq: msg.seq });
   });
 });
+wss.on('error', (err) => { console.error(`服务端监听错误: ${err.message}`); process.exit(1); });
 console.log(`ime server ws://127.0.0.1:${PORT}`);
