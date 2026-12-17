@@ -153,7 +153,11 @@
 (defvar ime--punctuation-alist
   '((?, . "，") (?. . "。") (?/ . "、") (?! . "！") (?: . "：")
     (?\( . "（") (?\) . "）") (?< . "《") (?> . "》") (?- . "——")
-    (?_ . "——") (?^ . "……") (?` . "·") (?~ . "～") (?$ . "￥")))
+    (?_ . "——") (?^ . "……") (?` . "·") (?~ . "～") (?$ . "￥")
+    ;; 以下按 pyim-punctuation-dict 默认值补齐（原先漏掉，按下去是英文半角）
+    (?? . "？") (?\[ . "【") (?\] . "】") (?{ . "『") (?} . "』")
+    (?@ . "◎") (?# . "＃") (?% . "％") (?& . "※") (?* . "×")
+    (?+ . "＋") (?= . "＝") (?| . "÷")))
 (defvar ime--quote-open t)
 (defvar ime--single-quote-open t)
 
@@ -206,7 +210,8 @@
     (dolist (ch (number-sequence ?a ?z))
       (define-key map (string ch) #'ime--self-insert))
     (define-key map ";" #'ime--semicolon) ; 微软双拼 ing 键；无组合时中文分号
-    (dolist (ch '(?, ?. ?/ ?! ?: ?\( ?\) ?< ?> ?- ?_ ?^ ?` ?~ ?$ ?\" ?'))
+    (dolist (ch '(?, ?. ?/ ?! ?: ?\( ?\) ?< ?> ?- ?_ ?^ ?` ?~ ?$ ?\" ?'
+                  ?? ?\[ ?\] ?{ ?} ?@ ?# ?% ?& ?* ?+ ?= ?|))
       (define-key map (string ch) #'ime--punctuation))
     (dolist (ch (number-sequence ?1 ?9))
       (define-key map (string ch) #'ime--select-digit))
