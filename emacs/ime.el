@@ -41,6 +41,13 @@
   "本次组合里已选好、还没插入正文的候选（按选择顺序）。同 pyim 的 outcome：
 多步选词时选好的词留在预览里带下划线，整串确认完才一次性插入并学习；C-g 丢弃。")
 (defvar ime--render-timer nil "候选迟迟不回时的兜底重画（避免中间状态闪烁）。")
+(defvar ime--comp nil "服务端最近一次回的组合状态（composition.state），前端照着显示。")
+(defvar ime--comp-id nil "进行中的组合 id（前端生成）。")
+(defvar ime--comp-counter 0)
+(defvar ime--comp-typed "" "已发出、服务端还没回状态的按键（只用于兜底显示）。")
+(defvar ime--comp-committing nil "回车/标点发起的上屏：(组合 id buffer 之后要做的事)。")
+(defvar ime--comp-buffer nil "进行中的组合所在的 buffer；上屏文字插到这里。")
+(defvar ime--comp-unsupported nil "服务端不支持 composition 时为 t，整句模式退回逐词方式。")
 (defvar ime--awaiting-first-word nil "逐词确认：等服务端告诉剩余编码首选里第一个词的长度。")
 (defvar ime--selecting nil
   "是否正在候选选择中（移动过高亮或翻过页）。C-g 分层取消第一层退回组合、清掉它。")
@@ -117,7 +124,7 @@
                              (protocol . 1)
                              (client . ((kind . "emacs") (name . "ime.el")
                                         (version . "0.1.0")))
-                             (capabilities . ["candidates" "config" "commit"])
+                             (capabilities . ["candidates" "config" "commit" "composition"])
                              (commitUndo . "none")
                              (config . ,(ime--config))
                              ,@(if ime--token
@@ -145,7 +152,10 @@
   (when (timerp ime--ping-timer) (cancel-timer ime--ping-timer))
   (setq ime--ping-timer (run-at-time ime-ping-interval ime-ping-interval #'ime--ping))
   (message "ime: 已连接")
-  (when (> (length ime--code) 0) (ime--query)))
+  (when (> (length ime--code) 0)
+    (if (ime--sentence-p)
+        (ime--comp-start ime--code)
+      (ime--query))))
 
 (defun ime-connect ()
   "连接服务端并鉴权；之后断连会自动退避重连。"
@@ -195,12 +205,22 @@
 (defun ime--on-message (_ws frame)
   (let ((msg (json-read-from-string (websocket-frame-text frame))))
     (pcase (alist-get 'type msg)
-      ("hello.ok" (setq ime--token (alist-get 'token msg)) (ime--on-authed))
+      ("hello.ok"
+       (setq ime--token (alist-get 'token msg)
+             ime--comp-unsupported (not (seq-contains-p (append (alist-get 'capabilities msg) nil) "composition")))
+       (ime--on-authed))
+      ("composition.state" (ime--comp-on-state msg))
+      ("composition.committed" (ime--comp-on-committed msg))
       ("pong" (setq ime--last-pong (float-time)))
       ("candidates"
        ;; 只认最新 seq 且编码与当前组合一致的回复；组合已清空/已变化时丢弃
        (ime--handle-candidates msg))
       ("error"
+       (if (and ime--comp-id (string-match-p "composition" (or (alist-get 'message msg) "")))
+           ;; 服务端不认组合消息：整句模式退回逐词方式，当前编码按逐词重查
+           (progn (setq ime--comp-unsupported t ime--comp-id nil ime--comp nil)
+                  (message "ime: 服务端不支持整句组合，已退回逐词方式")
+                  (when (> (length ime--code) 0) (ime--refresh)))
        (if (and (equal (alist-get 'code msg) "unauthorized") ime--token
                 (not ime--authed))
            ;; token 失效（服务端重启）：清掉后用密码重连一次
@@ -209,7 +229,7 @@
          ;; 鉴权失败：清掉本会话缓存的密码，下次重连重新询问；不再自动重连以免反复报错
          (unless ime--authed
            (setq ime--session-password nil ime--want-connection nil)
-           (ime--cancel-timers)))))))
+           (ime--cancel-timers))))))))
 
 (defun ime--cursor-pos () (or ime--cursor (length ime--code)))
 (defun ime--before () "光标前要转换的编码。" (substring ime--code 0 (ime--cursor-pos)))
@@ -285,6 +305,8 @@
 
 (defun ime--render ()
   "光标处显示预览（同 pyim），候选单行显示在 echo area（同 pyim one-line）。"
+  (if (ime--comp-active-p)
+      (ime--comp-render)
   (ime--clear-overlay)
   (when (> (length ime--code) 0)
     (setq ime--overlay (make-overlay (point) (point)))
@@ -299,7 +321,7 @@
                   (if (= i ime--selected)
                       (propertize (format "%d.%s" (1+ i) w) 'face 'highlight)
                     (format "%d.%s" (1+ i) w))))
-              (number-sequence 0 (1- (length ime--candidates))) " "))))
+              (number-sequence 0 (1- (length ime--candidates))) " ")))))
 
 (defun ime--clear-overlay ()
   (when (overlayp ime--overlay) (delete-overlay ime--overlay) (setq ime--overlay nil)))
@@ -307,7 +329,8 @@
 (defun ime--reset ()
   (setq ime--code "" ime--candidates nil ime--page 0 ime--selected 0 ime--force-chinese nil
         ime--cursor nil ime--awaiting-first-word nil ime--pending nil
-        ime--selecting nil ime--pending-enter nil)
+        ime--selecting nil ime--pending-enter nil
+        ime--comp nil ime--comp-id nil ime--comp-typed "" ime--comp-buffer nil)
   (when (timerp ime--render-timer) (cancel-timer ime--render-timer))
   (setq ime--render-timer nil)
   (ime--clear-overlay))
@@ -514,10 +537,17 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
   (interactive)
   (let ((ch last-command-event))
     (cond
-     ;; 断连：英文直通（03 §5，打字不能断）
+     ;; 断连：英文直通（03 §5，打字不能断）；整句模式按最后的预览原样上屏
      ((not ime--authed)
-      (when (> (length ime--code) 0) (ime--finish ime--code))
+      (when (> (length ime--code) 0)
+        (if ime--comp-id
+            (let ((text (ime--comp-text))) (ime--reset) (insert text))
+          (ime--finish ime--code)))
       (insert ch))
+     ((and (ime--sentence-p) (ime--input-chinese-p ch))
+      (ime--comp-insert ch))
+     ((ime--comp-active-p)
+      (ime--comp-commit (lambda () (ime--handle-char ch t))))
      ((ime--input-chinese-p ch)
       ;; 插在光标处（同 pyim 在 entered buffer 的光标处插入）
       (let ((pos (ime--cursor-pos)))
@@ -529,6 +559,8 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
 
 (defun ime--backspace ()
   (interactive)
+  (if (ime--comp-active-p)
+      (ime--comp-op "composition.backspace")
   (if (> (length ime--code) 0)
       (let ((pos (ime--cursor-pos)))
         (setq ime--code (concat (substring ime--code 0 (1- pos)) (substring ime--code pos))
@@ -536,12 +568,14 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
         ;; 光标退到开头时改为转换整串（同 pyim 光标在开头的行为）
         (ime--set-cursor (and ime--cursor (1- pos)))
         (if (> (length ime--code) 0) (ime--refresh) (ime--reset)))
-    (call-interactively #'backward-delete-char-untabify)))
+    (call-interactively #'backward-delete-char-untabify))))
 
 (defun ime--select-digit ()
   (interactive)
   (let ((n (- last-command-event ?1)))
-    (cond ((and ime--candidates (< n (length ime--candidates)))
+    (cond ((ime--comp-active-p)
+           (ime--comp-op "composition.select" `(index . ,n)))
+          ((and ime--candidates (< n (length ime--candidates)))
            (ime--commit n))
           ;; 组合中但候选还没回来/无候选：不要把数字漏进正文，组合串还挂着
           ((> (length ime--code) 0)
@@ -550,18 +584,23 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
 
 (defun ime--space ()
   (interactive)
-  (cond (ime--candidates (ime--commit ime--selected))
+  (cond ((ime--comp-active-p) (ime--comp-op "composition.select"))
+        (ime--candidates (ime--commit ime--selected))
         ((> (length ime--code) 0)
          (message "ime: 无候选，退格删编码或 C-g 取消"))
         (t (insert " "))))
 
 (defun ime--finish-sentence ()
-  "整句上屏：已选结果 + 当前整串首选（无候选时编码原样，不丢按键），并学习。"
-  (let ((item (car ime--candidates)))
-    (if item
-        (progn (setq ime--pending (append ime--pending (list item)))
-               (ime--finish))
-      (ime--finish ime--code))))
+  "整句上屏：已选结果 + 当前整串首选 + 首选没覆盖的末尾按键原样（不丢按键），并学习。
+无候选时编码原样上屏。"
+  (let* ((item (car ime--candidates))
+         (consumed (alist-get 'consumed item)))
+    (if (not item)
+        (ime--finish ime--code)
+      (setq ime--pending (append ime--pending (list item)))
+      (ime--finish (if (and (integerp consumed) (< consumed (length ime--code)))
+                       (substring ime--code consumed)
+                     "")))))
 
 (defun ime--return ()
   "组合中回车：整句模式开时整句上屏当前转换结果（决断 #14，光标不在末尾也可以，
@@ -571,6 +610,7 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
   (cond
    ((string-empty-p ime--code)
     (call-interactively (or (lookup-key (current-global-map) (kbd "RET")) #'newline)))
+   ((ime--comp-active-p) (ime--comp-commit))
    ((not ime-sentence-mode) (ime--finish ime--code))
    ;; 候选已覆盖整串且光标在末尾：直接整句上屏
    ((and ime--candidates (string-empty-p (ime--after))
@@ -590,46 +630,74 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
 否则取消整句（丢弃已选结果，不插入不学习，同 pyim-quit-clear）。
 局部编辑回滚层等服务端组合状态落地时补（v2 §1）。整句模式关时保持一层取消。"
   (interactive)
+  (if (ime--comp-active-p)
+      (ime--comp-op "composition.escape")
   (if (and ime-sentence-mode ime--selecting (> (length ime--code) 0))
       (progn (setq ime--selecting nil ime--selected 0 ime--page 0)
              (ime--query)
              (ime--render))
     (ime--reset)
-    (message "")))
+    (message ""))))
 
 (defun ime-backward-syllable ()
   "组合中光标后退一个音节，最多退到第一个音节后面（同 Lenic 的 my/pyim-backward-imelem）；
 不在组合中时照常 `backward-word'。"
   (interactive)
-  (if (string-empty-p ime--code)
-      (call-interactively #'backward-word)
+  (cond
+   ((ime--comp-active-p) (ime--comp-op "composition.move" '(delta . -1)))
+   ((string-empty-p ime--code)
+    (call-interactively #'backward-word))
+   (t
     (let* ((pos (ime--cursor-pos))
            (first (car (ime--boundaries)))
            (target (car (last (seq-filter (lambda (b) (< b pos)) (ime--boundaries))))))
       (ime--set-cursor (max first (or target first)))
-      (ime--refresh))))
+      (ime--refresh)))))
 
 (defun ime-forward-syllable ()
   "组合中光标前进一个音节；不在组合中时照常 `forward-word'。"
   (interactive)
-  (if (string-empty-p ime--code)
-      (call-interactively #'forward-word)
+  (cond
+   ((ime--comp-active-p) (ime--comp-op "composition.move" '(delta . 1)))
+   ((string-empty-p ime--code)
+    (call-interactively #'forward-word))
+   (t
     (let* ((pos (ime--cursor-pos))
            (target (seq-find (lambda (b) (> b pos)) (ime--boundaries))))
       (if target
           (progn (ime--set-cursor target) (ime--refresh))
-        (ime--render)))))
+        (ime--render))))))
+
+(defun ime--composing-p ()
+  "是否有还没上屏的输入（逐词或整句模式）。"
+  (or (> (length ime--code) 0) (and ime--comp-id t)))
+
+(defun ime--passthrough (key)
+  "执行 KEY 在没有 ime-mode 时的原绑定。"
+  (let ((cmd (let ((ime-mode nil)) (key-binding key))))
+    (when (commandp cmd) (call-interactively cmd))))
+
+(defun ime--ignore-when-composing (key)
+  "组合中忽略按键 KEY（如 M-n/M-p，免得宿主命令在未上屏时翻历史、移光标）；
+不在组合中照常执行 KEY 的原绑定。"
+  (if (ime--composing-p)
+      (ime--render) ; 什么都不做，只把候选重画回来（按键可能清掉了 echo area）
+    (ime--passthrough key)))
 
 (defun ime--move (delta)
+  (if (ime--comp-active-p)
+      (ime--comp-op "composition.highlight" `(delta . ,delta))
   (when ime--candidates
     (setq ime--selected (mod (+ ime--selected delta) (length ime--candidates))
           ime--selecting t)
-    (ime--render)))
+    (ime--render))))
 
 (defun ime--page-turn (delta)
+  (if (ime--comp-active-p)
+      (ime--comp-op "composition.highlight" `(page . ,delta))
   (let ((next (+ ime--page delta)))
     (when (and (>= next 0) (or (< delta 0) ime--has-more))
-      (setq ime--page next ime--selecting t) (ime--query))))
+      (setq ime--page next ime--selecting t) (ime--query)))))
 
 (defun ime--find-entered-at-point ()
   "同 pyim-process--find-entered-at-point：取光标前（行首到光标）末尾一串编码字符，
@@ -665,9 +733,11 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
         (if (not found)
             (message "ime: 光标前没有可转换的编码")
           (delete-char (- (cdr found)))
-          (setq ime--code (car found) ime--page 0 ime--force-chinese t)
-          (ime--render)
-          (ime--query)))))))
+          (if (ime--sentence-p)
+              (progn (setq ime--force-chinese t) (ime--comp-start (car found)))
+            (setq ime--code (car found) ime--page 0 ime--force-chinese t)
+            (ime--render)
+            (ime--query))))))))
 
 (defun ime--half-of-full (char)
   "CHAR 是全角标点时返回对应的半角字符串。"
@@ -699,6 +769,9 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
     (define-key map (kbd "M-j") #'ime-convert-string-at-point)
     (define-key map (kbd "M-b") #'ime-backward-syllable)
     (define-key map (kbd "M-f") #'ime-forward-syllable)
+    ;; 组合中忽略 M-n/M-p；不在组合中照常执行原绑定
+    (define-key map (kbd "M-n") (lambda () (interactive) (ime--ignore-when-composing (kbd "M-n"))))
+    (define-key map (kbd "M-p") (lambda () (interactive) (ime--ignore-when-composing (kbd "M-p"))))
     ;; 组合中捕获的 Ctrl 方向键（服务端配置下发同款键位）
     ;; 无组合时透传原命令，不干预。按组合串判断而非候选：候选未回来时也不透传。
     (define-key map (kbd "C-f") (lambda () (interactive) (if (> (length ime--code) 0) (ime--move 1) (call-interactively #'forward-char))))
@@ -752,6 +825,119 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
     ;; 其他 buffer 都没开时停掉指示器，恢复主题光标色（同 pyim-indicator--stop-daemon）
     (unless (ime--any-buffer-on-p) (remove-hook 'post-command-hook #'ime--indicator))
     (ime--indicator)))
+
+;;; 整句组合会话（微软拼音式，protocol §1.4.2，v2 §1.6 第 2、3 步）
+;; 服务端是唯一真相源（决断 #12）：原始编码、光标、分段、锁定、候选、高亮翻页、
+;; 预览与光标位置都由服务端算好，前端只把按键翻译成操作发出去、按回包显示。
+;; 编码方案相关的逻辑只在服务端实现一次，各客户端都适用。
+;; 前端只保留两件宿主相关的事：按光标前文字判断中英文/标点全半角，以及把文字插入 buffer。
+
+(defface ime-preview-locked-face '((t (:underline t :weight bold)))
+  "整句模式里已锁定（用户确认过）的段。")
+
+(defun ime--sentence-p ()
+  "整句组合是否生效：整句模式开，且服务端支持。"
+  (and ime-sentence-mode (not ime--comp-unsupported)))
+
+(defun ime--comp-active-p () (and (ime--sentence-p) ime--comp-id t))
+
+(defun ime--comp-op (type &rest fields)
+  "发一个组合操作。不立即重画，等状态回来一次画好；80ms 没回来先把刚打的键接在旧预览后面。"
+  (setq ime--seq (1+ ime--seq))
+  (ime--send `((type . ,type) (seq . ,ime--seq) (compositionId . ,ime--comp-id) ,@fields))
+  (when (timerp ime--render-timer) (cancel-timer ime--render-timer))
+  (setq ime--render-timer
+        (run-with-timer 0.08 nil (let ((buf (current-buffer)))
+                                   (lambda ()
+                                     (setq ime--render-timer nil)
+                                     (when (and (buffer-live-p buf) ime--comp-id)
+                                       (with-current-buffer buf (ime--render))))))))
+
+(defun ime--comp-begin ()
+  (unless ime--comp-id
+    (setq ime--comp-id (format "emacs-c%d" (cl-incf ime--comp-counter))
+          ime--comp nil ime--comp-typed "" ime--comp-buffer (current-buffer))))
+
+(defun ime--comp-insert (ch)
+  (ime--comp-begin)
+  ;; 只用来判断「正在组合」（中英探针、后续字符）；真正的编码以服务端为准
+  (when (string-empty-p ime--code) (setq ime--code (string ch)))
+  (setq ime--comp-typed (concat ime--comp-typed (string ch)))
+  (ime--comp-op "composition.key" `(key . ,(string ch))))
+
+(defun ime--comp-start (code)
+  "整串开始组合（M-j 转换、重连恢复）。"
+  (setq ime--comp-id nil)
+  (ime--comp-begin)
+  (setq ime--code code ime--comp-typed code)
+  (ime--comp-op "composition.start" `(code . ,code)))
+
+(defun ime--comp-text ()
+  "当前整句文字（断连时原样上屏用）：最后一次预览 + 还没回包的按键。"
+  (concat (mapconcat (lambda (p) (alist-get 'text p)) (append (alist-get 'preview ime--comp) nil) "")
+          (or ime--comp-typed "")))
+
+(defun ime--comp-commit (&optional then)
+  "整句上屏：服务端按顺序处理完前面所有按键后回上屏文字，前端插入。THEN 在插入后执行（如标点）。"
+  (setq ime--comp-committing (list ime--comp-id (current-buffer) then))
+  (ime--comp-op "composition.commit"))
+
+(defun ime--comp-on-state (msg)
+  "收到组合状态：只认最新一次操作的回包。"
+  (when (and (eql (alist-get 'seq msg) ime--seq) ime--comp-id)
+    (if (not (eq (alist-get 'active msg) t))
+        (progn (ime--reset) (message ""))
+      (when (equal (alist-get 'compositionId msg) ime--comp-id)
+        (setq ime--comp msg ime--comp-typed ""
+              ime--code (alist-get 'rawCode msg))
+        (when (timerp ime--render-timer) (cancel-timer ime--render-timer))
+        (setq ime--render-timer nil)
+        (ime--render)))))
+
+(defun ime--comp-on-committed (msg)
+  "整句上屏回包：插入服务端给的文字（学习已在服务端完成），再执行后续动作。
+上屏可能由回车/标点发起（`ime--comp-committing' 里带后续动作），也可能是空格/数字在
+最后一段确认时由服务端直接完成，两种都要插入。"
+  (let* ((id (alist-get 'compositionId msg))
+         (rec (and ime--comp-committing (equal (car ime--comp-committing) id) ime--comp-committing))
+         (buf (cond (rec (nth 1 rec))
+                    ((equal id ime--comp-id) ime--comp-buffer))))
+    (when (and buf (buffer-live-p buf))
+      (when rec (setq ime--comp-committing nil))
+      (with-current-buffer buf
+        (when (equal ime--comp-id id) (ime--reset))
+        (let ((text (alist-get 'text msg)))
+          (unless (string-empty-p text)
+            (ime--chain-check)
+            (insert text)
+            (ime--chain-advance)))
+        (when (nth 2 rec) (funcall (nth 2 rec)))
+        (when ime--comp-id (ime--render))))))
+
+(defun ime--comp-preview ()
+  "光标处预览：服务端给的各段文字，锁定段加粗；cursorOffset 处画光标。"
+  (let* ((parts (mapcar (lambda (p) (propertize (alist-get 'text p) 'face
+                                                (if (eq (alist-get 'locked p) t) 'ime-preview-locked-face 'ime-preview-face)))
+                        (append (alist-get 'preview ime--comp) nil)))
+         (str (concat (apply #'concat parts)
+                      (propertize (or ime--comp-typed "") 'face 'ime-preview-face)))
+         (off (alist-get 'cursorOffset ime--comp)))
+    (when (and (integerp off) (< off (length str)))
+      (put-text-property off (1+ off) 'cursor t str))
+    str))
+
+(defun ime--comp-render ()
+  (ime--clear-overlay)
+  (setq ime--overlay (make-overlay (point) (point)))
+  (overlay-put ime--overlay 'before-string (ime--comp-preview))
+  (let ((cands (append (alist-get 'candidates ime--comp) nil))
+        (sel (alist-get 'selected ime--comp)))
+    (when cands
+      (message "%s %s" (alist-get 'codeDisplay ime--comp)
+               (mapconcat (lambda (i)
+                            (let ((w (format "%d.%s" (1+ i) (alist-get 'text (nth i cands)))))
+                              (if (eql i sel) (propertize w 'face 'highlight) w)))
+                          (number-sequence 0 (1- (length cands))) " ")))))
 
 ;;; 注册为 Emacs 输入法（同 pyim）：(setq default-input-method "ime") 后用 C-\ 切换
 

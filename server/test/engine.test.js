@@ -158,3 +158,84 @@ test('关联：启动清理衰减到接近 0 的行，近期行保留', { skip: 
   const rows = user.prepare('SELECT next_text FROM associations').all();
   assert.deepStrictEqual(rows.map(r => r.next_text), ['实现']);
 });
+
+// ---- 整句组合会话（compose）----
+const segText = r => r.segments.map(s => (s.locked ? `[${s.text}]` : s.text)).join('|');
+
+test('组合：初始切分覆盖整串，光标在末尾时候选给最后一段', { skip: !hasDict }, () => {
+  const r = mk().compose('womfxmzlquiifj');
+  assert.strictEqual(segText(r), '我们|现在|去吃饭');
+  assert.strictEqual(r.candidatesAt, 8);
+  assert.strictEqual(r.candidates[0].word, '去吃饭', '当前段文字排第一');
+  assert.deepStrictEqual(r.segments.map(s => [s.start, s.end]), [[0, 4], [4, 8], [8, 14]]);
+});
+
+test('组合：光标处候选含各种长度，当前段同长度在前', { skip: !hasDict }, () => {
+  const r = mk().compose('womfxmzlquiifj', [], 4);
+  assert.strictEqual(r.candidatesAt, 4);
+  assert.strictEqual(r.candidates[0].word, '现在');
+  assert.ok(r.candidates.some(c => c.keys === 2), '应有单字候选');
+  assert.ok(r.candidates.findIndex(c => c.keys === 4) < r.candidates.findIndex(c => c.keys === 2));
+});
+
+test('组合：锁定段是硬约束，其余段重新解码', { skip: !hasDict }, () => {
+  const r = mk().compose('womfxmzlquiifj', [{ start: 4, end: 6, word: '先', pinyin: 'xian' }], 6);
+  assert.ok(segText(r).startsWith('我们|[先]|'), segText(r));
+  assert.strictEqual(r.segments.map(s => s.text).join('').length, 7, '覆盖全部 7 个音节');
+  assert.strictEqual(r.candidatesAt, 6);
+});
+
+test('组合：末尾落单声母原样成段，可单独锁定', { skip: !hasDict }, () => {
+  const e = mk();
+  const r = e.compose('wohfgkx;l');
+  assert.deepStrictEqual(r.segments.at(-1), { start: 8, end: 9, code: 'l', text: 'l', pinyin: '', locked: false, raw: true });
+  assert.ok(r.candidates.every(c => c.keys === 1));
+  const r2 = e.compose('wohfgkx;l', [{ start: 8, end: 9, word: '了', pinyin: 'le' }]);
+  assert.strictEqual(segText(r2), '我很高兴|[了]');
+});
+
+test('组合：解不出的音节按键原样成段，整串仍全覆盖', { skip: !hasDict }, () => {
+  const r = mk().compose('woaxmf'); // ax 不是合法双拼音节
+  assert.deepStrictEqual(r.segments.map(s => s.code).join(''), 'woaxmf');
+  assert.ok(r.segments.some(s => s.raw && s.code === 'ax'));
+});
+
+test('组合：失效锁定（不在音节边界、越界、重叠）被丢掉', { skip: !hasDict }, () => {
+  const r = mk().compose('womfxmzl', [
+    { start: 1, end: 3, word: '坏', pinyin: 'x' },       // 不在音节边界
+    { start: 6, end: 10, word: '越界', pinyin: 'x' },     // 越界
+    { start: 0, end: 4, word: '我们', pinyin: 'women' },
+    { start: 2, end: 4, word: '们', pinyin: 'men' },      // 与上一条重叠
+  ]);
+  assert.deepStrictEqual(r.locks.map(l => l.word), ['我们']);
+  assert.ok(segText(r).startsWith('[我们]|'));
+});
+
+test('组合：上屏逐段学习并记段间关联', { skip: !hasDict }, () => {
+  const e = mk();
+  const r = e.compose('womfuixm', [{ start: 4, end: 8, word: '事先', pinyin: 'shixian' }]);
+  e.learnSegments(r.segments, null);
+  assert.strictEqual(segText(e.compose('womfuixm')), '我们|事先', '学到 (我们 → 事先) 后整句改切');
+});
+
+// ---- 微软双拼零声母：o 当声母（同 pyim microsoft-shuangpin 与雾凇 mspy 的 derive 规则）----
+test('零声母：o + 韵母键（ol 爱、oj 安、or 儿、oe 额、of 恩、oh 昂、ok 奥、oz 诶、og 鞥、oa 啊）', { skip: !hasDict }, () => {
+  const e = mk();
+  const top = code => e.queryCandidates(code, 0, 10).items.map(i => i.word);
+  for (const [code, word] of [['ol', '爱'], ['oj', '安'], ['or', '儿'], ['oe', '额'], ['of', '恩'],
+                               ['oh', '昂'], ['ok', '奥'], ['oa', '啊'], ['oo', '哦'], ['ob', '欧']]) {
+    assert.ok(top(code).includes(word), `${code} 应有「${word}」，实际 ${top(code).join(' ')}`);
+  }
+  assert.strictEqual(top('olgo')[0], '爱国');
+  assert.strictEqual(top('ojqr')[0], '安全');
+  assert.strictEqual(e.compose('woolni').segments.map(s => s.text).join(''), '我爱你');
+});
+
+test('零声母：单按 o 与末尾落单的 o 覆盖 a/e/o 开头的音节', { skip: !hasDict }, () => {
+  const e = mk();
+  const single = e.queryCandidates('o', 0, 5).items.map(i => i.pinyin);
+  assert.ok(single.some(p => /^[ae]/.test(p)), `单按 o 应有 a/e 开头的字，实际 ${single.join(' ')}`);
+  const tail = e.queryCandidates('woo', 0, 30).items.map(i => i.word);
+  assert.ok(tail.includes('我爱') || tail.includes('我安') || tail.some(w => w.startsWith('我') && w.length === 2),
+            `wo + 落单 o 应能前缀匹配到 我a…/我e… 的词，实际 ${tail.slice(0, 10).join(' ')}`);
+});

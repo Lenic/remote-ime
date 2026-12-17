@@ -431,7 +431,8 @@
 ;;; 已选结果（同 pyim outcome）
 
 (defun ime-test-commits ()
-  (mapcar (lambda (m) (alist-get 'word m))
+  "测试期间发出的 commit 文本。commit 用新字段 text（协议 01 §7），兼容旧字段 word。"
+  (mapcar (lambda (m) (or (alist-get 'text m) (alist-get 'word m)))
           (seq-filter (lambda (m) (equal (alist-get 'type m) "commit")) (reverse ime-test--sent))))
 
 (defun ime-test-select-first-part (code word consumed)
@@ -494,6 +495,161 @@
     (ime--refresh)
     (should (equal (alist-get 'word (alist-get 'prev (ime-test-last-query))) "你好"))))
 
+;;; 整句组合会话（薄前端：只发操作、按服务端状态显示）
+
+(defmacro ime-test-with-comp (text &rest body)
+  "整句模式、服务端支持组合时的测试环境。"
+  (declare (indent 1))
+  `(ime-test-with-buffer ,text
+     (let ((ime-sentence-mode t) (ime--comp-unsupported nil))
+       ,@body)))
+
+(defun ime-test-ops ()
+  "测试期间发出的组合操作（类型 + 关键字段），按发送顺序。"
+  (mapcar (lambda (m) (cons (alist-get 'type m) (or (alist-get 'key m) (alist-get 'index m) (alist-get 'delta m)
+                                                    (alist-get 'page m) (alist-get 'code m))))
+          (seq-filter (lambda (m) (string-prefix-p "composition." (alist-get 'type m))) (reverse ime-test--sent))))
+
+(defun ime-test-state (&rest fields)
+  "模拟服务端回一个组合状态（对应最近一次操作）。"
+  (ime--comp-on-state `((type . "composition.state") (seq . ,ime--seq) (active . t)
+                        (compositionId . ,ime--comp-id) ,@fields)))
+
+(ert-deftest ime-test-comp-keys-become-ops ()
+  "整句模式打字：每个键发 composition.key，不再自己维护编码与分段。"
+  (ime-test-with-comp "我"
+    (ime-test-type "nihk")
+    (should (equal (ime-test-ops) '(("composition.key" . "n") ("composition.key" . "i")
+                                    ("composition.key" . "h") ("composition.key" . "k"))))
+    (should-not (ime-test-queries))))
+
+(ert-deftest ime-test-comp-renders-server-state ()
+  "按服务端状态显示：预览各段、锁定段加粗、光标画在 cursorOffset 处、当前页候选与高亮。"
+  (ime-test-with-comp "我"
+    (ime-test-type "w")
+    (ime-test-state '(rawCode . "womfxmzl") '(cursorOffset . 2)
+                    '(preview . [((text . "我们") (locked . t)) ((text . "现在") (locked . :json-false))])
+                    '(codeDisplay . "wo mf | xm zl")
+                    '(candidates . [((text . "现在")) ((text . "先"))]) '(selected . 1))
+    (let ((p (ime-test-preview)))
+      (should (equal (substring-no-properties p) "我们现在"))
+      (should (eq (get-text-property 0 'face p) 'ime-preview-locked-face))
+      (should (eq (get-text-property 2 'face p) 'ime-preview-face))
+      (should (get-text-property 2 'cursor p)))
+    (should (equal ime--code "womfxmzl"))
+    (should (equal (buffer-string) "我"))))
+
+(ert-deftest ime-test-comp-keys-map-to-ops ()
+  "按键对应的操作：空格/数字选、回车上屏、C-g 分层、C-f/C-n 高亮翻页、M-b/M-f 移光标、退格。"
+  (ime-test-with-comp "我"
+    (ime-test-type "n")
+    (ime-test-state '(rawCode . "n") '(preview . [((text . "n"))]))
+    (setq ime-test--sent nil)
+    (ime-test-type " 3")
+    (ime--move 1) (ime--page-turn 1)
+    (ime-backward-syllable) (ime-forward-syllable)
+    (ime--backspace)
+    (call-interactively (lookup-key ime-mode-map (kbd "C-g")))
+    (should (equal (ime-test-ops)
+                   '(("composition.select") ("composition.select" . 2)
+                     ("composition.highlight" . 1) ("composition.highlight" . 1)
+                     ("composition.move" . -1) ("composition.move" . 1)
+                     ("composition.backspace") ("composition.escape"))))))
+
+(ert-deftest ime-test-comp-commit-inserts-server-text ()
+  "回车：发 commit，服务端回上屏文字后前端插入；学习在服务端完成，前端不发 commit。"
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime-test-state '(rawCode . "womf") '(preview . [((text . "我们"))]))
+    (ime--return)
+    (should (equal (buffer-string) "我"))
+    (ime--comp-on-committed `((type . "composition.committed") (seq . ,ime--seq)
+                              (compositionId . ,(car ime--comp-committing)) (text . "我们")))
+    (should (equal (buffer-string) "我我们"))
+    (should-not ime--comp-id)
+    (should-not (ime-test-commits))))
+
+(ert-deftest ime-test-comp-punct-after-commit ()
+  "组合中按标点：先整句上屏（服务端回文字），再出全角标点。"
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime-test-state '(rawCode . "womf") '(preview . [((text . "我们"))]))
+    (ime-test-type ",")
+    (should (equal (car (car (last (ime-test-ops)))) "composition.commit"))
+    (ime--comp-on-committed `((type . "composition.committed") (compositionId . ,(car ime--comp-committing)) (text . "我们")))
+    (should (equal (buffer-string) "我我们，"))))
+
+(ert-deftest ime-test-comp-inactive-state-ends ()
+  "服务端回 active=false（取消、删空）：前端结束组合，清掉预览。"
+  (ime-test-with-comp "我"
+    (ime-test-type "n")
+    (ime--comp-on-state `((type . "composition.state") (seq . ,ime--seq) (active . :json-false)))
+    (should-not ime--comp-id)
+    (should (equal ime--code ""))
+    (should-not (ime-test-preview))))
+
+(ert-deftest ime-test-comp-m-j-starts-with-code ()
+  (ime-test-with-comp "hello nihk"
+    (ime-convert-string-at-point)
+    (should (equal (buffer-string) "hello "))
+    (should (equal (ime-test-ops) '(("composition.start" . "nihk"))))))
+
+(ert-deftest ime-test-comp-unsupported-falls-back ()
+  "hello.ok 没有 composition 能力时整句模式退回逐词方式（发 query）。"
+  (ime-test-with-comp "我"
+    (cl-letf (((symbol-function 'run-at-time) #'ignore))
+      (ime--on-message nil (make-websocket-frame :opcode 'text :payload
+                                                (json-encode '((type . "hello.ok") (token . "t") (capabilities . ["candidates" "config" "commit"]))))))
+    (should ime--comp-unsupported)
+    (ime-test-type "ni")
+    (should-not (ime-test-ops))
+    (should (ime-test-queries))))
+
+(ert-deftest ime-test-comp-disconnected-flushes-preview ()
+  "断连后继续打字：最后的预览原样上屏，然后英文直通。"
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime-test-state '(rawCode . "womf") '(preview . [((text . "我们"))]))
+    (let ((ime--authed nil))
+      (ime-test-type "a"))
+    (should (equal (buffer-string) "我我们a"))))
+
+(ert-deftest ime-test-comp-space-commit-inserts ()
+  "最后一段按空格：服务端直接整句上屏（前端没发 commit），回包的文字也要插入。"
+  (ime-test-with-comp "我"
+    (ime-test-type "womfxmzl")
+    (ime-test-state '(rawCode . "womfxmzl") '(preview . [((text . "我们")) ((text . "现在"))]))
+    (ime-test-type " ")
+    (should (equal (car (car (last (ime-test-ops)))) "composition.select"))
+    (should-not ime--comp-committing)
+    (ime--comp-on-committed `((type . "composition.committed") (seq . ,ime--seq)
+                              (compositionId . ,ime--comp-id) (text . "我们现在")))
+    (should (equal (buffer-string) "我我们现在"))
+    (should-not ime--comp-id)
+    (should-not (ime-test-preview))))
+
+(ert-deftest ime-test-m-n-p-ignored-when-composing ()
+  "组合中 M-n/M-p 忽略（逐词与整句模式都是）；不在组合中照常执行原绑定。"
+  (let ((called nil))
+    (ime-test-with-buffer "你"
+      (local-set-key (kbd "M-n") (lambda () (interactive) (setq called 'n)))
+      (local-set-key (kbd "M-p") (lambda () (interactive) (setq called 'p)))
+      (ime-test-type "hk")
+      (call-interactively (lookup-key ime-mode-map (kbd "M-n")))
+      (should-not called)
+      (should (equal ime--code "hk"))
+      (ime--reset)
+      (call-interactively (lookup-key ime-mode-map (kbd "M-p")))
+      (should (eq called 'p)))
+    (setq called nil)
+    (ime-test-with-comp "我"
+      (local-set-key (kbd "M-n") (lambda () (interactive) (setq called 'n)))
+      (ime-test-type "n")
+      (setq ime-test--sent nil)
+      (call-interactively (lookup-key ime-mode-map (kbd "M-n")))
+      (should-not called)
+      (should-not (ime-test-ops)))))
+
 ;;; 光标颜色
 
 (ert-deftest ime-test-cursor-color ()
@@ -515,12 +671,39 @@
   (should-not (memq #'ime--indicator post-command-hook)))
 
 
-;;; 整句模式键位对齐（微软拼音式，决断 #14）
+;;; 整句模式退路：服务端不支持组合会话时（决断 #14 键位）
+
+(ert-deftest ime-test-sentence-return-keeps-unconverted-tail ()
+  "整句模式回车：首选只覆盖前段时，没转换的末尾按键原样上屏，不丢键。
+（先查整串、回包后再上屏这条路径。）"
+  (ime-test-with-buffer "说"
+    (let ((ime-sentence-mode t) (ime--comp-unsupported t)) ; 服务端不支持组合时的退路
+      (ime-test-type "wohfgkx;l")
+      (setq ime--candidates (list '((word . "我很高兴") (pinyin . "wohengaoxing") (consumed . 8) (rest . "l"))))
+      (ime--return)
+      (should ime--pending-enter)
+      (ime--handle-candidates `((type . "candidates") (seq . ,ime--seq) (code . "wohfgkx;l")
+                                (items . [((word . "我很高兴") (pinyin . "wohengaoxing") (consumed . 8) (rest . "l"))])))
+      (should (equal (buffer-string) "说我很高兴l"))
+      (should (equal ime--code ""))
+      (should (equal (ime-test-commits) '("我很高兴"))))))
+
+(ert-deftest ime-test-sentence-return-keeps-tail-after-pending ()
+  "整句模式回车：已选结果 + 整串首选 + 首选没覆盖的末尾按键。"
+  (ime-test-with-buffer "说"
+    (let ((ime-sentence-mode t) (ime--comp-unsupported t)) ; 服务端不支持组合时的退路
+      (ime-test-select-first-part "nihkuijil" "你好" 4)
+      (ime--set-cursor nil) (setq ime--awaiting-first-word nil)
+      (setq ime--candidates (list '((word . "世界") (pinyin . "shijie") (consumed . 4) (rest . "l"))))
+      (ime--return)
+      (ime--handle-candidates `((type . "candidates") (seq . ,ime--seq) (code . ,ime--code)
+                                (items . [((word . "世界") (pinyin . "shijie") (consumed . 4) (rest . "l"))])))
+      (should (equal (buffer-string) "说你好世界l")))))
 
 (ert-deftest ime-test-sentence-return-commits-conversion ()
   "整句模式开：回车上屏整句转换结果，不上屏编码。"
   (ime-test-with-buffer "我"
-    (let ((ime-sentence-mode t))
+    (let ((ime-sentence-mode t) (ime--comp-unsupported t)) ; 服务端不支持组合时的退路
       (ime-test-type "nihkuiji")
       (setq ime--candidates
             (list '((word . "你好世界") (pinyin . "nihaoshijie") (consumed . 8)
@@ -533,7 +716,7 @@
 (ert-deftest ime-test-sentence-return-cursor-middle ()
   "整句模式开、光标不在末尾：回车查整串，候选回来整句上屏。"
   (ime-test-with-buffer "我"
-    (let ((ime-sentence-mode t))
+    (let ((ime-sentence-mode t) (ime--comp-unsupported t)) ; 服务端不支持组合时的退路
       (ime-test-type "nihkuiji")
       (ime-backward-syllable) (ime-backward-syllable)
       (ime--return)
@@ -556,7 +739,7 @@
 (ert-deftest ime-test-sentence-space-advances-segment ()
   "空格确认当前段推进、末段整句上屏（决断 #14，现有行为锁定）。"
   (ime-test-with-buffer "我"
-    (let ((ime-sentence-mode t))
+    (let ((ime-sentence-mode t) (ime--comp-unsupported t)) ; 服务端不支持组合时的退路
       (ime-test-type "nihkuiji")
       (setq ime--candidates (list '((word . "你好") (pinyin . "nihao") (consumed . 4) (rest . "uiji"))))
       (ime-test-type " ")
@@ -569,7 +752,7 @@
 (ert-deftest ime-test-sentence-c-g-layered ()
   "C-g 分层：候选选择中先退回组合，再按取消整句。"
   (ime-test-with-buffer "我"
-    (let ((ime-sentence-mode t))
+    (let ((ime-sentence-mode t) (ime--comp-unsupported t)) ; 服务端不支持组合时的退路
       (ime-test-type "nihk")
       (setq ime--candidates (list '((word . "你好") (consumed . 4))
                                   '((word . "你号") (consumed . 4))))

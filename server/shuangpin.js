@@ -13,15 +13,25 @@ const FINALS = {
   z: ['ei'], x: ['ie'], c: ['iao'], v: ['ui'], b: ['ou'], n: ['in'], m: ['ian'],
   ';': ['ing'],
 };
-// 零声母音节：首键 = 韵母首字母，次键 = 韵母键，如 ai = a+l? 微软双拼零声母：
-// a->aa? 实际规则：单韵母 a/o/e 按两下同键（aa/oo/ee），ai=al? 见 pyim microsoft 方案：
-// 零声母时第一键为韵母首字母。a: aa, ai: al, an: aj, ang: ah, ao: ak,
-// e: ee, ei: ez, en: ef, eng: eg, er: er(同键), o: oo, ou: ob。
+// 零声母音节（核对 pyim microsoft-shuangpin 与雾凇 double_pinyin_mspy.schema.yaml）：
+// 微软双拼标准打法是 o 当零声母键：o + 韵母键，如 ol 爱、oj 安、or 儿、oo 哦、ob 欧（pyim 只认这种）；
+// 雾凇另外允许 a/e 开头的音节用韵母首字母当首键（aa 啊、al 爱、ee 额……），一并保留。
 const ZERO = {
+  // o 当零声母键
+  oa: 'a', oj: 'an', ol: 'ai', ok: 'ao', oh: 'ang', oe: 'e', oz: 'ei', of: 'en', or: 'er', og: 'eng',
+  oo: 'o', ob: 'ou',
+  // 韵母首字母当首键（雾凇兼容）
   aa: 'a', al: 'ai', aj: 'an', ah: 'ang', ak: 'ao',
   ee: 'e', ez: 'ei', ef: 'en', eg: 'eng', er: 'er',
-  oo: 'o', ob: 'ou',
 };
+// 落单的首键（还没打韵母键）能对应的拼音前缀：u/i/v 是 sh/ch/zh；o 是零声母键，
+// 后面可以接 a/e/o 开头的任何音节；a/e 是雾凇兼容写法的首键；其余声母同名。
+function partialPrefixes(key) {
+  if (!key) return [];
+  if (INITIALS[key]) return [INITIALS[key]];
+  if (key === 'o') return ['a', 'e', 'o'];
+  return [key];
+}
 const INITIAL_LETTERS = 'bcdfghjklmnpqrstwxyz';
 
 // 把双拼按键串解码为 { syllables: [全拼音节...], partial: 末尾未成对的声母键或 '' }
@@ -74,4 +84,4 @@ function displayPinyin(code) {
   return parts.join("'");
 }
 
-module.exports = { decode, displayPinyin, INITIALS, FINALS };
+module.exports = { decode, displayPinyin, partialPrefixes, INITIALS, FINALS };

@@ -213,3 +213,176 @@ test('鉴权限速按连接计数：同连接 5 次失败锁定，其它连接�
   assert.equal((await hello(good)).type, 'hello.ok');
   good.close();
 });
+
+// ---- 整句组合会话（操作式：前端只发按键操作，服务端回可直接显示的状态）----
+async function helloComp(c) {
+  return hello(c, { capabilities: ['candidates', 'config', 'commit', 'composition'] });
+}
+const view = st => st.preview.map(p => (p.locked ? `[${p.text}]` : p.text)).join('|');
+let seqN = 100;
+async function op(c, msg) {
+  const seq = ++seqN;
+  c.send({ seq, ...msg });
+  return c.waitFor(m => m.seq === seq);
+}
+async function typeKeys(c, id, keys) {
+  let st;
+  for (const k of keys) st = await op(c, { type: 'composition.key', compositionId: id, key: k });
+  return st;
+}
+
+test('组合：未声明 composition 能力时拒绝', async () => {
+  const c = await connect();
+  await hello(c);
+  const r = await op(c, { type: 'composition.key', compositionId: 'x', key: 'n' });
+  assert.strictEqual(r.type, 'error');
+  assert.strictEqual(r.code, 'bad_request');
+  c.close();
+});
+
+test('组合：打字后回包可直接显示（预览、编码、当前页候选、高亮）', async () => {
+  const c = await connect();
+  assert.ok((await helloComp(c)).capabilities.includes('composition'));
+  const st = await typeKeys(c, 'a1', 'womfxmzlquiifj');
+  assert.strictEqual(st.type, 'composition.state');
+  assert.strictEqual(view(st), '我们|现在|去吃饭');
+  assert.strictEqual(st.codeDisplay, 'wo mf xm zl qu ii fj');
+  assert.strictEqual(st.cursorOffset, null, '光标在末尾');
+  assert.strictEqual(st.candidates[0].text, '去吃饭');
+  assert.ok(st.candidates.length <= 5, '只给当前页');
+  assert.strictEqual(st.selected, 0);
+  c.close();
+});
+
+test('组合：按词移光标（停在词开头、候选是完整的词）', async () => {
+  const c = await connect();
+  await helloComp(c);
+  await typeKeys(c, 'm1', 'womfxmzlquiifj'); // 我们|现在|去吃饭
+  let st = await op(c, { type: 'composition.move', compositionId: 'm1', delta: -1 });
+  assert.strictEqual(st.cursor, 4, '末尾时最后一段即当前段，M-b 直接到倒数第二段开头');
+  assert.strictEqual(st.candidates[0].text, '现在');
+  st = await op(c, { type: 'composition.move', compositionId: 'm1', delta: -1 });
+  assert.strictEqual(st.cursor, 0);
+  st = await op(c, { type: 'composition.move', compositionId: 'm1', delta: -1 });
+  assert.strictEqual(st.cursor, 0, '已在开头不动');
+  st = await op(c, { type: 'composition.move', compositionId: 'm1', delta: 1 });
+  assert.strictEqual(st.cursor, 4);
+  st = await op(c, { type: 'composition.move', compositionId: 'm1', delta: 1 });
+  assert.strictEqual(st.cursor, 14, '走到最后一段回到末尾');
+  assert.strictEqual(st.candidates[0].text, '去吃饭');
+  c.close();
+});
+
+test('组合：移光标 → 选短词锁定并重解码 → C-g 撤销 → 回车上屏', async () => {
+  const c = await connect();
+  await helloComp(c);
+  await typeKeys(c, 'a2', 'womfxmzlquiifj');
+  let st = await op(c, { type: 'composition.move', compositionId: 'a2', delta: -1 });
+  assert.strictEqual(st.cursor, 4);
+  assert.strictEqual(st.cursorOffset, 2, '光标在第 3 个字（现）上');
+  assert.strictEqual(st.codeDisplay, 'wo mf | xm zl qu ii fj');
+  assert.strictEqual(st.candidates[0].text, '现在');
+  const xian = st.candidates.findIndex(x => x.text === '先');
+  assert.ok(xian >= 0, JSON.stringify(st.candidates.map(x => x.text)));
+  st = await op(c, { type: 'composition.select', compositionId: 'a2', index: xian });
+  assert.ok(view(st).startsWith('我们|[先]|'), view(st));
+  assert.strictEqual(st.cursor, 6, '光标推进到锁定段之后');
+  assert.strictEqual(st.canUndo, true);
+  st = await op(c, { type: 'composition.escape', compositionId: 'a2' }); // 撤销锁定
+  assert.strictEqual(view(st), '我们|现在|去吃饭');
+  const done = await op(c, { type: 'composition.commit', compositionId: 'a2' });
+  assert.strictEqual(done.type, 'composition.committed');
+  assert.strictEqual(done.text, '我们现在去吃饭');
+  c.close();
+});
+
+test('组合：高亮与翻页在服务端，C-g 第一层退出候选选择', async () => {
+  const c = await connect();
+  await helloComp(c);
+  await typeKeys(c, 'a3', 'ui');
+  let st = await op(c, { type: 'composition.highlight', compositionId: 'a3', delta: 1 });
+  assert.strictEqual(st.selected, 1);
+  assert.strictEqual(st.selecting, true);
+  st = await op(c, { type: 'composition.highlight', compositionId: 'a3', page: 1 });
+  assert.strictEqual(st.page, 1);
+  assert.strictEqual(st.selected, 0);
+  st = await op(c, { type: 'composition.escape', compositionId: 'a3' });
+  assert.strictEqual(st.selecting, false);
+  assert.strictEqual(st.page, 0);
+  st = await op(c, { type: 'composition.escape', compositionId: 'a3' }); // 没有锁定可撤：取消整句
+  assert.strictEqual(st.active, false);
+  c.close();
+});
+
+test('组合：最后一段确认即整句上屏；中间段确认只锁定推进', async () => {
+  const c = await connect();
+  await helloComp(c);
+  await typeKeys(c, 'a4', 'womfxmzl');
+  let st = await op(c, { type: 'composition.move', compositionId: 'a4', delta: -1 });
+  assert.strictEqual(st.cursor, 0);
+  st = await op(c, { type: 'composition.select', compositionId: 'a4' }); // 空格确认第一段
+  assert.strictEqual(st.type, 'composition.state');
+  assert.ok(view(st).startsWith('[我们]|'));
+  const done = await op(c, { type: 'composition.select', compositionId: 'a4' }); // 最后一段：整句上屏
+  assert.strictEqual(done.type, 'composition.committed');
+  assert.strictEqual(done.text, '我们现在');
+  c.close();
+});
+
+test('组合：最后一段选更短的词不上屏，继续编辑剩下的部分', async () => {
+  const c = await connect();
+  await helloComp(c);
+  let st = await typeKeys(c, 'a7', 'womfxmzl'); // 我们|现在，候选给最后一段
+  const xian = st.candidates.findIndex(x => x.text === '先' && x.keys === 2);
+  st = await op(c, { type: 'composition.select', compositionId: 'a7', index: xian });
+  assert.strictEqual(st.type, 'composition.state', '剩下 zl 还没确认，不上屏');
+  assert.ok(view(st).startsWith('我们|[先]|'), view(st));
+  const done = await op(c, { type: 'composition.select', compositionId: 'a7' });
+  assert.strictEqual(done.type, 'composition.committed');
+  c.close();
+});
+
+test('组合：在中间插入/退格时锁定段平移或解锁，删空即取消', async () => {
+  const c = await connect();
+  await helloComp(c);
+  let st = await typeKeys(c, 'a5', 'womfxmzlqu'); // 我们|现在|去
+  st = await op(c, { type: 'composition.move', compositionId: 'a5', delta: -1 });
+  assert.strictEqual(st.cursor, 4);
+  const i = st.candidates.findIndex(x => x.text === '先');
+  st = await op(c, { type: 'composition.select', compositionId: 'a5', index: i });
+  assert.ok(view(st).includes('[先]'));
+  // 光标移到开头插入两个键（一个音节）：锁定段整体后移 2，仍在音节边界上，保留
+  for (let k = 0; k < 3; k++) st = await op(c, { type: 'composition.move', compositionId: 'a5', delta: -1 });
+  assert.strictEqual(st.cursor, 0);
+  st = await op(c, { type: 'composition.key', compositionId: 'a5', key: 'w' });
+  assert.ok(!view(st).includes('[先]'), '打第一个键后锁定段错开半个音节，暂不生效');
+  st = await op(c, { type: 'composition.key', compositionId: 'a5', key: 'o' });
+  assert.strictEqual(st.rawCode, 'wowomfxmzlqu');
+  assert.ok(view(st).includes('[先]'), view(st));
+  // 光标移到锁定段「先」后面（下一段开头）退格删掉 m：锁定解除
+  st = await op(c, { type: 'composition.move', compositionId: 'a5', delta: 1 });
+  while (st.cursor < 8) st = await op(c, { type: 'composition.move', compositionId: 'a5', delta: 1 });
+  assert.strictEqual(st.cursor, 8, JSON.stringify(st.preview));
+  st = await op(c, { type: 'composition.backspace', compositionId: 'a5' });
+  assert.strictEqual(st.rawCode, 'wowomfxzlqu');
+  assert.ok(!view(st).includes('['), view(st));
+  // 删空：组合结束
+  st = await op(c, { type: 'composition.cancel', compositionId: 'a5' });
+  assert.strictEqual(st.active, false);
+  st = await typeKeys(c, 'a6', 'n');
+  st = await op(c, { type: 'composition.backspace', compositionId: 'a6' });
+  assert.strictEqual(st.active, false);
+  c.close();
+});
+
+test('组合：迟到的旧组合消息不影响新组合；start 整串开始', async () => {
+  const c = await connect();
+  await helloComp(c);
+  await typeKeys(c, 'old', 'ni');
+  let st = await op(c, { type: 'composition.start', compositionId: 'new', code: 'nihk' });
+  assert.strictEqual(view(st), '你好');
+  st = await op(c, { type: 'composition.key', compositionId: 'old', key: 'x' }); // 旧 id：开新组合
+  st = await op(c, { type: 'composition.backspace', compositionId: 'new' }); // new 已被替换：回最新状态，不执行
+  assert.strictEqual(st.compositionId, 'old');
+  c.close();
+});

@@ -5,7 +5,7 @@ const crypto = require('crypto');
 
 // 服务端当前实际启用的能力；context/appState/wordManage 等随后续批次再加，
 // 不提前宣称未实现的能力。
-const SERVER_CAPABILITIES = ['candidates', 'config', 'commit'];
+const SERVER_CAPABILITIES = ['candidates', 'config', 'commit', 'composition'];
 
 // 只给已实现字段的默认值；未实现功能（模糊音、简繁、App 策略、context 历史、
 // commit.undo 等）不预置默认值，前端在 hello 里带了仍按开放对象透传保留。
@@ -50,6 +50,19 @@ function candidateOut(i) {
   };
 }
 
+// ---- 整句组合会话（protocol §1.4.2）----
+// 编辑后锁定段的位移：编辑区间之前的保留，之后的按增量平移，重叠的解锁
+// （平移后不在音节边界上的，由 engine.compose 的有效性检查丢掉）。
+function shiftLocks(locks, editAt, removed, inserted) {
+  const oldEnd = editAt + removed, delta = inserted - removed;
+  const out = [];
+  for (const l of locks) {
+    if (l.end <= editAt) out.push(l);
+    else if (l.start >= oldEnd) out.push({ ...l, start: l.start + delta, end: l.end + delta });
+  }
+  return out;
+}
+
 function createSessionManager({
   engine, checkPassword, presetVersion = 0,
   helloTimeoutMs = 5000, authMaxFailures = 5, authLockMs = 60000,
@@ -71,6 +84,7 @@ function createSessionManager({
       ws, authed: false, config: structuredClone(DEFAULT_CONFIG), capabilities: [],
       authFailures: 0, authLocks: 0, lockedUntil: 0,
       last: null, // 上一次上屏的词 {word, pinyin, at}；60 秒无新上屏、句末标点、断链时清空
+      comp: null, // 进行中的组合 {id, rawCode, locks, history, cursor, version}（只存内存）
     };
     sessions.add(session);
     const CONTEXT_TTL = 60e3;
@@ -162,6 +176,8 @@ function createSessionManager({
           engine.learn(text, msg.pinyin, prevWord());
           session.last = { word: text, pinyin: msg.pinyin, at: Date.now() };
           send({ type: 'commit.ok', seq: msg.seq, ...(msg.commitId ? { commitId: msg.commitId } : {}) });
+        } else if (msg.type.startsWith('composition.')) {
+          handleComposition(msg);
         } else if (msg.type === 'context.clear' || msg.type === 'context.reset') {
           // clear：句子结束；reset：断链（切 buffer、移动光标）。v1 两者都清空上一次上屏的词
           session.last = null;
@@ -186,10 +202,159 @@ function createSessionManager({
         sendError('internal', '服务端内部错误', msg.seq);
       }
     });
+    // ---- 整句组合会话：服务端是唯一真相源（决断 #12），前端只发操作、按回包显示 ----
+    // 组合状态 {id, rawCode, cursor, locks, history, selected, selecting, version} 只存内存。
+    // 编码方案相关的一切（音节边界、分段、候选、高亮翻页、预览、光标落在第几个字）都在这里算，
+    // 各客户端不必重复实现。
+    const pageSizeOf = () => session.config.pageSize || 5;
+
+    function compView() {
+      const c = session.comp;
+      // 不在这里丢掉暂时没对齐的锁定：在中间逐键补打一个音节时，打第一个键后后面的锁定
+      // 会错开半个音节，打第二个键又对齐了。解码只用有效的（engine 内部过滤），状态里保留。
+      return engine.compose(c.rawCode, c.locks, c.cursor, prevWord());
+    }
+
+    function sendCompState(seq, r) {
+      const c = session.comp;
+      if (!c) return send({ type: 'composition.state', seq, active: false, compositionId: null });
+      r = r || compView();
+      const size = pageSizeOf();
+      if (c.selected >= r.candidates.length) c.selected = 0;
+      const page = Math.floor(c.selected / size);
+      // 光标落在预览的第几个字（光标在末尾时为 null）：每个汉字对应一个音节，原样段每键一字
+      let cursorOffset = null;
+      if (c.cursor < c.rawCode.length) {
+        cursorOffset = 0;
+        for (const sg of r.segments) {
+          if (c.cursor >= sg.end) cursorOffset += [...sg.text].length;
+          else { cursorOffset += Math.min([...sg.text].length, sg.raw ? c.cursor - sg.start : (c.cursor - sg.start) >> 1); break; }
+        }
+      }
+      // 选词框里的编码：两键一组，光标在中间时用 | 标出（同 Lenic 的 pyim 补丁）
+      const spaced = (x) => (x.match(/.{1,2}/g) || []).join(' ');
+      const before = c.rawCode.slice(0, c.cursor), after = c.rawCode.slice(c.cursor);
+      send({
+        type: 'composition.state', seq, active: true, compositionId: c.id, stateVersion: c.version,
+        rawCode: c.rawCode, cursor: c.cursor, cursorOffset,
+        preview: r.segments.map(sg => ({ text: sg.text, locked: sg.locked })),
+        codeDisplay: after ? `${spaced(before)} | ${spaced(after)}` : spaced(c.rawCode),
+        candidates: r.candidates.slice(page * size, page * size + size).map(i => ({ ...candidateOut(i), keys: i.keys })),
+        page, hasMore: r.candidates.length > (page + 1) * size,
+        selected: c.selected - page * size, selecting: c.selecting, canUndo: c.history.length > 0,
+      });
+    }
+
+    function compCommit(seq) {
+      const c = session.comp;
+      const r = compView();
+      const last = engine.learnSegments(r.segments, prevWord()); // 逐段学习，原样段不学，段间记关联
+      if (last) session.last = { ...last, at: Date.now() };
+      session.comp = null;
+      return send({ type: 'composition.committed', seq, compositionId: c.id, text: r.segments.map(sg => sg.text).join('') });
+    }
+
+    // 编辑编码：锁定段平移或解锁，高亮复位
+    function compEdit(c, rawCode, editAt, removed, inserted, cursor) {
+      c.locks = shiftLocks(c.locks, editAt, removed, inserted);
+      c.rawCode = rawCode; c.cursor = cursor; c.selected = 0; c.selecting = false; c.version += 1;
+    }
+
+    function handleComposition(msg) {
+      if (!session.capabilities.includes('composition')) {
+        return sendError('bad_request', '整句组合需在 hello.capabilities 声明 composition', msg.seq);
+      }
+      if (typeof msg.compositionId !== 'string') return sendError('bad_request', 'composition 消息需要 compositionId', msg.seq);
+      let c = session.comp;
+      // 新组合：第一条消息带新 id 时自动开始；旧 id 的迟到消息丢弃（回最新状态）
+      const fresh = () => ({ id: msg.compositionId, rawCode: '', cursor: 0, locks: [], history: [], selected: 0, selecting: false, version: 0 });
+      if (!c || c.id !== msg.compositionId) {
+        if (msg.type !== 'composition.key' && msg.type !== 'composition.start') return sendCompState(msg.seq);
+        c = session.comp = fresh();
+      }
+      switch (msg.type) {
+        case 'composition.start': { // 整串开始（M-j 转换、重连恢复）
+          if (typeof msg.code !== 'string' || !msg.code) return sendError('bad_request', 'composition.start 需要 code', msg.seq);
+          compEdit(c, msg.code, 0, c.rawCode.length, msg.code.length, msg.code.length);
+          c.locks = []; c.history = [];
+          return sendCompState(msg.seq);
+        }
+        case 'composition.key': { // 在光标处插入一个键
+          if (typeof msg.key !== 'string' || msg.key.length !== 1) return sendError('bad_request', 'composition.key 需要单个字符 key', msg.seq);
+          compEdit(c, c.rawCode.slice(0, c.cursor) + msg.key + c.rawCode.slice(c.cursor), c.cursor, 0, 1, c.cursor + 1);
+          return sendCompState(msg.seq);
+        }
+        case 'composition.backspace': { // 删光标前一个键；删空等于取消
+          if (c.cursor > 0) compEdit(c, c.rawCode.slice(0, c.cursor - 1) + c.rawCode.slice(c.cursor), c.cursor - 1, 1, 0, c.cursor - 1);
+          if (!c.rawCode) session.comp = null;
+          return sendCompState(msg.seq);
+        }
+        case 'composition.move': { // 光标按词（段）移动：delta 为 -1 / +1，总停在词的开头
+          // 停在词中间时，从光标开始的词只剩几个音节，候选会只剩单字；改词的边界靠在词开头选更短的候选。
+          // 光标在末尾时最后一段就是当前编辑段，所以 M-b 直接退到倒数第二段；M-f 走到最后一段时回到末尾。
+          const starts = compView().segments.map(sg => sg.start);
+          const len = c.rawCode.length;
+          const lastStart = starts.length ? starts[starts.length - 1] : 0;
+          const current = c.cursor >= len ? lastStart : c.cursor;
+          let target;
+          if (msg.delta < 0) target = [...starts].reverse().find(p => p < current);
+          else { target = starts.find(p => p > current); if (target === undefined || target === lastStart) target = len; }
+          if (target !== undefined && target !== c.cursor) { c.cursor = target; c.selected = 0; c.selecting = false; c.version += 1; }
+          return sendCompState(msg.seq);
+        }
+        case 'composition.highlight': { // 换高亮（delta）或翻页（page）
+          const n = compView().candidates.length;
+          if (n) {
+            if (Number.isInteger(msg.page)) {
+              const size = pageSizeOf();
+              const p = Math.floor(c.selected / size) + msg.page;
+              if (p >= 0 && p * size < n) c.selected = p * size;
+            } else if (Number.isInteger(msg.delta)) c.selected = ((c.selected + msg.delta) % n + n) % n;
+            c.selecting = true;
+          }
+          return sendCompState(msg.seq);
+        }
+        case 'composition.select': { // 确认：index 为当前页内下标（数字键），缺省为高亮项（空格）
+          const r = compView();
+          const size = pageSizeOf();
+          const idx = Number.isInteger(msg.index) ? Math.floor(c.selected / size) * size + msg.index : c.selected;
+          const cand = r.candidates[idx];
+          if (!cand) return sendCompState(msg.seq);
+          const at = r.candidatesAt;
+          const segs = r.segments;
+          const isLast = segs.length && segs[segs.length - 1].start === at;
+          const seg = segs.find(sg => sg.start === at);
+          const isCurrent = seg && seg.text === cand.word && seg.end - seg.start === cand.keys;
+          // 决断 #14：最后一段确认当前文字 = 整句上屏
+          if (isCurrent && isLast) return compCommit(msg.seq);
+          // 否则选中即锁定，其余未锁定段重新解码，光标推进到这段之后；
+          // 锁定到了末尾（整串都确认完）才整句上屏，选了更短的词就继续编辑剩下的部分
+          const lock = { start: at, end: at + cand.keys, word: cand.word, pinyin: cand.pinyin };
+          c.history.push(c.locks);
+          c.locks = [...c.locks.filter(l => l.end <= lock.start || l.start >= lock.end), lock];
+          c.cursor = Math.min(c.rawCode.length, lock.end);
+          c.selected = 0; c.selecting = false; c.version += 1;
+          return c.cursor >= c.rawCode.length ? compCommit(msg.seq) : sendCompState(msg.seq);
+        }
+        case 'composition.commit': // 回车：整句上屏
+          return compCommit(msg.seq);
+        case 'composition.escape': // C-g 分层：候选选择中 → 退回；有锁定 → 撤销最近一次；否则取消整句
+          if (c.selecting) { c.selected = 0; c.selecting = false; c.version += 1; }
+          else if (c.history.length) { c.locks = c.history.pop(); c.version += 1; }
+          else session.comp = null;
+          return sendCompState(msg.seq);
+        case 'composition.cancel': // 放弃整句：不上屏不学习
+          session.comp = null;
+          return sendCompState(msg.seq);
+        default:
+          return sendError('unknown_type', `未知消息类型: ${msg.type}`, msg.seq);
+      }
+    }
+
     ws.on('close', () => { clearTimeout(helloTimer); sessions.delete(session); });
   }
 
   return { handleConnection };
 }
 
-module.exports = { createSessionManager, candidateOut, mergeConfig, DEFAULT_CONFIG, SERVER_CAPABILITIES };
+module.exports = { createSessionManager, candidateOut, mergeConfig, shiftLocks, DEFAULT_CONFIG, SERVER_CAPABILITIES };

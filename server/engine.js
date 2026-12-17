@@ -5,7 +5,7 @@
 //   用户档按半衰期 30 天衰减，但不跌破 101。
 // - 关联热度见 02 §6.2：先后上屏的两个词记 (prev → next) 热度，只记关联、不造新词条；
 //   排序与整句切分都参考它，上一次上屏的词作为句首上下文。
-const { decode, displayPinyin, INITIALS } = require('./shuangpin');
+const { decode, displayPinyin, partialPrefixes, INITIALS } = require('./shuangpin');
 
 const MAX_WORD_SYLLABLES = 8;   // 单个词最多跨几个音节
 const MAX_SPAN_COMBOS = 16;     // 多义韵母在一个跨度内最多展开几种拼音
@@ -92,12 +92,16 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   // 必须按映射后的声母查，否则单按 u/i/v 只会出英文词、没有汉字。
   const singleCache = {};
   for (const letter of 'abcdefghijklmnopqrstuvwxyz') {
-    const prefix = INITIALS[letter] || letter;
-    const wordLayers = INITIALS[letter] ? "layer='base'" : "layer IN ('base','en','emoji')";
+    // o 是零声母键：单按 o 时给 a/e/o 开头的音节（同 pyim 微软双拼）
+    const prefixes = partialPrefixes(letter);
+    const wordLayers = INITIALS[letter] || letter === 'o' ? "layer='base'" : "layer IN ('base','en','emoji')";
     const dedupe = rows => [...new Map(rows.map(r => [r.word, r])).values()];
+    const byFreq = rows => rows.sort((a, b) => b.freq - a.freq);
+    const qc = dict.prepare("SELECT word,pinyin,freq,layer FROM dict WHERE layer='char' AND pinyin LIKE ? ORDER BY freq DESC LIMIT 120");
+    const qw = dict.prepare(`SELECT word,pinyin,freq,layer FROM dict WHERE ${wordLayers} AND pinyin LIKE ? ORDER BY freq DESC LIMIT 80`);
     singleCache[letter] = {
-      chars: dedupe(dict.prepare("SELECT word,pinyin,freq,layer FROM dict WHERE layer='char' AND pinyin LIKE ? ORDER BY freq DESC LIMIT 120").all(prefix + '%')),
-      words: dedupe(dict.prepare(`SELECT word,pinyin,freq,layer FROM dict WHERE ${wordLayers} AND pinyin LIKE ? ORDER BY freq DESC LIMIT 80`).all(prefix + '%')),
+      chars: dedupe(byFreq(prefixes.flatMap(p => qc.all(p + '%')))).slice(0, 120),
+      words: dedupe(byFreq(prefixes.flatMap(p => qw.all(p + '%')))).slice(0, 80),
     };
   }
 
@@ -189,19 +193,20 @@ function createEngine({ dict, user, now = () => Date.now() }) {
 
   // 整串匹配：整串精确 + 前缀补全；末尾有未成对声母时按前缀匹配
   // 排序：整串精确在前 → 档位（用户档在前）→ 档内分数 + 关联加分
-  function wholeMatches(pinyinList, partial, prev) {
+  function wholeMatches(pinyinList, partials, prev) {
+    const partial = partials.length > 0;
     const seen = new Map();
     for (const py of pinyinList) {
       if (!py) continue;
       const rows = partial
-        ? qPrefix.all(py + partial, hi(py + partial), 60)
+        ? partials.flatMap(pp => qPrefix.all(py + pp, hi(py + pp), 60))
         : [...qExact.all(py, 60), ...qPrefix.all(py, hi(py), 60)];
       for (const r of rows) {
         const prevSeen = seen.get(r.word);
         if (!prevSeen || r.freq > prevSeen.score)
           seen.set(r.word, { ...r, score: r.freq, exact: !partial && r.pinyin === py });
       }
-      for (const r of qUser.all(py + partial + '%', 20)) { // 末尾声母键也要参与学习记录前缀匹配
+      for (const r of (partial ? partials : ['']).flatMap(pp => qUser.all(py + pp + '%', 20))) { // 末尾声母键也要参与学习记录前缀匹配
         const preset = qPresetGet.get(r.word, r.pinyin);
         const score = preset ? presetLearnScore(preset.freq, r.freq, r.updated_at)
                              : userScore(r.freq, r.updated_at);
@@ -237,8 +242,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     }
     const { pinyinList, partial: partialKey, options } = decode(code);
     // 末尾未成对的是声母键，u/i/v 要先映射成 sh/ch/zh 才能做拼音前缀匹配
-    const partial = INITIALS[partialKey] || partialKey;
-    const whole = wholeMatches(pinyinList, partial, prev);
+    // 末尾未成对的首键按前缀匹配：u/i/v 映射成 sh/ch/zh，o（零声母键）对应 a/e/o
+    const whole = wholeMatches(pinyinList, partialPrefixes(partialKey), prev);
 
     let list;
     if (options.length < 2) {
@@ -309,7 +314,151 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     return Math.min(code.length, top.consumed || code.length);
   }
 
-  return { queryCandidates, firstWordKeys, learn, clearCache: () => exactCache.clear() };
+  // ---- 整句组合会话（protocol §1.4.2，v2 §1.6 第 2、3 步）----
+  // 位置一律按「按键下标」计：第 i 个音节占 [2i, 2i+2)，末尾落单的声母键占 [2n, 2n+1)。
+  // locks：用户锁定的段 {start, end, word, pinyin}，是硬约束：文字与边界固定，
+  // 其余部分在锚点之间重新解码（改了前面的段，后面的切分会跟着变）。
+
+  const RAW_COST = 200; // 解不出的音节原样保留时的代价，保证整串总能覆盖
+
+  // 有效锁定：落在音节边界上（或正好是末尾声母键）、不越界、互不重叠
+  function validLocks(code, locks, n, partialKey) {
+    const ok = (locks || []).filter(l =>
+      l && Number.isInteger(l.start) && Number.isInteger(l.end) && l.start < l.end && l.end <= code.length &&
+      ((l.start % 2 === 0 && l.end % 2 === 0 && l.end <= 2 * n) ||
+       (partialKey && l.start === 2 * n && l.end === 2 * n + 1)));
+    ok.sort((a, b) => a.start - b.start);
+    const out = [];
+    for (const l of ok) if (!out.length || l.start >= out[out.length - 1].end) out.push(l);
+    return out;
+  }
+
+  // 带锁定约束的束搜索切分，返回覆盖整串的段
+  function composeSegments(code, options, partialKey, locks, prev) {
+    const n = options.length;
+    const lockAt = new Map(locks.map(l => [l.start, l]));
+    const nextLockStart = (from) => { let m = Infinity; for (const l of locks) if (l.start > from && l.start < m) m = l.start; return m; };
+    const beams = Array.from({ length: n + 1 }, () => []);
+    beams[0] = [{ cost: 0, segs: [], last: prev || null }];
+    const prune = (j) => {
+      const seen = new Set();
+      beams[j] = beams[j].sort((a, b) => a.cost - b.cost)
+        .filter(p => { const k = p.last ? wkey(p.last.word, p.last.pinyin) : ''; if (seen.has(k)) return false; seen.add(k); return true; })
+        .slice(0, BEAM);
+    };
+    for (let i = 0; i < n; i++) {
+      if (!beams[i].length) continue;
+      const lock = lockAt.get(2 * i);
+      if (lock && lock.end <= 2 * n) { // 锁定段：强制路径
+        const j = lock.end / 2;
+        const w = { word: lock.word, pinyin: lock.pinyin };
+        for (const path of beams[i])
+          beams[j].push({ cost: path.cost - ASSOC_DP_W * Math.log2(1 + assocHeat(path.last, w)),
+                          segs: [...path.segs, { start: 2 * i, end: lock.end, word: lock.word, pinyin: lock.pinyin, locked: true }],
+                          last: w });
+        prune(j);
+        continue;
+      }
+      // 不能跨过后面锁定段的起点
+      const limit = Math.min(n, i + MAX_WORD_SYLLABLES, Math.floor(nextLockStart(2 * i) / 2));
+      let any = false;
+      for (let j = i + 1; j <= limit; j++) {
+        const words = spanWords(options, i, j);
+        if (!words.length) continue;
+        any = true;
+        for (const path of beams[i])
+          for (const w of words)
+            beams[j].push({ cost: path.cost + wordCost(w, j - i) - ASSOC_DP_W * Math.log2(1 + assocHeat(path.last, w)),
+                            segs: [...path.segs, { start: 2 * i, end: 2 * j, word: w.word, pinyin: w.pinyin, layer: w.layer, score: w.score }],
+                            last: w });
+        prune(j);
+      }
+      if (!any) { // 这个音节解不出：按键原样作一段
+        for (const path of beams[i])
+          beams[i + 1].push({ cost: path.cost + RAW_COST,
+                              segs: [...path.segs, { start: 2 * i, end: 2 * i + 2, word: code.slice(2 * i, 2 * i + 2), pinyin: '', raw: true }],
+                              last: null });
+        prune(i + 1);
+      }
+    }
+    const segs = n ? (beams[n][0] ? beams[n][0].segs : []) : [];
+    if (partialKey) { // 末尾落单的声母键：锁定了就用锁定的字，否则原样显示
+      const lock = lockAt.get(2 * n);
+      segs.push(lock ? { start: 2 * n, end: 2 * n + 1, word: lock.word, pinyin: lock.pinyin, locked: true }
+                     : { start: 2 * n, end: 2 * n + 1, word: partialKey, pinyin: '', raw: true });
+    }
+    return segs;
+  }
+
+  // 光标处的候选：从 at 开始的各种长度的词。当前段同长度的在前（当前文字排第一），
+  // 其余长度长的在前；不跨过后面锁定段的起点。keys 为候选占的按键数。
+  function composeCandidates(code, options, partialKey, locks, segs, at, prev) {
+    const n = options.length;
+    const seg = segs.find(sg => sg.start === at);
+    const before = segs.find(sg => sg.end === at && !sg.raw);
+    const ctx = before ? { word: before.word, pinyin: before.pinyin } : prev;
+    const out = [];
+    const seen = new Set();
+    const push = (r, keys) => {
+      if (seen.has(r.word)) return;
+      seen.add(r.word);
+      out.push({ word: r.word, pinyin: r.pinyin, layer: r.layer, score: r.score ?? r.freq, keys });
+    };
+    if (partialKey && at === 2 * n) { // 落单声母键：按声母前缀给单字和词
+      const c = singleCache[partialKey];
+      if (c) { c.chars.slice(0, 20).forEach(r => push(r, 1)); c.words.filter(r => r.layer === 'base').slice(0, 10).forEach(r => push(r, 1)); }
+    } else if (at % 2 === 0 && at < 2 * n) {
+      const i = at / 2;
+      let stop = Infinity;
+      for (const l of locks) if (l.start > at && l.start < stop) stop = l.start;
+      const maxL = Math.min(n - i, MAX_WORD_SYLLABLES, Math.floor((stop - at) / 2));
+      const curL = seg && !seg.raw && seg.end % 2 === 0 ? (seg.end - seg.start) / 2 : 0;
+      const lengths = [];
+      if (curL >= 1 && curL <= maxL) lengths.push(curL);
+      for (let L = maxL; L >= 1; L--) if (L !== curL) lengths.push(L);
+      for (const L of lengths) {
+        const words = spanWords(options, i, i + L).sort(rankCmp(ctx));
+        words.slice(0, L === curL ? 10 : (L === 1 ? 20 : 8)).forEach(r => push(r, 2 * L));
+      }
+    }
+    // 当前段文字排第一（空格 = 确认当前）
+    if (seg) {
+      const k = out.findIndex(c => c.word === seg.word && c.keys === seg.end - seg.start);
+      if (k > 0) out.unshift(...out.splice(k, 1));
+    }
+    return out.slice(0, 60);
+  }
+
+  // 组合解码：返回段、光标处候选及候选起点。cursor 在末尾时候选给最后一段。
+  function compose(code, locks = [], cursor = code.length, prev = null) {
+    if (!code) return { segments: [], candidates: [], candidatesAt: 0 };
+    const { options, partial: partialKey } = decode(code);
+    const n = options.length;
+    const vlocks = validLocks(code, locks, n, partialKey);
+    const segs = composeSegments(code, options, partialKey, vlocks, prev);
+    let at;
+    if (cursor >= code.length) at = segs.length ? segs[segs.length - 1].start : 0;
+    else at = Math.min(cursor - (cursor % 2), partialKey ? 2 * n : 2 * n - 2);
+    const candidates = composeCandidates(code, options, partialKey, vlocks, segs, at, prev);
+    return {
+      segments: segs.map(sg => ({ start: sg.start, end: sg.end, code: code.slice(sg.start, sg.end),
+                                  text: sg.word, pinyin: sg.pinyin, locked: !!sg.locked, raw: !!sg.raw })),
+      candidates, candidatesAt: at, locks: vlocks,
+    };
+  }
+
+  // 组合上屏学习：逐段按顺序学（原样段不学），段间记关联；返回最后一个学到的词
+  function learnSegments(segments, prev) {
+    let last = prev || null;
+    for (const sg of segments) {
+      if (sg.raw || !sg.pinyin) continue;
+      learn(sg.text, sg.pinyin, last);
+      last = { word: sg.text, pinyin: sg.pinyin };
+    }
+    return last;
+  }
+
+  return { queryCandidates, firstWordKeys, learn, compose, learnSegments, clearCache: () => exactCache.clear() };
 }
 
 module.exports = { createEngine, ensureSchema };
