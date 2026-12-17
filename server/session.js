@@ -5,7 +5,8 @@ const crypto = require('crypto');
 
 // 服务端当前实际启用的能力；context/appState/wordManage 等随后续批次再加，
 // 不提前宣称未实现的能力。
-const SERVER_CAPABILITIES = ['candidates', 'config', 'commit', 'composition', 'wordManage'];
+const SERVER_CAPABILITIES = ['candidates', 'config', 'commit', 'composition', 'wordManage',
+  'context', 'cursorTracking', 'surroundingText', 'appState'];
 
 // 只给已实现字段的默认值；未实现功能（模糊音、简繁、App 策略、context 历史、
 // commit.undo 等）不预置默认值，前端在 hello 里带了仍按开放对象透传保留。
@@ -14,6 +15,11 @@ const DEFAULT_CONFIG = {
   scheme: 'microsoft-shuangpin',
   pageSize: 5,
   commitUndoWindowMs: 2000, // 上屏后删字撤回学习的窗口（02 §6.4）
+  contextHistory: { enabled: true, maxItems: 50, maxChars: 512, idleClearMs: 60000 },
+  contextAuto: true,
+  contextKeepSentences: 0,
+  sentenceBoundary: '。？！…；\n',
+  surroundingBeforeMax: 64,
   // 键位不在 config 里：服务端只认命令（01 §3 Command），命令→快捷键
   // 是前端本地配置，服务端不下发、不保存键位。
 };
@@ -22,6 +28,8 @@ const DEFAULT_CONFIG = {
 function mergeConfig(base, patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return structuredClone(base);
   const out = { ...structuredClone(base), ...structuredClone(patch) };
+  if (base.contextHistory || patch.contextHistory)
+    out.contextHistory = { ...(base.contextHistory || {}), ...(patch.contextHistory || {}) };
   delete out.keybindings; // 旧前端带的键位不回显、不保存（见上）
   return out;
 }
@@ -92,13 +100,100 @@ function createSessionManager({
     const session = {
       ws, authed: false, config: structuredClone(DEFAULT_CONFIG), capabilities: [],
       authFailures: 0, authLocks: 0, lockedUntil: 0,
-      last: null, // 上一次上屏的词 {word, pinyin, at}；60 秒无新上屏、句末标点、断链时清空
+      history: [], // commit 历史（只存内存）：{commitId,chainId,word,pinyin,at,weight,closed}
+      chainId: null, chainReference: false, // 当前连续输入链；reference=上下/鼠标移动后只降权参考
+      boundaryAfter: false, // 逗号后：前文降权，且不跨逗号记相邻关联
+      lastActivityAt: Date.now(), appId: null,
       comp: null, // 进行中的组合 {id, rawCode, locks, history, cursor, version}（只存内存）
       undoSnapshots: new Map(), // commitId -> {snapshot, expiresAt}，只存内存，过期即弃
     };
     sessions.add(session);
-    const CONTEXT_TTL = 60e3;
-    const prevWord = () => (session.last && Date.now() - session.last.at < CONTEXT_TTL ? session.last : null);
+    // ---- 上下文联动完整版（02 §7）：句内全保留、逗号降权、句末断开、
+    // 删除/左右移动推断、上下/鼠标只参考、capabilities.update/context.clear
+    // 整表清空、60 秒无 query 活动清空。历史只存内存、永不落库。
+    const histCfg = () => session.config.contextHistory || {};
+    const clearHistory = () => { session.history = []; session.chainId = null;
+      session.chainReference = false; session.boundaryAfter = false; };
+    const touchActivity = () => {
+      const idle = histCfg().idleClearMs ?? 60000;
+      if (idle > 0 && Date.now() - session.lastActivityAt > idle) clearHistory();
+      session.lastActivityAt = Date.now();
+    };
+    const pruneHistory = () => {
+      const maxItems = histCfg().maxItems ?? 50, maxChars = histCfg().maxChars ?? 512;
+      while (session.history.length > maxItems) session.history.shift();
+      while (session.history.reduce((a, e) => a + [...e.word].length, 0) > maxChars
+             && session.history.length) session.history.shift();
+    };
+    const addHistory = (entry) => {
+      if (histCfg().enabled === false) return;
+      session.history.push({ weight: 1, closed: false, at: Date.now(), ...entry });
+      pruneHistory();
+    };
+    // 当前链自动组装的 context（句内全保留，权重已含逗号降权/参考降权）
+    const chainContexts = (chainId) => {
+      if (!session.config.contextAuto || histCfg().enabled === false) return [];
+      const id = chainId || session.chainId;
+      if (!id || id !== session.chainId) return [];
+      const ref = session.chainReference ? 0.35 : 1;
+      return session.history.filter(e => e.chainId === id)
+        .map(e => ({ word: e.word, pinyin: e.pinyin, weight: e.weight * ref }));
+    };
+    // 学习用的相邻 prev：链尾且未降权/未跨逗号/未参考化才记关联
+    const learnPrev = (chainId) => {
+      if (session.chainReference || session.boundaryAfter) return null;
+      const id = chainId || session.chainId;
+      const tail = [...session.history].reverse().find(e => e.chainId === id && !e.closed);
+      return tail && tail.weight >= 1 ? { word: tail.word, pinyin: tail.pinyin } : null;
+    };
+    // 解析 query 的 context 来源，手动显式 > surroundingBefore > 链自动 > prev 过渡
+    const resolveContexts = (msg) => {
+      touchActivity();
+      if (Array.isArray(msg.context) && msg.context.length) {
+        const out = [];
+        for (const ref of msg.context.slice(0, 50)) {
+          if (!ref || typeof ref !== 'object') continue;
+          const w = typeof ref.weight === 'number' ? Math.min(2, Math.max(0, ref.weight)) : 1;
+          if (ref.commitId) {
+            const e = session.history.find(h => h.commitId === ref.commitId);
+            if (e) out.push({ word: e.word, pinyin: e.pinyin, weight: w * e.weight });
+          } else if (typeof ref.text === 'string' && ref.text && typeof ref.pinyin === 'string' && ref.pinyin) {
+            out.push({ word: ref.text.slice(0, 64), pinyin: ref.pinyin, weight: w });
+          } else if (typeof ref.text === 'string' && ref.text) {
+            out.push(...engine.contextsFromText(ref.text.slice(0, 64))
+              .map(c => ({ ...c, weight: w })));
+          }
+        }
+        return out;
+      }
+      if (typeof msg.surroundingBefore === 'string' && msg.surroundingBefore
+          && session.capabilities.includes('surroundingText')) {
+        const max = session.config.surroundingBeforeMax ?? 64;
+        if (max > 0) return engine.contextsFromText(msg.surroundingBefore.slice(-max));
+      }
+      const auto = chainContexts(msg.chainId);
+      if (auto.length) return auto;
+      if (msg.prev && msg.prev.word && msg.prev.pinyin) return [{ ...msg.prev, weight: 1 }];
+      return [];
+    };
+    const sentenceEnd = () => {
+      const keep = session.config.contextKeepSentences ?? 0;
+      if (keep > 0) { // 保留最近 keep 句降权参考，其余清掉
+        for (const e of session.history) { e.closed = true; e.weight = Math.min(e.weight, 0.2); }
+        session.chainId = null; session.chainReference = false; session.boundaryAfter = false;
+      } else clearHistory();
+    };
+    // 删除/左移推断：从链尾按字数废弃被删 commit（部分碰到也废弃该条）
+    const invalidateTail = (chars) => {
+      let n = Math.max(0, Math.floor(chars) || 0);
+      while (n > 0 && session.history.length) {
+        const tail = session.history[session.history.length - 1];
+        if (tail.chainId !== session.chainId) break;
+        session.history.pop();
+        n -= [...tail.word].length;
+      }
+      session.boundaryAfter = false;
+    };
     const send = (o) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(o)); };
     // 记本次学习增量快照，窗口内删字按删除字数回滚（commit.undo）
     const rememberUndo = (commitId, snapshot) => {
@@ -175,12 +270,11 @@ function createSessionManager({
           const pageSize = Number.isInteger(msg.pageSize) && msg.pageSize > 0
             ? msg.pageSize : session.config.pageSize;
           const t = Date.now();
-          // 上下文：前端显式给的 prev（多步选词里已选、还没插入的词）优先，
-          // 否则用本会话上一次上屏的词。prev 是 context 引用机制落地前的过渡字段（01 §6）。
-          const ctx = { prev: msg.prev && msg.prev.word && msg.prev.pinyin ? msg.prev : prevWord() };
+          const contexts = resolveContexts(msg);
+          const ctx = { contexts };
           const r = engine.queryCandidates(msg.code, page, pageSize, ctx);
           send({ type: 'candidates', seq: msg.seq, code: msg.code, page, pageSize,
-                 items: r.items.map(candidateOut),
+                 items: r.items.map(candidateOut), contextUsed: contexts.length,
                  hasMore: r.hasMore, total: r.total ?? r.items.length, ms: Date.now() - t,
                  // 前端逐词确认时问：这段编码首选里第一个词占几个按键
                  ...(msg.firstWord && { firstWord: engine.firstWordKeys(msg.code, ctx) }) });
@@ -190,8 +284,13 @@ function createSessionManager({
           if (typeof text !== 'string' || !text || typeof msg.pinyin !== 'string' || !msg.pinyin) {
             return sendError('bad_request', 'commit 需要 text/word 与 pinyin', msg.seq);
           }
-          rememberUndo(msg.commitId, engine.learn(text, msg.pinyin, prevWord()));
-          session.last = { word: text, pinyin: msg.pinyin, at: Date.now() };
+          touchActivity();
+          if (typeof msg.chainId === 'string' && msg.chainId) {
+            if (msg.chainId !== session.chainId) { session.chainId = msg.chainId; session.chainReference = false; }
+          } else if (!session.chainId) session.chainId = 'chain-auto';
+          rememberUndo(msg.commitId, engine.learn(text, msg.pinyin, learnPrev(msg.chainId)));
+          addHistory({ commitId: msg.commitId || null, chainId: session.chainId, word: text, pinyin: msg.pinyin });
+          session.boundaryAfter = false;
           send({ type: 'commit.ok', seq: msg.seq, ...(msg.commitId ? { commitId: msg.commitId } : {}) });
         } else if (msg.type === 'commit.undo') {
           // 上屏后窗口内删字：deletedChars 为从末尾累计删掉的字数，
@@ -211,7 +310,12 @@ function createSessionManager({
             const r = engine.rollbackLearn(entry.snapshot, msg.deletedChars);
             if (r.applied) applied = true;
           }
-          if (applied) session.last = null; // 删掉的词不再作上下文，免得学到假关联
+          if (applied) { // 删掉的词不再作上下文，免得学到假关联
+            const total = msg.deletedChars;
+            session.history = session.history.filter(e => !ids.includes(e.commitId)
+              && !(typeof e.commitId === 'string' && ids.some(id => e.commitId.startsWith(id + '#'))));
+            if (total === undefined) session.boundaryAfter = false;
+          }
           send({ type: 'commit.undo.ok', seq: msg.seq, commitId: ids[0], applied });
         } else if (msg.type === 'word.add') {
           // 手工造词（01 §9）：普通（逐词）模式与网页工具入口；整句模式不造词、只用关联（v2 §8.1）
@@ -223,14 +327,50 @@ function createSessionManager({
           send({ type: 'word.ok', seq: msg.seq, action: 'added', text: r.text, pinyin: r.pinyin });
         } else if (msg.type.startsWith('composition.')) {
           handleComposition(msg);
-        } else if (msg.type === 'context.clear' || msg.type === 'context.reset') {
-          // clear：句子结束；reset：断链（切 buffer、移动光标）。v1 两者都清空上一次上屏的词
-          session.last = null;
+        } else if (msg.type === 'context.clear') {
+          // sentenceEnd 只清当前句（keepSentences>0 时降权保留）；其余整表+断链
+          if (msg.reason === 'sentenceEnd') sentenceEnd(); else clearHistory();
+          touchActivity();
+        } else if (msg.type === 'context.reset') {
+          // 只断链不清历史：停自动联动，手动 ContextRef 仍可引用
+          session.chainId = null; session.chainReference = false; session.boundaryAfter = false;
+          touchActivity();
+        } else if (msg.type === 'context.event') {
+          // Emacs 上报的光标/删除/标点事件（03 §7）：kind 见 01 §8
+          touchActivity();
+          switch (msg.kind) {
+            case 'comma': // 逗号/顿号：前文降权为参考，不跨逗号记相邻关联
+              for (const e of session.history) if (e.chainId === session.chainId && !e.closed)
+                e.weight = Math.min(e.weight, 0.35);
+              session.boundaryAfter = true; break;
+            case 'sentenceEnd': sentenceEnd(); break;
+            case 'delete': invalidateTail(msg.deletedChars ?? msg.count ?? 1); break;
+            case 'moveLeftRight': // 左右移动：按距链尾字数推断仍可用的 commit
+              if (Number.isInteger(msg.distance) && msg.distance > 0) invalidateTail(msg.distance);
+              else if (Number.isInteger(msg.distance) && msg.distance < 0) session.chainReference = true;
+              break;
+            case 'moveUpDownMouse': session.chainReference = true; break; // 只降权参考，不断链
+            case 'focusChanged': case 'bufferChanged':
+              session.chainId = null; session.chainReference = false; session.boundaryAfter = false; break;
+            default: return sendError('bad_request', `未知 context.event kind: ${msg.kind}`, msg.seq);
+          }
+        } else if (msg.type === 'capabilities.update') {
+          // 切 App/焦点：整表清空 commit 历史并断链（02 §7.1）。
+          // App 策略/管理页面是后续批次，这里只裁剪能力并回当前状态，不落库。
+          clearHistory(); touchActivity();
+          const actual = Array.isArray(msg.capabilities) ? msg.capabilities : session.capabilities;
+          session.capabilities = session.capabilities.filter(c => actual.includes(c));
+          session.appId = msg.app && typeof msg.app.id === 'string' ? msg.app.id : session.appId;
+          send({ type: 'app.state', seq: msg.seq, appId: session.appId,
+                 policy: 'remember', mode: msg.mode === 'en' ? 'en' : 'zh',
+                 capabilities: session.capabilities,
+                 commitUndo: msg.commitUndo || 'none' });
         } else if (msg.type === 'config.update') {
           if (!msg.config || typeof msg.config !== 'object' || Array.isArray(msg.config)) {
             return sendError('bad_request', 'config.update 需要 config 对象', msg.seq);
           }
           session.config = mergeConfig(session.config, msg.config);
+          if (histCfg().enabled === false) clearHistory(); else pruneHistory();
           // 广播给其它已鉴权前端参考采纳，不强制覆盖（01 §10）。
           for (const other of sessions) {
             if (other !== session && other.authed && other.ws.readyState === other.ws.OPEN) {
@@ -259,7 +399,7 @@ function createSessionManager({
       // 会错开半个音节，打第二个键又对齐了。解码只用有效的（engine 内部过滤），状态里保留。
       // 单字平时有上限；翻页翻过末页后（fullVersion 等于当前版本）才不设上限。
       // 任何编辑、移光标、确认都会让 version 变化，自动回到有上限的列表。
-      return engine.compose(c.rawCode, c.locks, c.cursor, prevWord(), { fullChars: c.fullVersion === c.version });
+      return engine.compose(c.rawCode, c.locks, c.cursor, c.contexts || chainContexts(c.chainId), { fullChars: c.fullVersion === c.version });
     }
 
     function sendCompState(seq, r) {
@@ -296,8 +436,14 @@ function createSessionManager({
       const c = session.comp;
       const r = compView();
       // 只有最终确认（上屏）才学习记关联；组合/锁定过程中不记（Lenic 2026-12-18 定）
-      const { last, snapshot } = engine.learnSegments(r.segments, prevWord());
-      if (last) session.last = { ...last, at: Date.now() };
+      touchActivity();
+      const { snapshot } = engine.learnSegments(r.segments, learnPrev(c.chainId));
+      if (c.chainId) session.chainId = c.chainId;
+      r.segments.forEach((sg, i) => {
+        if (!sg.raw && sg.pinyin) addHistory({ commitId: `${c.id}#${i}`, chainId: session.chainId,
+          word: sg.text, pinyin: sg.pinyin });
+      });
+      session.boundaryAfter = false;
       rememberUndo(c.id, snapshot); // commitId 用组合 id，前端删字时带回
       session.comp = null;
       return send({ type: 'composition.committed', seq, compositionId: c.id, commitId: c.id, text: r.segments.map(sg => sg.text).join('') });
@@ -321,6 +467,12 @@ function createSessionManager({
         if (msg.type !== 'composition.key' && msg.type !== 'composition.start') return sendCompState(msg.seq);
         c = session.comp = fresh();
       }
+      if (typeof msg.chainId === 'string' && msg.chainId) {
+        c.chainId = msg.chainId;
+        if (msg.chainId !== session.chainId) { session.chainId = msg.chainId; session.chainReference = false; }
+      }
+      if (msg.context || msg.surroundingBefore) c.contexts = resolveContexts(msg);
+      else touchActivity();
       switch (msg.type) {
         case 'composition.start': { // 整串开始（M-j 转换、重连恢复）
           if (typeof msg.code !== 'string' || !msg.code) return sendError('bad_request', 'composition.start 需要 code', msg.seq);

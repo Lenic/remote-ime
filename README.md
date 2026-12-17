@@ -90,7 +90,7 @@ WebSocket，JSON 一帧一条。核心消息：
 - `hello{protocol,client,capabilities,config,password|token}` → `hello.ok{token,capabilities,config,…}`
 - `query{seq,code,page,pageSize}` → `candidates{seq,items,hasMore}`（逐词模式）
 - `commit{commitId,text,pinyin}`：学习用户词与搭配
-- `context.clear` / `context.reset`：句子结束 / 断链
+- `context.clear` / `context.reset` / `context.event`：句子结束 / 断链 / 光标删除推断；`capabilities.update` 切 App 清历史
 - `composition.*` → `composition.state` / `composition.committed`：整句组合会话（整句模式）
 - 出错返回 `error{code,message}`
 

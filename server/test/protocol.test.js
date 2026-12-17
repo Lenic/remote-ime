@@ -78,7 +78,7 @@ test('hello 协商：能力取交集、config 合并保留未知字段、token 3
   assert.equal(ok.type, 'hello.ok');
   assert.equal(ok.protocol, 1);
   assert.match(ok.token, /^[0-9a-f]{64}$/);
-  assert.ok(!ok.capabilities.includes('context'), '未实现的能力不宣称');
+  assert.ok(ok.capabilities.includes('context'), 'context 已实现');
   assert.ok(!ok.capabilities.includes('sync-status'), 'sync-status 未实现不宣称');
   assert.equal(ok.config.fuzzy, undefined, '未实现字段不给默认值');
   assert.ok(ok.capabilities.includes('candidates'));
@@ -624,4 +624,87 @@ test('commit.undo：整句上屏后 2 秒内删字按字数回滚关联，重复
   ok = await c.waitFor(m => m.type === 'commit.undo.ok');
   assert.strictEqual(ok.applied, false);
   c.close();
+});
+
+
+// ---- 上下文联动完整版（02 §7）----
+async function helloCtx(c, config) {
+  return hello(c, { capabilities: ['candidates','config','commit','composition','context','cursorTracking','surroundingText','appState'],
+    ...(config ? { config } : {}) });
+}
+async function commit(c, seq, commitId, text, pinyin, chainId='chain-1') {
+  c.send({ type:'commit', seq, commitId, text, pinyin, chainId });
+  await c.waitFor(m => m.type==='commit.ok' && m.seq===seq);
+}
+async function queryCtx(c, seq, extra={}) {
+  c.send({ type:'query', seq, code:'ksxi', page:0, pageSize:10, chainId:'chain-1', ...extra });
+  return c.waitFor(m => m.type==='candidates' && m.seq===seq);
+}
+
+test('context：句内全保留、逗号降权、句末清空、显式 ContextRef', async () => {
+  const c = await connect(); await helloCtx(c);
+  await commit(c, 1, 'ctx-1', '空', 'kong');
+  await commit(c, 2, 'ctx-2', '隙', 'xi');
+  let r = await queryCtx(c, 3);
+  assert.equal(r.contextUsed, 2, '句内两个 commit 全保留');
+  assert.ok(r.items.some(i => i.text==='空隙'), '关联组合露面');
+  c.send({ type:'context.event', seq:4, kind:'comma' });
+  r = await queryCtx(c, 5);
+  assert.equal(r.contextUsed, 2, '逗号后仍参考（降权）');
+  c.send({ type:'context.reset', seq:6, chainId:'chain-1', reason:'bufferChanged' });
+  r = await queryCtx(c, 7);
+  assert.equal(r.contextUsed, 0, '断链停自动联动');
+  r = await queryCtx(c, 8, { context:[{ commitId:'ctx-1' }, { commitId:'unknown' }] });
+  assert.equal(r.contextUsed, 1, '显式引用仍可用，未知 id 静默跳过');
+  c.send({ type:'context.clear', seq:9, reason:'sentenceEnd' });
+  r = await queryCtx(c, 10, { context:[{ commitId:'ctx-1' }] });
+  assert.equal(r.contextUsed, 0, '句末清空后旧 id 失效');
+  c.close();
+});
+
+test('context：删除/左右移动推断、上下鼠标只参考、capabilities.update 清空', async () => {
+  const c = await connect(); await helloCtx(c);
+  await commit(c, 1, 'd-1', '我们', 'women');
+  await commit(c, 2, 'd-2', '中国', 'zhongguo');
+  c.send({ type:'context.event', seq:3, kind:'moveUpDownMouse' });
+  assert.equal((await queryCtx(c, 4)).contextUsed, 2, '上下/鼠标不断链');
+  c.send({ type:'context.event', seq:5, kind:'delete', deletedChars:2 });
+  assert.equal((await queryCtx(c, 6)).contextUsed, 1, '删除推断废弃被删 commit');
+  c.send({ type:'context.event', seq:7, kind:'moveLeftRight', distance:2 });
+  assert.equal((await queryCtx(c, 8)).contextUsed, 0, '左移推断废弃');
+  await commit(c, 9, 'd-3', '你好', 'nihao');
+  c.send({ type:'capabilities.update', seq:10, app:{id:'emacs',displayName:'Emacs',kind:'emacs'},
+           capabilities:['candidates','config','commit','context'], commitUndo:'full', mode:'zh' });
+  const st = await c.waitFor(m => m.type==='app.state');
+  assert.equal(st.appId, 'emacs');
+  assert.equal((await queryCtx(c, 11)).contextUsed, 0, 'capabilities.update 整表清空');
+  c.close();
+});
+
+test('context：surroundingBefore、空 code 联想、历史上限与 idle 清空', async () => {
+  const c = await connect(); await helloCtx(c);
+  await commit(c, 1, 's-1', '我们', 'women');
+  await commit(c, 2, 's-2', '中国', 'zhongguo');
+  let r = await queryCtx(c, 3, { code:'', context:[{ text:'我们', pinyin:'women' }] });
+  assert.ok(r.items.some(i => i.text==='中国'), '空 code + context 联想下一词');
+  r = await queryCtx(c, 4, { surroundingBefore:'我去大阪，我们' });
+  assert.ok(r.contextUsed >= 1, 'surroundingBefore 解析出上下文词');
+  c.close();
+
+  const c2 = await connect();
+  await helloCtx(c2, { schemaVersion:1, scheme:'microsoft-shuangpin', pageSize:5,
+    contextHistory:{ enabled:true, maxItems:2, maxChars:512, idleClearMs:60000 } });
+  await commit(c2, 1, 'cap-1', '你好', 'nihao');
+  await commit(c2, 2, 'cap-2', '世界', 'shijie');
+  await commit(c2, 3, 'cap-3', '中国', 'zhongguo');
+  assert.equal((await queryCtx(c2, 4)).contextUsed, 2, 'maxItems 上限');
+  c2.close();
+
+  const c3 = await connect();
+  await helloCtx(c3, { schemaVersion:1, scheme:'microsoft-shuangpin', pageSize:5,
+    contextHistory:{ enabled:true, maxItems:50, maxChars:512, idleClearMs:1 } });
+  await commit(c3, 1, 'idle-1', '你好', 'nihao');
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal((await queryCtx(c3, 2)).contextUsed, 0, 'idle 超时清空');
+  c3.close();
 });

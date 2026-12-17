@@ -19,6 +19,7 @@
 | 2026-12-17 | 组合中只认输入法自己的键位、其余全部屏蔽；高亮改 C-n/C-p、翻页改 M-n/M-p；整句模式 C-f/C-b 按字、C-a/C-e、C-d/C-k |
 | 2026-12-18 | 普通（逐词）模式造词入口：命令 `addWord` 默认 C-t；整句模式不造词、只用关联 |
 | 2026-12-18 | commit.undo full 删除感知实现：上屏记录范围，2 秒内删字按累计字数发 undo |
+| 2026-12-18 | 上下文联动完整版：chainId、显式 context、surroundingBefore、光标/删除/buffer 事件上报、capabilities.update |
 
 ## 1. 路线决定
 

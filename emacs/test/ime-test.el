@@ -502,12 +502,12 @@
     (should (equal (buffer-string) "我你好世界，"))))
 
 (ert-deftest ime-test-pending-prev-context-in-query ()
-  "已选未插入的最后一个词作为查询上下文发给服务端。"
+  "已选未插入的词以显式 context 发给服务端。"
   (ime-test-with-buffer "我"
     (ime-test-select-first-part "nihkuiji" "你好" 4)
     (ime--set-cursor nil) (setq ime--awaiting-first-word nil)
     (ime--refresh)
-    (should (equal (alist-get 'word (alist-get 'prev (ime-test-last-query))) "你好"))))
+    (should (equal (alist-get 'text (aref (alist-get 'context (ime-test-last-query)) 0)) "你好"))))
 
 ;;; 整句组合会话（薄前端：只发操作、按服务端状态显示）
 
@@ -1015,3 +1015,54 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
       (let ((undos (ime-test-undos)))
         (should (= (length undos) 1))
         (should (= (alist-get 'deletedChars (car undos)) 4))))))
+
+
+;;; 上下文联动（03 §7）
+
+(defun ime-test-sent-of-type (type)
+  (seq-filter (lambda (m) (equal (alist-get 'type m) type)) (reverse ime-test--sent)))
+
+(ert-deftest ime-test-query-carries-chain-and-surrounding ()
+  "链断时 query 带 chainId + surroundingBefore；链连续时只带 chainId。"
+  (ime-test-with-buffer "我们去大阪"
+    (setq ime--chain-end nil ime--chain-id nil)
+    (ime-test-type "ni")
+    (let ((q (ime-test-last-query)))
+      (should (alist-get 'chainId q))
+      (should (equal (alist-get 'surroundingBefore q) "我们去大阪")))))
+
+(ert-deftest ime-test-comma-and-sentence-context-events ()
+  "逗号发 comma 降权事件；句号发 context.clear sentenceEnd 并换链。"
+  (ime-test-with-buffer "你好"
+    (ime--new-chain)
+    (let ((old ime--chain-id))
+      (ime-test-type ",")
+      (should (seq-some (lambda (m) (equal (alist-get 'kind m) "comma"))
+                        (ime-test-sent-of-type "context.event")))
+      (ime-test-type ".")
+      (should (seq-some (lambda (m) (equal (alist-get 'reason m) "sentenceEnd"))
+                        (ime-test-sent-of-type "context.clear")))
+      (should-not (equal ime--chain-id old)))))
+
+(ert-deftest ime-test-context-post-command-mouse-and-left ()
+  "上下/鼠标只参考；左移按距离推断。"
+  (ime-test-with-buffer "你好世界"
+    (setq ime--chain-end (copy-marker (point))
+          ime--ctx-last-buffer (current-buffer)
+          ime--ctx-last-window (selected-window)
+          ime--ctx-last-major major-mode
+          ime--ctx-last-point (point))
+    (backward-char 2)
+    (let ((this-command 'next-line)) (ime--context-post-command))
+    (should (seq-some (lambda (m) (equal (alist-get 'kind m) "moveUpDownMouse"))
+                      (ime-test-sent-of-type "context.event")))))
+
+(ert-deftest ime-test-capabilities-update-on-buffer-change ()
+  "切 buffer 上报 capabilities.update 并断链。"
+  (ime-test-with-buffer "你好"
+    (setq ime--ctx-last-buffer (get-buffer-create " *ime-test-other*")
+          ime--ctx-last-window (selected-window)
+          ime--ctx-last-major major-mode)
+    (ime--context-post-command)
+    (should (ime-test-sent-of-type "capabilities.update"))
+    (kill-buffer " *ime-test-other*")))

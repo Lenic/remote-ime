@@ -72,6 +72,15 @@
   "窗口内可撤回的上屏记录：(:id :buffer :start :total :deleted :time)。
 整句上屏一条（commitId 为组合 id），逐词上屏每段一条；
 删除感知见 `ime--after-change'，按累计删除字数发 commit.undo。")
+(defcustom ime-context-enabled t "上下文联动（句内 commit 历史）开关。" :type 'boolean)
+(defcustom ime-surrounding-before-max 64 "组合开始带光标前文本的最大字数，0 不带。" :type 'integer)
+(defvar ime--chain-end nil "链尾 marker，定义见 ime--chain-check 附近。")
+(defvar ime--chain-counter 0)
+(defvar ime--chain-id nil "当前连续输入链 id（03 §7）；断链/句完换新。")
+(defvar ime--ctx-last-buffer nil)
+(defvar ime--ctx-last-window nil)
+(defvar ime--ctx-last-point nil)
+(defvar ime--ctx-last-major nil)
 (defvar ime--pending-enter nil
   "整句模式回车时光标不在末尾/候选只覆盖前段：等整串候选回来后整句上屏。")
 
@@ -101,7 +110,11 @@
   `((schemaVersion . 1)
     (scheme . "microsoft-shuangpin")
     (pageSize . ,ime-page-size)
-    (sentenceMode . ,(if ime-sentence-mode t :json-false))))
+    (sentenceMode . ,(if ime-sentence-mode t :json-false))
+    (contextHistory . ((enabled . ,(if ime-context-enabled t :json-false))
+                       (maxItems . 50) (maxChars . 512) (idleClearMs . 60000)))
+    (contextAuto . t) (contextKeepSentences . 0)
+    (surroundingBeforeMax . ,ime-surrounding-before-max)))
 
 (defun ime--cancel-timers ()
   (when (timerp ime--reconnect-timer) (cancel-timer ime--reconnect-timer))
@@ -142,7 +155,7 @@
                              (protocol . 1)
                              (client . ((kind . "emacs") (name . "ime.el")
                                         (version . "0.1.0")))
-                             (capabilities . ["candidates" "config" "commit" "composition" "wordManage"])
+                             (capabilities . ["candidates" "config" "commit" "composition" "wordManage" "context" "cursorTracking" "surroundingText" "appState"])
                              (commitUndo . "full")
                              (config . ,(ime--config))
                              ,@(if ime--token
@@ -279,6 +292,57 @@
     (when (cl-oddp n) (push n out))
     (nreverse out)))
 
+(defun ime--new-chain ()
+  (setq ime--chain-id (format "emacs-chain-%d" (cl-incf ime--chain-counter))))
+
+(defun ime--chain-continuous-p ()
+  (and (markerp ime--chain-end)
+       (eq (marker-buffer ime--chain-end) (current-buffer))
+       (= (point) ime--chain-end)))
+
+(defun ime--surrounding-before ()
+  "光标前文本（至多 `ime-surrounding-before-max' 字）；链连续时不带，
+避免与链自动组装混用同一集合判定（03 §7 两套逻辑不混用）。"
+  (when (and (> ime-surrounding-before-max 0) (not (ime--chain-continuous-p)))
+    (let ((text (buffer-substring-no-properties
+                 (max (point-min) (- (point) ime-surrounding-before-max)) (point))))
+      (unless (string-empty-p text) text))))
+
+(defun ime--query-context-fields ()
+  "query/composition 的上下文：已选未插入的词显式 context 优先；
+否则带 chainId 由服务端组装句内历史；链断时带 surroundingBefore。"
+  (cond
+   ((not ime-context-enabled) nil)
+   (ime--pending
+    (let (refs)
+      (dolist (item ime--pending)
+        (dolist (part (or (append (alist-get 'parts item) nil) (list item)))
+          (push `((text . ,(alist-get 'word part)) (pinyin . ,(alist-get 'pinyin part))) refs)))
+      `((context . ,(vconcat (nreverse refs)))
+        ,@(when ime--chain-id `((chainId . ,ime--chain-id))))))
+   (t
+    (unless ime--chain-id (ime--new-chain))
+    `((chainId . ,ime--chain-id)
+      ,@(let ((sb (ime--surrounding-before)))
+          (when sb `((surroundingBefore . ,sb))))))))
+
+(defun ime--context-event (kind &rest fields)
+  (when (and ime--authed ime-context-enabled)
+    (setq ime--seq (1+ ime--seq))
+    (ime--send `((type . "context.event") (seq . ,ime--seq) (kind . ,kind) ,@fields))))
+
+(defun ime--capabilities-update ()
+  "buffer/major mode 变化时上报实际能力；服务端收到即清历史断链（02 §7.1）。"
+  (when ime--authed
+    (setq ime--seq (1+ ime--seq))
+    (ime--send
+     `((type . "capabilities.update") (seq . ,ime--seq)
+       (app . ((id . "emacs") (displayName . "Emacs") (kind . "emacs")))
+       (capabilities . ["candidates" "config" "commit" "composition" "wordManage"
+                        "context" "cursorTracking" "surroundingText" "appState"])
+       (commitUndo . "full")
+       (mode . ,(if (ime--chinese-env-p) "zh" "en"))))))
+
 (defun ime--query (&optional first-word)
   "查光标前那段编码的候选。FIRST-WORD 非 nil 时查整串，并问首选里第一个词的长度。"
   (setq ime--seq (1+ ime--seq))
@@ -286,12 +350,7 @@
                (code . ,(if first-word ime--code (ime--before)))
                (page . ,ime--page) (pageSize . ,ime-page-size)
                ,@(when first-word '((firstWord . t)))
-               ;; 已选但还没插入的最后一个词，作为上下文（服务端优先于会话里的上一次上屏）
-               ,@(let ((last (car (last ime--pending))))
-                   (when last
-                     (let ((p (car (last (append (alist-get 'parts last) nil)))))
-                       `((prev . ((word . ,(alist-get 'word (or p last)))
-                                  (pinyin . ,(alist-get 'pinyin (or p last))))))))))))
+               ,@(ime--query-context-fields))))
 
 (defun ime--refresh ()
   "编码或光标变了：作废旧候选、重新查询。不立即重画，等回包一次画好（同 pyim 一步到位，
@@ -424,6 +483,21 @@
             (push r keep)))))
       (setq ime--undo-records (nreverse keep)))))
 
+(defun ime--context-after-change (beg _end len)
+  "删除推断（03 §7）：删掉链尾文字时按删除字数废弃被删 commit。
+刚上屏窗口内的删除已由 commit.undo 处理，这里跳过避免重复废弃。"
+  (when (and ime--authed ime-context-enabled (> len 0)
+             (markerp ime--chain-end)
+             (eq (marker-buffer ime--chain-end) (current-buffer))
+             (<= beg ime--chain-end)
+             (not (seq-some (lambda (r)
+                              (and (eq (plist-get r :buffer) (current-buffer))
+                                   (< (- (float-time) (plist-get r :time))
+                                      ime-commit-undo-window)))
+                            ime--undo-records)))
+    (ime--context-event "delete" `(deletedChars . ,len))
+    (setq ime--chain-end (copy-marker (min beg (point-max))))))
+
 (defun ime--finish (&optional raw)
   "结束组合：把已选结果（和原样上屏的 RAW 编码）一次性插入正文，再逐个通知服务端学习。"
   (let ((items ime--pending)
@@ -446,19 +520,24 @@
 就是断链（02 §6.2 断链不学、03 §7），先发 context.reset。")
 
 (defun ime--chain-check ()
-  "上屏前检查是否断链。"
-  (unless (and (markerp ime--chain-end)
-               (eq (marker-buffer ime--chain-end) (current-buffer))
-               (= (point) ime--chain-end))
-    (ime--send '((type . "context.reset")))))
+  "上屏前检查是否断链：光标不在链尾或换了 buffer 就断链换新 chainId，
+旧历史保留供显式 ContextRef 引用（context.reset 只断链不清历史）。"
+  (unless (ime--chain-continuous-p)
+    (when ime--chain-id
+      (setq ime--seq (1+ ime--seq))
+      (ime--send `((type . "context.reset") (seq . ,ime--seq)
+                   (chainId . ,ime--chain-id) (reason . "edited"))))
+    (ime--new-chain)))
 
 (defun ime--chain-advance ()
   (setq ime--chain-end (copy-marker (point))))
 
 (defun ime--chain-end-sentence ()
-  "句末标点：通知服务端句子结束，跨句不学关联。"
-  (ime--send '((type . "context.clear")))
-  (setq ime--chain-end nil))
+  "句末标点：通知服务端句子结束，跨句不学关联；新句换新 chainId。"
+  (setq ime--seq (1+ ime--seq))
+  (ime--send `((type . "context.clear") (seq . ,ime--seq) (reason . "sentenceEnd")))
+  (setq ime--chain-end nil)
+  (ime--new-chain))
 
 (defun ime--learn (item)
   "上屏后通知服务端学习；整句候选按 parts 逐词各发一条（协议 §1.3）。
@@ -469,6 +548,7 @@
       (let ((id (format "emacs-%d" ime--commit-counter)))
         (ime--send `((type . "commit") (seq . ,ime--seq)
                      (commitId . ,id)
+                     ,@(when ime--chain-id `((chainId . ,ime--chain-id)))
                      (text . ,(alist-get 'word p))
                      (pinyin . ,(alist-get 'pinyin p))))
         (push (cons id p) out)))))
@@ -611,8 +691,10 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
       (insert (ime--full-width ch))
     (insert ch))
   (when (ime--punct-p ch)
-    ;; 句末标点断句；其他标点链不断，只把链尾推进到标点之后
-    (if (memq ch '(?. ?! ??)) (ime--chain-end-sentence) (ime--chain-advance))))
+    ;; 句末标点断句；逗号/顿号前文降权；其他标点链不断，只推进链尾
+    (cond ((memq ch '(?. ?! ?? ?\; ?^)) (ime--chain-end-sentence))
+          ((memq ch '(?, ?/)) (ime--context-event "comma") (ime--chain-advance))
+          (t (ime--chain-advance)))))
 
 ;;; 按键
 
@@ -1062,6 +1144,38 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
       (unless (and (display-graphic-p) (equal color (frame-parameter nil 'cursor-color)))
         (set-cursor-color color)))))
 
+(defun ime--context-post-command ()
+  "光标/焦点事件上报（03 §7）：切 buffer/窗口断链并 capabilities.update；
+上下/鼠标移动只降权参考；左右移动按距链尾字数推断。组合中不报。"
+  (ignore-errors
+    (when (and ime--authed ime-context-enabled ime-mode
+               (string-empty-p ime--code) (not ime--comp-id))
+      (cond
+       ((or (not (eq (current-buffer) ime--ctx-last-buffer))
+            (not (eq (selected-window) ime--ctx-last-window))
+            (not (eq major-mode ime--ctx-last-major)))
+        (when ime--ctx-last-buffer
+          (ime--context-event "bufferChanged")
+          (ime--capabilities-update)
+          (setq ime--chain-end nil)
+          (ime--new-chain)))
+       ((and ime--ctx-last-point (/= (point) ime--ctx-last-point)
+             (markerp ime--chain-end)
+             (eq (marker-buffer ime--chain-end) (current-buffer)))
+        (cond
+         ((memq this-command '(next-line previous-line scroll-up-command scroll-down-command
+                               mouse-set-point mouse-drag-region mwheel-scroll))
+          (ime--context-event "moveUpDownMouse"))
+         ((< (point) ime--chain-end)
+          (ime--context-event "moveLeftRight" `(distance . ,(- ime--chain-end (point))))
+          (setq ime--chain-end (copy-marker (point))))
+         ((> (point) ime--chain-end)
+          (ime--context-event "moveLeftRight" `(distance . ,(- ime--chain-end (point)))))))))
+    (setq ime--ctx-last-buffer (current-buffer)
+          ime--ctx-last-window (selected-window)
+          ime--ctx-last-point (point)
+          ime--ctx-last-major major-mode)))
+
 (defun ime--any-buffer-on-p ()
   (seq-some (lambda (b) (buffer-local-value 'ime-mode b)) (buffer-list)))
 
@@ -1073,10 +1187,13 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
   (if ime-mode
       (progn (unless (or ime--authed ime--want-connection) (ime-connect))
              (add-hook 'post-command-hook #'ime--indicator)
+             (add-hook 'post-command-hook #'ime--context-post-command)
              (add-hook 'after-change-functions #'ime--after-change nil t)
+             (add-hook 'after-change-functions #'ime--context-after-change nil t)
              (ime--indicator))
     (ime--reset)
     (remove-hook 'after-change-functions #'ime--after-change t)
+    (remove-hook 'after-change-functions #'ime--context-after-change t)
     (setq ime--force-chinese nil)
     ;; 直接 M-x ime-mode 关掉时，同步清掉输入法状态（不调 deactivate-input-method，免得递归）
     (when (equal current-input-method "ime")
@@ -1122,14 +1239,16 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
   ;; 只用来判断「正在组合」（中英探针、后续字符）；真正的编码以服务端为准
   (when (string-empty-p ime--code) (setq ime--code (string ch)))
   (setq ime--comp-typed (concat ime--comp-typed (string ch)))
-  (ime--comp-op "composition.key" `(key . ,(string ch))))
+  (apply #'ime--comp-op "composition.key" `(key . ,(string ch))
+         (ime--query-context-fields)))
 
 (defun ime--comp-start (code)
   "整串开始组合（M-j 转换、重连恢复）。"
   (setq ime--comp-id nil)
   (ime--comp-begin)
   (setq ime--code code ime--comp-typed code)
-  (ime--comp-op "composition.start" `(code . ,code)))
+  (apply #'ime--comp-op "composition.start" `(code . ,code)
+         (ime--query-context-fields)))
 
 (defun ime--comp-text ()
   "当前整句文字（断连时原样上屏用）：最后一次预览 + 还没回包的按键。"
