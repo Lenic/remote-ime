@@ -27,7 +27,9 @@
 | 17:11 | commit 历史保存与清空规则定稿：capabilities.update / 60 秒无活动 / 句末标点 / context.clear 等触发清空，替代原 TTL 30 分钟口径（§1.4.1、§1.4.3） |
 | 17:20 | `commit.undo` 由 v2 预留提前为必做：上屏后 2 秒内删词撤回学习，含各客户端触发判定可行性（§1.4.5） |
 | 17:43 | 整句输入回车确认：光标不在末尾时回车直接整句上屏，不必空格逐段推进到末尾（§1.4.2） |
-| 2026-12-17 | §7 的 24 项全部决断并按决断修订全文：多级预置双表合并（#1）、token 不落库（#3）、远程自托管（#6）、config 永不落库（#8）、上下文联动推断规则（#11）、App 标识粒度（#21）、同步模型重定——用户词不上行、预置只向下流（#22，覆盖 #4/#19 旧口径）；五笔来源暂缓（#7） |
+| 2026-12-17 10:22 | 五笔不支持、只做拼音输入法：删除五笔架构支持与暂缓项，codes 表等预留作废（§1.5.1、§2.5、§7 #7） |
+| 2026-12-17 10:21 | 预置关联表（词间联动热度随预置下发、冷启动联动）、本地多远程分别保存与多来源合并、用户自造词量级高于预置（分档排序）（§1.4.1、§1.4.4、§2） |
+| 2026-12-17 | §7 的 24 项全部决断并按决断修订全文：多级预置双表合并（#1）、token 不落库（#3）、远程自托管（#6）、config 永不落库（#8）、上下文联动推断规则（#11）、App 标识粒度（#21）、同步模型重定——用户词不上行、预置只向下流（#22，覆盖 #4/#19 旧口径）；五笔来源当时暂缓（#7，后于 10:22 决断不支持） |
 
 ### 原始设计要点
 
@@ -38,17 +40,17 @@ Lenic 的原始设计以 `tech-proposal-v0.md` §9、§10、§15 原文为准。
 - 远程服务器多级，每级可有上级
 - 预置词库 SVN 式版本增量
 - 移除历史后记重置版本，低于重置版本全量更新
-- 用户词不上行：本地只备份/导入用户词，预置词只从上级向下流（2026-12-17 决断 #22，取代早期「接收开关」口径）
+- 用户词不上行：本地只备份/导入用户词，预置词与预置关联只从上级向下流（2026-12-17 决断 #22，取代早期「接收开关」口径）；本地可配多个远程、分别保存（10:21）
 - 备份只备业务信息，恢复全量覆盖
 - 连接单密码、无用户名
 - 组合中捕获带 Ctrl 等控制键的快捷键
 
-### 编码方案口径（14:14 决定、14:16 澄清）
+### 编码方案口径（2026-12-17 10:22 决断）
 
-- 完整功能在**架构上**支持全拼、双拼、五笔；当前已实现微软双拼。
-- 全拼、其他双拼与五笔只要求架构预留（config 方案字段、解码分派、codes 表等），
-  **不会在第一时间实现**，具体实现顺序另定。
-- 此前所说「不做形码」是 MVP 验证时指**不做双拼的形码辅助码**，并非不支持五笔。
+- **只做拼音输入法**：全拼、双拼；当前已实现微软双拼，
+  全拼与其他双拼架构预留（config 方案字段、解码分派），实现顺序另定。
+- **五笔不支持**（10:22 决断，取代此前架构支持/来源暂缓口径）：
+  不预留五笔 scheme、codes 形码表与混输；双拼形码辅助码同样不做。
 - 客户端设置连接时同步给服务端，后续 query 不再重复传输；config 开放可扩展。
 
 ## 目录
@@ -206,7 +208,7 @@ Lenic 2026-12-16 16:37 指出：切换不同程序后 capabilities 可能改变�
             {"text":"今天天气","weight":0.8}]}
 ```
 
-- `code`：用户原始按键串（全拼/简拼/双拼码/五笔码），服务端按**会话 config 的编码方案**解码（§1.5.1），query 不再重复传 scheme/pageSize——连接时已同步。仅临时覆盖时可带 `scheme`/`pageSize`（如五笔 z 键拼音反查、临时英文），不带则用会话设置。
+- `code`：用户原始按键串（全拼/简拼/双拼码），服务端按**会话 config 的编码方案**解码（§1.5.1），query 不再重复传 scheme/pageSize——连接时已同步。仅临时覆盖时可带 `scheme`/`pageSize`（如临时英文），不带则用会话设置。
 - `page` 从 0 起；翻页就是同 `code` 换 `page` 再 query，不设单独翻页消息。翻页 query 应带与首页相同的 `context`，保证各页排序一致。
 - `context`（可选，§1.4.1）：客户端指定本次 query 联动哪些已 commit 内容参与候选生成/排序。**不带 context = 独立 query**，与现状完全兼容；带了才联动，哪些 query 联动、联动哪些 commit 全由客户端决定（不默认只联动最后一次）。
 - 联想预测：`code` 为空字符串 + 带 `context` = 预测下一词候选（上屏后联想），`page` 照常分页；`code` 为空且不带 context 回空候选。
@@ -226,8 +228,7 @@ Lenic 2026-12-16 16:37 指出：切换不同程序后 capabilities 可能改变�
 | 字段 | 必填 | 说明 |
 |---|---|---|
 | `text` | 是 | 上屏文本 |
-| `pinyin` | 拼音类是 | 该候选的全拼（commit 学习与去重靠它）；五笔候选可缺省，改带 `code` |
-| `code` | 五笔是 | 该候选的完整编码（五笔全码/简码标识），拼音类可缺省 |
+| `pinyin` | 是 | 该候选的全拼（commit 学习与去重靠它）；英文候选可缺省 |
 | `freq` | 是 | 排序分（log 归一化 0–100 量纲，用户词叠加后可超 100），前端只展示/调试用，不参与逻辑 |
 | `source` | 是 | `preset` 预置 / `user` 用户词 / `en` 英文 / `emoji` / `sentence` 整句（v2） |
 | `type` | 是 | `char` 单字 / `word` 词 / `sentence` 整句（v2）/ `symbol` |
@@ -304,12 +305,17 @@ Lenic 2026-12-16 14:22 想法：
 
 **服务端使用方式**
 
-- 候选生成仍以 `code` 解码为主，context 只参与**排序与补全**，不改变候选集合的编码匹配（五笔/拼音同理）；联想预测（空 code + context）例外，候选集由 context 生成。
+- 候选生成仍以 `code` 解码为主，context 只参与**排序与补全**，不改变候选集合的编码匹配；联想预测（空 code + context）例外，候选集由 context 生成。
 - 打分占位公式（权重为实现策略，可调不进协议）：
 
   ```
-  score = baseFreq + userWordBonus + contextScore
-  contextScore = Σ_i weight_i × affinity(context_i, candidate)
+  先分档、档内打分（10:21 量级决断）：预置档 0–100（预置频次/预置关联热度），
+  用户档 101 起（用户自造词/用户关联）；同编码候选用户档整体在预置档之前，
+  不是裸数值相加。档内 score = baseFreq + contextScore，
+  contextScore = Σ_i weight_i × affinity(context_i, candidate)，
+  affinity 同样分档：用户关联命中 > 预置关联命中 > 无关联。
+  用户档热度随时间衰减但下限保持在预置档之上（长期不用是否降档走服务端配置、默认不降），
+  误造靠 commit.undo/删词纠正；同编码多用户词档内竞争。
   ```
 
   `affinity` 可插拔：v1 先用词共现/搭配表（如有）或简单启发（与上文组成常见词组、重复词降权等）；后续接语言模型打分、整句解码的已确定前缀（context = 已确定部分，query = 待解码部分），接口不变。
@@ -499,7 +505,15 @@ Lenic 2026-12-16 15:27 想法：
 - 删除用户自造词：直接从用户词库删除。
 - 黑名单词的移除时机由实现决定（本规格决定：查询时过滤，见下）。
 
-**关联热度（bigram）**
+**关联热度（bigram）：预置层 + 用户层**
+
+- **预置关联**（10:21）：远程除预置词（编码+词+频次，频次归一化 0–100）外
+  维护预置关联表，一条记录存一对 `(prev → next)` + 热度（0–100）；
+  按 prev 查后置关联、按 next 查前置关联，双向可查。
+  随预置同一版本链下发（§2.3），用户拉取后冷启动即有联动、是成熟词库。
+- **用户关联**：本地自学习产生（下述学习触发），只存本地随备份/导入，
+  量级在用户档（101 起，§1.4.1 分档）；查询时两层叠加、用户层优先，
+  删词/undo 只动用户层、不污染预置层。
 
 - 学习触发：同一连续输入链（§1.4.3）内相邻两次 commit，或整句组合（§1.4.2）内相邻两段，
   构成一条关联 `(prev, next)`；每次出现热度增加一个增量（决断 #17：增量 1、半衰期 30 天衰减、上限封顶，参数走服务端配置不进协议）。
@@ -517,7 +531,7 @@ Lenic 2026-12-16 15:27 想法：
   增量/衰减/上限按决断 #17，属服务端排序策略、不进协议；先上线看手感再调。
 
 ```sql
-CREATE TABLE associations(            -- 关联热度（bigram），用户层数据
+CREATE TABLE associations(            -- 用户关联热度（bigram，用户档 101 起），用户层数据
   prev_text TEXT NOT NULL, prev_pinyin TEXT NOT NULL,
   next_text TEXT NOT NULL, next_pinyin TEXT NOT NULL,
   heat REAL NOT NULL DEFAULT 0,
@@ -676,18 +690,16 @@ Lenic 2026-12-16 17:20 决定：`commit.undo` 现在就有必要做，不再放 
 
 ### 1.5 config：连接时同步、会话生效、开放可扩展
 
-#### 1.5.1 编码方案（架构支持全拼/双拼/五笔；实现排期靠后）
+#### 1.5.1 编码方案（只做拼音：全拼/双拼；五笔不支持）
 
-本节定义的是协议与服务端架构需预留的完整方案空间，不代表各方案同时交付：当前已实现微软双拼；全拼、其他双拼方案与五笔先在 config 方案字段、解码分派和数据表（codes 表）层面支持，实现顺序另定、非第一时间交付。双拼的形码辅助码明确不做（与五笔作为独立编码方案的架构支持是两回事）。
+本节定义的是协议与服务端架构需预留的拼音方案空间，不代表各方案同时交付：当前已实现微软双拼；全拼、其他双拼方案先在 config 方案字段与解码分派层面支持，实现顺序另定、非第一时间交付。**五笔不支持**（2026-12-17 10:22 决断）：不预留五笔 scheme、codes 形码表与混输，双拼形码辅助码同样不做。
 
 | scheme | 说明 | 服务端解码 |
 |---|---|---|
 | `quanpin` | 全拼（含简拼/首字母）；架构支持，实现顺序另定 | 拼音索引：全拼前缀 + initials |
 | `microsoft-shuangpin` / `xiaohe` / `ziranma` / `sogou` / `abc` / `ziguang` 等 | 双拼，方案表服务端内置（声母/韵母键位映射），config 只传方案名；自定义方案可传 `shuangpinMap` 覆盖；微软双拼已实现，其他方案架构支持、实现顺序另定；不做双拼形码辅助码 | 先按方案表解码为全拼音节串，再走拼音索引（v1 微软双拼已验证此路径） |
-| `wubi86` / `wubi98` / `wubi06`（新世纪） | 五笔，版本字段预留三版，默认倾向 86（来源暂缓决断，§7 #7）；仅架构支持，实现排期靠后、非第一时间交付 | 形码索引：codes 表按 (scheme, code) 前缀查（§2.5），不经拼音 |
 
-- 排序差异（五笔实现时适用）：拼音类按 freq + 用户词加权 + 单字母规则；五笔按**编码长度升序（简码优先）→ freq 降序**，全码精确命中排最前，`z` 键拼音反查（临时 scheme=quanpin 覆盖）为五笔惯例预留。
-- 混输预留：`mixed:["wubi86","quanpin"]` 双路合并去重，v2 再做，字段先占位。
+- 排序：拼音类按量级分档（用户档 > 预置档，§1.4.1）+ 档内频次/热度 + 单字母规则。
 
 #### 1.5.2 连接时同步与变更（config 永不落库，决断 #8）
 
@@ -703,7 +715,7 @@ hello 携带完整 client config 一次性同步，服务端按**会话**在内�
   /* 开放对象，未知字段保留透传，见 §1.5.3 */
 }}
 // 变更：增量更新，只改本会话内存中的 config
-{"type":"config.update","seq":44,"config":{"scheme":"wubi86"}}
+{"type":"config.update","seq":44,"config":{"scheme":"xiaohe"}}
 // 服务端可把生效 config 广播给同机其它前端会话（内存广播，不落库）；
 // 其它前端是否采纳由其自身决定，不覆盖其显式会话设置
 {"type":"config","config":{ /* 合并后全量 */ }}
@@ -711,7 +723,7 @@ hello 携带完整 client config 一次性同步，服务端按**会话**在内�
 
 - **config 永不落库**（决断 #8）：数据库中没有会话信息，只有永久数据。config 只活在连接会话的内存里，断连即丢弃；设置的持久化由**客户端自己**负责（前端本地保存、每次 hello 重新同步），服务端不存、不跨设备同步 config。
 - **与永久数据的边界**：以下不是 config、是永久数据，落库保存——预置词（上级镜像表/本级表/合并视图）、用户词、关联热度、黑名单、App 策略与 last_mode（`app_states`）、全局默认 App 策略（管理页面设置，存 `meta`）、密码哈希、预置版本号。判断标准：重启服务端后仍应存在的才落库；只对当前连接有意义的（config、token、commit 历史、组合状态、链状态）一律内存。
-- **多前端互不干扰**：每连接独立会话 config（Emacs 用微软双拼、普通窗口用五笔可并存）；config.update 只改本会话，广播仅供其它前端参考采纳。
+- **多前端互不干扰**：每连接独立会话 config（Emacs 用微软双拼、普通窗口用小鹤可并存）；config.update 只改本会话，广播仅供其它前端参考采纳。
 - 键位以**动作名**为键，默认 Ctrl+F/B/N/P；Vim 风格 C-h/l/j/k（必须带控制键，裸字母归编码——已确认）。只捕获已绑定键，其余透传宿主。
 - 前端离线兜底：连不上时用本地保存的 config 做英文直通/本地降级，连上后以 hello.ok 回包为准。
 
@@ -793,7 +805,7 @@ config 是开放 JSON 对象 + `schemaVersion`：服务端对未知字段**保�
 ### 2.1 原则
 
 - 手动触发，不用实时。本地由用户触发拉取（命令/设置页，或前端 `M-x ime-sync`，决断 #5）；远程拉上级可手动或定时。
-- **只同步永久内容，且只有预置词一条下行通道**（决断 #22）：预置词从上级逐级向下流；用户词、关联热度、黑名单、App 状态、config 一律不上行、不跨级同步。
+- **只同步永久内容，且只有预置一条下行通道**（决断 #22）：预置词（编码+词+频次）与预置关联从上级逐级向下流；用户词、用户关联热度、黑名单、App 状态、config 一律不上行、不跨级同步。本地可配置多个远程，分别保存、互不覆盖（10:21，§2.3）。
 - 本地用户词只做**备份/导入**（文件级全量覆盖，§2.7），没有同步通道。
 - 备份只备业务信息，恢复全量覆盖。
 - 数据库只存永久数据；会话信息（config、token、commit 历史、组合/链状态）只存内存（决断 #3、#8）。
@@ -836,20 +848,30 @@ config 是开放 JSON 对象 + `schemaVersion`：服务端对未知字段**保�
 - 同步拉取数据量大时，平台的请求时长/响应大小限制会让全量拉取超时或被截断。
 - 自托管与本地共用表结构与合并逻辑，多级天然成立，数据量多大都不受平台限制。将来确需公网常驻又不想维护服务器时，再重新评估托管方案。
 
-### 2.3 预置词库：双表合并 + SVN 式版本增量（决断 #1）
+### 2.3 预置词库与预置关联：双表合并 + 多来源 + SVN 式版本增量（决断 #1、10:21）
+
+预置内容两部分、同一版本链：预置词（编码+词+频次，频次归一化 0–100，
+无频次冷启动排序无依据）与预置关联（`(prev → next)` 一条记录 + 热度 0–100，
+prev 索引查后置、next 索引查前置，双向可查）。
 
 每一级远程维护两张预置表，共同构成提供给下游的预置词：
 
 - **上级镜像表**（`preset_upstream_words`）：从上级拉取的预置词，**与上级的合并视图完全一致**，本级不修改它；上级更新时整表/增量同步进来。
 - **本级表**（`preset_own_words`）：与上级表完全相同的一套结构，只在本级修改（本级编辑/备份/导入的预置词，如公司术语）；**上级修改不影响本级表**。
-- **合并视图**（`preset_words` 物化表）：下游获取时按两表条目的**更新时间升序覆盖**——时间靠后的内容覆盖靠前的；两表共同维护一份提供给下游的预置词。删除以墓碑条目参与覆盖（靠后的墓碑删掉靠前的词，靠后的新增可复活靠前的墓碑）。时间相同（同毫秒）时本级表条目后应用（确定性兜底）。
-- 本地服务器只有上级镜像 + 合并视图（无本级表编辑职责，§2.2），合并视图即其查询词库。
+- **合并视图**（`preset_words` / `preset_associations` 物化表）：下游获取时按两表条目的**更新时间升序覆盖**——时间靠后的内容覆盖靠前的；两表共同维护一份提供给下游的预置内容。词的删除以墓碑条目参与覆盖（靠后的墓碑删掉靠前的词，靠后的新增可复活靠前的墓碑）；关联以热度 0 表示断开、同样参与覆盖。时间相同（同毫秒）时本级表条目后应用（确定性兜底）。词与关联各有上级镜像/本级两表，规则相同。
+- 本地服务器无本级编辑职责（§2.2），合并视图即其查询词库与预置关联。
+
+**本地多远程（10:21）**
+
+- 本地可配置多个远程服务器（`preset_sources`）；每个远程的词与关联拉到本地后存入该来源自己的镜像命名空间（`source_id` 区分），**分别保存、互不覆盖**；停用/移除某来源只重算合并视图。
+- 多来源合并视图：同一词条多来源都有时频次各自归一化 0–100 后取最大值，某来源墓碑只撤该来源贡献；同一对关联多来源都有时热度归一化到同一量纲（0–100）后**取最大值并封顶 100**，不简单相加；来源优先级只作同值兜底。
+- 远程拉上级仍是单上级双表合并；多来源只发生在本地汇聚多个远程这一层。本地对每远程各记已同步版本。
 
 **版本规则**
 
 - 提供给下游的版本号由**当前服务维护、与词库来源无关**：合并视图发生任何变化——本级预置词更新，或上级同步导致合并结果变化——版本号 +1，并把合并 diff 记入下游变更链（`preset_changes`）。下级只认这个版本号做增量拉取，不关心变化来自哪张表。
-- 版本号单调递增；`meta.preset_version` 是本级合并视图当前版本，`meta.upstream_version` 是已同步的上级版本，`meta.reset_version` 是最近一次移除历史的重置版本。
-- 每条下游变更记录：`(version, op, text, pinyin, freq, layer, updated_at)`，`op ∈ {add, modify, delete}`；词条身份 = `(text, pinyin)`（多音字同词不同音是不同词条）；形码条目身份 = `(scheme, code, text)`，同一版本链增量（§2.5 codes 表，同样分上级镜像/本级两来源、按时间覆盖）。
+- 版本号单调递增；`meta.preset_version` 是本级合并视图当前版本，已同步的上级/各远程版本记在 `preset_sources.synced_version`，`meta.reset_version` 是最近一次移除历史的重置版本。
+- 每条下游变更记录带 `kind ∈ {word, association}`，词与关联同一版本链：词 `(version, op, text, pinyin, freq, layer, updated_at)`，关联 `(version, op, prev_text, prev_pinyin, next_text, next_pinyin, heat, updated_at)`（heat=0 即断开）；`op ∈ {add, modify, delete}`；词条身份 = `(text, pinyin)`（多音字同词不同音是不同词条），关联身份 = `(prev, next)` 两端 `(text,pinyin)`。
 - 拉取流程（本地拉远程、远程拉上级，同一套）：拉取方报已同步版本 → 提供方比对：相同=无更新；拉取方版本 ≥ `reset_version` → 返回 `(拉取方版本, 最新版本]` 全部变更，拉取方**单事务**按 version 升序应用到上级镜像表、重算合并视图，成功后更新已同步版本，失败回滚保持旧版下次重来；拉取方版本 < `reset_version` → 增量链已断，返回全量整表，拉取方整表覆盖镜像表后更新版本。
 - 热词更新 = 在某一级本级表编辑一批词，合并视图变化、该级版本号 +1，下级下次拉取即得；无特殊通道。
 - 移除历史（远程管理操作，只在远程自身）：把当前合并视图物化为基线、清空下游变更记录、`reset_version = preset_version`（版本号继续往上，不回退，避免下级误判无更新）。之后新变更从 `preset_version+1` 继续。
@@ -867,12 +889,20 @@ config 是开放 JSON 对象 + `schemaVersion`：服务端对未知字段**保�
 单文件 `ime.db`（WAL），取代 v1 的 dict.db+user.db 双文件（迁移见 §3）。**无 tokens 表、无 settings 表**——token 与 config 只存内存（决断 #3、#8）。
 
 ```sql
-CREATE TABLE preset_upstream_words(   -- 上级镜像表：与上级合并视图完全一致，本级不修改
+CREATE TABLE preset_sources(          -- 本地配置的远程来源（多远程分别保存，10:21）
+  source_id TEXT PRIMARY KEY, name TEXT, url TEXT NOT NULL,
+  credential_ref TEXT,                -- 凭据引用；密码只存本地配置不进备份
+  enabled INTEGER NOT NULL DEFAULT 1, priority INTEGER NOT NULL DEFAULT 0,
+  synced_version INTEGER NOT NULL DEFAULT 0, reset_version INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL);
+
+CREATE TABLE preset_upstream_words(   -- 镜像表：远程=上级镜像；本地=每远程一份（source_id 区分）
+  source_id TEXT NOT NULL,            -- 远程形态固定 'upstream'；本地为 preset_sources.source_id
   text TEXT NOT NULL, pinyin TEXT NOT NULL, pinyin_seg TEXT, initials TEXT,
-  freq REAL NOT NULL, layer TEXT NOT NULL,   -- char/base/ext/domain/en/emoji
+  freq REAL NOT NULL, layer TEXT NOT NULL,   -- char/base/ext/domain/en/emoji；freq 归一化 0–100
   updated_at INTEGER NOT NULL,                -- 条目更新时间（合并覆盖排序依据）
   deleted INTEGER NOT NULL DEFAULT 0,         -- 墓碑参与覆盖
-  PRIMARY KEY(text, pinyin));
+  PRIMARY KEY(source_id, text, pinyin));
 
 CREATE TABLE preset_own_words(        -- 本级表：只在本级修改（仅远程形态有编辑职责）
   text TEXT NOT NULL, pinyin TEXT NOT NULL, pinyin_seg TEXT, initials TEXT,
@@ -889,27 +919,38 @@ CREATE TABLE preset_words(            -- 合并视图（物化）：两表按 up
 CREATE INDEX idx_preset_pinyin ON preset_words(pinyin);
 CREATE INDEX idx_preset_initials ON preset_words(initials);
 
-CREATE TABLE preset_changes(          -- 下游变更链（仅远程形态需要；本地可不建）
-  version INTEGER NOT NULL, op TEXT NOT NULL,  -- add/modify/delete
-  text TEXT NOT NULL, pinyin TEXT NOT NULL, freq REAL, layer TEXT,
+CREATE TABLE preset_upstream_associations(  -- 预置关联镜像（每来源一份，10:21）
+  source_id TEXT NOT NULL,
+  prev_text TEXT NOT NULL, prev_pinyin TEXT NOT NULL,
+  next_text TEXT NOT NULL, next_pinyin TEXT NOT NULL,
+  heat REAL NOT NULL DEFAULT 0,       -- 0–100；0=断开，参与覆盖
   updated_at INTEGER NOT NULL,
-  PRIMARY KEY(version, text, pinyin));
+  PRIMARY KEY(source_id, prev_text, prev_pinyin, next_text, next_pinyin));
 
-CREATE TABLE codes(                   -- 形码索引（五笔等）：词条与编码多对多
-  scheme TEXT NOT NULL,               -- wubi86/wubi98/wubi06
-  code TEXT NOT NULL,                 -- 编码（简码与全码各一行，is_short 区分）
-  text TEXT NOT NULL, pinyin TEXT,    -- pinyin 可空（反查/学习用，有则填）
-  freq REAL NOT NULL DEFAULT 0, is_short INTEGER NOT NULL DEFAULT 0,
-  source TEXT NOT NULL DEFAULT 'upstream',  -- upstream 上级镜像 / own 本级（同双表合并规则）
-  updated_at INTEGER NOT NULL DEFAULT 0,
-  deleted INTEGER NOT NULL DEFAULT 0,
-  version INTEGER NOT NULL DEFAULT 1, -- 随预置版本链增量（身份=(scheme,code,text)）
-  PRIMARY KEY(scheme, code, text, source));
-CREATE INDEX idx_codes_lookup ON codes(scheme, code);
--- 设计说明：不给 preset_words 加 scheme/code 列——一词多码（简码/全码/多版本）会撑爆主键；
--- 独立 codes 表与 preset_words 以 text 关联，拼音词库与形码码表可独立发布版本、独立备份。
--- codes 同样分上级镜像/本级两来源，查询时按 updated_at 取靠后者（墓碑删行）。
--- 用户自造词五笔编码：commit 带 code 时写入 user_words 并在 codes 记 source='user' 行（列预留）。
+CREATE TABLE preset_own_associations(       -- 本级预置关联（仅远程形态有编辑职责）
+  prev_text TEXT NOT NULL, prev_pinyin TEXT NOT NULL,
+  next_text TEXT NOT NULL, next_pinyin TEXT NOT NULL,
+  heat REAL NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL,
+  PRIMARY KEY(prev_text, prev_pinyin, next_text, next_pinyin));
+
+CREATE TABLE preset_associations(     -- 预置关联合并视图（物化）：多来源归一化取最大值封顶 100
+  prev_text TEXT NOT NULL, prev_pinyin TEXT NOT NULL,
+  next_text TEXT NOT NULL, next_pinyin TEXT NOT NULL,
+  heat REAL NOT NULL,
+  PRIMARY KEY(prev_text, prev_pinyin, next_text, next_pinyin));
+CREATE INDEX idx_preset_assoc_prev ON preset_associations(prev_pinyin, prev_text);
+CREATE INDEX idx_preset_assoc_next ON preset_associations(next_pinyin, next_text);
+-- 一条记录双向可查：prev 索引查后置关联，next 索引查前置关联
+
+CREATE TABLE preset_changes(          -- 下游变更链（仅远程形态需要；本地可不建）；词与关联同链
+  version INTEGER NOT NULL, op TEXT NOT NULL,  -- add/modify/delete
+  kind TEXT NOT NULL DEFAULT 'word',  -- word / association
+  text TEXT NOT NULL, pinyin TEXT NOT NULL, freq REAL, layer TEXT,
+  prev_text TEXT, prev_pinyin TEXT, heat REAL,  -- kind=association 时 text/pinyin 为 next 词
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(version, kind, text, pinyin));
+
+-- codes 形码表已作废：五笔不支持（2026-12-17 10:22 决断），不建表、不预留。
 
 CREATE TABLE user_words(
   text TEXT NOT NULL, pinyin TEXT NOT NULL, freq REAL NOT NULL DEFAULT 1,
@@ -918,7 +959,7 @@ CREATE TABLE user_words(
   PRIMARY KEY(text, pinyin));
 CREATE INDEX idx_user_pinyin ON user_words(pinyin);
 
-CREATE TABLE associations(            -- 见 §1.4.4；只存本地，随备份/导入
+CREATE TABLE associations(            -- 用户关联，见 §1.4.4；只存本地，随备份/导入
   prev_text TEXT NOT NULL, prev_pinyin TEXT NOT NULL,
   next_text TEXT NOT NULL, next_pinyin TEXT NOT NULL,
   heat REAL NOT NULL DEFAULT 0,
@@ -940,9 +981,9 @@ CREATE TABLE app_states(              -- 见 §1.2.1；永久数据，只存本�
   updated_at INTEGER NOT NULL, device_id TEXT, deleted INTEGER NOT NULL DEFAULT 0);
 
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
--- meta 键：preset_version（合并视图版本）、upstream_version（已同步上级版本）、
---        reset_version、device_id、password_hash、remote_url（本地形态的拉取地址）、
---        app_default_policy、schema_version
+-- meta 键：preset_version（合并视图版本）、reset_version、device_id、
+--        password_hash、app_default_policy、schema_version
+-- 每远程已同步版本在 preset_sources.synced_version（多远程，10:21）
 -- 无 tokens 表（token 只存内存，决断 #3）；无 settings 表（config 永不落库，决断 #8）
 ```
 
@@ -953,13 +994,13 @@ CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
 | 接口 | 谁调用 | 说明 |
 |---|---|---|
 | `GET /sync/meta` | 下级/本地 | `{presetVersion, resetVersion, serverTime}`，拉取第一步先探 |
-| `GET /sync/preset?since=<已同步版本>` | 下级/本地 | 增量：`{fromVersion,toVersion,resetVersion,changes:[{version,op,text,pinyin,freq,layer,updatedAt}]}`；需全量时回 `{full:true,toVersion,resetVersion,words:[...]}`。返回的是提供方**合并视图**的变更 |
-| `POST /admin/preset/publish` | 远程自身管理 | 提交一批 add/modify/delete 写入**本级表**；合并视图变化则版本号 +1（热词/公司词派发入口）。只在远程自身调用，本地无此入口 |
+| `GET /sync/preset?since=<已同步版本>` | 下级/本地 | 增量：`{fromVersion,toVersion,resetVersion,changes:[{version,op,kind,text,pinyin,freq,layer,prevText,prevPinyin,heat,updatedAt}]}`（kind=word/association，词与关联同链）；需全量时回 `{full:true,toVersion,resetVersion,words:[...],associations:[...]}`。返回的是提供方**合并视图**的变更 |
+| `POST /admin/preset/publish` | 远程自身管理 | 提交一批词/关联 add/modify/delete 写入**本级表**（关联 heat=0 即断开）；合并视图变化则版本号 +1（热词/公司词派发入口）。只在远程自身调用，本地无此入口 |
 | `POST /admin/preset/compact` | 远程自身管理 | 移除历史（§2.3） |
-| `GET /backup/preset` / `POST /backup/preset` | 远程自身管理 | 本级预置备份/导入：只含本级表业务信息，**不含版本号/变更历史**；导入全量覆盖本级表后重算合并视图、版本号 +1 |
+| `GET /backup/preset` / `POST /backup/preset` | 远程自身管理 | 本级预置备份/导入：含本级词表与本级预置关联业务信息，**不含版本号/变更历史**；导入全量覆盖本级表后重算合并视图、版本号 +1 |
 | `GET /backup/user` / `POST /backup/user` | 本地自身 | 用户词备份/导入（本地形态接口）：含用户词、关联热度、黑名单业务信息；导入全量覆盖（§2.7）。不经远程 |
 
-- 拉取一次的完整时序（本地手动触发）：`GET /sync/meta` → 比版本 → `GET /sync/preset?since=` → 单事务应用到上级镜像表 → 重算合并视图 → 更新 `upstream_version`。远程拉上级同理，另在合并视图变化时推进自身 `preset_version` 并记下游变更链。
+- 拉取一次的完整时序（本地手动触发，对全部已配置远程逐个执行）：每来源 `GET /sync/meta` → 比版本 → `GET /sync/preset?since=` → 单事务应用到该来源镜像命名空间（词+关联）→ 重算多来源合并视图 → 更新该来源 `synced_version`；单来源失败不影响其他来源。远程拉上级同理，另在合并视图变化时推进自身 `preset_version` 并记下游变更链。
 - 任一步失败：已应用事务不回滚（版本已推进是事实），未完成则版本不推进，下次拉取重跑幂等。
 - 本地形态不开放 `/sync/*` 与 `/admin/*` 分发/管理接口（§2.2 两种形态边界）；其管理页面只管本地（App 策略、用户词备份/导入），不含远程查看/编辑入口。
 
@@ -989,7 +1030,7 @@ CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
 | 8 | 无同步、无远程形态 | §2 全套：本地/远程两种服务形态分开实现（同代码库、职责边界见 §2.2，非角色开关）；远程自托管（决断 #6）；只有预置拉取下行，用户词只备份/导入（决断 #22）；本地无远程查看/编辑入口 | 新模块，最大块 |
 | 9 | query 不带 scheme/context，commit 不带 code/source/commitId | 补字段；context 联动见 #13 | 小改 |
 | 10 | 鉴权失败无限速 | 5 次锁定退避 | 服务端小改 |
-| 11 | 只支持微软双拼，scheme 写死 | 架构上预留全拼/双拼方案表/五笔三版按会话 config 分派解码（config 字段、解码分派接口、codes 表）；各方案实现排期靠后、顺序另定，非第一时间交付 | 先做解码分派骨架 + codes 表；全拼/其他双拼/五笔码表导入与解码实现后续分批 |
+| 11 | 只支持微软双拼，scheme 写死 | 架构上预留全拼/双拼方案表按会话 config 分派解码（config 字段、解码分派接口）；各方案实现排期靠后、顺序另定，非第一时间交付；五笔不支持（10:22 决断），不预留 | 先做解码分派骨架；全拼/其他双拼实现后续分批 |
 | 12 | config 写死服务端、hello 不带设置 | hello 同步完整 config、config.update 增量、开放字段透传；config 只存会话内存永不落库（决断 #8） | 服务端会话层 + 前端 hello 带 config 并本地保存设置 |
 | 13 | commit 无 id、服务端不存历史、query 无 context（旧占位 prevText 作废） | commitId（客户端生成）+ 会话 commit 历史（上限 50 条/512 字、清空规则、config 开关）+ query context 联动排序与空 code 联想（§1.4.1） | 服务端历史存储+排序加分，前端维护联动集合；可分两步：先存历史+id 引用解析（排序暂不加分），再接共现/LM 打分 |
 | 14 | 无整句组合，只有单段 query | 整句组合会话 composition.*（§1.4.2）：服务端维护 rawCode/segments/locked/光标段，select 锁定触发未锁定段重解码，部分上屏保留尾部；sentenceMode 默认关、能力声明 composition 才启用 | 服务端新模块（切分+解码+状态机，最大块之一）；前端两层候选条+段光标。可分步：先整句预览+整句上屏，再段锁定重解码，最后部分上屏 |
@@ -1003,15 +1044,15 @@ CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
 
 1. 服务端先行双发：candidates 同时给 `text` 与 `word`、hello 兼容旧格式（无 protocol 视为 1、无 capabilities 视为只有 candidates），旧 Emacs 前端不断。
 2. 前端升级到新 hello/config/字段/重连后，服务端删双发与旧兼容。
-3. 数据迁移脚本：dict.db → preset_upstream_words 并物化 preset_words（version=1、meta.preset_version=1、upstream_version=1、reset_version=1），user.db → user_words（device_id 填本机、updated_at 缺失填迁移时刻），生成 ime.db 后切换，旧文件留备份。
+3. 数据迁移脚本：dict.db → preset_upstream_words 并物化 preset_words（version=1、meta.preset_version=1、reset_version=1，内置来源 preset_sources.synced_version=1），user.db → user_words（device_id 填本机、updated_at 缺失填迁移时刻），生成 ime.db 后切换，旧文件留备份。
 4. 同步模块最后上：先本地手动拉取对一个自托管远程跑通预置增量/全量，再谈多级双表合并；用户词只验证备份/导入，不做上行。
 
 ## 4. 非目标（本规格不管）
 
 本规格不管以下事项：
 
-- 词库选型细节（五笔来源暂缓，§7 #7）
-- 全拼/其他双拼/五笔的具体实现排期
+- 词库选型细节
+- 全拼/其他双拼的具体实现排期（五笔不支持，§7 #7 已决断）
 - 排序权重
 - 整句/纠错/模型实现
 - macOS 薄壳与 Chrome 插件实现细节
@@ -1090,7 +1131,7 @@ CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
 | 4 | 用户词上行加密 | 采用推荐，但**已被 #22 覆盖作废**：用户词不上行，无上行加密/接收开关问题 | §2.1、§2.4 |
 | 5 | 同步触发入口 | 采用推荐：前端加命令提前做（`M-x ime-sync`，`sync.trigger` 提前实现），触发本地手动拉取预置 | §1.8、§2.1 |
 | 6 | 远程服务器形态 | **改选定稿**：自托管，不采用 Cloudflare（CPU 时间上限、大数据同步、存储量问题，依据见 §2.2）；将来公网常驻再评估。补充（10:00）：远程与本地是两种不同服务形态、两套逻辑，本地不编辑/不查看远程，远程管理只在远程自身，本地管理页面只管本地 | §2.2 |
-| 7 | 五笔词库来源与默认版本 | **暂缓**：实现前再拍板（倾向 86、极点系 Apache-2.0 仅为原推荐，未决断） | §1.5.1、§4 |
+| 7 | 五笔词库来源与默认版本 | **已决断不支持**（2026-12-17 10:22）：只做拼音输入法，删除五笔架构支持/暂缓项，codes 表等预留作废 | §1.5.1、§2.5 |
 | 8 | config 持久层默认 | **改选**：config 永不落库，数据库无会话信息、只有永久数据；App 策略等永久数据仍落库，边界见 §1.5.2 | §1.5.2、§2.5 |
 | 9 | commitId 谁生成 | 采用推荐：客户端生成，服务端兜底 | §1.4 |
 | 10 | commit 历史上限与清空 | 采用推荐：50 条 / 512 字、只存内存，capabilities.update / 60 秒无活动 / 句末标点 / context.clear / 断连等清空 | §1.4.1 |
