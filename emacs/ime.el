@@ -1,6 +1,6 @@
 ;;; ime.el --- 输入法 Emacs 前端 v1（连本地 Node 服务端，微软双拼） -*- lexical-binding: t; -*-
 ;; 默认配置对齐 Lenic 的 pyim 设置：微软双拼、每页 5 候选、单行候选显示、
-;; 不用模糊音、关简码联想、光标色中文绿 #88E098 / 英文蓝 #6CA8F0。
+;; 不用模糊音、关简码联想、光标色中文绿 #88E098 / 英文蓝 #6CA8F0 / 断连红。
 ;; 依赖 websocket.el。用法见 README。
 
 (require 'cl-lib)
@@ -20,6 +20,8 @@
   :type 'boolean)
 (defcustom ime-cursor-color-chinese "#88E098" "中文输入光标色。" :type 'string)
 (defcustom ime-cursor-color-english "#6CA8F0" "英文输入光标色。" :type 'string)
+(defcustom ime-cursor-color-disconnected "red"
+  "断连/重连失败期间的光标色；此时只能英文直通。" :type 'string)
 (defcustom ime-keybindings
   '((next . "C-n") (prev . "C-p") (pageNext . "M-n") (pagePrev . "M-p")
     (select . "SPC") (backspace . "DEL") (commit . "RET") (cancel . "C-g")
@@ -153,13 +155,15 @@
                          ;; 只处理当前连接；主动替换掉的旧连接关闭时不触发重连
                          (when (eq ws ime--ws)
                            (setq ime--authed nil ime--ws nil)
+                           (ime--indicator)
                            (when (timerp ime--ping-timer) (cancel-timer ime--ping-timer))
                            (setq ime--ping-timer nil)
                            (if ime--want-connection
                                (ime--schedule-reconnect)
                              (message "ime: 连接已断开，英文直通"))))))
     (error
-     (setq ime--ws nil)
+     (setq ime--ws nil ime--authed nil)
+     (ime--indicator)
      (if ime--want-connection
          (ime--schedule-reconnect)
        (message "ime: 连接失败：%s" (error-message-string err))))))
@@ -167,6 +171,7 @@
 (defun ime--on-authed ()
   "鉴权通过：重置退避、启动心跳；组合串还在就重发 query。"
   (setq ime--authed t ime--reconnect-attempt 0 ime--last-pong (float-time))
+  (ime--indicator)
   (when (timerp ime--ping-timer) (cancel-timer ime--ping-timer))
   (setq ime--ping-timer (run-at-time ime-ping-interval ime-ping-interval #'ime--ping))
   (message "ime: 已连接")
@@ -190,6 +195,7 @@
   (let ((ws ime--ws))
     (setq ime--ws nil ime--authed nil)
     (when (and ws (websocket-openp ws)) (websocket-close ws)))
+  (ime--indicator)
   (message "ime: 已断开"))
 
 (defun ime--handle-candidates (msg)
@@ -1096,7 +1102,8 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
 (add-to-list 'emulation-mode-map-alists 'ime--emulation-alist)
 
 ;;; 光标颜色（同 Lenic 的 my/pyim-indicator-with-cursor-color）
-;; 主题色 = 当前 buffer 没开 ime-mode；蓝色 = 开着、输入英文；绿色 = 开着、输入中文。
+;; 主题色 = 当前 buffer 没开 ime-mode；蓝色 = 开着、输入英文；绿色 = 开着、输入中文；
+;; 红色 = 开着但断连/重连未成功，只能英文直通。
 ;; 和 pyim 一样挂在 post-command-hook 上，每条命令后按当前环境重设。
 
 (defun ime--theme-cursor-color ()
@@ -1108,8 +1115,9 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
 
 (defun ime--indicator-color ()
   (cond ((not ime-mode) (ime--theme-cursor-color))
-        ;; 断连时打字是英文直通，显示英文色，免得绿色误导
-        ((and ime--authed (ime--chinese-env-p)) ime-cursor-color-chinese)
+        ;; 断连/重连失败期间只能英文直通，红色明确区别于正常英文蓝
+        ((not ime--authed) ime-cursor-color-disconnected)
+        ((ime--chinese-env-p) ime-cursor-color-chinese)
         (t ime-cursor-color-english)))
 
 (defun ime--indicator ()
