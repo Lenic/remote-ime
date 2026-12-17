@@ -886,12 +886,12 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
                               ((word . "世界") (pinyin . "shijie"))]))))
       (ime--return)
       (should (equal (buffer-string) "我你好世界"))
-      ;; 整批一条 commit 带 segments；整句模式不带 autoCoin（只用关联）
+      ;; 整批一条 commit 带 segments；整句与普通统一带 autoCoin（同一自学习判断）
       (should (equal (ime-test-commits) '("你好世界")))
       (let ((commit (car (seq-filter (lambda (m) (equal (alist-get 'type m) "commit"))
                                      (reverse ime-test--sent)))))
         (should (= (length (alist-get 'segments commit)) 2))
-        (should-not (alist-get 'autoCoin commit))))))
+        (should (alist-get 'autoCoin commit))))))
 
 (ert-deftest ime-test-sentence-return-cursor-middle ()
   "整句模式开、光标不在末尾：回车查整串，候选回来整句上屏。"

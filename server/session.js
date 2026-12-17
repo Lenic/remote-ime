@@ -193,9 +193,9 @@ function createSessionManager({
           if (typeof text !== 'string' || !text || typeof msg.pinyin !== 'string' || !msg.pinyin) {
             return sendError('bad_request', 'commit 需要 text/word 与 pinyin', msg.seq);
           }
-          // 普通（逐词）模式整批上屏带 segments（本次选好的段）+ autoCoin：
-          // 服务端 commit 时判断造词还是只记关联（02 §6.1）。无 segments 的
-          // 旧式单段 commit 照旧只学本词。整句模式走 composition，不进这里。
+          // 整批上屏带 segments（本次选好的段）：服务端 commit 时统一判断
+          // 造词还是只记关联（02 §6.1，普通/整句一致）。无 segments 的
+          // 旧式单段 commit 照旧只学本词。整句组合走 composition，同一判断。
           if (msg.segments !== undefined) {
             if (!Array.isArray(msg.segments) || !msg.segments.length || msg.segments.length > 32
                 || msg.segments.some(sg => !sg || typeof sg.text !== 'string' || !sg.text
@@ -203,7 +203,7 @@ function createSessionManager({
               return sendError('bad_request', 'commit.segments 须为 [{text,pinyin}] 非空数组', msg.seq);
             }
             const { last, snapshot, coined } =
-              engine.learnSegments(msg.segments, prevWord(), { autoCoin: msg.autoCoin === true });
+              engine.learnSegments(msg.segments, prevWord(), { autoCoin: msg.autoCoin !== false });
             rememberUndo(msg.commitId, snapshot);
             if (last) session.last = { ...last, at: Date.now() };
             return send({ type: 'commit.ok', seq: msg.seq,
@@ -326,12 +326,13 @@ function createSessionManager({
     function compCommit(seq) {
       const c = session.comp;
       const r = compView();
-      // 只有最终确认（上屏）才学习记关联；组合/锁定过程中不记（Lenic 2026-12-18 定）
-      const { last, snapshot } = engine.learnSegments(r.segments, prevWord());
+      // 只有最终确认（上屏）才学习；组合/锁定过程中不记（Lenic 2026-12-18 定）。
+      // 自学习判断与普通模式统一：含单字段且总长 2–8 字记自造词，否则记关联。
+      const { last, snapshot, coined } = engine.learnSegments(r.segments, prevWord());
       if (last) session.last = { ...last, at: Date.now() };
       rememberUndo(c.id, snapshot); // commitId 用组合 id，前端删字时带回
       session.comp = null;
-      return send({ type: 'composition.committed', seq, compositionId: c.id, commitId: c.id, text: r.segments.map(sg => sg.text).join('') });
+      return send({ type: 'composition.committed', seq, compositionId: c.id, commitId: c.id, text: r.segments.map(sg => sg.text).join(''), ...(coined ? { coined } : {}) });
     }
 
     // 编辑编码：锁定段平移或解锁，高亮复位

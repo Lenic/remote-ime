@@ -454,8 +454,7 @@
       (ime--chain-advance)
       ;; 整批学习并记录上屏范围，窗口内删字按字数撤回（含自动造的词）
       (when items
-        (let ((id (ime--learn items (and (not ime-sentence-mode)
-                                         (or (null raw) (string-empty-p raw))))))
+        (let ((id (ime--learn items (or (null raw) (string-empty-p raw)))))
           (ime--record-undo id start (length text)))))))
 
 (defvar ime--chain-end nil
@@ -479,8 +478,8 @@
 
 (defun ime--learn (items auto-coin)
   "上屏后整批通知服务端学习：ITEMS 展开为 segments（整句候选按 parts 展开），
-一条 commit 发出。AUTO-COIN 非 nil（普通模式、无原样编码）时服务端判断：
-总长 2–8 字且含单字段记新词，多词连接只记关联（02 §6.1）。返回 commitId。"
+一条 commit 发出。AUTO-COIN 非 nil（无原样编码，普通/整句一致）时服务端判断：
+总长 2–8 字且含单字段记自造词，无单字只记关联（02 §6.1）。返回 commitId。"
   (let ((segments (apply #'append
                          (mapcar (lambda (item)
                                    (let ((parts (append (alist-get 'parts item) nil)))

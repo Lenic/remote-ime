@@ -679,3 +679,42 @@ test('word.delete：三语义回 word.ok.action，未声明 wordManage 拒绝', 
   assert.strictEqual(err.code, 'bad_request', '未声明 wordManage 拒绝');
   c2.close();
 });
+
+test('整句组合最终确认统一自学习：空+隙造词首选、多词只关联、删字回滚造词', async () => {
+  const c = await connect();
+  await helloComp(c);
+  // 打 ksxi，移回开头逐段选空、隙（翻页找单字候选）
+  let st = await typeKeys(c, 'coin1', 'ksxi');
+  st = await op(c, { type: 'composition.move', compositionId: 'coin1', to: 'start' });
+  const pick = async (id, word, cur) => {
+    let s = cur;
+    for (let page = 0; page < 20; page++) {
+      const idx = s.candidates.findIndex(i => i.text === word);
+      if (idx >= 0) return op(c, { type: 'composition.select', compositionId: id, index: idx });
+      s = await op(c, { type: 'composition.highlight', compositionId: id, page: 1 });
+    }
+    throw new Error(`候选里找不到 ${word}`);
+  };
+  st = await pick('coin1', '空', st);
+  const committed = await pick('coin1', '隙', st);
+  assert.strictEqual(committed.type, 'composition.committed');
+  assert.strictEqual(committed.text, '空隙');
+  assert.strictEqual(committed.coined, '空隙', '整句确认含单字段记自造词');
+  c.send({ type: 'query', seq: 900, code: 'ksxi', page: 0 });
+  let q = await c.waitFor(m => m.type === 'candidates');
+  assert.strictEqual(q.items[0].text, '空隙', '整句造词后 ksxi 首选空隙');
+  assert.strictEqual(q.items[0].source, 'user');
+  // 2 秒内删字回滚自动造词
+  c.send({ type: 'commit.undo', seq: 901, commitId: committed.commitId, deletedChars: 1 });
+  const undo = await c.waitFor(m => m.type === 'commit.undo.ok');
+  assert.strictEqual(undo.applied, true);
+  c.send({ type: 'query', seq: 902, code: 'ksxi', page: 0 });
+  q = await c.waitFor(m => m.type === 'candidates');
+  assert.ok(!(q.items[0].text === '空隙' && q.items[0].score >= 101), '删字后自造词撤掉（不再用户档首选）');
+  // 多词整句确认：只记关联不造词
+  st = await typeKeys(c, 'coin2', 'womfxmxi'); // 我们学习
+  const committed2 = await op(c, { type: 'composition.commit', compositionId: 'coin2' });
+  assert.strictEqual(committed2.type, 'composition.committed');
+  assert.strictEqual(committed2.coined, undefined, '多词整句不造词');
+  c.close();
+});

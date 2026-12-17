@@ -454,7 +454,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     });
     const t = now();
     let rolledSegments = 0, rolledAssocs = 0;
-    // 自动造的词（普通模式 commit 判断，见 learnSegments）：删掉任一字词就 broken，
+    // 自动造的词（commit 统一判断，见 learnSegments）：删掉任一字词就 broken，
     // 回滚本次造词增量；本次新建且归 0 的删行（manual 是造词时打的，不保护）。
     if (snapshot.coined && !snapshot.coined.rolled) {
       const cg = snapshot.coined;
@@ -664,10 +664,11 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   // 组合上屏学习：只在整句最终确认（上屏）时调用，组合/锁定过程中不记关联
   // （Lenic 2026-12-18 定）。逐段按顺序学（原样段不学但占字数，供按删除
   // 字数定位），段间记关联；返回 {last, snapshot}，snapshot 供 commit.undo。
-  // opts.autoCoin（普通/逐词模式 commit，Lenic 2026-12-18 定，不用快捷键）：
-  // 本次上屏组合总长 2–8 字且包含单字段（如空+隙）→ 拼成的整体记为新词
-  // 进用户档；多个词连接（如我们+学习，无单字段）→ 只记关联不造词。
-  // 整句模式不传 autoCoin，只用关联。造词增量进 snapshot.coined，删字回滚。
+  // 自学习统一判断（Lenic 2026-12-18 定，普通/整句两模式一致，不用快捷键）：
+  // commit 上屏组合总长 2–8 字且包含单字段（如空+隙）→ 拼成的整体记为
+  // 自造词进用户档；无单字段（多个词连接，如我们+学习）→ 只记关联。
+  // 整句模式在最终确认上屏时走同一逻辑。造词增量进 snapshot.coined，
+  // 2 秒内删字回滚。opts.autoCoin=false 仅供内部/测试显式关闭。
   function learnSegments(segments, prev, opts = {}) {
     let last = prev || null, lastSeg = -1;
     const snapshot = { segments: [], assocs: [] };
@@ -682,7 +683,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       last = { word: sg.text, pinyin: sg.pinyin }; lastSeg = i;
     });
     let coined = null;
-    if (opts.autoCoin && segments.length >= 2 && segments.every(sg => !sg.raw && sg.pinyin)) {
+    if (opts.autoCoin !== false && segments.length >= 2 && segments.every(sg => !sg.raw && sg.pinyin)) {
       const text = segments.map(sg => sg.text).join('');
       const pinyin = segments.map(sg => sg.pinyin).join('');
       const len = [...text].length;
@@ -701,8 +702,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     return { last, snapshot, coined };
   }
 
-  // 手工造词（word.add，01 §9；分工见 v2 §8.1）：普通（逐词）模式与网页工具的明确动作，
-  // 整句模式不设造词入口、只用关联。用户词进 101 档（含同词是预置词时，manual 标记区分
+  // 手工造词（word.add，01 §9；分工见 v2 §8.1）：网页工具等明确动作的入口，
+  // 与 commit 自动造词并存。用户词进 101 档（含同词是预置词时，manual 标记区分
   // 自动学习）；已存在则衰减后计数 +1 加分。编码归一为全拼无调（00 §5.4）：
   // 去空格/分隔符/声调数字，ü 记 v。长度 2–8 字，防把整句存成词。
   // 返回 {ok:true, text, pinyin, score} 或 {ok:false, error}（会话层转 bad_request）。

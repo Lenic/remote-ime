@@ -404,7 +404,8 @@ test('commit.undo 回滚：按删除字数回滚涉及的段间关联，逐字�
   e.learn('隙', 'xi', W('空', 'kong'));
   // 整句上屏 我们|空|隙：记 我们→空、空→隙
   const { snapshot } = e.learnSegments(
-    [{ text: '我们', pinyin: 'women' }, { text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null);
+    [{ text: '我们', pinyin: 'women' }, { text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null,
+    { autoCoin: false }); // 本测试只看关联回滚，造词回滚另有测试
   assert.ok(Math.abs(e.assocHeat(W('我们', 'women'), W('空', 'kong')) - 1) < 0.01);
   assert.ok(Math.abs(e.assocHeat(W('空', 'kong'), W('隙', 'xi')) - 2) < 0.01);
   // 退格删 1 字（隙）：只回滚空→隙本次增量，历史 1 保留；我们→空不动
@@ -423,7 +424,7 @@ test('commit.undo 回滚：按删除字数回滚涉及的段间关联，逐字�
   assert.strictEqual(r.rolledSegments, 1);
 });
 
-test('普通模式自动造词：空+隙 commit 后 ksxi 首选空隙（用户档）', { skip: !hasDict }, () => {
+test('自动造词（普通/整句统一）：空+隙 commit 后 ksxi 首选空隙（用户档）', { skip: !hasDict }, () => {
   const e = mk();
   assert.notStrictEqual(words(e, 'ksxi')[0], '空隙');
   const r = e.learnSegments(
@@ -437,7 +438,7 @@ test('普通模式自动造词：空+隙 commit 后 ksxi 首选空隙（用户�
   assert.ok(e.assocHeat(W('空', 'kong'), W('隙', 'xi')) > 0);
 });
 
-test('普通模式多词连接只记关联不造词：我们+学习', { skip: !hasDict }, () => {
+test('多词连接只记关联不造词（普通/整句统一）：我们+学习', { skip: !hasDict }, () => {
   const e = mk();
   const r = e.learnSegments(
     [{ text: '我们', pinyin: 'women' }, { text: '学习', pinyin: 'xuexi' }], null, { autoCoin: true });
@@ -448,7 +449,8 @@ test('普通模式多词连接只记关联不造词：我们+学习', { skip: !h
   assert.ok(!combo || combo.layer !== 'user', '我们学习不进用户档');
 });
 
-test('普通模式自动造词边界：单字不上、超8字不造、无 autoCoin 不造', { skip: !hasDict }, () => {
+test('自动造词边界：单字不上、超8字不造；整句确认同一判断造词', { skip: !hasDict }, () => {
+  const W = (word, pinyin) => ({ word, pinyin });
   const e = mk();
   // 单字一段：总长 1，不造
   assert.strictEqual(e.learnSegments([{ text: '空', pinyin: 'kong' }], null, { autoCoin: true }).coined, null);
@@ -458,20 +460,33 @@ test('普通模式自动造词边界：单字不上、超8字不造、无 autoCo
      { text: '中文', pinyin: 'zhongwen' }, { text: '输入', pinyin: 'shuru' },
      { text: '法', pinyin: 'fa' }], null, { autoCoin: true });
   assert.strictEqual(long.coined, null, '9 字不造');
-  // 整句模式（不传 autoCoin）：空+隙只记关联不造词
+  // 整句模式最终确认（不传 autoCoin 也统一判断）：空+隙记自造词
   const e2 = mk();
   const r2 = e2.learnSegments(
     [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null);
-  assert.strictEqual(r2.coined, null);
+  assert.strictEqual(r2.coined, '空隙', '整句确认含单字段记自造词');
   const top2 = e2.queryCandidates('ksxi', 0, 5).items[0];
-  assert.strictEqual(top2.word, '空隙', '整句模式不造词，但关联组合按自造词同款热度露面首选');
-  assert.strictEqual(top2.layer, 'sentence', '是关联组合、不是用户词条');
+  assert.strictEqual(top2.word, '空隙', '整句造词后 ksxi 首选空隙');
+  assert.strictEqual(top2.layer, 'user', '是用户词条');
+  // 整句多词连接：无单字段只记关联
+  const e3 = mk();
+  const r3 = e3.learnSegments(
+    [{ text: '我们', pinyin: 'women' }, { text: '学习', pinyin: 'xuexi' }], null);
+  assert.strictEqual(r3.coined, null, '整句多词只关联不造词');
+  assert.ok(e3.assocHeat(W('我们', 'women'), W('学习', 'xuexi')) > 0);
+  // 整句超 8 字含单字段：不造
+  const e4 = mk();
+  const r4 = e4.learnSegments(
+    [{ text: '我们', pinyin: 'women' }, { text: '学习', pinyin: 'xuexi' },
+     { text: '中文', pinyin: 'zhongwen' }, { text: '输入', pinyin: 'shuru' },
+     { text: '法', pinyin: 'fa' }], null);
+  assert.strictEqual(r4.coined, null, '整句 9 字不造');
 });
 
-test('自动造词删字回滚：2秒内删字撤掉新词', { skip: !hasDict }, () => {
+test('自动造词删字回滚（整句确认同样）：2秒内删字撤掉新词', { skip: !hasDict }, () => {
   const e = mk();
   const { snapshot } = e.learnSegments(
-    [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null, { autoCoin: true });
+    [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null); // 整句确认路径
   assert.strictEqual(words(e, 'ksxi')[0], '空隙');
   const r = e.rollbackLearn(snapshot, 1);
   assert.ok(r.applied);
@@ -481,7 +496,7 @@ test('自动造词删字回滚：2秒内删字撤掉新词', { skip: !hasDict },
 test('删词三语义：关联组合断关联、自造词删除、预置词黑名单过滤', { skip: !hasDict }, () => {
   const e = mk();
   // 关联组合：学空→隙关联，删组合只断关联，组成词还在
-  e.learnSegments([{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null);
+  e.learnSegments([{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null, { autoCoin: false });
   assert.ok(e.assocHeat({ word: '空', pinyin: 'kong' }, { word: '隙', pinyin: 'xi' }) > 0);
   let r = e.deleteWord('空隙', 'kongxi', [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }]);
   assert.deepStrictEqual([r.ok, r.action], [true, 'associationCleared']);
