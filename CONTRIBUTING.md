@@ -23,3 +23,12 @@
 - 标题层级一致，术语统一；长文档加目录。
 - 开放问题 / 待拍板逐条列，推荐默认单独一行。
 - 整理排版不改语义；原始想法原文保留，只调排版。
+
+## 依赖管理
+
+2026-12-16 Lenic 定。
+
+- Node 版本由 fnm 管理，固化在仓库根目录 `.node-version`；进入仓库先 `fnm use`。
+- pnpm 由 corepack 管理，版本固化在根目录 `package.json` 的 `packageManager` 字段；首次 `corepack enable` 后直接用 `pnpm`。
+- 依赖用 pnpm workspace 管理（根目录 + `server/`），锁文件 `pnpm-lock.yaml` 进仓库；不要用 npm/yarn，不要提交 `package-lock.json`。
+- 升级 Node/pnpm 时同步改 `.node-version`、`packageManager` 与 `engines`，并重新 `pnpm install` 更新锁文件。

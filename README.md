@@ -8,11 +8,14 @@
 
 ## 启动服务端
 
+版本固化：Node 由 fnm 按 `.node-version` 管理，pnpm 由 corepack 按根目录 `package.json` 的 `packageManager` 字段管理。
+
 ```bash
-cd server
-npm install          # 只依赖 ws；SQLite 用 Node 内置 node:sqlite，需 Node >= 22.5
-IME_PASSWORD=你的密码 node server.js        # 首次启动设密码（哈希存 user.db）
-node server.js                              # 之后直接启动，默认端口 17321
+fnm use              # 按 .node-version 切 Node（首次需 fnm install）
+corepack enable      # 启用 corepack，按 packageManager 字段提供 pnpm
+pnpm install         # 只依赖 ws；SQLite 用 Node 内置 node:sqlite，需 Node >= 22.5
+IME_PASSWORD=你的密码 pnpm start   # 首次启动设密码（哈希存 server/user.db）
+pnpm start                         # 之后直接启动，默认端口 17321
 ```
 
 词库 `dict.db`（102,114 条，8.05MB）不进 git 仓库（雾凇 GPL-3.0 数据，个人自用；zip 包里有现成的）。clone 后按下面生成：
