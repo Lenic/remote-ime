@@ -33,7 +33,10 @@ function mergeConfig(base, patch) {
 function candidateOut(i) {
   const source = i.layer === 'user' ? 'user'
     : i.layer === 'en' ? 'en'
-    : i.layer === 'emoji' ? 'emoji' : 'preset'; // sentence 整句也归 preset，构成见 parts
+    : i.layer === 'emoji' ? 'emoji'
+    // 带用户关联热度的组合/整句分数在用户档（101 起），source 同自造词归 user；
+    // 无关联的整句归 preset。构成见 parts
+    : i.layer === 'sentence' && (i.score ?? 0) >= 101 ? 'user' : 'preset';
   const type = i.layer === 'en' ? 'english'
     : i.layer === 'emoji' ? 'symbol'
     : [...i.word].length === 1 ? 'char' : 'word';

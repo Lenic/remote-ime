@@ -98,17 +98,20 @@ test('关联：只在给出 prev 时记录，跨句（无 prev）不学', { skip
   assert.strictEqual(first(e, 'womfuixm').word, '我们实现');
 });
 
-test('关联组合：手动组词一次后作为第二梯度候选出现，不造词条', { skip: !hasDict }, () => {
+test('关联组合：手动组词一次后与预置词同池统一排序，热度同自造词公式，不造词条', { skip: !hasDict }, () => {
   const e = mk();
   // 学之前：词库无「空隙」，候选里不应出现这个组合
   assert.ok(!words(e, 'ksxi').includes('空隙'));
-  // 手动逐字组「空→隙」上屏一次，只记关联热度
+  // 手动逐字组「空→隙」上屏一次，只记关联热度 +1
   e.learn('空', 'kong');
   e.learn('隙', 'xi', W('空', 'kong'));
   const items = e.queryCandidates('ksxi', 0, 5).items;
-  assert.strictEqual(items[0].word, '空袭', '整串精确词仍排第一');
-  assert.strictEqual(items[2].word, '空隙', '词组配额 2 个之后是关联组合');
-  assert.deepStrictEqual(items[2].parts.map(p => p.word), ['空', '隙'],
+  // 关联优先级参考自造词：热度 1 套自造词同款公式 101+10·log2(1+1)=111，进用户档
+  assert.strictEqual(items[0].word, '空隙', '关联组合与预置词同池按统一分数排序');
+  assert.ok(Math.abs(items[0].score - 111) < 0.01, `空隙分数 ${items[0].score}`);
+  assert.strictEqual(items[0].layer, 'sentence', '仍是组合、不是词条');
+  assert.strictEqual(items[1].word, '空袭', '预置精确词仍在第一页紧随其后');
+  assert.deepStrictEqual(items[0].parts.map(p => p.word), ['空', '隙'],
     '带构成 parts，选中后逐段学习、不造新词条');
 });
 
@@ -119,13 +122,12 @@ test('切分：常用单字进用户档后不把整句拆碎', { skip: !hasDict 
   assert.ok(top.parts.some(p => p.word === '现在'), `整句为 ${top.parts.map(p => p.word).join('|')}`);
 });
 
-test('短编码：nihk→你好，vsgo→中国，单字母按配比 3 词 + 2 单字（词在字前）', { skip: !hasDict }, () => {
+test('短编码：nihk→你好，vsgo→中国，单字母词语排完才轮到单字', { skip: !hasDict }, () => {
   const e = mk();
   assert.strictEqual(words(e, 'nihk')[0], '你好');
   assert.strictEqual(words(e, 'vsgo')[0], '中国');
   const z = e.queryCandidates('z', 0, 5).items;
-  assert.strictEqual(z.filter(i => i.layer === 'char').length, 2);
-  assert.ok(z.slice(0, 3).every(i => [...i.word].length > 1), '词在单字前');
+  assert.ok(z.every(i => [...i.word].length > 1), '单字母第一页全是词，单字在所有词之后');
 });
 
 test('学习持久化：重建引擎后用户词与关联仍在', { skip: !hasDict }, () => {
@@ -291,19 +293,54 @@ test('单字平时有上限，翻页翻过末页才补齐：低频字（隙，xi
   assert.strictEqual(full.moreCandidates, false);
 });
 
-test('候选配比：词组40% 关联40% 单字20%，某类消失后重新分配', { skip: !hasDict }, () => {
+test('统一排序：预置词、自造词、关联组合同池竞争，只看统一分数', { skip: !hasDict }, () => {
+  const e = mk();
+  // 关联组合空隙热度 1（111 分）；自造词空希造两次频次 2（101+10·log2(3)≈116.8 分）；
+  // 预置词空袭 60.4 分。三者同为整串覆盖、同一池，顺序只由分数决定。
+  e.learn('空', 'kong'); e.learn('隙', 'xi', W('空', 'kong'));
+  e.addWord('空希', 'kongxi'); e.addWord('空希', 'kongxi');
+  let items = e.queryCandidates('ksxi', 0, 5).items;
+  assert.deepStrictEqual(items.slice(0, 3).map(i => i.word), ['空希', '空隙', '空袭']);
+  assert.ok(Math.abs(items[0].score - (101 + 10 * Math.log2(3))) < 0.01, '自造词公式');
+  assert.ok(Math.abs(items[1].score - 111) < 0.01, '关联组合与自造词同公式');
+  // 关联热度再 +2（热度 3，121 分）后反超自造词：同一热度量纲直接竞争
+  e.learn('隙', 'xi', W('空', 'kong')); e.learn('隙', 'xi', W('空', 'kong'));
+  items = e.queryCandidates('ksxi', 0, 5).items;
+  assert.deepStrictEqual(items.slice(0, 3).map(i => i.word), ['空隙', '空希', '空袭']);
+  assert.ok(Math.abs(items[0].score - 121) < 0.01, `空隙分数 ${items[0].score}`);
+});
+
+test('单字靠后：多音节与单字母都是词语排完才轮到单字，翻页补齐保留', { skip: !hasDict }, () => {
   const e = mk();
   e.learn('空', 'kong'); e.learn('隙', 'xi', W('空', 'kong'));
   const p0 = e.queryCandidates('ksxi', 0, 5).items;
-  // 页内：2 词组 + 1 关联（不足 2，空缺由词组补）+ 1 单字，单字在最后
-  assert.deepStrictEqual(p0.map(i => i.word), ['空袭', '空闲', '空隙', '空心', '空']);
-  // 无关联时词:字=2:1（单字母 z：3 词 2 字）
-  const z = e.queryCandidates('z', 0, 5).items;
-  assert.strictEqual(z.filter(i => [...i.word].length === 1).length, 2);
-  // 翻页不重复、单字不限量最终能翻到低频字
+  assert.deepStrictEqual(p0.map(i => i.word), ['空隙', '空袭', '空闲', '空心', '空想'],
+    '第一页全是词（统一分数排序），不再给单字留配额位置');
+  // 全部候选里第一个单字之后全是单字，且低频字翻页补齐仍能选到、不重复
   const all = allWords(e, 'ksxi');
-  assert.strictEqual(new Set(all).size, all.length);
+  const firstChar = all.findIndex(w => [...w].length === 1);
+  assert.ok(firstChar > 0 && all.slice(firstChar).every(w => [...w].length === 1),
+    '单字排在所有词之后');
+  assert.strictEqual(new Set(all).size, all.length, '翻页不重复');
   assert.ok(allWords(e, 'xiks').includes('隙'), '单字不限量，翻页能到低频字');
+  // 单字母同样词在字前：z 的词排完（80 个缓存词）才轮到单字
+  const zAll = allWords(e, 'z');
+  const zFirstChar = zAll.findIndex(w => [...w].length === 1);
+  assert.ok(zFirstChar >= 80, `z 第一个单字在第 ${zFirstChar} 位`);
+  assert.ok(zAll.slice(zFirstChar).includes('在'));
+  // 单音节例外保留：单字是精确匹配、词只是前缀补全，精确单字仍在前
+  assert.strictEqual(words(e, 'xi')[0], '洗');
+});
+
+test('关联热度衰减与自造词一致：半衰期 30 天，分数套同一公式', { skip: !hasDict }, () => {
+  let t = Date.now();
+  const e = mk({ now: () => t });
+  e.learn('空', 'kong'); e.learn('隙', 'xi', W('空', 'kong'));
+  t += 30 * DAY; // 热度 1 衰减为 0.5
+  const top = e.queryCandidates('ksxi', 0, 5).items[0];
+  assert.strictEqual(top.word, '空隙');
+  assert.ok(Math.abs(top.score - (101 + 10 * Math.log2(1.5))) < 0.01,
+    `衰减后分数 ${top.score}，与自造词频次衰减同公式`);
 });
 
 test('前缀缓存：重复查询结果一致，缓存后学习立即生效', { skip: !hasDict }, () => {
@@ -426,7 +463,9 @@ test('普通模式自动造词边界：单字不上、超8字不造、无 autoCo
   const r2 = e2.learnSegments(
     [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null);
   assert.strictEqual(r2.coined, null);
-  assert.notStrictEqual(words(e2, 'ksxi')[0], '空隙', '整句模式不造词，空隙不首选');
+  const top2 = e2.queryCandidates('ksxi', 0, 5).items[0];
+  assert.strictEqual(top2.word, '空隙', '整句模式不造词，但关联组合按自造词同款热度露面首选');
+  assert.strictEqual(top2.layer, 'sentence', '是关联组合、不是用户词条');
 });
 
 test('自动造词删字回滚：2秒内删字撤掉新词', { skip: !hasDict }, () => {

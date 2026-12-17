@@ -1,9 +1,11 @@
 // 候选查询引擎：整串匹配 + 长串切分（整句首选 + 逐词前段），与 WebSocket 层解耦便于测试
 // - 长串规则见 docs/tech-proposal-v0.md §3：候选第一项给整句结果，其余给逐词切分；
 //   选中只覆盖前段的候选时带 consumed（protocol-sync-spec-v1 §1.3），前端上屏该段、剩余编码继续组合。
-// - 量级分档见 docs/v1/02-服务端设计.md §5.2：预置 0–100，用户档 101 起，同编码用户档恒在前；
-//   用户档按半衰期 30 天衰减，但不跌破 101。
+// - 统一层级统一评分见 docs/v1/02-服务端设计.md §5.2（Lenic 2026-12-18 定）：
+//   预置词、自造词、关联组合放同一池按统一分数排序，不分类配额；
+//   预置 0–100，用户档（自造词与关联组合）101 起，单字排在所有词之后。
 // - 关联热度见 02 §6.2：先后上屏的两个词记 (prev → next) 热度，只记关联、不造新词条；
+//   热度计算与自造词一致（每次 +1、半衰期 30 天衰减、同一评分公式进用户档），
 //   排序与整句切分都参考它，上一次上屏的词作为句首上下文。
 const { decode, displayPinyin, partialPrefixes, INITIALS } = require('./shuangpin');
 
@@ -18,8 +20,7 @@ const PREFIX_SINGLE_CHARS = 30; // 逐词候选：首音节单字最多给几个
 const DAY = 86400e3;
 const HALF_LIFE = 30 * DAY;     // 用户词频与关联热度的半衰期
 const USER_TIER = 101;          // 用户档下限
-const ASSOC_CAP = 50;           // 关联热度上限
-const ASSOC_RANK_W = 15;        // 排序：关联热度加分系数（档内）
+const ASSOC_RANK_W = 15;        // 排序：上下文关联加分系数（预置档内，封顶不跨用户档）
 const ASSOC_DP_W = 25;          // 切分：关联热度减代价系数
 const USER_DP_BONUS = 5;        // 切分：用户词在原词频上的加分
 const USER_ONLY_BASE = 80;      // 切分：词库里没有的用户自造词按这个词频算
@@ -70,7 +71,10 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   // 用户档分数：101 起，频次越高越大；衰减到 0 也不低于 101。
   // 只给词库里没有的自造词；预置词被学习后只在预置档内小幅加分（封顶 100），
   // 否则用过的预置词全跳进用户档，分档语义会被稀释成「用过的词档」。
-  const userScore = (freq, updatedAt) => USER_TIER + 10 * Math.log2(1 + decay(freq, updatedAt, now()));
+  // 自造词与关联组合共用同一热度评分公式（Lenic 2026-12-18 定，优先级参考自造词）：
+  // 入参是已按半衰期 30 天衰减后的频次/热度，101 档起，衰减到 0 也不跌破 101。
+  const userTierScore = v => USER_TIER + 10 * Math.log2(1 + v);
+  const userScore = (freq, updatedAt) => userTierScore(decay(freq, updatedAt, now()));
   const presetLearnScore = (presetFreq, freq, updatedAt) =>
     Math.min(100, presetFreq + Math.min(PRESET_LEARN_BONUS_CAP, 2 * Math.log2(1 + decay(freq, updatedAt, now()))));
 
@@ -215,7 +219,9 @@ function createEngine({ dict, user, now = () => Date.now() }) {
             const heat = assocHeat(path.last, w);
             const cost = path.cost + wordCost(w, j - i) - ASSOC_DP_W * Math.log2(1 + heat);
             beams[j].push({ cost, words: [...path.words, { ...w, syllables: j - i }], last: w,
-                            assoc: path.assoc + heat });
+                            // assoc 只累计组合内部段间热度（prev 上下文那一对只影响切分代价，
+                            // 不算组合自身的热度，否则上下文命中会把组合抬进用户档）
+                            assoc: path.assoc + (path.words.length ? heat : 0) });
           }
         }
         // 剪枝：按代价保留前 BEAM 条，同一末词只留最优
@@ -225,8 +231,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
           .slice(0, BEAM);
       }
     }
-    // paths：同覆盖范围的备选切分（已按代价排序）；候选生成用它把关联组合
-    // 作为第二梯度候选给出，而不是只让最优切分露面（02 §6.2）
+    // paths：同覆盖范围的备选切分（已按代价排序）；候选生成用它把带关联热度的
+    // 备选切分与预置词、自造词放同一池按统一分数排序（02 §5.2、§6.2）
     for (let k = n; k > 0; k--) if (beams[k].length)
       return { reach: k, words: beams[k][0].words, paths: beams[k] };
     return null;
@@ -249,7 +255,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   }
 
   // 整串匹配：整串精确 + 前缀补全；末尾有未成对声母时按前缀匹配
-  // 排序：整串精确在前 → 档位（用户档在前）→ 档内分数 + 关联加分
+  // 排序：整串精确在前，同覆盖内按统一分数（用户档 101 起自然在预置档之前）
   function wholeMatches(pinyinList, partials, prev) {
     const partial = partials.length > 0;
     const seen = new Map();
@@ -278,58 +284,45 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     return [...seen.values()].sort(rankCmp(prev));
   }
 
-  const tier = r => (r.score >= USER_TIER ? 1 : 0);
+  // 统一评分（Lenic 2026-12-18 定）：预置词、自造词、关联组合同一层级、同一池，
+  // 只看统一分数排序，不再分类配额、不拆分已有词与关联词。
+  // 分数本身即量纲：预置 0–100，自造词与关联组合按同一热度公式进用户档 101 起；
+  // 上下文关联加分只在预置档内生效（封顶 100，不跨用户档，保量级分档决断）。
+  // 覆盖程度是匹配质量、不是词的类别：整串精确（coverage 0）> 前缀补全（1）>
+  // 前段词（2，前段越长越前），同覆盖内只比统一分数（原整串精确优先保留）。
+  // 单字排在所有词之后（词语总在单字前），单字之间按统一分数。
+  const rankScore = (prev, r) => {
+    const base = r.score ?? r.freq ?? 0;
+    const withCtx = base + ctxBonus(prev, r);
+    return base >= USER_TIER ? withCtx : Math.min(100, withCtx);
+  };
   const rankCmp = prev => (a, b) =>
     (b.exact === true) - (a.exact === true) ||
-    tier(b) - tier(a) ||
-    (b.score + ctxBonus(prev, b)) - (a.score + ctxBonus(prev, a));
-
-  // 候选配比（Lenic 2026-12-17）：系统词组 40%、关联组合 40%、单字 20%，
-  // 按页分配名额，页内顺序词组 > 关联 > 单字（词语总在单字前）。
-  // 某类消失后剩余类别按原权重比重新分配（无关联时词:字=2:1）；
-  // 某类在页内不足时，空缺名额按 词组 > 关联 > 单字 顺序由其余类别补满。
-  // 类内保持原有排序（整串精确/整句首选仍是词组类第一）。
-  function mergeQuota(list, pageSize) {
-    const pools = [[], [], []]; // 词组 / 关联组合 / 单字
-    for (const r of list) pools[r.assocCombo ? 1 : ([...r.word].length === 1 ? 2 : 0)].push(r);
-    const weights = [2, 2, 1];
-    const out = [];
-    const idx = [0, 0, 0];
-    const remain = k => pools[k].length - idx[k];
-    while (remain(0) + remain(1) + remain(2) > 0) {
-      const present = [0, 1, 2].filter(k => remain(k) > 0);
-      const totalW = present.reduce((a, k) => a + weights[k], 0);
-      const quota = [0, 0, 0];
-      let assigned = 0;
-      for (const k of present) { quota[k] = Math.floor(pageSize * weights[k] / totalW); assigned += quota[k]; }
-      // 余数按小数部分大者优先，同分按类别顺序
-      const frac = present.map(k => [pageSize * weights[k] / totalW - quota[k], k])
-        .sort((a, b) => b[0] - a[0] || a[1] - b[1]);
-      for (let i = 0; assigned < pageSize && i < frac.length; i++, assigned++) quota[frac[i][1]]++;
-      // 输出顺序：词组配额、关联配额、补满的词组/关联、单字配额、补满的单字。
-      // 这样某类不足时其余类别补满，但关联组合仍紧随词组配额之后、单字仍在最后。
-      const take = [0, 1, 2].map(k => Math.min(quota[k], remain(k)));
-      let leftover = pageSize - take.reduce((a, b) => a + b, 0);
-      const fill = [0, 0, 0];
-      for (const k of [0, 1, 2]) { fill[k] = Math.min(leftover, remain(k) - take[k]); leftover -= fill[k]; }
-      const emit = (k, n) => { out.push(...pools[k].slice(idx[k], idx[k] + n)); idx[k] += n; };
-      emit(0, take[0]); emit(1, take[1]); emit(0, fill[0]); emit(1, fill[1]); emit(2, take[2]); emit(2, fill[2]);
-    }
-    return out;
+    rankScore(prev, b) - rankScore(prev, a);
+  const isChar = r => [...r.word].length === 1;
+  function sortUnified(list, prev) {
+    return list
+      .map((r, i) => [r, i])
+      .sort(([a, ai], [b, bi]) =>
+        isChar(a) - isChar(b) ||
+        (a.coverage ?? 0) - (b.coverage ?? 0) ||
+        (b.consumed ?? 0) - (a.consumed ?? 0) ||
+        rankScore(prev, b) - rankScore(prev, a) ||
+        ai - bi)
+      .map(([r]) => { const { coverage, ...rest } = r; return rest; });
   }
 
   // ctx.prev：上一次上屏的词 {word, pinyin}，由会话层在上下文有效时传入
   function queryCandidates(code, page, pageSize, ctx = {}) {
     const prev = ctx.prev || null;
-    // 单字母：同样走配比（无关联组合，词:字=2:1，词在字前）
+    // 单字母：同样词语总在单字前——词按频次排完才轮到单字（各自预计算缓存序列）
     if (code.length === 1 && singleCache[code]) {
       const { chars, words } = singleCache[code];
-      const cache = singleCache[code].merged ??= new Map();
-      let list = cache.get(pageSize);
+      let list = singleCache[code].merged;
       if (!list) {
         const seenW = new Set(words.map(r => r.word));
-        list = mergeQuota([...words, ...chars.filter(r => !seenW.has(r.word))], pageSize);
-        cache.set(pageSize, list);
+        list = [...words, ...chars.filter(r => !seenW.has(r.word))];
+        singleCache[code].merged = list;
       }
       if (blacklist.size) list = list.filter(r => !isBlacklisted(r.word, r.pinyin));
       return { items: list.slice(page * pageSize, page * pageSize + pageSize),
@@ -347,16 +340,20 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       const out = [];
       const seen = new Set();
       // rest：候选只覆盖前段时，剩余编码的全拼显示（前端光标处预览用，同 pyim）
-      const push = (r, consumed, parts, assocCombo = false) => {
+      const push = (r, consumed, parts, coverage) => {
         if (seen.has(r.word)) return;
         seen.add(r.word);
         const rest = consumed < code.length ? displayPinyin(code.slice(consumed)) : undefined;
-        out.push({ ...r, consumed, parts, rest, ...(assocCombo ? { assocCombo: true } : {}) });
+        out.push({ ...r, consumed, ...(parts && { parts }), rest, coverage });
       };
+      // 以下四类来源（整串精确、整句/关联组合、前缀补全、前段词）全部进同一池，
+      // 最后由 sortUnified 按覆盖程度 + 统一分数排序，不按来源分类配额。
       // 1. 整串精确匹配（一个词就覆盖全部音节）
-      for (const r of whole) if (r.exact) push(r, code.length);
-      // 2. 整句与关联组合：最优切分照旧；带关联热度的备选切分作为第二梯度
-      // 候选紧随整串精确词之后（组合词不造词条，靠 parts 逐段学习，02 §6.2）。
+      for (const r of whole) if (r.exact) push(r, code.length, undefined, 0);
+      // 2. 整句与关联组合：最优切分照旧；带关联热度的备选切分也进同一池
+      // （组合不造词条，靠 parts 逐段学习，02 §6.2）。带关联热度的组合分数
+      // 按自造词同款热度公式算（段间衰减后热度之和套 userTierScore，进用户档）；
+      // 无关联的最优整句按构成词分数均值（封顶 100，预置档）。
       // 无关联的备选切分不给，避免候选被任意切法淹没；关联备选最多 2 条。
       const seg = segment(options, prev);
       if (seg) {
@@ -365,27 +362,29 @@ function createEngine({ dict, user, now = () => Date.now() }) {
           if (path.words.length < 2) return;
           if (idx > 0 && !(path.assoc > 0) ) return;
           if (idx > 0 && ++assocGiven > 2) return;
+          const full = seg.reach === options.length && !partialKey;
           push({ word: path.words.map(w => w.word).join(''), pinyin: path.words.map(w => w.pinyin).join(''), layer: 'sentence',
-                 score: Math.min(100, path.words.reduce((a, w) => a + Math.min(100, w.score ?? w.freq ?? 0), 0) / path.words.length) },
-               seg.reach === options.length && !partialKey ? code.length : seg.reach * 2,
+                 score: path.assoc > 0 ? userTierScore(path.assoc)
+                   : Math.min(100, path.words.reduce((a, w) => a + Math.min(100, w.score ?? w.freq ?? 0), 0) / path.words.length) },
+               full ? code.length : seg.reach * 2,
                // keys：该词占的按键数（音节数 × 2），前端「逐词确认」时用来移动光标
                path.words.map(w => ({ word: w.word, pinyin: w.pinyin, keys: w.syllables * 2 })),
-               idx > 0); // 备选切分 = 关联组合（第二梯度），最优切分算系统词组
+               full ? 0 : 2);
         });
       }
       // 3. 整串前缀补全（比输入更长的词，或带末尾声母的匹配）
-      for (const r of whole) if (!r.exact) push(r, code.length);
-      // 4. 逐词：从开头切出的前段词，长的在前；同长度内按档位与关联排序；单音节给单字
+      for (const r of whole) if (!r.exact) push(r, code.length, undefined, 1);
+      // 4. 逐词：从开头切出的前段词，长的在前；同长度内按统一分数排序；单音节给单字
       for (let j = Math.min(options.length, MAX_WORD_SYLLABLES); j >= 1; j--) {
         const words = spanWords(options, 0, j).sort(rankCmp(prev));
         const limit = j === 1 ? PREFIX_SINGLE_CHARS : PREFIX_PER_LENGTH;
         const consumed = j === options.length && !partialKey ? code.length : j * 2;
-        for (const r of words.slice(0, limit)) push(r, consumed);
+        for (const r of words.slice(0, limit)) push(r, consumed, undefined, consumed === code.length ? 0 : 2);
       }
-      list = out;
+      list = sortUnified(out, prev);
     }
-    // 配比用于多音节候选；单音节保持精确匹配优先（否则常用字被前缀词挤出第一页）
-    if (options.length >= 2) list = mergeQuota(list, pageSize);
+    // 多音节已在上面统一排序（单字在所有词之后）；单音节保持精确匹配优先
+    // （单字是精确匹配、词只是前缀补全，否则常用字被前缀词挤出第一页）
     // 单字平时有上限；翻页翻到最后一页（及以后）时才把首音节剩下的单字接在末尾，
     // 前面各页不变，任何字都能翻页选到（单个落单声母键不补）
     if ((page + 1) * pageSize >= list.length && options.length >= 1 && !(options.length === 1 && partialKey)) {
@@ -404,9 +403,9 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   // 上屏学习（02 §6.1、§6.2）：学习计数按衰减后 +1 存 user_words；
   // 排序时区分预置/自造（见 presetLearnScore/userScore）：预置词只记关联 +
   // 档内小幅加分、不进用户档，词库没有的词才进 101 档。
-  // prev 有效时记 (prev → 本词) 关联热度 +1，封顶。
+  // prev 有效时记 (prev → 本词) 关联热度 +1（与自造词频次同款累加/衰减）。
   // 学习并返回本次增量快照（commit.undo 用，02 §6.4）：频次与关联热度
-  // 实际加了多少（衰减/封顶后），2 秒内删字时按快照精确回滚，不动历史积累。
+  // 实际加了多少（衰减后），2 秒内删字时按快照精确回滚，不动历史积累。
   function learn(word, pinyin, prev) {
     if (isBlacklisted(word, pinyin)) // 黑名单词不学习，免得学习记录让它换个身份露面
       return { segments: [{ word, pinyin, chars: [...word].length, freqDelta: 0 }], assocs: [] };
@@ -424,7 +423,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       if (!assoc.has(pk)) assoc.set(pk, new Map());
       const a = assoc.get(pk).get(nk);
       const heatBefore = a ? decay(a.heat, a.updatedAt, t) : 0;
-      const heat = Math.min(ASSOC_CAP, heatBefore + 1);
+      const heat = heatBefore + 1; // 与自造词频次一致：衰减后 +1，不另设封顶
       assoc.get(pk).set(nk, { heat, updatedAt: t });
       qAssocPut.run(prev.word, prev.pinyin, word, pinyin, heat, t);
       snapshot.assocs.push({ prev: { word: prev.word, pinyin: prev.pinyin },
