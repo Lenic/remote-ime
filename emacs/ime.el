@@ -18,6 +18,8 @@
 
 (defvar ime--ws nil)
 (defvar ime--authed nil)
+(defvar ime--token nil "服务端发的会话 token，只存内存；失效后回落密码重连。")
+(defvar ime--commit-counter 0 "commitId 计数，会话内递增。")
 (defvar ime--seq 0)
 (defvar ime--code "" "当前组合编码（双拼按键串）。")
 (defvar ime--candidates nil)
@@ -57,6 +59,15 @@
   (or ime-password ime--session-password
       (setq ime--session-password (read-passwd "输入法密码: "))))
 
+(defun ime--config ()
+  "hello 时一次同步的完整配置（协议 01 §3）；服务端只存会话内存、永不落库。"
+  `((schemaVersion . 1)
+    (scheme . "microsoft-shuangpin")
+    (pageSize . ,ime-page-size)
+    (keybindings . ((next . "C-f") (prev . "C-b")
+                    (pageNext . "C-n") (pagePrev . "C-p")
+                    (select . "SPC") (cancel . "C-g")))))
+
 (defun ime--cancel-timers ()
   (when (timerp ime--reconnect-timer) (cancel-timer ime--reconnect-timer))
   (when (timerp ime--ping-timer) (cancel-timer ime--ping-timer))
@@ -91,9 +102,17 @@
              ime-server-url
              :on-open (lambda (ws)
                         (when (eq ws ime--ws)
-                          (ime--send `((type . "hello")
-                                       (client . ((kind . "emacs") (name . "ime.el")))
-                                       (password . ,(ime--password))))))
+                          (ime--send
+                           `((type . "hello")
+                             (protocol . 1)
+                             (client . ((kind . "emacs") (name . "ime.el")
+                                        (version . "0.1.0")))
+                             (capabilities . ["candidates" "config" "commit"])
+                             (commitUndo . "none")
+                             (config . ,(ime--config))
+                             ,@(if ime--token
+                                   `((token . ,ime--token))
+                                 `((password . ,(ime--password))))))))
              :on-message #'ime--on-message
              :on-close (lambda (ws)
                          ;; 只处理当前连接；主动替换掉的旧连接关闭时不触发重连
@@ -162,17 +181,21 @@
 (defun ime--on-message (_ws frame)
   (let ((msg (json-read-from-string (websocket-frame-text frame))))
     (pcase (alist-get 'type msg)
-      ("hello.ok" (ime--on-authed))
+      ("hello.ok" (setq ime--token (alist-get 'token msg)) (ime--on-authed))
       ("pong" (setq ime--last-pong (float-time)))
       ("candidates"
        ;; 只认最新 seq 且编码与当前组合一致的回复；组合已清空/已变化时丢弃
        (ime--handle-candidates msg))
       ("error"
-       (message "ime: %s" (alist-get 'message msg))
-       ;; 鉴权失败：清掉本会话缓存的密码，下次重连重新询问；不再自动重连以免反复报错
-       (unless ime--authed
-         (setq ime--session-password nil ime--want-connection nil)
-         (ime--cancel-timers))))))
+       (if (and (equal (alist-get 'code msg) "unauthorized") ime--token
+                (not ime--authed))
+           ;; token 失效（服务端重启）：清掉后用密码重连一次
+           (progn (setq ime--token nil) (ime--open))
+         (message "ime: %s" (alist-get 'message msg))
+         ;; 鉴权失败：清掉本会话缓存的密码，下次重连重新询问；不再自动重连以免反复报错
+         (unless ime--authed
+           (setq ime--session-password nil ime--want-connection nil)
+           (ime--cancel-timers)))))))
 
 (defun ime--cursor-pos () (or ime--cursor (length ime--code)))
 (defun ime--before () "光标前要转换的编码。" (substring ime--code 0 (ime--cursor-pos)))
@@ -308,8 +331,10 @@
   "上屏后通知服务端学习；整句候选按 parts 逐词各发一条（协议 §1.3）。"
   (let ((parts (append (alist-get 'parts item) nil)))
     (dolist (p (or parts (list item)))
+      (setq ime--commit-counter (1+ ime--commit-counter))
       (ime--send `((type . "commit") (seq . ,ime--seq)
-                   (word . ,(alist-get 'word p))
+                   (commitId . ,(format "emacs-%d" ime--commit-counter))
+                   (text . ,(alist-get 'word p))
                    (pinyin . ,(alist-get 'pinyin p)))))))
 
 (defun ime--commit (index)

@@ -41,28 +41,36 @@ test('末尾单个声母键不被吞掉（用户词前缀匹配也要带上它�
   assert.ok(top.consumed < 'wohfgkx;l'.length, `consumed=${top.consumed} 应留下末尾的 l`);
 });
 
-test('分档：学过的词排在同编码预置词之前', { skip: !hasDict }, () => {
+test('分档：自造词排在同编码预置词之前', { skip: !hasDict }, () => {
   const e = mk();
   assert.strictEqual(words(e, 'uixm')[0], '实现');
-  e.learn('事先', 'shixian');
-  assert.strictEqual(words(e, 'uixm')[0], '事先');
+  e.learn('事仙', 'shixian'); // 词库里没有的自造词，进用户档
+  assert.strictEqual(words(e, 'uixm')[0], '事仙');
+});
+
+test('分档：学过的预置词不进用户档，只在档内加分', { skip: !hasDict }, () => {
+  const e = mk();
+  for (let k = 0; k < 20; k++) e.learn('事先', 'shixian');
+  const items = e.queryCandidates('uixm', 0, 5).items;
+  const shixian = items.find(i => i.word === '事先');
+  assert.ok(shixian.score <= 100, `预置词分数 ${shixian.score} 不应进用户档`);
+  assert.notStrictEqual(shixian.layer, 'user');
+  e.learn('事仙', 'shixian'); // 自造词仍恒在学过的预置词之前
+  assert.strictEqual(words(e, 'uixm')[0], '事仙');
 });
 
 test('分档：衰减一年后用户词仍在预置词之前（不跌破 101）', { skip: !hasDict }, () => {
   let t = Date.now();
   const e = mk({ now: () => t });
-  e.learn('事先', 'shixian');
+  e.learn('事仙', 'shixian');
   t += 365 * DAY;
-  assert.strictEqual(words(e, 'uixm')[0], '事先');
+  assert.strictEqual(words(e, 'uixm')[0], '事仙');
 });
 
-test('分档：末尾带声母的前缀匹配中用户词也在前', { skip: !hasDict }, () => {
+test('分档：末尾带声母的前缀匹配中自造词也在前', { skip: !hasDict }, () => {
   const e = mk();
-  const before = words(e, 'nih');
-  const target = before[before.length - 1];
-  const py = e.queryCandidates('nih', 0, 5).items.find(i => i.word === target).pinyin;
-  e.learn(target, py);
-  assert.strictEqual(words(e, 'nih')[0], target);
+  e.learn('你号', 'nihao'); // 自造词，前缀 nih 应命中且排在预置词之前
+  assert.strictEqual(words(e, 'nih')[0], '你号');
 });
 
 test('关联：学到 (我们 → 事先) 后整句改切为「我们事先」', { skip: !hasDict }, () => {
@@ -135,4 +143,18 @@ test('逐词确认：首选里第一个词占的按键数', { skip: !hasDict }, 
   assert.strictEqual(e.firstWordKeys('n'), 1);
   const top = e.queryCandidates('womfxmzlquiifj', 0, 1).items[0];
   assert.deepStrictEqual(top.parts.map(p => p.keys), [4, 4, 6]);
+});
+
+test('关联：启动清理衰减到接近 0 的行，近期行保留', { skip: !hasDict }, () => {
+  const user = new DatabaseSync(':memory:');
+  const { ensureSchema } = require('../engine');
+  ensureSchema(user);
+  const now = Date.now();
+  const put = user.prepare(`INSERT INTO associations(prev_text,prev_pinyin,next_text,next_pinyin,heat,updated_at)
+    VALUES(?,?,?,?,?,?)`);
+  put.run('我们', 'women', '事先', 'shixian', 1, now - 365 * DAY); // 衰减后约 0.0002
+  put.run('我们', 'women', '实现', 'shixian', 1, now);
+  createEngine({ dict, user });
+  const rows = user.prepare('SELECT next_text FROM associations').all();
+  assert.deepStrictEqual(rows.map(r => r.next_text), ['实现']);
 });

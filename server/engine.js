@@ -23,6 +23,8 @@ const ASSOC_RANK_W = 15;        // 排序：关联热度加分系数（档内）
 const ASSOC_DP_W = 25;          // 切分：关联热度减代价系数
 const USER_DP_BONUS = 5;        // 切分：用户词在原词频上的加分
 const USER_ONLY_BASE = 80;      // 切分：词库里没有的用户自造词按这个词频算
+const PRESET_LEARN_BONUS_CAP = 10; // 预置词被上屏学习后的档内加分上限（不进用户档，见 learn）
+const ASSOC_PRUNE_EPS = 0.01;   // 启动清理：衰减后热度低于此值的关联行删掉（数据最小化）
 
 const decay = (v, updatedAt, now) => v * Math.pow(0.5, Math.max(0, now - (updatedAt || now)) / HALF_LIFE);
 const wkey = (text, pinyin) => text + '\t' + pinyin;
@@ -51,15 +53,28 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   const qUserGet = user.prepare('SELECT freq,updated_at FROM user_words WHERE word=? AND pinyin=?');
   const qUserPut = user.prepare(`INSERT INTO user_words(word,pinyin,freq,updated_at,deleted) VALUES(?,?,?,?,0)
     ON CONFLICT(word,pinyin) DO UPDATE SET freq=excluded.freq, updated_at=excluded.updated_at, deleted=0`);
+  const qPresetGet = dict.prepare('SELECT word,pinyin,freq,layer FROM dict WHERE word=? AND pinyin=? ORDER BY freq DESC LIMIT 1');
   const qAssocPut = user.prepare(`INSERT INTO associations(prev_text,prev_pinyin,next_text,next_pinyin,heat,updated_at) VALUES(?,?,?,?,?,?)
     ON CONFLICT(prev_text,prev_pinyin,next_text,next_pinyin) DO UPDATE SET heat=excluded.heat, updated_at=excluded.updated_at`);
 
-  // 用户档分数：101 起，频次越高越大；衰减到 0 也不低于 101
+  // 用户档分数：101 起，频次越高越大；衰减到 0 也不低于 101。
+  // 只给词库里没有的自造词；预置词被学习后只在预置档内小幅加分（封顶 100），
+  // 否则用过的预置词全跳进用户档，分档语义会被稀释成「用过的词档」。
   const userScore = (freq, updatedAt) => USER_TIER + 10 * Math.log2(1 + decay(freq, updatedAt, now()));
+  const presetLearnScore = (presetFreq, freq, updatedAt) =>
+    Math.min(100, presetFreq + Math.min(PRESET_LEARN_BONUS_CAP, 2 * Math.log2(1 + decay(freq, updatedAt, now()))));
 
-  // 关联热度常驻内存（只有用户层，量小）：prevKey -> Map(nextKey -> {heat, updatedAt})
+  // 关联热度常驻内存（只有用户层，预期量级为用户实际搭配数，量小）：
+  // prevKey -> Map(nextKey -> {heat, updatedAt})。
+  // 启动先清理衰减到接近 0 的行，避免表与内存无界增长（数据最小化）。
+  const qAssocDel = user.prepare(`DELETE FROM associations
+    WHERE prev_text=? AND prev_pinyin=? AND next_text=? AND next_pinyin=?`);
   const assoc = new Map();
   for (const r of user.prepare('SELECT * FROM associations WHERE heat > 0').all()) {
+    if (decay(r.heat, r.updated_at, now()) < ASSOC_PRUNE_EPS) {
+      qAssocDel.run(r.prev_text, r.prev_pinyin, r.next_text, r.next_pinyin);
+      continue;
+    }
     const pk = wkey(r.prev_text, r.prev_pinyin);
     if (!assoc.has(pk)) assoc.set(pk, new Map());
     assoc.get(pk).set(wkey(r.next_text, r.next_pinyin), { heat: r.heat, updatedAt: r.updated_at });
@@ -86,8 +101,9 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     };
   }
 
-  // 精确拼音 -> 中文词（预置 base/char + 用户词）。score：预置为词频，用户词为用户档分数；
-  // presetFreq 留给切分用（用户词在切分里只在原词频上小幅加分）。结果缓存，学习后清空。
+  // 精确拼音 -> 中文词（预置 base/char + 学习记录）。score：预置为词频，
+  // 自造词为用户档分数，学过的预置词为词频 + 档内加分（不进用户档）；
+  // presetFreq 留给切分用。结果缓存，学习后只失效该拼音。
   const exactCache = new Map();
   function exactWords(py) {
     let rows = exactCache.get(py);
@@ -99,8 +115,13 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     }
     for (const r of qUserExact.all(py, 10)) {
       const p = m.get(r.word);
-      m.set(r.word, { word: r.word, pinyin: r.pinyin, layer: 'user', score: userScore(r.freq, r.updated_at),
-                      presetFreq: p ? p.presetFreq : null, userFreq: decay(r.freq, r.updated_at, now()) });
+      if (p) { // 预置词：只在档内加分，layer 仍是预置层
+        m.set(r.word, { ...p, score: presetLearnScore(p.presetFreq, r.freq, r.updated_at),
+                        userFreq: decay(r.freq, r.updated_at, now()) });
+      } else { // 自造词：进用户档
+        m.set(r.word, { word: r.word, pinyin: r.pinyin, layer: 'user', score: userScore(r.freq, r.updated_at),
+                        presetFreq: null, userFreq: decay(r.freq, r.updated_at, now()) });
+      }
     }
     rows = [...m.values()].sort((a, b) => b.score - a.score);
     if (exactCache.size > 20000) exactCache.clear();
@@ -135,7 +156,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     if (r.layer === 'user') {
       const base = r.presetFreq == null ? USER_ONLY_BASE : r.presetFreq;
       f = Math.min(100, base + USER_DP_BONUS + 2 * Math.log2(1 + (r.userFreq || 0)));
-    } else f = r.freq;
+    } else f = Math.min(100, r.score ?? r.freq); // 预置词含档内学习加分
     return (100 - f) + WORD_PENALTY + (syllables === 1 ? CHAR_PENALTY : 0);
   }
 
@@ -180,11 +201,14 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         if (!prevSeen || r.freq > prevSeen.score)
           seen.set(r.word, { ...r, score: r.freq, exact: !partial && r.pinyin === py });
       }
-      for (const r of qUser.all(py + partial + '%', 20)) { // 末尾声母键也要参与用户词前缀匹配
-        const score = userScore(r.freq, r.updated_at);
+      for (const r of qUser.all(py + partial + '%', 20)) { // 末尾声母键也要参与学习记录前缀匹配
+        const preset = qPresetGet.get(r.word, r.pinyin);
+        const score = preset ? presetLearnScore(preset.freq, r.freq, r.updated_at)
+                             : userScore(r.freq, r.updated_at);
         const prevSeen = seen.get(r.word);
         if (!prevSeen || score > prevSeen.score)
-          seen.set(r.word, { word: r.word, pinyin: r.pinyin, layer: 'user', score, exact: !partial && r.pinyin === py });
+          seen.set(r.word, { word: r.word, pinyin: r.pinyin, layer: preset ? preset.layer : 'user',
+                             score, exact: !partial && r.pinyin === py });
       }
     }
     return [...seen.values()].sort(rankCmp(prev));
@@ -234,7 +258,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       // 2. 整句：切分覆盖到的部分（末尾的单个声母键留给下一轮）
       const seg = segment(options, prev);
       if (seg && seg.words.length > 1) {
-        push({ word: seg.words.map(w => w.word).join(''), pinyin: seg.words.map(w => w.pinyin).join(''), layer: 'sentence' },
+        push({ word: seg.words.map(w => w.word).join(''), pinyin: seg.words.map(w => w.pinyin).join(''), layer: 'sentence',
+               score: Math.min(100, seg.words.reduce((a, w) => a + Math.min(100, w.score ?? w.freq ?? 0), 0) / seg.words.length) },
              seg.reach === options.length && !partialKey ? code.length : seg.reach * 2,
              // keys：该词占的按键数（音节数 × 2），前端「逐词确认」时用来移动光标
              seg.words.map(w => ({ word: w.word, pinyin: w.pinyin, keys: w.syllables * 2 })));
@@ -256,7 +281,10 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     };
   }
 
-  // 上屏学习（02 §6.1、§6.2）：词频按衰减后 +1；prev 有效时记 (prev → 本词) 关联热度 +1，封顶
+  // 上屏学习（02 §6.1、§6.2）：学习计数按衰减后 +1 存 user_words；
+  // 排序时区分预置/自造（见 presetLearnScore/userScore）：预置词只记关联 +
+  // 档内小幅加分、不进用户档，词库没有的词才进 101 档。
+  // prev 有效时记 (prev → 本词) 关联热度 +1，封顶。
   function learn(word, pinyin, prev) {
     const t = now();
     const old = qUserGet.get(word, pinyin);
@@ -269,7 +297,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       assoc.get(pk).set(nk, { heat, updatedAt: t });
       qAssocPut.run(prev.word, prev.pinyin, word, pinyin, heat, t);
     }
-    exactCache.clear();
+    exactCache.delete(pinyin); // 只失效受影响的拼音，不全清（逐词 commit 是高频路径）
   }
 
   // 首选里第一个词占的按键数（同 Lenic pyim 补丁的 my/pyim-next-word-imelem-count）：
