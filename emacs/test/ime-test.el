@@ -690,6 +690,40 @@
     (should (eq (key-binding (kbd "C-x") t) 'Control-X-prefix))
     (should (eq (key-binding (kbd "C-n") t) 'next-line))))
 
+(ert-deftest ime-test-prefix-key-swallowed-then-letter-is-pinyin ()
+  "组合中 C-x 等前缀键被吞，后续字母按拼音正常输入（已知行为，非 bug）：
+C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
+  (ime-test-with-buffer "你"
+    (ime-test-type "hk")
+    (should (eq (key-binding (kbd "C-x") t) 'ime--swallow))
+    (call-interactively #'ime--swallow)
+    (should (equal ime--code "hk"))
+    (ime-test-type "o")
+    (should (equal ime--code "hko"))))
+
+(ert-deftest ime-test-entity-keys-swallowed-while-composing ()
+  "实体方向键/Home/End/Delete 组合中屏蔽（有意取舍，Ctrl 键位等价替代）。"
+  (ime-test-with-buffer "你"
+    (ime-test-type "hk")
+    (dolist (k '("<left>" "<right>" "<up>" "<down>" "<home>" "<end>" "<delete>"))
+      (should (eq (key-binding (kbd k) t) 'ime--swallow)))))
+
+(ert-deftest ime-test-keybindings-local-config-rebuilds ()
+  "命令→快捷键是前端本地配置：改 `ime-keybindings' 后 keymap 重建生效，
+服务端 config 不带键位。"
+  (should-not (assq 'keybindings (ime--config)))
+  (let ((old ime-keybindings))
+    (unwind-protect
+        (progn
+          (customize-set-variable
+           'ime-keybindings
+           (cons '(next . "C-j") (assq-delete-all 'next (copy-alist old))))
+          (ime-test-with-buffer "你"
+            (ime-test-type "hk")
+            (should (eq (key-binding (kbd "C-j") t) 'ime-next-candidate))
+            (should (eq (key-binding (kbd "C-n") t) 'ime--swallow))))
+      (customize-set-variable 'ime-keybindings old))))
+
 (ert-deftest ime-test-composing-map-keeps-terminal-sequences ()
   "组合中 `ESC [' / `ESC O' 不能有绑定：终端转义序列（kkp 的 ESC [ 98 ; 3 u、方向键）要等读完再解码，
 否则数字和分号会漏成选词和标点（实际踩过：M-b 把整句上屏成「我们现在齿番」）。"

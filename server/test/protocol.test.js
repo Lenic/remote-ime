@@ -84,7 +84,7 @@ test('hello 协商：能力取交集、config 合并保留未知字段、token 3
   assert.ok(ok.capabilities.includes('candidates'));
   assert.equal(ok.config.pageSize, 5);
   assert.equal(ok.config.customField, 'keep-me', '未知字段透传保留');
-  assert.equal(ok.config.keybindings.next, 'C-n', '默认键位补齐为新动作名');
+  assert.equal(ok.config.keybindings, undefined, '服务端不下发键位，命令→快捷键是前端本地配置');
   assert.equal(typeof ok.presetVersion, 'number');
   c.close();
 });
@@ -258,16 +258,16 @@ test('组合：按词移光标（停在词开头、候选是完整的词）', as
   const c = await connect();
   await helloComp(c);
   await typeKeys(c, 'm1', 'womfxmzlquiifj'); // 我们|现在|去吃饭
-  let st = await op(c, { type: 'composition.move', compositionId: 'm1', delta: -1 });
+  let st = await op(c, { type: 'composition.move', compositionId: 'm1', unit: 'word', delta: -1 });
   assert.strictEqual(st.cursor, 4, '末尾时最后一段即当前段，M-b 直接到倒数第二段开头');
   assert.strictEqual(st.candidates[0].text, '现在');
-  st = await op(c, { type: 'composition.move', compositionId: 'm1', delta: -1 });
+  st = await op(c, { type: 'composition.move', compositionId: 'm1', unit: 'word', delta: -1 });
   assert.strictEqual(st.cursor, 0);
-  st = await op(c, { type: 'composition.move', compositionId: 'm1', delta: -1 });
+  st = await op(c, { type: 'composition.move', compositionId: 'm1', unit: 'word', delta: -1 });
   assert.strictEqual(st.cursor, 0, '已在开头不动');
-  st = await op(c, { type: 'composition.move', compositionId: 'm1', delta: 1 });
+  st = await op(c, { type: 'composition.move', compositionId: 'm1', unit: 'word', delta: 1 });
   assert.strictEqual(st.cursor, 4);
-  st = await op(c, { type: 'composition.move', compositionId: 'm1', delta: 1 });
+  st = await op(c, { type: 'composition.move', compositionId: 'm1', unit: 'word', delta: 1 });
   assert.strictEqual(st.cursor, 14, '走到最后一段回到末尾');
   assert.strictEqual(st.candidates[0].text, '去吃饭');
   c.close();
@@ -338,7 +338,7 @@ test('组合：移光标 → 选短词锁定并重解码 → C-g 撤销 → 回�
   const c = await connect();
   await helloComp(c);
   await typeKeys(c, 'a2', 'womfxmzlquiifj');
-  let st = await op(c, { type: 'composition.move', compositionId: 'a2', delta: -1 });
+  let st = await op(c, { type: 'composition.move', compositionId: 'a2', unit: 'word', delta: -1 });
   assert.strictEqual(st.cursor, 4);
   assert.strictEqual(st.cursorOffset, 2, '光标在第 3 个字（现）上');
   assert.strictEqual(st.codeDisplay, 'wo mf | xm zl qu ii fj');
@@ -379,7 +379,7 @@ test('组合：最后一段确认即整句上屏；中间段确认只锁定推�
   const c = await connect();
   await helloComp(c);
   await typeKeys(c, 'a4', 'womfxmzl');
-  let st = await op(c, { type: 'composition.move', compositionId: 'a4', delta: -1 });
+  let st = await op(c, { type: 'composition.move', compositionId: 'a4', unit: 'word', delta: -1 });
   assert.strictEqual(st.cursor, 0);
   st = await op(c, { type: 'composition.select', compositionId: 'a4' }); // 空格确认第一段
   assert.strictEqual(st.type, 'composition.state');
@@ -407,13 +407,13 @@ test('组合：在中间插入/退格时锁定段平移或解锁，删空即取�
   const c = await connect();
   await helloComp(c);
   let st = await typeKeys(c, 'a5', 'womfxmzlqu'); // 我们|现在|去
-  st = await op(c, { type: 'composition.move', compositionId: 'a5', delta: -1 });
+  st = await op(c, { type: 'composition.move', compositionId: 'a5', unit: 'word', delta: -1 });
   assert.strictEqual(st.cursor, 4);
   const i = st.candidates.findIndex(x => x.text === '先');
   st = await op(c, { type: 'composition.select', compositionId: 'a5', index: i });
   assert.ok(view(st).includes('[先]'));
   // 光标移到开头插入两个键（一个音节）：锁定段整体后移 2，仍在音节边界上，保留
-  for (let k = 0; k < 3; k++) st = await op(c, { type: 'composition.move', compositionId: 'a5', delta: -1 });
+  for (let k = 0; k < 3; k++) st = await op(c, { type: 'composition.move', compositionId: 'a5', unit: 'word', delta: -1 });
   assert.strictEqual(st.cursor, 0);
   st = await op(c, { type: 'composition.key', compositionId: 'a5', key: 'w' });
   assert.ok(!view(st).includes('[先]'), '打第一个键后锁定段错开半个音节，暂不生效');
@@ -421,8 +421,8 @@ test('组合：在中间插入/退格时锁定段平移或解锁，删空即取�
   assert.strictEqual(st.rawCode, 'wowomfxmzlqu');
   assert.ok(view(st).includes('[先]'), view(st));
   // 光标移到锁定段「先」后面（下一段开头）退格删掉 m：锁定解除
-  st = await op(c, { type: 'composition.move', compositionId: 'a5', delta: 1 });
-  while (st.cursor < 8) st = await op(c, { type: 'composition.move', compositionId: 'a5', delta: 1 });
+  st = await op(c, { type: 'composition.move', compositionId: 'a5', unit: 'word', delta: 1 });
+  while (st.cursor < 8) st = await op(c, { type: 'composition.move', compositionId: 'a5', unit: 'word', delta: 1 });
   assert.strictEqual(st.cursor, 8, JSON.stringify(st.preview));
   st = await op(c, { type: 'composition.backspace', compositionId: 'a5' });
   assert.strictEqual(st.rawCode, 'wowomfxzlqu');
@@ -445,5 +445,30 @@ test('组合：迟到的旧组合消息不影响新组合；start 整串开始',
   st = await op(c, { type: 'composition.key', compositionId: 'old', key: 'x' }); // 旧 id：开新组合
   st = await op(c, { type: 'composition.backspace', compositionId: 'new' }); // new 已被替换：回最新状态，不执行
   assert.strictEqual(st.compositionId, 'old');
+  c.close();
+});
+
+test('组合：非法参数返回 bad_request，不静默默认', async () => {
+  const c = await connect();
+  await helloComp(c);
+  await typeKeys(c, 'bad1', 'nihk');
+  for (const msg of [
+    { type: 'composition.move', compositionId: 'bad1', delta: -1 },            // 缺 unit
+    { type: 'composition.move', compositionId: 'bad1', unit: 'line', delta: 1 },
+    { type: 'composition.move', compositionId: 'bad1', unit: 'char', delta: 0 },
+    { type: 'composition.move', compositionId: 'bad1', to: 'middle' },
+    { type: 'composition.delete', compositionId: 'bad1' },                     // 缺 to
+    { type: 'composition.delete', compositionId: 'bad1', to: 'word' },
+    { type: 'composition.highlight', compositionId: 'bad1' },
+    { type: 'composition.highlight', compositionId: 'bad1', delta: 1, page: 1 },
+    { type: 'composition.select', compositionId: 'bad1', index: 99 },
+    { type: 'composition.select', compositionId: 'bad1', index: -1 },
+  ]) {
+    const r = await op(c, msg);
+    assert.strictEqual(r.type, 'error', JSON.stringify(msg));
+    assert.strictEqual(r.code, 'bad_request', JSON.stringify(msg));
+  }
+  const st = await op(c, { type: 'composition.move', compositionId: 'bad1', to: 'end' });
+  assert.strictEqual(st.rawCode, 'nihk', '非法参数不改组合状态');
   c.close();
 });

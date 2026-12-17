@@ -20,6 +20,21 @@
   :type 'boolean)
 (defcustom ime-cursor-color-chinese "#88E098" "中文输入光标色。" :type 'string)
 (defcustom ime-cursor-color-english "#6CA8F0" "英文输入光标色。" :type 'string)
+(defcustom ime-keybindings
+  '((next . "C-n") (prev . "C-p") (pageNext . "M-n") (pagePrev . "M-p")
+    (select . "SPC") (backspace . "DEL") (commit . "RET") (cancel . "C-g")
+    (convert . "M-j") (toggleChinese . "C-\\")
+    (forwardChar . "C-f") (backwardChar . "C-b")
+    (forwardWord . "M-f") (backwardWord . "M-b")
+    (beginning . "C-a") (end . "C-e") (deleteChar . "C-d") (kill . "C-k"))
+  "命令 → 快捷键（`kbd' 语法），前端本地配置。
+服务端只认命令（协议 01 §3 Command），不下发、不保存键位；
+改这里后 keymap 立即重建。值为 nil 表示该命令不绑键。
+字母、数字选词、标点是编码输入本身，不在此列。"
+  :type '(alist :key-type symbol :value-type (choice (const nil) string))
+  :set (lambda (sym val)
+         (set-default sym val)
+         (when (fboundp 'ime--rebuild-keymaps) (ime--rebuild-keymaps))))
 
 (defvar ime--ws nil)
 (defvar ime--authed nil)
@@ -80,10 +95,7 @@
   `((schemaVersion . 1)
     (scheme . "microsoft-shuangpin")
     (pageSize . ,ime-page-size)
-    (sentenceMode . ,(if ime-sentence-mode t :json-false))
-    (keybindings . ((next . "C-n") (prev . "C-p")
-                    (pageNext . "M-n") (pagePrev . "M-p")
-                    (select . "SPC") (cancel . "C-g")))))
+    (sentenceMode . ,(if ime-sentence-mode t :json-false))))
 
 (defun ime--cancel-timers ()
   (when (timerp ime--reconnect-timer) (cancel-timer ime--reconnect-timer))
@@ -650,14 +662,14 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
 （同 Lenic 的 my/pyim-backward-imelem）。只在组合中生效（见 `ime--composing-map'）。"
   (interactive)
   (if (ime--comp-active-p)
-      (ime--comp-op "composition.move" '(delta . -1))
+      (ime--comp-op "composition.move" '(unit . "word") '(delta . -1))
     (ime--local-move (or (car (last (seq-filter (lambda (b) (< b (ime--cursor-pos))) (ime--boundaries)))) 0))))
 
 (defun ime-forward-syllable ()
   "组合中光标前进：整句模式按词（段），逐词模式按音节。"
   (interactive)
   (if (ime--comp-active-p)
-      (ime--comp-op "composition.move" '(delta . 1))
+      (ime--comp-op "composition.move" '(unit . "word") '(delta . 1))
     (ime--local-move (seq-find (lambda (b) (> b (ime--cursor-pos))) (ime--boundaries)))))
 
 (defun ime-backward-char ()
@@ -824,21 +836,33 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
   (ime--indicator)
   (message "ime: %s" (if ime--input-ascii "英文" "中文（按上下文自动切换）")))
 
-(defvar ime-mode-map
+(defun ime--key (command)
+  "命令 COMMAND 在 `ime-keybindings' 里配的键（kbd 语法），没配返回 nil。"
+  (cdr (assq command ime-keybindings)))
+
+(defun ime--bind (map command fn &optional composing)
+  "把 COMMAND 配的键绑到 FN；COMPOSING 时带组合中过滤器。"
+  (when-let* ((key (ime--key command)))
+    (define-key map (kbd key)
+                (if composing `(menu-item "" ,fn :filter ime--when-composing) fn))))
+
+(defun ime--build-mode-map ()
   (let ((map (make-sparse-keymap)))
     (dolist (ch (append (number-sequence ?a ?z) (number-sequence ?A ?Z)
                         (mapcar #'car ime--punctuation-dict)))
       (define-key map (string ch) #'ime--self-insert))
     (dolist (ch (number-sequence ?1 ?9))
       (define-key map (string ch) #'ime--select-digit))
-    (define-key map (kbd "SPC") #'ime--space)
-    (define-key map (kbd "DEL") #'ime--backspace)
-    (define-key map (kbd "RET") #'ime--return)
-    ;; C-g：整句模式下分层取消；关时已选结果与编码一起丢弃（同 pyim-quit-clear）
-    (define-key map (kbd "C-g") #'ime--cancel)
-    ;; 同 Lenic 的 pyim 配置（M-j 绑 pyim-convert-string-at-point）
-    (define-key map (kbd "M-j") #'ime-convert-string-at-point)
+    (ime--bind map 'select #'ime--space)
+    (ime--bind map 'backspace #'ime--backspace)
+    (ime--bind map 'commit #'ime--return)
+    ;; cancel：整句模式下分层取消；关时已选结果与编码一起丢弃（同 pyim-quit-clear）
+    (ime--bind map 'cancel #'ime--cancel)
+    ;; convert 同 Lenic 的 pyim 配置（M-j 绑 pyim-convert-string-at-point）
+    (ime--bind map 'convert #'ime-convert-string-at-point)
     map))
+
+(defvar ime-mode-map (ime--build-mode-map))
 
 ;;; 组合中专用键位：有还没上屏的输入（预览带下划线）时生效，屏蔽其余所有按键。
 ;; 每个绑定都带 :filter，不在组合中时过滤成 nil，按键照常落到其他 keymap 的原绑定，
@@ -854,33 +878,48 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
 (defun ime-next-page () "组合中候选下一页（M-n）。" (interactive) (ime--page-turn 1))
 (defun ime-previous-page () "组合中候选上一页（M-p）。" (interactive) (ime--page-turn -1))
 
-(defvar ime--composing-map
+(defun ime--build-composing-map ()
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map ime-mode-map)
     ;; 终端里 Meta 键以 ESC 前缀发来，逐个屏蔽 ESC + 可打印字符。不能用默认绑定 [?\e t]：
     ;; 那样 `ESC [' 就成了完整按键，终端转义序列（kkp 的 `ESC [ 98 ; 3 u'、方向键等）
     ;; 还没读完就被吞掉，剩下的数字、分号被当成选词和标点。所以跳过序列开头 `[' `O'，
-    ;; 也不碰 ESC ESC；M-j 留给父 keymap。
-    (dolist (ch (number-sequence 32 127))
-      (unless (memq ch '(?\[ ?O ?j))
-        (define-key map (vector ?\e ch) '(menu-item "" ime--swallow :filter ime--when-composing))))
-    (dolist (b `(([t] . ime--swallow)
-                 (,(kbd "C-f") . ime-forward-char)
-                 (,(kbd "C-b") . ime-backward-char)
-                 (,(kbd "M-f") . ime-forward-syllable)
-                 (,(kbd "M-b") . ime-backward-syllable)
-                 (,(kbd "C-a") . ime-beginning)
-                 (,(kbd "C-e") . ime-end)
-                 (,(kbd "C-d") . ime-delete-char)
-                 (,(kbd "C-k") . ime-kill)
-                 (,(kbd "C-n") . ime-next-candidate)
-                 (,(kbd "C-p") . ime-previous-candidate)
-                 (,(kbd "M-n") . ime-next-page)
-                 (,(kbd "M-p") . ime-previous-page)
-                 (,(kbd "C-\\") . ime-toggle-input-method-committing)))
-      (define-key map (car b) `(menu-item "" ,(cdr b) :filter ime--when-composing)))
-    map)
-  "组合中专用键位，见上方说明。")
+    ;; 也不碰 ESC ESC；已配成命令键的 Meta 键（如 M-j/M-b）留给命令绑定。
+    (let ((meta-keys (delq nil (mapcar (lambda (b)
+                                         (when (and (cdr b) (string-prefix-p "M-" (cdr b))
+                                                    (= (length (cdr b)) 3))
+                                           (aref (cdr b) 2)))
+                                       ime-keybindings))))
+      (dolist (ch (number-sequence 32 127))
+        (unless (memq ch (append '(?\[ ?O) meta-keys))
+          (define-key map (vector ?\e ch) '(menu-item "" ime--swallow :filter ime--when-composing)))))
+    (define-key map [t] '(menu-item "" ime--swallow :filter ime--when-composing))
+    (ime--bind map 'forwardChar #'ime-forward-char t)
+    (ime--bind map 'backwardChar #'ime-backward-char t)
+    (ime--bind map 'forwardWord #'ime-forward-syllable t)
+    (ime--bind map 'backwardWord #'ime-backward-syllable t)
+    (ime--bind map 'beginning #'ime-beginning t)
+    (ime--bind map 'end #'ime-end t)
+    (ime--bind map 'deleteChar #'ime-delete-char t)
+    (ime--bind map 'kill #'ime-kill t)
+    (ime--bind map 'next #'ime-next-candidate t)
+    (ime--bind map 'prev #'ime-previous-candidate t)
+    (ime--bind map 'pageNext #'ime-next-page t)
+    (ime--bind map 'pagePrev #'ime-previous-page t)
+    (ime--bind map 'toggleChinese #'ime-toggle-input-method-committing t)
+    map))
+
+(defvar ime--composing-map (ime--build-composing-map)
+  "组合中专用键位，见上方说明。由 `ime-keybindings' 生成，改配置后重建。")
+
+(defun ime--rebuild-keymaps ()
+  "`ime-keybindings' 改动后重建两个 keymap 并更新已生效的引用。"
+  (setq ime-mode-map (ime--build-mode-map)
+        ime--composing-map (ime--build-composing-map))
+  (when (boundp 'ime--emulation-alist)
+    (setcdr (assq 'ime-mode ime--emulation-alist) ime--composing-map))
+  (when-let* ((cell (assq 'ime-mode minor-mode-map-alist)))
+    (setcdr cell ime-mode-map)))
 
 (defvar ime--emulation-alist `((ime-mode . ,ime--composing-map))
   "放进 `emulation-mode-map-alists'，优先级高于其他 minor mode 的 keymap。")

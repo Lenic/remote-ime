@@ -13,20 +13,15 @@ const DEFAULT_CONFIG = {
   schemaVersion: 1,
   scheme: 'microsoft-shuangpin',
   pageSize: 5,
-  keybindings: {
-    next: 'C-n', prev: 'C-p', pageNext: 'M-n', pagePrev: 'M-p',
-    select: 'SPC', cancel: 'C-g', toggleChinese: 'C-\\',
-  },
+  // 键位不在 config 里：服务端只认命令（01 §3 Command），命令→快捷键
+  // 是前端本地配置，服务端不下发、不保存键位。
 };
 
 // config 只存会话内存、永不落库；未知字段保留透传（01 §3 开放对象）。
 function mergeConfig(base, patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return structuredClone(base);
   const out = { ...structuredClone(base), ...structuredClone(patch) };
-  if (base.keybindings && patch.keybindings
-      && typeof patch.keybindings === 'object' && !Array.isArray(patch.keybindings)) {
-    out.keybindings = { ...structuredClone(base.keybindings), ...structuredClone(patch.keybindings) };
-  }
+  delete out.keybindings; // 旧前端带的键位不回显、不保存（见上）
   return out;
 }
 
@@ -302,7 +297,15 @@ function createSessionManager({
           if (!c.rawCode) session.comp = null;
           return sendCompState(msg.seq);
         }
-        case 'composition.move': { // 移光标：to=start/end 到头尾；unit=char 按字；否则按词（段）
+        case 'composition.move': { // 移光标：to=start/end 到头尾；unit=char 按字；unit=word 按词（段）
+          if (msg.to !== undefined && msg.to !== 'start' && msg.to !== 'end')
+            return sendError('bad_request', 'composition.move 的 to 只能是 start/end', msg.seq);
+          if (!msg.to) {
+            if (msg.unit !== 'char' && msg.unit !== 'word')
+              return sendError('bad_request', 'composition.move 的 unit 只能是 char/word', msg.seq);
+            if (!Number.isInteger(msg.delta) || msg.delta === 0)
+              return sendError('bad_request', 'composition.move 的 delta 必须是非零整数', msg.seq);
+          }
           const segs = compView().segments;
           const len = c.rawCode.length;
           let target;
@@ -326,6 +329,8 @@ function createSessionManager({
           return sendCompState(msg.seq);
         }
         case 'composition.delete': { // C-d 删光标处的字（to=char）；C-k 删光标到末尾（to=end）；删空等于取消
+          if (msg.to !== 'char' && msg.to !== 'end')
+            return sendError('bad_request', 'composition.delete 的 to 只能是 char/end', msg.seq);
           const len = c.rawCode.length;
           let end = len;
           if (msg.to === 'char') { end = charStops(compView().segments).find(p => p > c.cursor); if (end === undefined) end = len; }
@@ -333,7 +338,11 @@ function createSessionManager({
           if (!c.rawCode) session.comp = null;
           return sendCompState(msg.seq);
         }
-        case 'composition.highlight': { // 换高亮（delta）或翻页（page）
+        case 'composition.highlight': { // 换高亮（delta）或翻页（page），二选一
+          const hasPage = msg.page !== undefined, hasDelta = msg.delta !== undefined;
+          if (hasPage === hasDelta || (hasPage && (!Number.isInteger(msg.page) || msg.page === 0))
+              || (hasDelta && (!Number.isInteger(msg.delta) || msg.delta === 0)))
+            return sendError('bad_request', 'composition.highlight 需要非零整数 delta 或 page（二选一）', msg.seq);
           const n = compView().candidates.length;
           if (n) {
             if (Number.isInteger(msg.page)) {
@@ -348,9 +357,11 @@ function createSessionManager({
         case 'composition.select': { // 确认：index 为当前页内下标（数字键），缺省为高亮项（空格）
           const r = compView();
           const size = pageSizeOf();
+          if (msg.index !== undefined && (!Number.isInteger(msg.index) || msg.index < 0 || msg.index >= size))
+            return sendError('bad_request', 'composition.select 的 index 必须是页内下标', msg.seq);
           const idx = Number.isInteger(msg.index) ? Math.floor(c.selected / size) * size + msg.index : c.selected;
           const cand = r.candidates[idx];
-          if (!cand) return sendCompState(msg.seq);
+          if (!cand) return sendError('bad_request', 'composition.select 的 index 超出候选范围', msg.seq);
           const at = r.candidatesAt;
           const segs = r.segments;
           const isLast = segs.length && segs[segs.length - 1].start === at;
