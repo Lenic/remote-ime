@@ -390,19 +390,76 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   // 排序时区分预置/自造（见 presetLearnScore/userScore）：预置词只记关联 +
   // 档内小幅加分、不进用户档，词库没有的词才进 101 档。
   // prev 有效时记 (prev → 本词) 关联热度 +1，封顶。
+  // 学习并返回本次增量快照（commit.undo 用，02 §6.4）：频次与关联热度
+  // 实际加了多少（衰减/封顶后），2 秒内删字时按快照精确回滚，不动历史积累。
   function learn(word, pinyin, prev) {
     const t = now();
     const old = qUserGet.get(word, pinyin);
-    qUserPut.run(word, pinyin, (old ? decay(old.freq, old.updated_at, t) : 0) + 1, t);
+    const before = old ? decay(old.freq, old.updated_at, t) : 0;
+    qUserPut.run(word, pinyin, before + 1, t);
+    const snapshot = {
+      segments: [{ word, pinyin, chars: [...word].length, freqDelta: 1,
+                   existed: !!old, manual: !!(old && old.manual) }],
+      assocs: [],
+    };
     if (prev && prev.word && prev.pinyin) {
       const pk = wkey(prev.word, prev.pinyin), nk = wkey(word, pinyin);
       if (!assoc.has(pk)) assoc.set(pk, new Map());
       const a = assoc.get(pk).get(nk);
-      const heat = Math.min(ASSOC_CAP, (a ? decay(a.heat, a.updatedAt, t) : 0) + 1);
+      const heatBefore = a ? decay(a.heat, a.updatedAt, t) : 0;
+      const heat = Math.min(ASSOC_CAP, heatBefore + 1);
       assoc.get(pk).set(nk, { heat, updatedAt: t });
       qAssocPut.run(prev.word, prev.pinyin, word, pinyin, heat, t);
+      snapshot.assocs.push({ prev: { word: prev.word, pinyin: prev.pinyin },
+                             next: { word, pinyin }, heatDelta: heat - heatBefore,
+                             prevSeg: -1, nextSeg: 0 });
     }
     exactCache.delete(pinyin); // 只失效受影响的拼音，不全清（逐词 commit 是高频路径）
+    return snapshot;
+  }
+
+  // 按删除字数回滚一次学习的增量（commit.undo）：deletedChars 是从上屏文字
+  // 末尾累计删掉的字数（退格逐字删、选中删除整段都归到这个数）。
+  // 被删范围碰到的段：回滚该段频次增量，以及以它为任一端的段间关联增量；
+  // 没碰到的段与关联保留。同一快照可多次调用（逐字退格），已回滚的不重复。
+  const qUserDel = user.prepare('DELETE FROM user_words WHERE word=? AND pinyin=?');
+  function rollbackLearn(snapshot, deletedChars) {
+    if (!snapshot || !snapshot.segments) return { applied: false, rolledAssocs: 0, rolledSegments: 0 };
+    const total = snapshot.segments.reduce((a, sg) => a + sg.chars, 0);
+    const deleted = deletedChars === undefined ? total
+      : Math.max(0, Math.min(total, Math.floor(deletedChars) || 0));
+    if (!deleted) return { applied: false, rolledAssocs: 0, rolledSegments: 0 };
+    const from = total - deleted; // 被删范围 [from, total)
+    const touched = new Set();
+    let pos = 0;
+    snapshot.segments.forEach((sg, i) => {
+      if (pos + sg.chars > from) touched.add(i);
+      pos += sg.chars;
+    });
+    const t = now();
+    let rolledSegments = 0, rolledAssocs = 0;
+    snapshot.segments.forEach((sg, i) => {
+      if (!touched.has(i) || sg.rolled || !sg.freqDelta) return;
+      sg.rolled = true; rolledSegments++;
+      const cur = qUserGet.get(sg.word, sg.pinyin);
+      if (!cur) return;
+      const freq = decay(cur.freq, cur.updated_at, t) - sg.freqDelta;
+      // 本次新建且归 0 的删行；手工造过的词（manual）只减增量不删
+      if (freq <= 1e-9 && !sg.existed && !cur.manual) qUserDel.run(sg.word, sg.pinyin);
+      else qUserPut.run(sg.word, sg.pinyin, Math.max(0, freq), t);
+      exactCache.delete(sg.pinyin);
+    });
+    for (const a of snapshot.assocs) {
+      if (a.rolled || !(touched.has(a.prevSeg) || touched.has(a.nextSeg))) continue;
+      a.rolled = true; rolledAssocs++;
+      const pk = wkey(a.prev.word, a.prev.pinyin), nk = wkey(a.next.word, a.next.pinyin);
+      const cur = assoc.get(pk) && assoc.get(pk).get(nk);
+      if (!cur) continue;
+      const heat = decay(cur.heat, cur.updatedAt, t) - a.heatDelta;
+      if (heat <= 1e-9) { assoc.get(pk).delete(nk); qAssocDel.run(a.prev.word, a.prev.pinyin, a.next.word, a.next.pinyin); }
+      else { assoc.get(pk).set(nk, { heat, updatedAt: t }); qAssocPut.run(a.prev.word, a.prev.pinyin, a.next.word, a.next.pinyin, heat, t); }
+    }
+    return { applied: rolledSegments + rolledAssocs > 0, rolledAssocs, rolledSegments };
   }
 
   // 首选里第一个词占的按键数（同 Lenic pyim 补丁的 my/pyim-next-word-imelem-count）：
@@ -575,15 +632,23 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     return dfs(0, 0) ? out : null;
   }
 
-  // 组合上屏学习：逐段按顺序学（原样段不学），段间记关联；返回最后一个学到的词
+  // 组合上屏学习：只在整句最终确认（上屏）时调用，组合/锁定过程中不记关联
+  // （Lenic 2026-12-18 定）。逐段按顺序学（原样段不学但占字数，供按删除
+  // 字数定位），段间记关联；返回 {last, snapshot}，snapshot 供 commit.undo。
   function learnSegments(segments, prev) {
-    let last = prev || null;
-    for (const sg of segments) {
-      if (sg.raw || !sg.pinyin) continue;
-      learn(sg.text, sg.pinyin, last);
-      last = { word: sg.text, pinyin: sg.pinyin };
-    }
-    return last;
+    let last = prev || null, lastSeg = -1;
+    const snapshot = { segments: [], assocs: [] };
+    segments.forEach((sg, i) => {
+      if (sg.raw || !sg.pinyin) {
+        snapshot.segments.push({ word: sg.text, pinyin: sg.pinyin || '', chars: [...sg.text].length, freqDelta: 0 });
+        return;
+      }
+      const one = learn(sg.text, sg.pinyin, last);
+      snapshot.segments.push(one.segments[0]);
+      for (const a of one.assocs) snapshot.assocs.push({ ...a, prevSeg: lastSeg, nextSeg: i });
+      last = { word: sg.text, pinyin: sg.pinyin }; lastSeg = i;
+    });
+    return { last, snapshot };
   }
 
   // 手工造词（word.add，01 §9；分工见 v2 §8.1）：普通（逐词）模式与网页工具的明确动作，
@@ -610,7 +675,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     return { ok: true, text: word, pinyin: py, score: userScore(freq, t) };
   }
 
-  return { queryCandidates, firstWordKeys, learn, addWord, compose, learnSegments, splitSyllables, clearCache: () => exactCache.clear() };
+  return { queryCandidates, firstWordKeys, learn, rollbackLearn, assocHeat, addWord, compose, learnSegments, splitSyllables, clearCache: () => exactCache.clear() };
 }
 
 module.exports = { createEngine, ensureSchema };

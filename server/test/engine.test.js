@@ -348,3 +348,40 @@ test('手工造词：长度 2–8 字校验，单字与整句拒绝', { skip: !h
   assert.strictEqual(e.addWord('空 隙', 'kongxi').ok, false, '含空白拒绝');
   assert.ok(!words(e, 'ksxi').includes('空隙'), '被拒的造词不落库');
 });
+
+test('整句关联只在最终确认后记：组合/锁定不记，上屏才记', { skip: !hasDict }, () => {
+  const e = mk();
+  const r = e.compose('ksxi', [{ start: 0, end: 2, word: '空', pinyin: 'kong' }], 2, null);
+  assert.ok(r.segments.length >= 1);
+  assert.strictEqual(e.assocHeat({ word: '空', pinyin: 'kong' }, { word: '袭', pinyin: 'xi' }), 0,
+    '组合中锁定不记关联');
+  e.learnSegments([{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null);
+  assert.ok(Math.abs(e.assocHeat({ word: '空', pinyin: 'kong' }, { word: '隙', pinyin: 'xi' }) - 1) < 0.01,
+    '最终确认上屏才记关联');
+});
+
+test('commit.undo 回滚：按删除字数回滚涉及的段间关联，逐字删幂等', { skip: !hasDict }, () => {
+  const e = mk();
+  const W = (word, pinyin) => ({ word, pinyin });
+  // 先有历史积累：空→隙 热度 1
+  e.learn('隙', 'xi', W('空', 'kong'));
+  // 整句上屏 我们|空|隙：记 我们→空、空→隙
+  const { snapshot } = e.learnSegments(
+    [{ text: '我们', pinyin: 'women' }, { text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null);
+  assert.ok(Math.abs(e.assocHeat(W('我们', 'women'), W('空', 'kong')) - 1) < 0.01);
+  assert.ok(Math.abs(e.assocHeat(W('空', 'kong'), W('隙', 'xi')) - 2) < 0.01);
+  // 退格删 1 字（隙）：只回滚空→隙本次增量，历史 1 保留；我们→空不动
+  let r = e.rollbackLearn(snapshot, 1);
+  assert.deepStrictEqual([r.applied, r.rolledAssocs], [true, 1]);
+  assert.ok(Math.abs(e.assocHeat(W('空', 'kong'), W('隙', 'xi')) - 1) < 0.01, '历史热度保留');
+  assert.ok(Math.abs(e.assocHeat(W('我们', 'women'), W('空', 'kong')) - 1) < 0.01);
+  // 同一删除数重复 undo 幂等
+  assert.strictEqual(e.rollbackLearn(snapshot, 1).applied, false);
+  // 再删 1 字（空，累计 2）：回滚我们→空
+  r = e.rollbackLearn(snapshot, 2);
+  assert.strictEqual(r.rolledAssocs, 1);
+  assert.strictEqual(e.assocHeat(W('我们', 'women'), W('空', 'kong')), 0);
+  // 删完（累计 4）：剩余段频次也回滚，无新关联
+  r = e.rollbackLearn(snapshot, 4);
+  assert.strictEqual(r.rolledSegments, 1);
+});

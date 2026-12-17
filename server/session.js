@@ -13,6 +13,7 @@ const DEFAULT_CONFIG = {
   schemaVersion: 1,
   scheme: 'microsoft-shuangpin',
   pageSize: 5,
+  commitUndoWindowMs: 2000, // 上屏后删字撤回学习的窗口（02 §6.4）
   // 键位不在 config 里：服务端只认命令（01 §3 Command），命令→快捷键
   // 是前端本地配置，服务端不下发、不保存键位。
 };
@@ -93,11 +94,19 @@ function createSessionManager({
       authFailures: 0, authLocks: 0, lockedUntil: 0,
       last: null, // 上一次上屏的词 {word, pinyin, at}；60 秒无新上屏、句末标点、断链时清空
       comp: null, // 进行中的组合 {id, rawCode, locks, history, cursor, version}（只存内存）
+      undoSnapshots: new Map(), // commitId -> {snapshot, expiresAt}，只存内存，过期即弃
     };
     sessions.add(session);
     const CONTEXT_TTL = 60e3;
     const prevWord = () => (session.last && Date.now() - session.last.at < CONTEXT_TTL ? session.last : null);
     const send = (o) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(o)); };
+    // 记本次学习增量快照，窗口内删字按删除字数回滚（commit.undo）
+    const rememberUndo = (commitId, snapshot) => {
+      if (!commitId || !snapshot) return;
+      const nowMs = Date.now();
+      for (const [id, e] of session.undoSnapshots) if (e.expiresAt <= nowMs) session.undoSnapshots.delete(id);
+      session.undoSnapshots.set(commitId, { snapshot, expiresAt: nowMs + (session.config.commitUndoWindowMs ?? 2000) });
+    };
     const sendError = (code, message, seq, extra = {}) =>
       send({ type: 'error', ...(seq !== undefined ? { seq } : {}), code, message, ...extra });
 
@@ -181,9 +190,29 @@ function createSessionManager({
           if (typeof text !== 'string' || !text || typeof msg.pinyin !== 'string' || !msg.pinyin) {
             return sendError('bad_request', 'commit 需要 text/word 与 pinyin', msg.seq);
           }
-          engine.learn(text, msg.pinyin, prevWord());
+          rememberUndo(msg.commitId, engine.learn(text, msg.pinyin, prevWord()));
           session.last = { word: text, pinyin: msg.pinyin, at: Date.now() };
           send({ type: 'commit.ok', seq: msg.seq, ...(msg.commitId ? { commitId: msg.commitId } : {}) });
+        } else if (msg.type === 'commit.undo') {
+          // 上屏后窗口内删字：deletedChars 为从末尾累计删掉的字数，
+          // 回滚被删范围涉及的段频次与段间关联增量（02 §6.4）。
+          // 超窗口/未知 id/重复 undo 不报错，applied:false（幂等）。
+          const ids = Array.isArray(msg.commitIds) ? msg.commitIds
+            : (msg.commitId ? [msg.commitId] : []);
+          if (!ids.length) return sendError('bad_request', 'commit.undo 需要 commitId', msg.seq);
+          if (msg.deletedChars !== undefined && (!Number.isInteger(msg.deletedChars) || msg.deletedChars < 0)) {
+            return sendError('bad_request', 'commit.undo.deletedChars 必须是非负整数', msg.seq);
+          }
+          let applied = false;
+          for (const id of ids) {
+            const entry = session.undoSnapshots.get(id);
+            if (!entry) continue;
+            if (entry.expiresAt <= Date.now()) { session.undoSnapshots.delete(id); continue; }
+            const r = engine.rollbackLearn(entry.snapshot, msg.deletedChars);
+            if (r.applied) applied = true;
+          }
+          if (applied) session.last = null; // 删掉的词不再作上下文，免得学到假关联
+          send({ type: 'commit.undo.ok', seq: msg.seq, commitId: ids[0], applied });
         } else if (msg.type === 'word.add') {
           // 手工造词（01 §9）：普通（逐词）模式与网页工具入口；整句模式不造词、只用关联（v2 §8.1）
           if (!session.capabilities.includes('wordManage')) {
@@ -266,10 +295,12 @@ function createSessionManager({
     function compCommit(seq) {
       const c = session.comp;
       const r = compView();
-      const last = engine.learnSegments(r.segments, prevWord()); // 逐段学习，原样段不学，段间记关联
+      // 只有最终确认（上屏）才学习记关联；组合/锁定过程中不记（Lenic 2026-12-18 定）
+      const { last, snapshot } = engine.learnSegments(r.segments, prevWord());
       if (last) session.last = { ...last, at: Date.now() };
+      rememberUndo(c.id, snapshot); // commitId 用组合 id，前端删字时带回
       session.comp = null;
-      return send({ type: 'composition.committed', seq, compositionId: c.id, text: r.segments.map(sg => sg.text).join('') });
+      return send({ type: 'composition.committed', seq, compositionId: c.id, commitId: c.id, text: r.segments.map(sg => sg.text).join('') });
     }
 
     // 编辑编码：锁定段平移或解锁，高亮复位

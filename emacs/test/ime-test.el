@@ -974,3 +974,44 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
       (should ime--comp-id)
       (ime-add-word)
       (should-not (ime-test-word-adds)))))
+
+;;; commit.undo 删除感知（full）
+
+(defun ime-test-undos ()
+  (seq-filter (lambda (m) (equal (alist-get 'type m) "commit.undo")) (reverse ime-test--sent)))
+
+(ert-deftest ime-test-undo-backspace-by-char ()
+  "整句上屏后逐字退格：按累计删除字数发 commit.undo。"
+  (ime-test-with-buffer "你"
+    (let ((ime--undo-records nil) (start (point)))
+      (insert "空隙")
+      (ime--record-undo "emacs-c1" start 2)
+      (delete-char -1)
+      (let ((undos (ime-test-undos)))
+        (should (= (length undos) 1))
+        (should (equal (alist-get 'commitId (car undos)) "emacs-c1"))
+        (should (= (alist-get 'deletedChars (car undos)) 1))
+        (should (equal (alist-get 'reason (car undos)) "backspace")))
+      (delete-char -1)
+      (should (= (alist-get 'deletedChars (car (last (ime-test-undos)))) 2)))))
+
+(ert-deftest ime-test-undo-expired-no-send ()
+  "超过 2 秒窗口删字不发 undo。"
+  (ime-test-with-buffer "你"
+    (let ((ime--undo-records nil) (start (point)))
+      (insert "空隙")
+      (ime--record-undo "emacs-c2" start 2)
+      (plist-put (car ime--undo-records) :time (- (float-time) 3))
+      (delete-char -1)
+      (should-not (ime-test-undos)))))
+
+(ert-deftest ime-test-undo-selection-delete ()
+  "选中整段删除：deletedChars 为整段字数。"
+  (ime-test-with-buffer "你"
+    (let ((ime--undo-records nil) (start (point)))
+      (insert "我们空隙")
+      (ime--record-undo "emacs-c3" start 4)
+      (delete-region start (point))
+      (let ((undos (ime-test-undos)))
+        (should (= (length undos) 1))
+        (should (= (alist-get 'deletedChars (car undos)) 4))))))

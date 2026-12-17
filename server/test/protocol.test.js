@@ -574,3 +574,54 @@ test('word.add：声明 wordManage 后造词回 word.ok 并首选；未声明与
   assert.strictEqual(err2.code, 'bad_request', '未声明 wordManage 拒绝');
   c2.close();
 });
+
+test('commit.undo：整句上屏后 2 秒内删字按字数回滚关联，重复幂等', async () => {
+  const c = await connect();
+  await helloComp(c);
+  const comp = 'undo-test-1';
+  const send = (type, extra = {}) => c.send({ type, seq: 10, compositionId: comp, ...extra });
+  // 打 ksxi 并锁定空、选隙整句上屏（最终确认才记关联）
+  for (const key of 'ksxi') { send('composition.key', { key }); await c.waitFor(m => m.type === 'composition.state'); }
+  send('composition.move', { to: 'start' });
+  let st = await c.waitFor(m => m.type === 'composition.state');
+  // 找「空」候选下标并选
+  let idx = st.candidates.findIndex(i => i.text === '空');
+  if (idx < 0) { // 翻页找
+    for (let p = 0; p < 10 && idx < 0; p++) {
+      send('composition.highlight', { page: 1 });
+      st = await c.waitFor(m => m.type === 'composition.state');
+      idx = st.candidates.findIndex(i => i.text === '空');
+    }
+  }
+  assert.ok(idx >= 0, '应能选到空');
+  send('composition.select', { index: idx });
+  st = await c.waitFor(m => m.type === 'composition.state' || m.type === 'composition.committed');
+  if (st.type === 'composition.state') {
+    // 光标在隙处，翻页选隙
+    idx = st.candidates.findIndex(i => i.text === '隙');
+    for (let p = 0; p < 30 && idx < 0; p++) {
+      send('composition.highlight', { page: 1 });
+      st = await c.waitFor(m => m.type === 'composition.state');
+      idx = st.candidates.findIndex(i => i.text === '隙');
+    }
+    assert.ok(idx >= 0, '应能选到隙');
+    send('composition.select', { index: idx });
+    st = await c.waitFor(m => m.type === 'composition.committed' || m.type === 'composition.state');
+  }
+  assert.strictEqual(st.type, 'composition.committed');
+  assert.strictEqual(st.text, '空隙');
+  assert.strictEqual(st.commitId, comp);
+  // 删 1 字：回滚空→隙关联
+  c.send({ type: 'commit.undo', seq: 20, commitId: comp, deletedChars: 1, reason: 'backspace' });
+  let ok = await c.waitFor(m => m.type === 'commit.undo.ok');
+  assert.strictEqual(ok.applied, true);
+  // 重复同一删除数：幂等
+  c.send({ type: 'commit.undo', seq: 21, commitId: comp, deletedChars: 1, reason: 'backspace' });
+  ok = await c.waitFor(m => m.type === 'commit.undo.ok');
+  assert.strictEqual(ok.applied, false);
+  // 未知 id 不报错
+  c.send({ type: 'commit.undo', seq: 22, commitId: 'nope', deletedChars: 1, reason: 'backspace' });
+  ok = await c.waitFor(m => m.type === 'commit.undo.ok');
+  assert.strictEqual(ok.applied, false);
+  c.close();
+});

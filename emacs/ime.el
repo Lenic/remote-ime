@@ -66,6 +66,12 @@
 (defvar ime--awaiting-first-word nil "逐词确认：等服务端告诉剩余编码首选里第一个词的长度。")
 (defvar ime--selecting nil
   "是否正在候选选择中（移动过高亮或翻过页）。C-g 分层取消第一层退回组合、清掉它。")
+(defcustom ime-commit-undo-window 2.0
+  "上屏后多少秒内删字撤回本次学习（commit.undo，02 §6.4）。" :type 'number)
+(defvar ime--undo-records nil
+  "窗口内可撤回的上屏记录：(:id :buffer :start :total :deleted :time)。
+整句上屏一条（commitId 为组合 id），逐词上屏每段一条；
+删除感知见 `ime--after-change'，按累计删除字数发 commit.undo。")
 (defvar ime--pending-enter nil
   "整句模式回车时光标不在末尾/候选只覆盖前段：等整串候选回来后整句上屏。")
 
@@ -137,7 +143,7 @@
                              (client . ((kind . "emacs") (name . "ime.el")
                                         (version . "0.1.0")))
                              (capabilities . ["candidates" "config" "commit" "composition" "wordManage"])
-                             (commitUndo . "none")
+                             (commitUndo . "full")
                              (config . ,(ime--config))
                              ,@(if ime--token
                                    `((token . ,ime--token))
@@ -224,6 +230,7 @@
       ("composition.state" (ime--comp-on-state msg))
       ("composition.committed" (ime--comp-on-committed msg))
       ("word.ok" (message "ime: 已存词「%s」" (alist-get 'text msg)))
+      ("commit.undo.ok" nil) ; 撤回结果不用提示，免得打断删字
       ("pong" (setq ime--last-pong (float-time)))
       ("candidates"
        ;; 只认最新 seq 且编码与当前组合一致的回复；组合已清空/已变化时丢弃
@@ -373,16 +380,66 @@
   (setq ime--render-timer nil)
   (ime--clear-overlay))
 
+(defun ime--record-undo (id start total)
+  "记录一次上屏供窗口内删字撤回。ID 为 commitId，START 为上屏文字起点，TOTAL 为字数。"
+  (when (and id (> total 0))
+    (let ((now (float-time)))
+      (setq ime--undo-records
+            (cons (list :id id :buffer (current-buffer)
+                        :start (copy-marker start) :total total :deleted 0 :time now)
+                  (seq-filter (lambda (r) (< (- now (plist-get r :time)) ime-commit-undo-window))
+                              ime--undo-records))))))
+
+(defun ime--after-change (beg end len)
+  "删除感知（commitUndo full）：窗口内删掉刚上屏的文字时，按累计删除字数
+发 commit.undo，服务端回滚被删范围涉及的段频次与段间关联增量。
+退格逐字删、选中删除、选中覆盖都走这里（after-change-functions）。"
+  (when (and ime--authed ime--undo-records)
+    (let ((now (float-time)) keep)
+      (dolist (r ime--undo-records)
+        (let* ((start (and (eq (plist-get r :buffer) (current-buffer))
+                           (marker-position (plist-get r :start))))
+               (remaining (and start (- (plist-get r :total) (plist-get r :deleted))))
+               (rec-end (and start (+ start remaining))))
+          (cond
+           ((>= (- now (plist-get r :time)) ime-commit-undo-window)) ; 过期丢弃
+           ;; 在上屏文字中间插入新字：范围对不齐，宁可漏撤不可误撤
+           ((and start (= len 0) (> end beg) (> beg start) (< beg rec-end)))
+           (t
+            (when (and start (> len 0))
+              (let ((overlap (- (min (+ beg len) rec-end) (max beg start))))
+                (when (> overlap 0)
+                  (let ((deleted (min (plist-get r :total)
+                                      (+ (plist-get r :deleted) overlap))))
+                    (when (> deleted (plist-get r :deleted))
+                      (plist-put r :deleted deleted)
+                      (setq ime--seq (1+ ime--seq))
+                      (ime--send
+                       `((type . "commit.undo") (seq . ,ime--seq)
+                         (commitId . ,(plist-get r :id))
+                         (deletedChars . ,deleted)
+                         (reason . ,(cond ((> end beg) "selectionReplace")
+                                           ((= overlap remaining) "selectionDelete")
+                                           (t "backspace"))))))))))
+            (push r keep)))))
+      (setq ime--undo-records (nreverse keep)))))
+
 (defun ime--finish (&optional raw)
   "结束组合：把已选结果（和原样上屏的 RAW 编码）一次性插入正文，再逐个通知服务端学习。"
   (let ((items ime--pending)
-        (text (concat (mapconcat (lambda (i) (alist-get 'word i)) ime--pending "") (or raw ""))))
+        (text (concat (mapconcat (lambda (i) (alist-get 'word i)) ime--pending "") (or raw "")))
+        (start (point)))
     (ime--reset)
     (unless (string-empty-p text)
       (ime--chain-check)
       (insert text)
       (ime--chain-advance)
-      (mapc #'ime--learn items))))
+      ;; 逐段学习并记录上屏范围，窗口内删字按段撤回
+      (let ((pos start))
+        (dolist (item items)
+          (dolist (id-part (ime--learn item))
+            (ime--record-undo (car id-part) pos (length (alist-get 'word (cdr id-part))))
+            (setq pos (+ pos (length (alist-get 'word (cdr id-part)))))))))))
 
 (defvar ime--chain-end nil
   "上一次上屏（或句内标点）结束处的 marker。下次上屏时光标不在这里、或换了 buffer，
@@ -404,14 +461,17 @@
   (setq ime--chain-end nil))
 
 (defun ime--learn (item)
-  "上屏后通知服务端学习；整句候选按 parts 逐词各发一条（协议 §1.3）。"
-  (let ((parts (append (alist-get 'parts item) nil)))
-    (dolist (p (or parts (list item)))
+  "上屏后通知服务端学习；整句候选按 parts 逐词各发一条（协议 §1.3）。
+返回 ((commitId . part) ...)，供记录上屏范围撤回。"
+  (let ((parts (append (alist-get 'parts item) nil)) out)
+    (dolist (p (or parts (list item)) (nreverse out))
       (setq ime--commit-counter (1+ ime--commit-counter))
-      (ime--send `((type . "commit") (seq . ,ime--seq)
-                   (commitId . ,(format "emacs-%d" ime--commit-counter))
-                   (text . ,(alist-get 'word p))
-                   (pinyin . ,(alist-get 'pinyin p)))))))
+      (let ((id (format "emacs-%d" ime--commit-counter)))
+        (ime--send `((type . "commit") (seq . ,ime--seq)
+                     (commitId . ,id)
+                     (text . ,(alist-get 'word p))
+                     (pinyin . ,(alist-get 'pinyin p))))
+        (push (cons id p) out)))))
 
 (defun ime--commit (index)
   "上屏第 INDEX 个候选（只针对光标前那段），之后按 Lenic 的 pyim 补丁放光标：
@@ -1013,8 +1073,10 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
   (if ime-mode
       (progn (unless (or ime--authed ime--want-connection) (ime-connect))
              (add-hook 'post-command-hook #'ime--indicator)
+             (add-hook 'after-change-functions #'ime--after-change nil t)
              (ime--indicator))
     (ime--reset)
+    (remove-hook 'after-change-functions #'ime--after-change t)
     (setq ime--force-chinese nil)
     ;; 直接 M-x ime-mode 关掉时，同步清掉输入法状态（不调 deactivate-input-method，免得递归）
     (when (equal current-input-method "ime")
@@ -1103,11 +1165,13 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
       (when rec (setq ime--comp-committing nil))
       (with-current-buffer buf
         (when (equal ime--comp-id id) (ime--reset))
-        (let ((text (alist-get 'text msg)))
+        (let ((text (alist-get 'text msg)) (start (point)))
           (unless (string-empty-p text)
             (ime--chain-check)
             (insert text)
-            (ime--chain-advance)))
+            (ime--chain-advance)
+            ;; 整句一条记录：窗口内删几个字，服务端回滚涉及的段间关联
+            (ime--record-undo (or (alist-get 'commitId msg) id) start (length text))))
         (when (nth 2 rec) (funcall (nth 2 rec)))
         (when ime--comp-id (ime--render))))))
 
