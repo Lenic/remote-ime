@@ -84,7 +84,7 @@ Lenic 的原始设计以 `tech-proposal-v0.md` §9、§10、§15 原文为准。
 
 ```jsonc
 // 前端 → 服务端（二选一：password 首次/服务端重启后重连，token 常规重连）
-{"type":"hello","protocol":1,"client":{"kind":"emacs","name":"ime.el","version":"0.2.0","deviceId":"macbook-01"},
+{"type":"hello","protocol":1,"client":{"kind":"emacs","name":"ime.el","version":"0.2.0"},
  "capabilities":["candidates","config","commit","context","cursorTracking","surroundingText"],
  "commitUndo":"full",
  "config":{ /* 完整 client config，见 §1.5；连接时同步，后续 query 不再重复传 */ },
@@ -92,7 +92,7 @@ Lenic 的原始设计以 `tech-proposal-v0.md` §9、§10、§15 原文为准。
 ```
 
 - `protocol`：协议主版本整数。服务端支持范围外回 `error{code:"protocol_unsupported","supported":[1]}` 并关连接。
-- `client.kind`：`emacs` | `normal`（普通窗口薄壳）| `chrome`；`deviceId`：本机稳定标识（首次生成后存本地），用于备份来源标记与日志，不做鉴权。
+- `client.kind`：`emacs` | `normal`（普通窗口薄壳）| `chrome`。
 - `capabilities`：前端声明的**基线能力**（本前端代码最多能支持什么），不是连接期间不变的实际能力。同一前端切换 App/输入框/buffer 后实际能力可变，须按 §1.2.1 用 `capabilities.update` 上报当前 App 的实际能力，服务端按「基线 ∩ 当前实际能力」裁剪下发（如当前 App 不支持 `surroundingText` 就不启用周围文本兜底）。v1 能力词表：
   - `candidates`、`config`、`commit`、`sync-status`：基础能力
   - `context`：query 联动 commit 上下文（§1.4.1）
@@ -190,7 +190,7 @@ Lenic 2026-12-16 16:37 指出：切换不同程序后 capabilities 可能改变�
 
 **存储与隐私**
 
-- 表 `app_states`（§2.5）：`(app_id, display_name, policy, last_mode, updated_at, device_id, deleted)`。
+- 表 `app_states`（§2.5）：`(app_id, display_name, policy, last_mode, updated_at)`。
 - App 列表能反映使用习惯，**只存本地、永不同步**（决断 #22：状态不同步，只同步永久内容中的预置词下行）；管理页面需鉴权；不记窗口标题、完整 URL、buffer 名等超出标识粒度的数据；config `appStateTracking` 可整体关闭记录（关后不建新记录、策略一律按全局默认）。App 策略/last_mode 是永久数据、落库（与 config 永不落库不冲突，§1.5.2）。
 
 **可行性**
@@ -232,7 +232,6 @@ Lenic 2026-12-16 16:37 指出：切换不同程序后 capabilities 可能改变�
 | `freq` | 是 | 排序分（log 归一化 0–100 量纲，用户词叠加后可超 100），前端只展示/调试用，不参与逻辑 |
 | `source` | 是 | `preset` 预置 / `user` 用户词 / `en` 英文 / `emoji` / `sentence` 整句（v2） |
 | `type` | 是 | `char` 单字 / `word` 词 / `sentence` 整句（v2）/ `symbol` |
-| `comment` | 否 | 注释（读音、简繁对照等），前端不支持注释能力时服务端不发 |
 | `consumed` | 否 | 本候选消耗的 `code` 长度（逐词提交剩余编码继续组合时用，v1 可不发=全消耗） |
 
 - `hasMore`：是否还有下一页；`total`：总候选数（可为估算/上限截断值，前端只作展示）。单字母规则（每页前 3/5 单字、其余词，第二页次级，第三页起只单字）是服务端排序策略，不进协议，前端无感知。
@@ -246,7 +245,7 @@ Lenic 2026-12-16 16:37 指出：切换不同程序后 capabilities 可能改变�
 {"type":"commit.ok","seq":43,"commitId":"c-000123"}
 ```
 
-- 前端选词上屏后发 commit，服务端做用户词学习：`user_words` 中 (text,pinyin) 频次 +1（衰减/最近使用加成是服务端排序策略，不进协议）、更新 `updated_at` 与 `device_id`。
+- 前端选词上屏后发 commit，服务端做用户词学习：`user_words` 中 (text,pinyin) 频次 +1（衰减/最近使用加成是服务端排序策略，不进协议）、更新 `updated_at`。
 - 整句/逐词提交时每个词各发一条；用户自造词（候选里没有、自己拼的）同样发，`source:"user"`，服务端新建用户词。
 - `commitId`：每条 commit 的唯一标识，供后续 query 的 `context` 引用（§1.4.1）。**客户端生成**（决断 #9；会话内单调递增即可，如 `c-<递增序号>` 或 UUID）：commit 是单向通知、前端不等待回复，客户端生成则上屏瞬间就拿到 id、可立即用于下一次 query，不依赖 commit.ok 往返；服务端生成则必须等回包才能引用，多一跳且断连重发易重复。服务端只校验会话内不重复，重复 id 以后到为准覆盖。客户端不带 commitId 时服务端代生成并在 commit.ok 回（兼容兜底，此时该 commit 只能等回包后引用）。
 - 服务端按**会话**在内存保存近期 commit 历史，供 context 按 id 解析：结构为有序列表 + 索引 `commitId → {text, pinyin, time, chainId}`（chainId 可空，§1.4.3）；上限默认最近 **50 条且总字数 ≤ 512 字**（先到为准，超出淘汰最旧）；**只存内存、不落库**（隐私 §1.4.1）。保存上限/空闲清空时长/开关走 config（§1.5.3 `contextHistory`），`enabled:false` 时不保存且立即清空已有历史、context 的 id 引用全部解析失败（按未知 id 处理）。清空触发条件见 §1.4.1「保存与清空规则」。
@@ -535,7 +534,7 @@ CREATE TABLE associations(            -- 用户关联热度（bigram，用户档
   prev_text TEXT NOT NULL, prev_pinyin TEXT NOT NULL,
   next_text TEXT NOT NULL, next_pinyin TEXT NOT NULL,
   heat REAL NOT NULL DEFAULT 0,
-  updated_at INTEGER NOT NULL, device_id TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
   PRIMARY KEY(prev_text, prev_pinyin, next_text, next_pinyin));
 CREATE INDEX idx_assoc_prev ON associations(prev_pinyin, prev_text);
 ```
@@ -557,8 +556,8 @@ CREATE INDEX idx_assoc_prev ON associations(prev_pinyin, prev_text);
 ```sql
 CREATE TABLE blacklist(               -- 用户层数据，只随备份/导入（决断 #22）
   text TEXT NOT NULL, pinyin TEXT NOT NULL,
-  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-  device_id TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(text, pinyin));
 ```
 
@@ -696,7 +695,7 @@ Lenic 2026-12-16 17:20 决定：`commit.undo` 现在就有必要做，不再放 
 
 | scheme | 说明 | 服务端解码 |
 |---|---|---|
-| `quanpin` | 全拼（含简拼/首字母）；架构支持，实现顺序另定 | 拼音索引：全拼前缀 + initials |
+| `quanpin` | 全拼（含简拼/首字母）；架构支持，实现顺序另定 | 拼音索引：全拼前缀（简拼 initials 为 v2，届时从源词库重建分段、走全量下发） |
 | `microsoft-shuangpin` / `xiaohe` / `ziranma` / `sogou` / `abc` / `ziguang` 等 | 双拼，方案表服务端内置（声母/韵母键位映射），config 只传方案名；自定义方案可传 `shuangpinMap` 覆盖；微软双拼已实现，其他方案架构支持、实现顺序另定；不做双拼形码辅助码 | 先按方案表解码为全拼音节串，再走拼音索引（v1 微软双拼已验证此路径） |
 
 - 排序：拼音类按量级分档（用户档 > 预置档，§1.4.1）+ 档内频次/热度 + 单字母规则。
@@ -798,7 +797,7 @@ config 是开放 JSON 对象 + `schemaVersion`：服务端对未知字段**保�
 
 - 每连接独立会话（鉴权状态、client 信息、基线能力、当前 App 与实际能力、commit 历史）；`seq`、`commitId` 各连接独立计数/命名空间，互不影响、不可跨会话引用（跨会话用 text 直传兜底）。
 - 学习对所有连接生效；config 只存各会话内存（决断 #8），广播仅供其它前端参考采纳、不强制覆盖；候选不广播、commit 历史不广播；App 策略（永久数据）变更对所有连接生效，但当前 App 状态不跨会话共享。
-- 同一 deviceId 多连接（如 Emacs 两个 frame）允许，不互踢。
+- 同一前端多连接（如 Emacs 两个 frame）允许，不互踢。
 
 ## 2. 同步规格（决断 #1、#6、#22 及 10:00 补充决断）
 
@@ -880,8 +879,7 @@ prev 索引查后置、next 索引查前置，双向可查）。
 
 - 用户词、关联热度、黑名单只存在本地服务器，**不上行远程、没有同步通道、没有接收开关**。早期「用户词上行 + 接收开关 + 上行加密」口径全部作废（决断 #4 因此无对象、作废）。
 - 换设备/迁移靠**备份/导入**：导出用户词备份文件（业务信息，含关联热度与黑名单，§2.7），在新设备导入全量覆盖。
-- 每条用户词：`(text, pinyin, freq, updated_at, device_id, deleted)`，身份 `(text,pinyin)`；删除靠墓碑 `deleted=1`，随备份/导入传播，不物理删（导入全量覆盖后墓碑仍保留，防止旧备份再导入时复活已删词）。
-- 频次冲突口径（决断 #2 采用 LWW）：仅当导入以合并方式进行（非默认的全量覆盖）或将来出现多来源合并时，冲突按 `updated_at` last-write-wins 整条胜出、相同比 `device_id` 字典序；不做频次相加。默认导入仍是全量覆盖、不比新旧（§2.7）。
+- 每条用户词：`(text, pinyin, freq, updated_at, deleted)`，身份 `(text,pinyin)`；删除靠墓碑 `deleted=1`，随备份/导入传播，不物理删（导入全量覆盖后墓碑仍保留，防止旧备份再导入时复活已删词）。
 - App 状态（`app_states`）与 config 同样永不同步：App 状态只存本地永久数据，config 只存会话内存（决断 #8、#22）。
 
 ### 2.5 SQLite 表结构（定稿；只存永久数据）
@@ -898,26 +896,24 @@ CREATE TABLE preset_sources(          -- 本地配置的远程来源（多远程
 
 CREATE TABLE preset_upstream_words(   -- 镜像表：远程=上级镜像；本地=每远程一份（source_id 区分）
   source_id TEXT NOT NULL,            -- 远程形态固定 'upstream'；本地为 preset_sources.source_id
-  text TEXT NOT NULL, pinyin TEXT NOT NULL, pinyin_seg TEXT, initials TEXT,
-  freq REAL NOT NULL, layer TEXT NOT NULL,   -- char/base/ext/domain/en/emoji；freq 归一化 0–100
+  text TEXT NOT NULL, pinyin TEXT NOT NULL,
+  freq REAL NOT NULL, layer TEXT NOT NULL,   -- char/base/en/emoji；freq 归一化 0–100
   updated_at INTEGER NOT NULL,                -- 条目更新时间（合并覆盖排序依据）
   deleted INTEGER NOT NULL DEFAULT 0,         -- 墓碑参与覆盖
   PRIMARY KEY(source_id, text, pinyin));
 
 CREATE TABLE preset_own_words(        -- 本级表：只在本级修改（仅远程形态有编辑职责）
-  text TEXT NOT NULL, pinyin TEXT NOT NULL, pinyin_seg TEXT, initials TEXT,
+  text TEXT NOT NULL, pinyin TEXT NOT NULL,
   freq REAL NOT NULL, layer TEXT NOT NULL,
   updated_at INTEGER NOT NULL,
   deleted INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(text, pinyin));
 
 CREATE TABLE preset_words(            -- 合并视图（物化）：两表按 updated_at 升序覆盖的结果
-  text TEXT NOT NULL, pinyin TEXT NOT NULL, pinyin_seg TEXT, initials TEXT,
+  text TEXT NOT NULL, pinyin TEXT NOT NULL,
   freq REAL NOT NULL, layer TEXT NOT NULL,
-  version INTEGER NOT NULL,                  -- 最后修改它的下游版本
   PRIMARY KEY(text, pinyin));
 CREATE INDEX idx_preset_pinyin ON preset_words(pinyin);
-CREATE INDEX idx_preset_initials ON preset_words(initials);
 
 CREATE TABLE preset_upstream_associations(  -- 预置关联镜像（每来源一份，10:21）
   source_id TEXT NOT NULL,
@@ -954,7 +950,7 @@ CREATE TABLE preset_changes(          -- 下游变更链（仅远程形态需要
 
 CREATE TABLE user_words(
   text TEXT NOT NULL, pinyin TEXT NOT NULL, freq REAL NOT NULL DEFAULT 1,
-  updated_at INTEGER NOT NULL, device_id TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
   deleted INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(text, pinyin));
 CREATE INDEX idx_user_pinyin ON user_words(pinyin);
@@ -963,14 +959,14 @@ CREATE TABLE associations(            -- 用户关联，见 §1.4.4；只存本�
   prev_text TEXT NOT NULL, prev_pinyin TEXT NOT NULL,
   next_text TEXT NOT NULL, next_pinyin TEXT NOT NULL,
   heat REAL NOT NULL DEFAULT 0,
-  updated_at INTEGER NOT NULL, device_id TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
   PRIMARY KEY(prev_text, prev_pinyin, next_text, next_pinyin));
 CREATE INDEX idx_assoc_prev ON associations(prev_pinyin, prev_text);
 
 CREATE TABLE blacklist(               -- 见 §1.4.4；只存本地，随备份/导入
   text TEXT NOT NULL, pinyin TEXT NOT NULL,
-  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-  device_id TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(text, pinyin));
 
 CREATE TABLE app_states(              -- 见 §1.2.1；永久数据，只存本地，永不同步
@@ -978,10 +974,10 @@ CREATE TABLE app_states(              -- 见 §1.2.1；永久数据，只存本�
   display_name TEXT,
   policy TEXT NOT NULL DEFAULT 'english',  -- english / chinese / remember
   last_mode TEXT,                     -- zh / en；remember 策略恢复用，首次为空按中文
-  updated_at INTEGER NOT NULL, device_id TEXT, deleted INTEGER NOT NULL DEFAULT 0);
+  updated_at INTEGER NOT NULL);
 
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
--- meta 键：preset_version（合并视图版本）、reset_version、device_id、
+-- meta 键：preset_version（合并视图版本）、reset_version、
 --        password_hash、app_default_policy、schema_version
 -- 每远程已同步版本在 preset_sources.synced_version（多远程，10:21）
 -- 无 tokens 表（token 只存内存，决断 #3）；无 settings 表（config 永不落库，决断 #8）
@@ -1026,7 +1022,7 @@ CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
 | 4 | config 写死在服务端代码，键位名 `left/right/down/up` 且 left=C-f 与语义反着 | config 按会话存内存、永不落库（决断 #8），动作名 `next/prev/pageNext/pagePrev`，config.update 增量 + 内存广播参考采纳；设置持久化归客户端 | 服务端中改，前端按 config 绑键并本地保存设置（现写死 C-f/b/n/p） |
 | 5 | error 只有 message | 加 `code` 词表 | 小改 |
 | 6 | 无心跳定时、无自动重连（断开只提示） | 25s ping、退避重连、组合恢复；断开明确提示用户（决断 #3） | 前端小改 |
-| 7 | dict.db（只读）+ user.db 双文件，user_words 无 device_id | 合并 ime.db + §2.5 表结构（无 tokens/settings 表；预置双表+合并视图） | 迁移脚本 |
+| 7 | dict.db（只读）+ user.db 双文件，user_words 旧结构 | 合并 ime.db + §2.5 表结构（无 tokens/settings 表；预置双表+合并视图） | 迁移脚本 |
 | 8 | 无同步、无远程形态 | §2 全套：本地/远程两种服务形态分开实现（同代码库、职责边界见 §2.2，非角色开关）；远程自托管（决断 #6）；只有预置拉取下行，用户词只备份/导入（决断 #22）；本地无远程查看/编辑入口 | 新模块，最大块 |
 | 9 | query 不带 scheme/context，commit 不带 code/source/commitId | 补字段；context 联动见 #13 | 小改 |
 | 10 | 鉴权失败无限速 | 5 次锁定退避 | 服务端小改 |
@@ -1044,7 +1040,7 @@ CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
 
 1. 服务端先行双发：candidates 同时给 `text` 与 `word`、hello 兼容旧格式（无 protocol 视为 1、无 capabilities 视为只有 candidates），旧 Emacs 前端不断。
 2. 前端升级到新 hello/config/字段/重连后，服务端删双发与旧兼容。
-3. 数据迁移脚本：dict.db → preset_upstream_words 并物化 preset_words（version=1、meta.preset_version=1、reset_version=1，内置来源 preset_sources.synced_version=1），user.db → user_words（device_id 填本机、updated_at 缺失填迁移时刻），生成 ime.db 后切换，旧文件留备份。
+3. 数据迁移脚本：dict.db → preset_upstream_words 并物化 preset_words（meta.preset_version=1、reset_version=1，内置来源 preset_sources.synced_version=1），user.db → user_words（updated_at 缺失填迁移时刻），生成 ime.db 后切换，旧文件留备份。
 4. 同步模块最后上：先本地手动拉取对一个自托管远程跑通预置增量/全量，再谈多级双表合并；用户词只验证备份/导入，不做上行。
 
 ## 4. 非目标（本规格不管）
