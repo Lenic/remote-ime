@@ -36,6 +36,7 @@ node tools/build-dict.js ./rime-ice server/dict.db
 ;; (setq ime-server-url "ws://127.0.0.1:17321")  ; 默认值
 (setq default-input-method "ime")                              ; C-\ 切换，同 pyim
 (global-set-key (kbd "M-j") #'ime-convert-string-at-point)     ; 不论是否开着 ime 都能转换
+;; (setq ime-sentence-mode t)                                  ; 整句模式（见下文）
 ```
 
 `C-\` 开启后自动连接，断连自动退避重连。操作对齐 pyim（含 Lenic 的 pyim 补丁）：
@@ -49,25 +50,30 @@ node tools/build-dict.js ./rime-ice server/dict.db
 | 打双拼 | 出候选，光标处显示首选（长串给整句首选 + 逐词候选） |
 | 数字 / 空格 | 选词 / 选当前高亮；多步选词时选好的词留在预览里，整串确认完才上屏 |
 | `M-j` | 把光标前的英文串转成编码并进入待确认；光标前是标点时全/半角互换 |
-| `M-b` / `M-f` | 组合中按音节移动光标，只转换光标前那段（无组合时照常按词移动） |
+| `M-b` / `M-f` | 组合中按音节移动光标，只转换光标前那段；整句模式下按词移动（无组合时照常按词移动） |
 | `C-f` / `C-b` | 移动候选高亮（无组合时透传） |
 | `C-n` / `C-p` | 翻页（无组合时透传） |
+| `M-n` / `M-p` | 组合中忽略（无组合时透传） |
 | 退格 | 删光标前的编码键 |
 | 回车 | 已选结果 + 原样编码上屏；整句模式（`ime-sentence-mode`）开时整句上屏转换结果 |
-| `C-g` | 取消组合（丢弃已选结果）；整句模式开时分层取消，先退候选选择 |
+| `C-g` | 取消组合（丢弃已选结果）；整句模式开时分层：退候选选择 → 撤销最近一次锁定 → 取消整句 |
 | `M-x ime-toggle-chinese` | 手动切英文/恢复自动判断 |
 | `M-x ime-disconnect` | 断开并停止自动重连 |
 
 - 标点同 pyim 默认表：中文环境出全角，英文环境、行首或紧跟半角标点时出半角。
 - 单字母规则：每页前 3/5 单字、其余词，第二页次级，第三页起只单字。
-- 选过的词排在同编码词库词之前；连续上屏的词记搭配，整句越用越准。
+- 词库里没有的自造词排在同编码词库词之前；选过的词库词只在原排序上小幅前移（不跨档）；连续上屏的词记搭配，整句越用越准。
+
+**整句模式**（`(setq ime-sentence-mode t)`）：微软拼音式整句输入。一直打字整句跟着变；
+`M-b`/`M-f` 按词移到任意一段，候选条给出从这里开始的各种长度的词（选更短的可拆段），空格/数字选中即锁定（加粗），
+其余部分重新解码；回车整句上屏。状态都在服务端，前端只发操作、按回包显示。
 
 详细行为见 `docs/v1/05-实现现状.md`。
 
 ### 测试
 
 ```bash
-pnpm --filter ime-server test   # 服务端引擎（需要本地 dict.db）
+pnpm --filter ime-server test   # 服务端引擎 + 协议（需要本地 dict.db；协议测试会起临时服务端）
 emacs --batch -Q -L <websocket.el 目录> -L emacs -l emacs/test/ime-test.el -f ert-run-tests-batch-and-exit
 ```
 
@@ -75,11 +81,12 @@ emacs --batch -Q -L <websocket.el 目录> -L emacs -l emacs/test/ime-test.el -f 
 
 WebSocket，JSON 一帧一条。核心消息：
 
-- `hello{password}` → `hello.ok{config,token}`
-- `query{seq,code,page,pageSize}` → `candidates{seq,items,hasMore}`
-- `commit{word,pinyin}`：学习用户词与搭配
+- `hello{protocol,client,capabilities,config,password|token}` → `hello.ok{token,capabilities,config,…}`
+- `query{seq,code,page,pageSize}` → `candidates{seq,items,hasMore}`（逐词模式）
+- `commit{commitId,text,pinyin}`：学习用户词与搭配
 - `context.clear` / `context.reset`：句子结束 / 断链
-- 未鉴权/密码错返回 `error`
+- `composition.*` → `composition.state` / `composition.committed`：整句组合会话（整句模式）
+- 出错返回 `error{code,message}`
 
 目标协议见 `docs/v1/01-协议接口.md`；当前实际字段与扩展见 `docs/v1/05-实现现状.md` §2。
 
@@ -95,7 +102,7 @@ WebSocket，JSON 一帧一条。核心消息：
 - `docs/v1/03-Emacs前端设计.md`：Emacs 前端实现细节
 - `docs/v1/04-同步与远程.md`：本地拉取、备份/导入、形态边界、表结构
 - `docs/v1/05-实现现状.md`：代码当前实际行为、实际协议、与 v1 规格对照、测试
-- `docs/v2/后续规划.md`：整句、其他前端、全拼/其他双拼、远程实现、模型等后续
+- `docs/v2/后续规划.md`：微软拼音式整句的设计与落地（前三步已实现）、其他前端、全拼/其他双拼、远程实现、模型等后续
 
 拆分来源原文（保留备查）：
 
