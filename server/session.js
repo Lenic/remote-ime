@@ -237,7 +237,18 @@ function createSessionManager({
           }
           const r = engine.addWord(msg.text, msg.pinyin);
           if (!r.ok) return sendError('bad_request', r.error, msg.seq);
-          send({ type: 'word.ok', seq: msg.seq, action: 'added', text: r.text, pinyin: r.pinyin });
+          send({ type: 'word.ok', seq: msg.seq, action: r.unblacklisted ? 'unblacklisted' : 'added', text: r.text, pinyin: r.pinyin });
+        } else if (msg.type === 'word.delete') {
+          // 删词三语义（01 §9、02 §6.3）：来源判定在服务端，前端只报 text/pinyin/parts
+          if (!session.capabilities.includes('wordManage')) {
+            return sendError('bad_request', 'word.delete 需在 hello.capabilities 声明 wordManage', msg.seq);
+          }
+          if (msg.parts !== undefined && !Array.isArray(msg.parts)) {
+            return sendError('bad_request', 'word.delete.parts 须为数组', msg.seq);
+          }
+          const r = engine.deleteWord(msg.text, msg.pinyin, msg.parts);
+          if (!r.ok) return sendError('bad_request', r.error, msg.seq);
+          send({ type: 'word.ok', seq: msg.seq, action: r.action, text: r.text, pinyin: r.pinyin });
         } else if (msg.type.startsWith('composition.')) {
           handleComposition(msg);
         } else if (msg.type === 'context.clear' || msg.type === 'context.reset') {
@@ -396,11 +407,11 @@ function createSessionManager({
           if (!c.rawCode) session.comp = null;
           return sendCompState(msg.seq);
         }
-        case 'composition.highlight': { // 换高亮（delta）或翻页（page），二选一
+        case 'composition.highlight': { // 换高亮（delta，0=只刷新状态，如删词后）或翻页（page），二选一
           const hasPage = msg.page !== undefined, hasDelta = msg.delta !== undefined;
           if (hasPage === hasDelta || (hasPage && (!Number.isInteger(msg.page) || msg.page === 0))
-              || (hasDelta && (!Number.isInteger(msg.delta) || msg.delta === 0)))
-            return sendError('bad_request', 'composition.highlight 需要非零整数 delta 或 page（二选一）', msg.seq);
+              || (hasDelta && !Number.isInteger(msg.delta)))
+            return sendError('bad_request', 'composition.highlight 需要整数 delta 或非零整数 page（二选一）', msg.seq);
           let r = compView();
           const n = r.candidates.length;
           if (n) {

@@ -1025,3 +1025,32 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
       (let ((undos (ime-test-undos)))
         (should (= (length undos) 1))
         (should (= (alist-get 'deletedChars (car undos)) 4))))))
+
+;;; 删词（只给命令 ime-delete-word，默认不绑键）
+
+(defun ime-test-word-deletes ()
+  (seq-filter (lambda (m) (equal (alist-get 'type m) "word.delete")) (reverse ime-test--sent)))
+
+(ert-deftest ime-test-delete-word-highlighted ()
+  "逐词模式删高亮候选发 word.delete；deleteWord 默认不绑键。"
+  (ime-test-with-buffer "你"
+    (ime-test-type "ksxi")
+    (setq ime--candidates (list '((word . "空袭") (text . "空袭") (pinyin . "kongxi"))
+                                '((word . "空隙") (text . "空隙") (pinyin . "kongxi")
+                                  (parts . [((word . "空") (pinyin . "kong"))
+                                            ((word . "隙") (pinyin . "xi"))])))
+          ime--selected 1)
+    (should-not (cdr (assq 'deleteWord ime-keybindings)))
+    (ime-delete-word)
+    (let ((dels (ime-test-word-deletes)))
+      (should (= (length dels) 1))
+      (should (equal (alist-get 'text (car dels)) "空隙"))
+      (should (equal (alist-get 'pinyin (car dels)) "kongxi"))
+      (should (= (length (alist-get 'parts (car dels))) 2)))))
+
+(ert-deftest ime-test-delete-word-no-candidate ()
+  "没有高亮候选时不发 word.delete。"
+  (ime-test-with-buffer "你"
+    (setq ime--candidates nil ime--selected 0)
+    (ime-delete-word)
+    (should-not (ime-test-word-deletes))))

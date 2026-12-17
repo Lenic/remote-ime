@@ -139,8 +139,12 @@ Emacs 是自动 context 的首选验证场：point、鼠标、周围文本都可
   命令 `addWord` 保留作兜底、默认不绑键，用户可在
   `ime-keybindings` 自行绑；整句模式不造词、只用关联
   （Lenic 2026-12-18 定）。
-- 候选高亮时快捷键删词（未做），
-  发 word.delete；word.ok.action 提示实际语义。
+- 删词（已实现）：命令 `ime-delete-word`（命令名 `deleteWord`），
+  只给命令不预绑快捷键（Lenic 2026-12-18 定），用户可在
+  `ime-keybindings` 自行绑。删当前高亮候选（整句组合中删光标处
+  高亮候选，逐词模式删当前页高亮候选），组合候选带 parts；
+  word.ok.action 提示实际语义（断关联/删自造词/进黑名单），
+  删后候选立即刷新。
 - `M-x ime-sync`：发 sync.trigger 触发本地手动拉取预置，
   sync.status 回结果后提示。只拉预置，不上传用户数据。
 

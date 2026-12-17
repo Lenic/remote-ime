@@ -41,7 +41,10 @@ function ensureSchema(user) {
       next_text TEXT NOT NULL, next_pinyin TEXT NOT NULL,
       heat REAL NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL,
       PRIMARY KEY(prev_text, prev_pinyin, next_text, next_pinyin));
-    CREATE INDEX IF NOT EXISTS idx_assoc_prev ON associations(prev_pinyin, prev_text);`);
+    CREATE INDEX IF NOT EXISTS idx_assoc_prev ON associations(prev_pinyin, prev_text);
+    -- 黑名单：删掉的预置词（02 §6.3），查询时过滤；手工再造词自动移出
+    CREATE TABLE IF NOT EXISTS blacklist(
+      word TEXT NOT NULL, pinyin TEXT NOT NULL, PRIMARY KEY(word, pinyin));`);
   // 旧 user.db 没有 manual 列（手工造词标记）：补列，已有行默认 0（自动学习）
   const cols = user.prepare('PRAGMA table_info(user_words)').all().map(r => r.name);
   if (!cols.includes('manual')) user.exec('ALTER TABLE user_words ADD COLUMN manual INTEGER DEFAULT 0');
@@ -94,6 +97,13 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   }
   const ctxBonus = (prev, r) => ASSOC_RANK_W * Math.log2(1 + assocHeat(prev, r));
 
+  // 黑名单常驻内存集合（02 §5.2）：候选生成时 O(1) 过滤，不进热路径 SQL。
+  const blacklist = new Set(user.prepare('SELECT word,pinyin FROM blacklist').all()
+    .map(r => wkey(r.word, r.pinyin)));
+  const isBlacklisted = (word, pinyin) => blacklist.has(wkey(word, pinyin));
+  const qBlackPut = user.prepare('INSERT OR IGNORE INTO blacklist(word,pinyin) VALUES(?,?)');
+  const qBlackDel = user.prepare('DELETE FROM blacklist WHERE word=? AND pinyin=?');
+
   // 单字母预计算缓存：每字母单字/词两条热度序列
   // 注意 u/i/v 是双拼声母键（sh/ch/zh），词库拼音里没有以 u/i/v 开头的音节，
   // 必须按映射后的声母查，否则单按 u/i/v 只会出英文词、没有汉字。
@@ -122,9 +132,11 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     const m = new Map();
     for (const r of qExact.all(py, 30)) {
       if (r.layer !== 'base' && r.layer !== 'char') continue;
+      if (isBlacklisted(r.word, r.pinyin)) continue; // 黑名单查询时过滤（02 §6.3）
       if (!m.has(r.word)) m.set(r.word, { ...r, score: r.freq, presetFreq: r.freq });
     }
     for (const r of qUserExact.all(py, 10)) {
+      if (isBlacklisted(r.word, r.pinyin)) continue; // 黑名单词的学习记录也不露面
       const p = m.get(r.word);
       if (p && r.manual) { // 手工造过的预置词：进用户档（明确动作注册，v2 §8.1）
         m.set(r.word, { word: r.word, pinyin: r.pinyin, layer: 'user', score: userScore(r.freq, r.updated_at),
@@ -152,7 +164,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     for (const py of spanPinyins(options, i, i + 1)) {
       let rows = charsCache.get(py);
       if (!rows) { rows = qChars.all(py); charsCache.set(py, rows); }
-      for (const r of rows) if (!m.has(r.word) || r.freq > m.get(r.word).score) m.set(r.word, { ...r, score: r.freq });
+      for (const r of rows) if (!isBlacklisted(r.word, r.pinyin) && (!m.has(r.word) || r.freq > m.get(r.word).score)) m.set(r.word, { ...r, score: r.freq });
     }
     return [...m.values()].sort((a, b) => b.score - a.score);
   }
@@ -247,11 +259,13 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         ? partials.flatMap(pp => presetRows('prefix', py + pp))
         : [...presetRows('exact', py), ...presetRows('prefix', py)];
       for (const r of rows) {
+        if (isBlacklisted(r.word, r.pinyin)) continue;
         const prevSeen = seen.get(r.word);
         if (!prevSeen || r.freq > prevSeen.score)
           seen.set(r.word, { ...r, score: r.freq, exact: !partial && r.pinyin === py });
       }
       for (const r of (partial ? partials : ['']).flatMap(pp => qUser.all(py + pp + '%', 20))) { // 末尾声母键也要参与学习记录前缀匹配
+        if (isBlacklisted(r.word, r.pinyin)) continue;
         const preset = qPresetGet.get(r.word, r.pinyin);
         const score = preset && !r.manual ? presetLearnScore(preset.freq, r.freq, r.updated_at)
                              : userScore(r.freq, r.updated_at);
@@ -317,6 +331,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         list = mergeQuota([...words, ...chars.filter(r => !seenW.has(r.word))], pageSize);
         cache.set(pageSize, list);
       }
+      if (blacklist.size) list = list.filter(r => !isBlacklisted(r.word, r.pinyin));
       return { items: list.slice(page * pageSize, page * pageSize + pageSize),
                hasMore: list.length > (page + 1) * pageSize, total: list.length };
     }
@@ -393,6 +408,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   // 学习并返回本次增量快照（commit.undo 用，02 §6.4）：频次与关联热度
   // 实际加了多少（衰减/封顶后），2 秒内删字时按快照精确回滚，不动历史积累。
   function learn(word, pinyin, prev) {
+    if (isBlacklisted(word, pinyin)) // 黑名单词不学习，免得学习记录让它换个身份露面
+      return { segments: [{ word, pinyin, chars: [...word].length, freqDelta: 0 }], assocs: [] };
     const t = now();
     const old = qUserGet.get(word, pinyin);
     const before = old ? decay(old.freq, old.updated_at, t) : 0;
@@ -577,7 +594,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     };
     if (partialKey && at === 2 * n) { // 落单声母键：按声母前缀给单字和词
       const c = singleCache[partialKey];
-      if (c) { c.chars.slice(0, 20).forEach(r => push(r, 1)); c.words.filter(r => r.layer === 'base').slice(0, 10).forEach(r => push(r, 1)); }
+      if (c) { c.chars.filter(r => !isBlacklisted(r.word, r.pinyin)).slice(0, 20).forEach(r => push(r, 1)); c.words.filter(r => r.layer === 'base' && !isBlacklisted(r.word, r.pinyin)).slice(0, 10).forEach(r => push(r, 1)); }
     } else if (at % 2 === 0 && at < 2 * n) {
       const i = at / 2;
       let stop = Infinity;
@@ -670,7 +687,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       const text = segments.map(sg => sg.text).join('');
       const pinyin = segments.map(sg => sg.pinyin).join('');
       const len = [...text].length;
-      if (len >= 2 && len <= 8 && segments.some(sg => [...sg.text].length === 1)
+      if (len >= 2 && len <= 8 && !isBlacklisted(text, pinyin) && segments.some(sg => [...sg.text].length === 1)
           && !/\s/.test(text) && /^[a-z]+$/.test(pinyin)) {
         const t = now();
         const old = qUserGet.get(text, pinyin);
@@ -702,14 +719,79 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     if (/\s/.test(word)) return { ok: false, error: '造词不能含空白' };
     if (!/^[a-z]+$/.test(py)) return { ok: false, error: 'pinyin 须为全拼无调字母（ü 记 v）' };
     const t = now();
+    const unblacklisted = isBlacklisted(word, py);
+    if (unblacklisted) { blacklist.delete(wkey(word, py)); qBlackDel.run(word, py); } // 手工再造自动移出黑名单
     const old = qUserGet.get(word, py);
     const freq = (old ? decay(old.freq, old.updated_at, t) : 0) + 1;
     qAddPut.run(word, py, freq, t);
     exactCache.delete(py);
-    return { ok: true, text: word, pinyin: py, score: userScore(freq, t) };
+    return { ok: true, text: word, pinyin: py, score: userScore(freq, t), unblacklisted };
   }
 
-  return { queryCandidates, firstWordKeys, learn, rollbackLearn, assocHeat, addWord, compose, learnSegments, splitSyllables, clearCache: () => exactCache.clear() };
+  // 删词三语义（02 §6.3，01 §9）：来源判定在服务端，前端只报 text/pinyin（及构成 parts）。
+  // 判定顺序：关联组合（带 parts 且段间有关联）→ 用户自造词 → 预置词。
+  // - 关联组合：断段间关联、热度归 0，组成词不受影响（action=associationCleared）
+  // - 用户自造词（manual 或词库没有）：墓碑删除，并清以它为两端的全部关联（userWordDeleted）
+  // - 预置词（含只有自动学习记录的）：进黑名单永不再出现，查询时过滤（blacklisted）；
+  //   手工再造词（word.add）自动移出黑名单。单字也可删（进黑名单/删用户词）。
+  const qUserTombstone = user.prepare('UPDATE user_words SET deleted=1 WHERE word=? AND pinyin=?');
+  const qUserRow = user.prepare('SELECT freq,updated_at,manual,deleted FROM user_words WHERE word=? AND pinyin=?');
+  const normPinyin = p => typeof p === 'string'
+    ? p.trim().toLowerCase().replace(/ü/g, 'v').replace(/u:/g, 'v').replace(/[\s'’\-]/g, '').replace(/[1-5]/g, '') : '';
+  function clearAssocPair(prev, next) {
+    const pk = wkey(prev.word, prev.pinyin), nk = wkey(next.word, next.pinyin);
+    const m = assoc.get(pk);
+    if (!m || !m.has(nk)) return false;
+    m.delete(nk);
+    qAssocDel.run(prev.word, prev.pinyin, next.word, next.pinyin);
+    return true;
+  }
+  function clearAssocsOf(word, pinyin) {
+    const k = wkey(word, pinyin);
+    assoc.delete(k);
+    for (const [pk, m] of assoc) if (m.delete(k) && !m.size) assoc.delete(pk);
+    user.prepare('DELETE FROM associations WHERE (prev_text=? AND prev_pinyin=?) OR (next_text=? AND next_pinyin=?)')
+      .run(word, pinyin, word, pinyin);
+  }
+  function deleteWord(text, pinyin, parts) {
+    if (typeof text !== 'string' || !text.trim()) return { ok: false, error: 'word.delete 需要 text' };
+    const word = text.trim();
+    const py = normPinyin(pinyin);
+    if (!/^[a-z]+$/.test(py)) return { ok: false, error: 'pinyin 须为全拼无调字母（ü 记 v）' };
+    const validParts = Array.isArray(parts)
+      ? parts.filter(pt => pt && typeof pt.text === 'string' && /^[a-z]+$/.test(normPinyin(pt.pinyin)))
+             .map(pt => ({ word: pt.text.trim(), pinyin: normPinyin(pt.pinyin) }))
+      : [];
+    // 1. 关联组合：构成段间有关联热度 → 只断关联
+    if (validParts.length >= 2) {
+      let cleared = 0;
+      for (let i = 0; i + 1 < validParts.length; i++)
+        if (clearAssocPair(validParts[i], validParts[i + 1])) cleared++;
+      if (cleared) return { ok: true, action: 'associationCleared', text: word, pinyin: py };
+    }
+    const row = qUserRow.get(word, py);
+    const preset = qPresetGet.get(word, py);
+    // 2. 用户自造词：manual 造的、或词库里没有的（含自动造词）
+    if (row && !row.deleted && (row.manual || !preset)) {
+      qUserTombstone.run(word, py);
+      clearAssocsOf(word, py);
+      exactCache.delete(py);
+      return { ok: true, action: 'userWordDeleted', text: word, pinyin: py };
+    }
+    // 3. 预置词：进黑名单（已有学习记录一并清掉，免得移出黑名单时旧分复活）
+    if (preset) {
+      if (row && !row.deleted) qUserDel.run(word, py);
+      blacklist.add(wkey(word, py));
+      qBlackPut.run(word, py);
+      exactCache.delete(py); charsCache.delete(py);
+      return { ok: true, action: 'blacklisted', text: word, pinyin: py };
+    }
+    // 带构成但无关联可断：幂等回 associationCleared（组合本就不是词条）
+    if (validParts.length >= 2) return { ok: true, action: 'associationCleared', text: word, pinyin: py };
+    return { ok: false, error: `词不存在：${word}` };
+  }
+
+  return { queryCandidates, firstWordKeys, learn, rollbackLearn, assocHeat, addWord, deleteWord, compose, learnSegments, splitSyllables, clearCache: () => exactCache.clear() };
 }
 
 module.exports = { createEngine, ensureSchema };

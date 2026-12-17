@@ -23,7 +23,7 @@
 (defcustom ime-keybindings
   '((next . "C-n") (prev . "C-p") (pageNext . "M-n") (pagePrev . "M-p")
     (select . "SPC") (backspace . "DEL") (commit . "RET") (cancel . "C-g")
-    (convert . "M-j") (toggleChinese . "C-\\") (addWord . nil)
+    (convert . "M-j") (toggleChinese . "C-\\") (addWord . nil) (deleteWord . nil)
     (forwardChar . "C-f") (backwardChar . "C-b")
     (forwardWord . "M-f") (backwardWord . "M-b")
     (beginning . "C-a") (end . "C-e") (deleteChar . "C-d") (kill . "C-k"))
@@ -229,7 +229,18 @@
        (ime--on-authed))
       ("composition.state" (ime--comp-on-state msg))
       ("composition.committed" (ime--comp-on-committed msg))
-      ("word.ok" (message "ime: 已存词「%s」" (alist-get 'text msg)))
+      ("word.ok"
+       (message "ime: %s「%s」"
+                (pcase (alist-get 'action msg)
+                  ("added" "已存词") ("unblacklisted" "已移出黑名单并存词")
+                  ("blacklisted" "已删词（进黑名单）") ("userWordDeleted" "已删自造词")
+                  ("associationCleared" "已断关联") (_ "已处理"))
+                (alist-get 'text msg))
+       ;; 删词后候选立刻刷新，免得还看到已删的词
+       (when (member (alist-get 'action msg)
+                     '("blacklisted" "userWordDeleted" "associationCleared"))
+         (cond ((ime--comp-active-p) (ime--comp-op "composition.highlight" '(delta . 0) t))
+               ((> (length ime--code) 0) (ime--query)))))
       ("commit.undo.ok" nil) ; 撤回结果不用提示，免得打断删字
       ("pong" (setq ime--last-pong (float-time)))
       ("candidates"
@@ -903,6 +914,40 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
           (ime--send `((type . "word.add") (seq . ,ime--seq)
                        (text . ,text) (pinyin . ,pinyin)))))))))
 
+(defun ime-delete-word ()
+  "删当前高亮候选（命令 deleteWord，默认不绑键，Lenic 2026-12-18 定）。
+只给命令不预绑快捷键，用户可在 `ime-keybindings' 里自行绑
+（如 (deleteWord . \"C-d\")，但注意与组合中 deleteChar 冲突时后绑者为准）。
+三语义判定在服务端（02 §6.3）：关联组合断关联、自造词删除、
+预置词进黑名单；前端只报 text/pinyin，组合候选带 parts。
+整句组合中删光标处高亮候选，逐词模式删当前页高亮候选。"
+  (interactive)
+  (cond
+   ((not ime--authed) (message "ime: 未连接服务端"))
+   (t
+    (let ((item (if (ime--comp-active-p)
+                    (let ((cands (append (alist-get 'candidates ime--comp) nil)))
+                      (nth (or (alist-get 'selected ime--comp) 0) cands))
+                  (nth ime--selected ime--candidates))))
+      (if (null item)
+          (message "ime: 没有高亮候选可删")
+        (let ((text (or (alist-get 'text item) (alist-get 'word item)))
+              (pinyin (alist-get 'pinyin item))
+              (parts (append (alist-get 'parts item) nil)))
+          (if (or (null text) (null pinyin) (string-empty-p pinyin))
+              (message "ime: 候选没有拼音，删不了")
+            (setq ime--seq (1+ ime--seq))
+            (ime--send
+             `((type . "word.delete") (seq . ,ime--seq)
+               (text . ,text) (pinyin . ,pinyin)
+               ,@(when (> (length parts) 1)
+                   `((parts . ,(vconcat
+                                (mapcar (lambda (pt)
+                                          `((text . ,(or (alist-get 'text pt)
+                                                         (alist-get 'word pt)))
+                                            (pinyin . ,(alist-get 'pinyin pt))))
+                                        parts))))))))))))))
+
 (defun ime--find-entered-at-point ()
   "同 pyim-process--find-entered-at-point：取光标前（行首到光标）末尾一串编码字符，
 允许夹 ' 和 - 以及尾随空格。返回 (编码 . 要删的字符数)。"
@@ -1030,6 +1075,8 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
     (ime--bind map 'toggleChinese #'ime-toggle-input-method-committing t)
     ;; addWord 默认不绑键（造词走 commit 自动判断）；用户绑了也只在逐词模式生效
     (ime--bind map 'addWord #'ime-add-word t)
+    ;; deleteWord 默认不绑键（只给命令，Lenic 2026-12-18 定）；用户绑了在组合中删高亮候选
+    (ime--bind map 'deleteWord #'ime-delete-word t)
     map))
 
 (defvar ime--composing-map (ime--build-composing-map)

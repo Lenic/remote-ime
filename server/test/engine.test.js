@@ -438,3 +438,43 @@ test('自动造词删字回滚：2秒内删字撤掉新词', { skip: !hasDict },
   assert.ok(r.applied);
   assert.notStrictEqual(words(e, 'ksxi')[0], '空隙', '删字后新词撤掉');
 });
+
+test('删词三语义：关联组合断关联、自造词删除、预置词黑名单过滤', { skip: !hasDict }, () => {
+  const e = mk();
+  // 关联组合：学空→隙关联，删组合只断关联，组成词还在
+  e.learnSegments([{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null);
+  assert.ok(e.assocHeat({ word: '空', pinyin: 'kong' }, { word: '隙', pinyin: 'xi' }) > 0);
+  let r = e.deleteWord('空隙', 'kongxi', [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }]);
+  assert.deepStrictEqual([r.ok, r.action], [true, 'associationCleared']);
+  assert.strictEqual(e.assocHeat({ word: '空', pinyin: 'kong' }, { word: '隙', pinyin: 'xi' }), 0, '关联已断');
+  assert.ok(words(e, 'ks').includes('空'), '组成词不受影响');
+  // 自造词：造空隙后删，墓碑删除不再出现，关联一并清
+  e.addWord('空隙', 'kongxi');
+  e.learn('空隙', 'kongxi', { word: '我们', pinyin: 'women' });
+  assert.strictEqual(words(e, 'ksxi')[0], '空隙');
+  r = e.deleteWord('空隙', 'kongxi');
+  assert.deepStrictEqual([r.ok, r.action], [true, 'userWordDeleted']);
+  assert.ok(!words(e, 'ksxi').includes('空隙'), '自造词删后不出现');
+  assert.strictEqual(e.assocHeat({ word: '我们', pinyin: 'women' }, { word: '空隙', pinyin: 'kongxi' }), 0, '关联清掉');
+  // 预置词：删空袭进黑名单，查询时过滤；手工再造自动移出
+  assert.ok(words(e, 'ksxi').includes('空袭'));
+  r = e.deleteWord('空袭', 'kongxi');
+  assert.deepStrictEqual([r.ok, r.action], [true, 'blacklisted']);
+  assert.ok(!words(e, 'ksxi').includes('空袭'), '黑名单词不出现');
+  assert.ok(!allWords(e, 'ksxi').includes('空袭'), '翻页也不出现');
+  const re = e.addWord('空袭', 'kongxi');
+  assert.strictEqual(re.unblacklisted, true, '手工再造移出黑名单');
+  assert.strictEqual(words(e, 'ksxi')[0], '空袭', '移出后进用户档首选');
+  // 不存在的词拒绝
+  assert.strictEqual(e.deleteWord('不存在词', 'bucunzai').ok, false);
+});
+
+test('删词：学过的预置词删掉进黑名单，学习记录不换身份露面', { skip: !hasDict }, () => {
+  const e = mk();
+  e.learn('空袭', 'kongxi'); e.learn('空袭', 'kongxi');
+  const r = e.deleteWord('空袭', 'kongxi');
+  assert.strictEqual(r.action, 'blacklisted');
+  assert.ok(!words(e, 'ksxi').includes('空袭'));
+  e.learn('空袭', 'kongxi'); // 黑名单词不学习
+  assert.ok(!words(e, 'ksxi').includes('空袭'), '学习后仍不出现');
+});

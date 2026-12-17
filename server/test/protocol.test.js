@@ -648,3 +648,34 @@ test('commit segments + autoCoin：空+隙自动造词首选；多词连接不�
   assert.strictEqual(err.code, 'bad_request');
   c.close();
 });
+
+test('word.delete：三语义回 word.ok.action，未声明 wordManage 拒绝', async () => {
+  const c = await connect();
+  await hello(c, { capabilities: ['candidates', 'config', 'commit', 'wordManage'] });
+  const del = async (extra) => {
+    c.send({ type: 'word.delete', seq: 9, ...extra });
+    return c.waitFor(m => m.type === 'word.ok' || m.type === 'error');
+  };
+  // 预置词 → blacklisted，之后查询不出现
+  let r = await del({ text: '空袭', pinyin: 'kongxi' });
+  assert.deepStrictEqual([r.type, r.action], ['word.ok', 'blacklisted']);
+  c.send({ type: 'query', seq: 10, code: 'ksxi', page: 0 });
+  let q = await c.waitFor(m => m.type === 'candidates');
+  assert.ok(!q.items.some(i => i.text === '空袭'), '黑名单过滤');
+  // 手工再造 → unblacklisted
+  c.send({ type: 'word.add', seq: 11, text: '空袭', pinyin: 'kongxi' });
+  r = await c.waitFor(m => m.type === 'word.ok');
+  assert.strictEqual(r.action, 'unblacklisted');
+  // 自造词 → userWordDeleted
+  c.send({ type: 'word.add', seq: 12, text: '空隙', pinyin: 'kongxi' });
+  await c.waitFor(m => m.type === 'word.ok');
+  r = await del({ text: '空隙', pinyin: 'kongxi' });
+  assert.strictEqual(r.action, 'userWordDeleted');
+  c.close();
+  const c2 = await connect();
+  await hello(c2);
+  c2.send({ type: 'word.delete', seq: 2, text: '空袭', pinyin: 'kongxi' });
+  const err = await c2.waitFor(m => m.type === 'error');
+  assert.strictEqual(err.code, 'bad_request', '未声明 wordManage 拒绝');
+  c2.close();
+});
