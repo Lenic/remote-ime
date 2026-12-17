@@ -532,3 +532,71 @@ test('删词：学过的预置词删掉进黑名单，学习记录不换身份�
   e.learn('空袭', 'kongxi'); // 黑名单词不学习
   assert.ok(!words(e, 'ksxi').includes('空袭'), '学习后仍不出现');
 });
+
+test('删词补强：自造/关联/预置任意组合删净并进黑名单，自动重学不复活', { skip: !hasDict }, () => {
+  const parts = [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }];
+  const heat = e => e.assocHeat(W('空', 'kong'), W('隙', 'xi'));
+  // 两者都有（统一自学习：commit 含单字段同时造词+记关联），候选不带 parts 删
+  for (const withParts of [false, true]) {
+    const e = mk();
+    e.learnSegments(parts, null);
+    assert.strictEqual(words(e, 'ksxi')[0], '空隙');
+    assert.ok(heat(e) > 0, '造词同时记了段间关联');
+    const r = e.deleteWord('空隙', 'kongxi', withParts ? parts : undefined);
+    assert.deepStrictEqual([r.ok, r.action, r.blacklisted], [true, 'userWordDeleted', true]);
+    assert.strictEqual(heat(e), 0, '段间关联一并清掉，不残留顶回候选');
+    assert.ok(!allWords(e, 'ksxi').includes('空隙'), '删后候选彻底消失');
+    e.learnSegments(parts, null); // 自动重学：不造词、不移出黑名单
+    assert.ok(!allWords(e, 'ksxi').includes('空隙'), '自动重学不复活');
+    const re = e.addWord('空隙', 'kongxi'); // 只有手工造词移出黑名单
+    assert.strictEqual(re.unblacklisted, true);
+    assert.strictEqual(words(e, 'ksxi')[0], '空隙', '手工再造后回来');
+  }
+  // 只有关联：删后进黑名单，重学关联也不露面
+  {
+    const e = mk();
+    e.learnSegments(parts, null, { autoCoin: false });
+    assert.ok(allWords(e, 'ksxi').includes('空隙'), '关联组合露面');
+    const r = e.deleteWord('空隙', 'kongxi'); // 不带 parts 靠关联链查找
+    assert.deepStrictEqual([r.action, r.blacklisted], ['associationCleared', true]);
+    assert.strictEqual(heat(e), 0);
+    assert.ok(!allWords(e, 'ksxi').includes('空隙'));
+    e.learnSegments(parts, null, { autoCoin: false });
+    assert.ok(!allWords(e, 'ksxi').includes('空隙'), '重学关联被黑名单过滤');
+    assert.ok(words(e, 'ks').includes('空'), '组成字不受影响');
+  }
+  // 预置 + 段间关联：删组合不能只断关联留预置词
+  for (const withParts of [false, true]) {
+    const e = mk();
+    const p2 = [{ text: '空', pinyin: 'kong' }, { text: '袭', pinyin: 'xi' }];
+    e.learnSegments(p2, null, { autoCoin: false });
+    assert.ok(words(e, 'ksxi').includes('空袭'));
+    const r = e.deleteWord('空袭', 'kongxi', withParts ? p2 : undefined);
+    assert.deepStrictEqual([r.action, r.blacklisted], ['blacklisted', true]);
+    assert.strictEqual(e.assocHeat(W('空', 'kong'), W('袭', 'xi')), 0, '段间关联清掉');
+    assert.ok(!allWords(e, 'ksxi').includes('空袭'), '预置词不残留');
+    e.learnSegments(p2, null);
+    assert.ok(!allWords(e, 'ksxi').includes('空袭'), '自动重学不复活');
+  }
+  // 预置 + 手工造词：删后不回落预置档，统一黑名单
+  {
+    const e = mk();
+    e.addWord('空袭', 'kongxi');
+    assert.strictEqual(words(e, 'ksxi')[0], '空袭');
+    const r = e.deleteWord('空袭', 'kongxi');
+    assert.deepStrictEqual([r.action, r.blacklisted], ['blacklisted', true]);
+    assert.ok(!allWords(e, 'ksxi').includes('空袭'), '不回落预置档残留');
+  }
+  // 三段链自造词：不带 parts 删，整条关联链清掉
+  {
+    const e = mk();
+    e.learnSegments([{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' },
+                     { text: '间', pinyin: 'jian' }], null);
+    assert.ok(allWords(e, 'ksxijm').includes('空隙间'));
+    const r = e.deleteWord('空隙间', 'kongxijian');
+    assert.strictEqual(r.action, 'userWordDeleted');
+    assert.strictEqual(e.assocHeat(W('空', 'kong'), W('隙', 'xi')), 0);
+    assert.strictEqual(e.assocHeat(W('隙', 'xi'), W('间', 'jian')), 0);
+    assert.ok(!allWords(e, 'ksxijm').includes('空隙间'));
+  }
+});

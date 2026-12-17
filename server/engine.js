@@ -360,6 +360,10 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         let assocGiven = 0;
         seg.paths.forEach((path, idx) => {
           if (path.words.length < 2) return;
+          // 组合整体在黑名单（删词最后统一进黑名单，02 §6.3）时不露面：
+          // 重新学习段间关联也不能让已删组合换个身份回来
+          if (isBlacklisted(path.words.map(w => w.word).join(''),
+                            path.words.map(w => w.pinyin).join(''))) return;
           if (idx > 0 && !(path.assoc > 0) ) return;
           if (idx > 0 && ++assocGiven > 2) return;
           const full = seg.reach === options.length && !partialKey;
@@ -728,12 +732,15 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     return { ok: true, text: word, pinyin: py, score: userScore(freq, t), unblacklisted };
   }
 
-  // 删词三语义（02 §6.3，01 §9）：来源判定在服务端，前端只报 text/pinyin（及构成 parts）。
-  // 判定顺序：关联组合（带 parts 且段间有关联）→ 用户自造词 → 预置词。
-  // - 关联组合：断段间关联、热度归 0，组成词不受影响（action=associationCleared）
-  // - 用户自造词（manual 或词库没有）：墓碑删除，并清以它为两端的全部关联（userWordDeleted）
-  // - 预置词（含只有自动学习记录的）：进黑名单永不再出现，查询时过滤（blacklisted）；
-  //   手工再造词（word.add）自动移出黑名单。单字也可删（进黑名单/删用户词）。
+  // 删词（02 §6.3，01 §9）：来源判定在服务端，前端只报 text/pinyin（及构成 parts）。
+  // 统一自学习后同一候选可能同时是自造词又有关联组合（commit 含单字段时
+  // 两样都记），也可能是预置词 + 段间关联，所以删词不能只查一头就返回：
+  // 关联（parts 段间 + 能拼成该词的关联链 + 以它为两端的关联）、自造词
+  // 墓碑、预置学习记录全部清掉，最后统一进黑名单，避免再次出现
+  // （Lenic 2026-12-18 定）。action 只报主要语义供前端提示：
+  // 预置词 blacklisted / 自造词 userWordDeleted / 纯关联组合 associationCleared。
+  // 自动学习不移出黑名单（learn/learnSegments 造词都查黑名单、组合候选
+  // 生成时过滤），只有手工造词（word.add）移出。单字也可删。
   const qUserTombstone = user.prepare('UPDATE user_words SET deleted=1 WHERE word=? AND pinyin=?');
   const qUserRow = user.prepare('SELECT freq,updated_at,manual,deleted FROM user_words WHERE word=? AND pinyin=?');
   const normPinyin = p => typeof p === 'string'
@@ -753,6 +760,33 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     user.prepare('DELETE FROM associations WHERE (prev_text=? AND prev_pinyin=?) OR (next_text=? AND next_pinyin=?)')
       .run(word, pinyin, word, pinyin);
   }
+  // 清掉所有能拼成 (word,pinyin) 的关联链：候选是自造词/预置词时前端不带
+  // parts，只删词条的话段间关联（空→隙、空→隙→间……）还会把组合顶回来。
+  // 沿关联图按 text/pinyin 前缀 DFS，拼满的链整条断掉。返回断掉的边数。
+  function clearAssocChains(word, pinyin) {
+    const edges = [];
+    const visit = (text, py, lastKey, chain) => {
+      const m = assoc.get(lastKey);
+      if (!m) return;
+      for (const nk of m.keys()) {
+        const [nw, np] = nk.split('\t');
+        const t2 = text + nw, p2 = py + np;
+        if (t2 === word && p2 === pinyin) edges.push([...chain, [lastKey, nk]]);
+        else if (word.startsWith(t2) && pinyin.startsWith(p2)) visit(t2, p2, nk, [...chain, [lastKey, nk]]);
+      }
+    };
+    for (const pk of assoc.keys()) {
+      const [pw, pp] = pk.split('\t');
+      if (pw !== word && word.startsWith(pw) && pinyin.startsWith(pp)) visit(pw, pp, pk, []);
+    }
+    let cleared = 0;
+    for (const chain of edges)
+      for (const [pk, nk] of chain) {
+        const [pw, pp] = pk.split('\t'), [nw, np] = nk.split('\t');
+        if (clearAssocPair({ word: pw, pinyin: pp }, { word: nw, pinyin: np })) cleared++;
+      }
+    return cleared;
+  }
   function deleteWord(text, pinyin, parts) {
     if (typeof text !== 'string' || !text.trim()) return { ok: false, error: 'word.delete 需要 text' };
     const word = text.trim();
@@ -762,33 +796,29 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       ? parts.filter(pt => pt && typeof pt.text === 'string' && /^[a-z]+$/.test(normPinyin(pt.pinyin)))
              .map(pt => ({ word: pt.text.trim(), pinyin: normPinyin(pt.pinyin) }))
       : [];
-    // 1. 关联组合：构成段间有关联热度 → 只断关联
-    if (validParts.length >= 2) {
-      let cleared = 0;
-      for (let i = 0; i + 1 < validParts.length; i++)
-        if (clearAssocPair(validParts[i], validParts[i + 1])) cleared++;
-      if (cleared) return { ok: true, action: 'associationCleared', text: word, pinyin: py };
-    }
     const row = qUserRow.get(word, py);
     const preset = qPresetGet.get(word, py);
-    // 2. 用户自造词：manual 造的、或词库里没有的（含自动造词）
-    if (row && !row.deleted && (row.manual || !preset)) {
-      qUserTombstone.run(word, py);
-      clearAssocsOf(word, py);
-      exactCache.delete(py);
-      return { ok: true, action: 'userWordDeleted', text: word, pinyin: py };
+    const coined = !!(row && !row.deleted && (row.manual || !preset));
+    // 1. 关联：parts 段间 + 能拼成该词的关联链（前端没带 parts 时靠链查找），
+    //    组成词本身不受影响
+    let cleared = 0;
+    for (let i = 0; i + 1 < validParts.length; i++)
+      if (clearAssocPair(validParts[i], validParts[i + 1])) cleared++;
+    cleared += clearAssocChains(word, py);
+    if (!cleared && !coined && !preset && validParts.length < 2 && !isBlacklisted(word, py))
+      return { ok: false, error: `词不存在：${word}` };
+    // 2. 自造词墓碑 / 预置学习记录清理，并清以它为两端的全部关联
+    if (row && !row.deleted) {
+      if (coined) qUserTombstone.run(word, py);
+      else qUserDel.run(word, py); // 预置词自动学习记录：清掉免得移出黑名单时旧分复活
     }
-    // 3. 预置词：进黑名单（已有学习记录一并清掉，免得移出黑名单时旧分复活）
-    if (preset) {
-      if (row && !row.deleted) qUserDel.run(word, py);
-      blacklist.add(wkey(word, py));
-      qBlackPut.run(word, py);
-      exactCache.delete(py); charsCache.delete(py);
-      return { ok: true, action: 'blacklisted', text: word, pinyin: py };
-    }
-    // 带构成但无关联可断：幂等回 associationCleared（组合本就不是词条）
-    if (validParts.length >= 2) return { ok: true, action: 'associationCleared', text: word, pinyin: py };
-    return { ok: false, error: `词不存在：${word}` };
+    clearAssocsOf(word, py);
+    // 3. 最后统一进黑名单：所有删词路径都走，查询时过滤，避免再次出现
+    blacklist.add(wkey(word, py));
+    qBlackPut.run(word, py);
+    exactCache.delete(py); charsCache.delete(py);
+    const action = preset ? 'blacklisted' : coined ? 'userWordDeleted' : 'associationCleared';
+    return { ok: true, action, text: word, pinyin: py, blacklisted: true };
   }
 
   return { queryCandidates, firstWordKeys, learn, rollbackLearn, assocHeat, addWord, deleteWord, compose, learnSegments, splitSyllables, clearCache: () => exactCache.clear() };

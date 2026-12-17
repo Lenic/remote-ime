@@ -649,7 +649,7 @@ test('commit segments + autoCoin：空+隙自动造词首选；多词连接不�
   c.close();
 });
 
-test('word.delete：三语义回 word.ok.action，未声明 wordManage 拒绝', async () => {
+test('word.delete：全清+统一黑名单回 word.ok.action，未声明 wordManage 拒绝', async () => {
   const c = await connect();
   await hello(c, { capabilities: ['candidates', 'config', 'commit', 'wordManage'] });
   const del = async (extra) => {
@@ -666,11 +666,19 @@ test('word.delete：三语义回 word.ok.action，未声明 wordManage 拒绝', 
   c.send({ type: 'word.add', seq: 11, text: '空袭', pinyin: 'kongxi' });
   r = await c.waitFor(m => m.type === 'word.ok');
   assert.strictEqual(r.action, 'unblacklisted');
-  // 自造词 → userWordDeleted
-  c.send({ type: 'word.add', seq: 12, text: '空隙', pinyin: 'kongxi' });
+  // 自造词 → userWordDeleted，并统一进黑名单：自动 commit 重学不复活
+  // （用事仙避开与后续空隙造词测试共享同一用户库的顺序依赖）
+  c.send({ type: 'word.add', seq: 12, text: '事仙', pinyin: 'shixian' });
   await c.waitFor(m => m.type === 'word.ok');
-  r = await del({ text: '空隙', pinyin: 'kongxi' });
+  r = await del({ text: '事仙', pinyin: 'shixian' });
   assert.strictEqual(r.action, 'userWordDeleted');
+  c.send({ type: 'commit', seq: 13, commitId: 'del-revive', text: '事仙', pinyin: 'shixian', autoCoin: true,
+           segments: [{ text: '事', pinyin: 'shi' }, { text: '仙', pinyin: 'xian' }] });
+  const ok3 = await c.waitFor(m => m.type === 'commit.ok' || m.type === 'error');
+  assert.strictEqual(ok3.coined, undefined, '黑名单词自动造词不复活');
+  c.send({ type: 'query', seq: 14, code: 'uixm', page: 0 });
+  q = await c.waitFor(m => m.type === 'candidates');
+  assert.ok(!q.items.some(i => i.text === '事仙'), '删后候选不出现');
   c.close();
   const c2 = await connect();
   await hello(c2);

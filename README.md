@@ -151,16 +151,18 @@ node tools/build-dict.js ./rime-ice server/dict.db
 | commit 自动造词（普通/整句统一） | 不用快捷键：commit 上屏时自动判断，本次组合多段、总长 2–8 字且含单字段（如空+隙）记为新词进用户档；多个词连接（如我们+学习）只记关联。单字、超 8 字、含原样编码不造 |
 | 整句模式学习 | 与普通模式同一判断；只有最终确认上屏后才学习，组合/选段/锁定过程中不记 |
 | 手工造词（兜底） | 命令 `addWord` 默认不绑键，可在 `ime-keybindings` 自行绑；服务端 `word.add`，长度 2–8 字、编码归一全拼无调，在黑名单则先移出 |
-| 删词 | 命令 `M-x ime-delete-word`（命令名 `deleteWord`）删当前高亮候选，只给命令、默认不预绑键，可在 `ime-keybindings` 里绑；三语义由服务端判定，见下表 |
+| 删词 | 命令 `M-x ime-delete-word`（命令名 `deleteWord`）删当前高亮候选，只给命令、默认不预绑键，可在 `ime-keybindings` 里绑；服务端一次删净并统一进黑名单，见下表 |
 | 删字回滚 | 上屏后 2 秒内删字（退格/选中删除/选中覆盖），按累计删除字数回滚被删范围涉及的频次、段间关联与自动造词增量；没删到的保留，超窗口不撤 |
 
-删词三语义（判定在服务端，前端只报 text/pinyin 及构成 parts）：
+删词（判定在服务端，前端只报 text/pinyin 及构成 parts）：同一候选
+可能同时是自造词又有关联组合、或预置词 + 段间关联，所以一次删净，
+不只查一头：
 
-| 删除对象 | 语义 |
+| 步骤 | 语义 |
 |---|---|
-| 关联组合（带构成且段间有关联） | 断段间关联、热度归 0，组成词不受影响 |
-| 用户自造词（含自动造词、手工造的预置词） | 墓碑删除，并清以它为两端的全部关联；同词是预置词时回落预置档，不进黑名单 |
-| 预置词（含只有自动学习记录的） | 进黑名单永不再出现，查询时过滤；手工再造词自动移出黑名单 |
+| 清关联 | 构成段间关联、能拼成该词的关联链、以它为两端的全部关联都断掉，组成词不受影响 |
+| 删词条 | 自造词（含自动造词、手工造的预置词）墓碑删除；预置学习记录一并清 |
+| 进黑名单 | 所有删词路径最后统一进黑名单，查询时过滤避免再次出现；自动重学不复活，只有手工再造词移出 |
 
 自造词的管理与类型转换后续在 Node 端以网页工具提供
 （不只手工添加），见 [v2 后续规划 §8](docs/v2/后续规划.md#8-自造词工具node-端网页管理页)；
@@ -191,7 +193,7 @@ WebSocket，JSON 一帧一条。核心消息：
 - `query{seq,code,page,pageSize}` → `candidates{seq,items,hasMore}`（逐词模式）
 - `commit{commitId,text,pinyin,segments?,autoCoin?}`：学习用户词与搭配；普通模式整批带 `segments` + `autoCoin`，服务端判断造词/关联
 - `commit.undo{commitId,deletedChars}`：2 秒内删字回滚学习增量
-- `word.add` / `word.delete` → `word.ok`：手工造词 / 删词三语义
+- `word.add` / `word.delete` → `word.ok`：手工造词 / 删词全清+统一黑名单
 - `context.clear` / `context.reset`：句子结束 / 断链
 - `composition.*` → `composition.state` / `composition.committed`：整句组合会话（整句模式）
 - 出错返回 `error{code,message}`

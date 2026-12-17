@@ -239,8 +239,8 @@
        (message "ime: %s「%s」"
                 (pcase (alist-get 'action msg)
                   ("added" "已存词") ("unblacklisted" "已移出黑名单并存词")
-                  ("blacklisted" "已删词（进黑名单）") ("userWordDeleted" "已删自造词")
-                  ("associationCleared" "已断关联") (_ "已处理"))
+                  ("blacklisted" "已删词（进黑名单）") ("userWordDeleted" "已删自造词（进黑名单）")
+                  ("associationCleared" "已删词（断关联并进黑名单）") (_ "已处理"))
                 (alist-get 'text msg))
        ;; 删词后候选立刻刷新，免得还看到已删的词
        (when (member (alist-get 'action msg)
@@ -923,8 +923,8 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
   "删当前高亮候选（命令 deleteWord，默认不绑键，Lenic 2026-12-18 定）。
 只给命令不预绑快捷键，用户可在 `ime-keybindings' 里自行绑
 （如 (deleteWord . \"C-d\")，但注意与组合中 deleteChar 冲突时后绑者为准）。
-三语义判定在服务端（02 §6.3）：关联组合断关联、自造词删除、
-预置词进黑名单；前端只报 text/pinyin，组合候选带 parts。
+判定在服务端（02 §6.3）：关联、自造词、预置学习记录一次删净，
+最后统一进黑名单；前端只报 text/pinyin，组合候选带 parts。
 整句组合中删光标处高亮候选，逐词模式删当前页高亮候选。"
   (interactive)
   (cond
