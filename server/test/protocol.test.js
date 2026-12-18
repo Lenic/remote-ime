@@ -783,6 +783,7 @@ test('组合：词中间选关联组合按 parts 拆段锁定、上屏逐段学�
   const done = await op(c, { type: 'composition.select', compositionId: 'cmb1', index: i });
   assert.strictEqual(done.type, 'composition.committed', '锁到句尾即整句上屏');
   assert.strictEqual(done.text, '我们现再去吃饭');
+  assert.strictEqual(done.coined, undefined, '左半边「现」是系统原样锁的，不算单字段，不造词（Muse 审 PR #8）');
   // 逐段学：记了 再去→吃饭 的关联，没把「再去吃饭」当一个词学
   c.send({ type: 'query', seq: 960, code: 'zlquiifj', page: 0 });
   const q = await c.waitFor(m => m.type === 'candidates' && m.seq === 960);

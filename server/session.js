@@ -502,13 +502,15 @@ function createSessionManager({
           c.history.push(c.locks);
           c.locks = [...c.locks.filter(l => l.end <= lock.start || l.start >= lock.end), ...newLocks];
           // 在词中间选字（C-f/C-b 停在词里）：同一个词里光标左边的字按原样锁住，
-          // 不然它会单独重新解码成别的字（「实践」改「践」时「实」变成「是」）
+          // 不然它会单独重新解码成别的字（「实践」改「践」时「实」变成「是」）。
+          // 这段是系统切出来的（artificial），不是用户逐字拼的：上屏时不算自动造词
+          // 判断里的单字段（v2 §1.8，Muse 审 PR #8）
           const host = segs.find(sg => sg.start < start && start < sg.end && !sg.raw);
           if (host) {
             const syl = engine.splitSyllables(c.rawCode, host.start, host.end, host.pinyin, host.text);
             if (syl) {
               const k = (start - host.start) / 2;
-              c.locks.push({ start: host.start, end: start, word: [...host.text].slice(0, k).join(''), pinyin: syl.slice(0, k).join('') });
+              c.locks.push({ start: host.start, end: start, word: [...host.text].slice(0, k).join(''), pinyin: syl.slice(0, k).join(''), artificial: true });
             }
           }
           c.cursor = Math.min(c.rawCode.length, lock.end);

@@ -737,7 +737,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         const w = { word: lock.word, pinyin: lock.pinyin };
         for (const path of beams[i])
           beams[j].push({ cost: path.cost - assocDpBonus(path.last, w, assocHeat(path.last, w), spanUser, i, false),
-                          segs: [...path.segs, { start: 2 * i, end: lock.end, word: lock.word, pinyin: lock.pinyin, locked: true }],
+                          segs: [...path.segs, { start: 2 * i, end: lock.end, word: lock.word, pinyin: lock.pinyin, locked: true,
+                                                 ...(lock.artificial && { artificial: true }) }],
                           last: w });
         prune(j);
         continue;
@@ -879,7 +880,10 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         .map(([r]) => r);
       const combos = words.filter(c => c.parts).slice(0, 2);
       const ordered = [...words.filter(c => !c.parts || combos.includes(c)), ...others.filter(isChar)];
-      const room = Math.max(0, (cc.pageSize || 5) - cur.length);
+      // 每页很小时组合与「当前文字放第一页末位」不可兼得：组合优先（停在词中间就是要看
+      // 替代），当前文字排在第一页剩下的位置，放不下的溢出到第二页开头
+      const size = Math.max(1, cc.pageSize || 5);
+      const room = size - Math.min(cur.length, Math.max(0, size - combos.length));
       const first = [];
       let free = room - combos.length;
       for (const c of ordered) {
@@ -910,7 +914,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
                         { atEnd: cursor >= code.length, pageSize: opts.pageSize });
     return {
       segments: segs.map(sg => ({ start: sg.start, end: sg.end, code: code.slice(sg.start, sg.end),
-                                  text: sg.word, pinyin: sg.pinyin, locked: !!sg.locked, raw: !!sg.raw })),
+                                  text: sg.word, pinyin: sg.pinyin, locked: !!sg.locked, raw: !!sg.raw,
+                                  ...(sg.artificial && { artificial: true }) })),
       candidates, moreCandidates, candidatesAt: at, locks: vlocks,
     };
   }
@@ -952,7 +957,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       const text = segments.map(sg => sg.text).join('');
       const pinyin = segments.map(sg => sg.pinyin).join('');
       const len = [...text].length;
-      if (len >= 2 && len <= 8 && segments.some(sg => [...sg.text].length === 1)
+      // 单字段须是用户拼/选出来的：词中间选词时系统原样锁住的左半边（artificial）不算
+      if (len >= 2 && len <= 8 && segments.some(sg => [...sg.text].length === 1 && !sg.artificial)
           && !/\s/.test(text) && /^[a-z]+$/.test(pinyin)) coinable = { text, pinyin, len };
     }
     // 先移出黑名单、断掉黑名单期间攒下的能拼成它的关联链，再逐段学：

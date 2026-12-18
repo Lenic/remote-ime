@@ -998,6 +998,27 @@ test('词中间：组合保底挤进第一页，每页更少时也在（v2 §1.8
   const e = fragmentData();
   const r = e.compose('womfxmzlquiifj', [], 6, null, { pageSize: 3 });
   assert.deepStrictEqual(r.candidates.slice(0, 3).map(c => c.word), ['再去吃饭', '在', '在去吃饭'], candStr(r));
+  // 每页 2 个、1 个时组合与「当前文字放第一页末位」不可兼得：组合优先，当前文字溢出到第二页开头（Muse 审 PR #8）
+  const r2 = e.compose('womfxmzlquiifj', [], 6, null, { pageSize: 2 });
+  assert.deepStrictEqual(r2.candidates.slice(0, 3).map(c => c.word), ['再去吃饭', '在', '在去吃饭'], candStr(r2));
+  const r1 = e.compose('womfxmzlquiifj', [], 6, null, { pageSize: 1 });
+  assert.deepStrictEqual(r1.candidates.slice(0, 3).map(c => c.word), ['再去吃饭', '在', '在去吃饭'], candStr(r1));
+});
+
+test('自动造词：系统原样锁住的左半边（artificial）不算单字段（Muse 审 PR #8）', { skip: !hasDict }, () => {
+  const e = mk();
+  const segs = [{ text: '我们', pinyin: 'women' }, { text: '现', pinyin: 'xian', artificial: true },
+                { text: '再去', pinyin: 'zaiqu' }, { text: '吃饭', pinyin: 'chifan' }];
+  assert.strictEqual(e.learnSegments(segs, null).coined, null, '只有系统切出的单字：不造词');
+  assert.ok(e.assocHeat(W('再去', 'zaiqu'), W('吃饭', 'chifan')) > 0, '段间关联照常学');
+  // 用户自己选的单字段照常造词（天气|很|号 里的「号」是用户选的）
+  const r = e.learnSegments([{ text: '天气', pinyin: 'tianqi' }, { text: '很', pinyin: 'hen', artificial: true },
+                             { text: '号', pinyin: 'hao' }], null);
+  assert.strictEqual(r.coined, '天气很号');
+  // compose 把 artificial 从锁定带到段上
+  const c = e.compose('womfxmzlquiifj', [{ start: 4, end: 6, word: '现', pinyin: 'xian', artificial: true },
+                                          { start: 6, end: 8, word: '再', pinyin: 'zai' }]);
+  assert.deepStrictEqual(c.segments.filter(s => s.artificial).map(s => s.text), ['现']);
 });
 
 test('词中间：组合不跨锁定段（v2 §1.8）', { skip: !hasDict }, () => {
