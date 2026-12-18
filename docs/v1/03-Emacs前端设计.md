@@ -28,7 +28,7 @@
 | 2026-12-18 | 二次审查修订（§5.1 对账）：本地退出后迟到的上屏回包对账（一致保留学习、不一致撤销学习）并通知服务端放弃组合；超时时标点等后续动作照常执行；插入失败放 kill-ring；看门狗先校验 seq 与组合 id，旧 error 不清看门狗不降级，internal error 立即退出 |
 | 2026-12-18 | 三审修订：internal error 按 seq 精确匹配在等的组合操作；迟到对账核对正文是否已删改；本地退出记录挤出时释放 marker |
 | 2026-12-18 | 冒烟修复：鉴权前只发 hello；只有 hello 的鉴权失败才停止自动重连（原先任何「未鉴权」报错都会关掉重连，连接建立后从此断线不重连，§3） |
-| 2026-12-19 | §7 区域镜像追踪（v2 §10.2 定稿，待实现）：两个 marker 标区域，区域内任何修改照实报 `context.edit`、光标报 `context.cursor`、封句裁剪报 `context.trim`；取代按命令分类的光标/删除推断 |
+| 2026-12-19 | §7 区域镜像追踪（v2 §10.2 定稿，待实现）：两个 marker 标区域，区域内任何修改照实报 `context.edit`、query 自带区域偏移与哈希、裁剪报 `context.trim`、跨边界即 `context.drop`；取代按命令分类的光标/删除推断（PR #12 审查后修订） |
 
 ## 目录
 
@@ -224,23 +224,33 @@ Emacs 是自动 context 的首选验证场：point、鼠标、周围文本都可
   - 删除链尾文字：发 `context.event delete` 按字数废弃；
     刚上屏 2 秒窗口内的删除已由 commit.undo 处理，不重复上报。
   - 本条由下方「区域镜像追踪」取代（2026-12-19 定稿，待实现），实现时删除。
-- 区域镜像追踪（v2 §10.2、01 §8.1，待实现）：
-  - 两个 marker 标区域 `[region-start, region-end]`，insertion-type 都为 nil，
-    输入法上屏时由前端显式推进 region-end；区域与 chainId 一一对应。
-  - 上屏：光标在区域内（含两端）则带 `regionOffset`/`regionLength` 插入；
-    不在则不带，以本次上屏开新区域、换新 chainId。组合预编辑不进区域。
-  - `after-change-functions`：修改范围与区域相交、或是紧贴 region-end 的插入，
-    都报 `context.edit`（偏移、删除字数、插入字数，≤64 字带文字）；
-    紧贴 region-start 的插入在区域外。紧贴 region-end 的非输入法插入
-    （如上屏后接着打英文）并入区域：先把 region-end 推过去再报。
-    输入法自己的上屏不报；输入法插入的标点也走这里，不再发 `comma`/`sentenceEnd`。
-  - `post-command-hook`：point 变了就报 `context.cursor`，离开区域报
-    `offset: null`；不看命令种类。
-  - 句末标点进入区域后，把 region-start 推到前一句开头，报 `context.trim`；
-    区域超过 512 字（如上屏后长时间打英文、没有句末标点）也从开头裁到 512 字。
-  - 收到 `context.regionDropped` 清 marker，下次上屏开新区域。
-  - indirect buffer、`revert-buffer`、hook 被抑制等改动前端不知道，
-    靠每条消息带的 `regionLength` 由服务端发现。
+- 区域镜像追踪（v2 §10.2、01 §8.1，PR #12 审查后修订，待实现）：
+  - 区域绑定 base buffer（`(or (buffer-base-buffer) (current-buffer))`），两个 marker：
+    region-start insertion-type 为 t、region-end 为 nil——紧贴开头的插入落在区域外、
+    紧贴末尾的插入不自动并入。输入法在区域开头上屏后显式把 region-start 拉回插入点，
+    在末尾上屏后显式推进 region-end。区域与 chainId 一一对应。
+  - 哈希：`save-restriction` + `widen` 后取 `buffer-substring-no-properties`，
+    `(encode-coding-string s 'utf-8-unix t)` 再 `secure-hash 'sha1`，取前 16 位；
+    含非 Unicode 字符就丢弃区域。窄化不影响偏移（marker 与 after-change 都是绝对位置）。
+  - query / 组合消息：组合插入点（无组合时为 point）在区域内（含两端）就带
+    `regionOffset` + `regionHash`，否则不带。不另报光标移动，不看命令种类。
+  - 普通模式上屏：先插入，再发 commit 带插入偏移与插入后哈希；插入点不在区域内
+    就以本次上屏开新区域（`regionOpen`、新 chainId）。整句模式收到
+    `composition.committed` 插入成功后发 `context.place`；插入失败不发。
+  - `after-change-functions` **全局**挂（不用 buffer-local，切 major mode 的
+    `kill-all-local-variables` 不会摘掉），按 base buffer 过滤，indirect buffer 里的
+    修改照报（位置与 base 一致）。修改在区域内、或是紧贴 region-end 的纯插入
+    （先推 region-end 再报）→ `context.edit`，带完整插入文字和修改后哈希；
+    跨过区域任一端、或插入超过 512 字 → `context.drop`。
+    输入法自己的上屏只用一个动态变量包住那一次 `insert`，不包整个命令：
+    electric-pair 的闭合括号、auto-fill 换行、abbrev 展开是后续独立修改，照报。
+    输入法插入的标点也走 `context.edit`，不再发 `comma`/`sentenceEnd`。
+  - `post-command-hook`：光标在区域内且不在组合中时扫描句子边界，
+    区域开头裁到光标所在句的前一句开头，发 `context.trim`；仍超过 512 字就丢弃区域。
+  - 切到别的 buffer 是暂停，不发 `bufferChanged`、不丢区域；回来后下一条消息靠哈希确认。
+    在别处上屏（开新区域）时旧区域自然丢弃。
+  - 关闭 ime-mode 时发 `context.drop`；断线/重连清区域、换新 chainId；
+    收到 `context.regionDropped` 清 marker，下次上屏开新区域。
 - 句末/逗号标点见 §4。
 
 ## 8. commit.undo 触发（full 等级，已实现）
