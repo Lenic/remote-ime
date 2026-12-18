@@ -476,14 +476,17 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   // 空 code + context = 联想下一词（01 §6）：候选由关联表生成。
   function predictNext(contexts, page, pageSize) {
     // 联想预测的是「紧跟光标的下一个词」，关联记的是「紧跟某词」：只有链尾的
-    // 后继是直接证据，前文各词的后继只作补位。所以按距链尾分层：先链尾的后继，
-    // 链尾的出完才轮到再往前一词的，层内按统一 learnedScore 排。不能把远处词的
-    // 热度衰减后与链尾混排：衰减只压热度、压不了使用次数，远处转正的后继
-    // （101 档）照样压过链尾试用期的后继（70 档）。单字仍排在所有词之后。
+    // 后继是直接证据，前文各词的后继只作补位。所以按上下文分层：每个上下文词的
+    // 后继是一层，层的先后看该词的有效权重 ctxWeight（weight × 距链尾衰减），
+    // 常规链上就是链尾先、往前依次补位；显式 context 把链尾权重压得比前文还低时
+    // 照权重来。层内按统一 learnedScore 排——同一层的后继共享同一个权重，
+    // 权重不改层内先后，所以不拿权重去缩放热度。不能把各层热度按权重缩放后混排：
+    // 缩放只压热度、压不了使用次数，远处转正的后继（101 档）照样压过链尾试用期
+    // 的后继（70 档）。单字仍排在所有词之后。
     const m = new Map();
     contexts.forEach((c, ci) => {
       if (!((c.weight ?? 1) > 0)) return;
-      const dist = contexts.length - 1 - ci;
+      const dist = contexts.length - 1 - ci, tw = ctxWeight(contexts, ci);
       const nexts = assoc.get(wkey(c.word, c.pinyin));
       if (!nexts) return;
       for (const [nk, a] of nexts) {
@@ -495,13 +498,14 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         const score = learnedScore(heat, a.uses, false)
           - (isDemoted(word, pinyin) ? DEMOTE_PENALTY : 0);
         const old = m.get(nk);
-        if (!old || dist < old.dist || (dist === old.dist && score > old.score))
-          m.set(nk, { word, pinyin, layer: 'user', heat, score, dist });
+        const better = !old || tw > old.tw || (tw === old.tw && (dist < old.dist
+          || (dist === old.dist && score > old.score)));
+        if (better) m.set(nk, { word, pinyin, layer: 'user', heat, score, dist, tw });
       }
     });
     const list = [...m.values()].sort((a, b) =>
-      isChar(a) - isChar(b) || a.dist - b.dist || b.score - a.score)
-      .map(({ dist, ...r }) => r);
+      isChar(a) - isChar(b) || b.tw - a.tw || a.dist - b.dist || b.score - a.score)
+      .map(({ dist, tw, ...r }) => r);
     return { items: list.slice(page * pageSize, page * pageSize + pageSize),
              hasMore: list.length > (page + 1) * pageSize, total: list.length };
   }

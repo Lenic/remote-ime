@@ -1177,3 +1177,14 @@ test('上下文联动：联想按距链尾分层，远处转正的后继不压�
   assert.deepStrictEqual(items.slice(0, 2).map(i => i.word), ['事先', '中国'],
     `链尾后继在前、远处后继补位：${items.map(i => `${i.word}:${i.score}`).join(' ')}`);
 });
+
+test('上下文联动：联想层的先后看有效权重，显式 context 把链尾压得更低时前文先出', { skip: !hasDict }, () => {
+  const e = mk();
+  e.learn('中国', 'zhongguo', W('我们', 'women'));
+  e.learn('事先', 'shixian', W('提前', 'tiqian'));
+  const order = (tail) => e.queryCandidates('', 0, 5,
+    { contexts: [W('我们', 'women'), { ...W('提前', 'tiqian'), weight: tail }] }).items.slice(0, 2).map(i => i.word);
+  assert.deepStrictEqual(order(1), ['事先', '中国'], '常规：链尾先');
+  assert.deepStrictEqual(order(0.35), ['事先', '中国'], '链尾逗号降权 0.35 仍高于前一词 0.35');
+  assert.deepStrictEqual(order(0.01), ['中国', '事先'], '链尾权重 0.01 低于前文 0.35：前文先');
+});
