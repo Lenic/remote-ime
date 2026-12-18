@@ -18,6 +18,7 @@ const CHAR_PENALTY = 8;         // 切分：单字词的额外代价，防止常
 const BEAM = 8;                 // 切分：每个位置保留的候选路径数
 const PREFIX_PER_LENGTH = 8;    // 逐词候选：每种长度最多给几个词
 const PREFIX_SINGLE_CHARS = 30; // 逐词候选：首音节单字最多给几个
+const TAIL_SPAN_WORDS = 3;      // 整句末尾跨段整词（v2 §1.8）：最多补几个双字词
 
 const DAY = 86400e3;
 const HALF_LIFE = 30 * DAY;     // 用户词频与关联热度的半衰期
@@ -774,27 +775,44 @@ function createEngine({ dict, user, now = () => Date.now() }) {
 
   // 光标处的候选：从 at 开始的各种长度的词。当前段同长度的在前（当前文字排第一），
   // 其余长度长的在前；不跨过后面锁定段的起点。keys 为候选占的按键数。
-  function composeCandidates(code, options, partialKey, locks, segs, at, prev, fullChars) {
+  // 光标停在词中间（v2 §1.8）：上下文取光标前同一个词里的字；另从光标到下一个
+  // 锁定段起点（没有则到句尾）这段编码按普通模式的候选池补进关联组合（最多 2 个，
+  // 保证进第一页）；与当前显示文字相同的候选放第一页末位。
+  // 光标在末尾（v2 §1.8 末尾跨段整词）：最后两段都是未锁定的单字时，补上覆盖
+  // 这两段的双字词，排在当前文字之后、单字之前；这类候选带 start（自己的起点）。
+  // 组合候选带 parts（会话层按它拆成多个锁定段）。
+  function composeCandidates(code, options, partialKey, locks, segs, at, prev, fullChars, cc = {}) {
     const n = options.length;
     const seg = segs.find(sg => sg.start === at);
+    const host = seg ? null : segs.find(sg => sg.start < at && at < sg.end && !sg.raw);
     const before = segs.find(sg => sg.end === at && !sg.raw);
-    const ctx = before ? { word: before.word, pinyin: before.pinyin } : prev;
+    let ctx = before ? { word: before.word, pinyin: before.pinyin } : prev;
+    let hostLeft = null, hostRest = null;
+    if (host) {
+      const syl = splitSyllables(code, host.start, host.end, host.pinyin, host.word);
+      if (syl) {
+        const k = (at - host.start) / 2, chars = [...host.word];
+        hostLeft = { word: chars.slice(0, k).join(''), pinyin: syl.slice(0, k).join('') };
+        hostRest = { word: chars.slice(k).join(''), keys: host.end - at };
+        ctx = hostLeft; // 光标前同一个词里的字：选中后会被原样锁定，就是实际上文
+      }
+    }
     const out = [];
     const seen = new Set();
     let moreChars = false;
-    const push = (r, keys) => {
+    const push = (r, keys, extra) => {
       if (seen.has(r.word)) return;
       seen.add(r.word);
-      out.push({ word: r.word, pinyin: r.pinyin, layer: r.layer, score: r.score ?? r.freq, keys });
+      out.push({ word: r.word, pinyin: r.pinyin, layer: r.layer, score: r.score ?? r.freq, keys, ...extra });
     };
+    let stop = Infinity;
+    for (const l of locks) if (l.start > at && l.start < stop) stop = l.start;
     if (partialKey && at === 2 * n) { // 落单声母键：按声母前缀给单字和词
       const c = singleCache[partialKey];
       const demotedLast = rows => [...rows.filter(r => !isDemoted(r.word, r.pinyin)), ...rows.filter(r => isDemoted(r.word, r.pinyin))];
       if (c) { demotedLast(c.chars.filter(r => !isBlacklisted(r.word, r.pinyin))).slice(0, 20).forEach(r => push(r, 1)); c.words.filter(r => r.layer === 'base' && !isBlacklisted(r.word, r.pinyin)).slice(0, 10).forEach(r => push(r, 1)); }
     } else if (at % 2 === 0 && at < 2 * n) {
       const i = at / 2;
-      let stop = Infinity;
-      for (const l of locks) if (l.start > at && l.start < stop) stop = l.start;
       const maxL = Math.min(n - i, MAX_WORD_SYLLABLES, Math.floor((stop - at) / 2));
       const curL = seg && !seg.raw && seg.end % 2 === 0 ? (seg.end - seg.start) / 2 : 0;
       const lengths = [];
@@ -804,6 +822,21 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         const words = spanWords(options, i, i + L).sort(rankCmp(ctx));
         words.slice(0, L === curL ? 10 : (L === 1 ? 20 : 8)).forEach(r => push(r, 2 * L));
       }
+      // 词中间：光标到下一个锁定段（没有则句尾，不含末尾落单声母）这段编码的普通模式
+      // 候选池，取其中的关联组合与词（单字已在上面给出）；排除比这段编码更长的前缀补全
+      // 与只覆盖到声母的匹配：汉字数须正好等于占的音节数
+      if (host) {
+        const subEnd = Math.min(stop, 2 * n);
+        if (subEnd - at >= 4) {
+          for (const r of queryCandidates(code.slice(at, subEnd), 0, 200, { prev: ctx }).items) {
+            const keys = r.consumed;
+            if (!(keys >= 4 && keys % 2 === 0 && keys <= subEnd - at) || hanChars(r.word) !== keys / 2) continue;
+            const combo = r.parts && r.parts.length > 1;
+            push(r, keys, combo ? { parts: r.parts.map(p => ({ word: p.word, pinyin: p.pinyin, keys: p.keys })),
+                                    ...(r.learned && { learned: true }) } : undefined);
+          }
+        }
+      }
       // 单字平时有上限；fullChars（翻页翻过了末页）时把这个音节剩下的单字接在末尾
       if (maxL >= 1) {
         const rest = syllableChars(options, i).filter(r => !seen.has(r.word));
@@ -811,17 +844,58 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         else moreChars = rest.length > 0;
       }
     }
-    // 当前段文字排第一（空格 = 确认当前）
+    let list = out;
     if (seg) {
-      const k = out.findIndex(c => c.word === seg.word && c.keys === seg.end - seg.start);
-      if (k > 0) out.unshift(...out.splice(k, 1));
+      // 当前段文字排第一（空格 = 确认当前）
+      const k = list.findIndex(c => c.word === seg.word && c.keys === seg.end - seg.start);
+      if (k > 0) list.unshift(...list.splice(k, 1));
+      // 末尾跨段整词（空袭问题）：只在光标在末尾、只往回跨一段
+      const prevSeg = segs[segs.length - 2];
+      const single = s => s && !s.raw && !s.locked && s.end - s.start === 2 && [...s.word].length === 1;
+      if (cc.atEnd && segs[segs.length - 1] === seg && single(seg) && single(prevSeg) && prevSeg.end === seg.start) {
+        const i0 = prevSeg.start / 2;
+        const pb = segs.find(sg => sg.end === prevSeg.start && !sg.raw);
+        const pctx = pb ? { word: pb.word, pinyin: pb.pinyin } : (prevSeg.start === 0 ? prev : null);
+        const cross = spanWords(options, i0, i0 + 2)
+          .filter(r => r.hanN === 2 && r.word !== prevSeg.word + seg.word && !seen.has(r.word))
+          .sort(rankCmp(pctx)).slice(0, TAIL_SPAN_WORDS)
+          .map(r => ({ word: r.word, pinyin: r.pinyin, layer: r.layer, score: r.score ?? r.freq, keys: 4, start: prevSeg.start }));
+        cross.forEach(r => seen.add(r.word));
+        const pos = list.length && list[0].word === seg.word ? 1 : 0;
+        list.splice(pos, 0, ...cross);
+      }
+    } else if (host) {
+      // 词在单字前；词之间长的在前、同长度按统一分数（v1/02 §5.2）。单字保持原顺序
+      // （补齐的单字只接在末尾）。关联组合最多 2 个，保证在第一页；与当前显示文字
+      // 相同的（光标到词尾的剩余部分，或光标到下一个锁定段/句尾的整段）放第一页末位
+      const subEnd = Math.min(stop, 2 * n);
+      const tail = segs.filter(sg => sg.start >= host.end && sg.end <= subEnd).map(sg => sg.word).join('');
+      const isCur = c => hostRest && ((c.word === hostRest.word && c.keys === hostRest.keys) ||
+                                      (c.word === hostRest.word + tail && c.keys === subEnd - at));
+      const cur = list.filter(isCur);
+      const others = list.filter(c => !isCur(c));
+      const words = others.filter(c => !isChar(c)).map((r, i) => [r, i])
+        .sort(([a, ai], [b, bi]) => b.keys - a.keys || rankScore(ctx, b) - rankScore(ctx, a) || ai - bi)
+        .map(([r]) => r);
+      const combos = words.filter(c => c.parts).slice(0, 2);
+      const ordered = [...words.filter(c => !c.parts || combos.includes(c)), ...others.filter(isChar)];
+      const room = Math.max(0, (cc.pageSize || 5) - cur.length);
+      const first = [];
+      let free = room - combos.length;
+      for (const c of ordered) {
+        if (first.length >= room) break;
+        if (combos.includes(c)) first.push(c);
+        else if (free > 0) { first.push(c); free--; }
+      }
+      list = [...first, ...cur, ...ordered.filter(c => !first.includes(c))];
     }
-    if (fullChars) return { list: out, more: false };
-    return { list: out.slice(0, 60), more: moreChars || out.length > 60 };
+    if (fullChars) return { list, more: false };
+    return { list: list.slice(0, 60), more: moreChars || list.length > 60 };
   }
 
   // 组合解码：返回段、光标处候选及候选起点。cursor 在末尾时候选给最后一段。
-  // opts.fullChars：候选不设单字上限（会话层在翻页翻过末页时才传）
+  // opts.fullChars：候选不设单字上限（会话层在翻页翻过末页时才传）；
+  // opts.pageSize：每页候选数（词中间时「当前文字放第一页末位」、组合保底用，缺省 5）
   function compose(code, locks = [], cursor = code.length, prev = null, opts = {}) {
     if (!code) return { segments: [], candidates: [], candidatesAt: 0 };
     const { options, partial: partialKey } = decode(code);
@@ -832,7 +906,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     if (cursor >= code.length) at = segs.length ? segs[segs.length - 1].start : 0;
     else at = Math.min(cursor - (cursor % 2), partialKey ? 2 * n : 2 * n - 2);
     const { list: candidates, more: moreCandidates } =
-      composeCandidates(code, options, partialKey, vlocks, segs, at, prev, !!opts.fullChars);
+      composeCandidates(code, options, partialKey, vlocks, segs, at, prev, !!opts.fullChars,
+                        { atEnd: cursor >= code.length, pageSize: opts.pageSize });
     return {
       segments: segs.map(sg => ({ start: sg.start, end: sg.end, code: code.slice(sg.start, sg.end),
                                   text: sg.word, pinyin: sg.pinyin, locked: !!sg.locked, raw: !!sg.raw })),

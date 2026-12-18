@@ -305,7 +305,8 @@ function createSessionManager({
       // 会错开半个音节，打第二个键又对齐了。解码只用有效的（engine 内部过滤），状态里保留。
       // 单字平时有上限；翻页翻过末页后（fullVersion 等于当前版本）才不设上限。
       // 任何编辑、移光标、确认都会让 version 变化，自动回到有上限的列表。
-      return engine.compose(c.rawCode, c.locks, c.cursor, prevWord(), { fullChars: c.fullVersion === c.version });
+      return engine.compose(c.rawCode, c.locks, c.cursor, prevWord(),
+                            { fullChars: c.fullVersion === c.version, pageSize: pageSizeOf() });
     }
 
     function sendCompState(seq, r) {
@@ -332,7 +333,9 @@ function createSessionManager({
         rawCode: c.rawCode, cursor: c.cursor, cursorOffset,
         preview: r.segments.map(sg => ({ text: sg.text, locked: sg.locked })),
         codeDisplay: after ? [spaced(before), '|', spaced(after)].filter(Boolean).join(' ') : spaced(c.rawCode),
-        candidates: r.candidates.slice(page * size, page * size + size).map(i => ({ ...candidateOut(i), keys: i.keys })),
+        // start：候选自己的起点，只在不同于当前候选位置时给（末尾跨段整词，v2 §1.8），旧前端忽略
+        candidates: r.candidates.slice(page * size, page * size + size)
+          .map(i => ({ ...candidateOut(i), keys: i.keys, ...(i.start !== undefined && i.start !== r.candidatesAt && { start: i.start }) })),
         page, hasMore: r.candidates.length > (page + 1) * size || !!r.moreCandidates,
         selected: c.selected - page * size, selecting: c.selecting, canUndo: c.history.length > 0,
       });
@@ -483,22 +486,29 @@ function createSessionManager({
           const segs = r.segments;
           const isLast = segs.length && segs[segs.length - 1].start === at;
           const seg = segs.find(sg => sg.start === at);
-          const isCurrent = seg && seg.text === cand.word && seg.end - seg.start === cand.keys;
+          const start = cand.start ?? at; // 末尾跨段整词从前一段起（v2 §1.8）
+          const isCurrent = seg && start === at && seg.text === cand.word && seg.end - seg.start === cand.keys;
           // 决断 #14：最后一段确认当前文字 = 整句上屏
           if (isCurrent && isLast) return compCommit(msg.seq);
           // 否则选中即锁定，其余未锁定段重新解码，光标推进到这段之后；
           // 锁定到了末尾（整串都确认完）才整句上屏，选了更短的词就继续编辑剩下的部分
-          const lock = { start: at, end: at + cand.keys, word: cand.word, pinyin: cand.pinyin };
+          // 关联组合按构成 parts 拆成多个锁定段（上屏逐段学习，同普通模式组合，v2 §1.8）
+          const lock = { start, end: start + cand.keys, word: cand.word, pinyin: cand.pinyin };
+          const newLocks = [];
+          if (cand.parts && cand.parts.length > 1) {
+            let p = start;
+            for (const part of cand.parts) { newLocks.push({ start: p, end: p + part.keys, word: part.word, pinyin: part.pinyin }); p += part.keys; }
+          } else newLocks.push(lock);
           c.history.push(c.locks);
-          c.locks = [...c.locks.filter(l => l.end <= lock.start || l.start >= lock.end), lock];
+          c.locks = [...c.locks.filter(l => l.end <= lock.start || l.start >= lock.end), ...newLocks];
           // 在词中间选字（C-f/C-b 停在词里）：同一个词里光标左边的字按原样锁住，
           // 不然它会单独重新解码成别的字（「实践」改「践」时「实」变成「是」）
-          const host = segs.find(sg => sg.start < at && at < sg.end && !sg.raw);
+          const host = segs.find(sg => sg.start < start && start < sg.end && !sg.raw);
           if (host) {
             const syl = engine.splitSyllables(c.rawCode, host.start, host.end, host.pinyin, host.text);
             if (syl) {
-              const k = (at - host.start) / 2;
-              c.locks.push({ start: host.start, end: at, word: [...host.text].slice(0, k).join(''), pinyin: syl.slice(0, k).join('') });
+              const k = (start - host.start) / 2;
+              c.locks.push({ start: host.start, end: start, word: [...host.text].slice(0, k).join(''), pinyin: syl.slice(0, k).join('') });
             }
           }
           c.cursor = Math.min(c.rawCode.length, lock.end);

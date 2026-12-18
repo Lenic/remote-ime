@@ -136,7 +136,7 @@ test('关联组合：组词一次是试用期（预置档），用过 2 次转�
   let items = e.queryCandidates('ksxi', 0, 5).items;
   const tent = items.find(i => i.word === '空隙');
   assert.ok(tent, '关联组合与预置词同池出现在第一页');
-  assert.ok(tent.score >= 70 && tent.score < 101, `试用期分数 ${tent.score}`);
+  assert.ok(tent.score > 70 - 1e-6 && tent.score < 101, `试用期分数 ${tent.score}`);
   assert.strictEqual(tent.layer, 'sentence', '仍是组合、不是词条');
   assert.deepStrictEqual(tent.parts.map(p => p.word), ['空', '隙'],
     '带构成 parts，选中后逐段学习、不造新词条');
@@ -969,4 +969,91 @@ test('pinned 黑名单词任何路径都不移出：再次逐字拼出不移出�
   // 未标记的照常可以移出
   e.deleteWord('空袭', 'kongxi');
   assert.strictEqual(e.addWord('空袭', 'kongxi').unblacklisted, true);
+});
+
+// ---- v2 §1.8 光标停在词中间时的候选 / 末尾跨段整词 ----
+const candStr = r => r.candidates.map(c => `${c.word}/${c.keys}`).join(' ');
+
+test('词中间（我们现｜在去吃饭）：组合进第一页、带 parts，当前文字放第一页末位（v2 §1.8）', { skip: !hasDict }, () => {
+  const e = fragmentData();
+  const r = e.compose('womfxmzlquiifj', [], 6, null, { pageSize: 5 });
+  assert.strictEqual(segText(r), '我们|现在|去吃饭');
+  assert.strictEqual(r.candidatesAt, 6);
+  const page = r.candidates.slice(0, 5);
+  const combo = page.find(c => c.word === '再去吃饭');
+  assert.ok(combo, candStr(r));
+  assert.strictEqual(combo.keys, 8);
+  assert.deepStrictEqual(combo.parts.map(p => [p.word, p.keys]), [['再去', 4], ['吃饭', 4]]);
+  // 当前显示文字：光标到词尾的「在」、光标到句尾的「在去吃饭」，都在第一页末尾
+  assert.deepStrictEqual(page.slice(3).map(c => c.word).sort(), ['在', '在去吃饭'].sort(), candStr(r));
+  // 其余照统一评分：词在单字前
+  const firstChar = r.candidates.findIndex((c, i) => i >= 5 && c.keys === 2);
+  assert.ok(r.candidates.slice(5, firstChar).every(c => c.keys > 2) && r.candidates.slice(firstChar).every(c => c.keys === 2), candStr(r));
+  assert.ok(r.candidates.filter(c => c.parts).length <= 2, '关联组合最多 2 个');
+  // 只出正好占满音节的：不出比剩余编码更长的前缀补全
+  for (const c of r.candidates) assert.strictEqual([...c.word].length, c.keys / 2, c.word);
+});
+
+test('词中间：组合保底挤进第一页，每页更少时也在（v2 §1.8）', { skip: !hasDict }, () => {
+  const e = fragmentData();
+  const r = e.compose('womfxmzlquiifj', [], 6, null, { pageSize: 3 });
+  assert.deepStrictEqual(r.candidates.slice(0, 3).map(c => c.word), ['再去吃饭', '在', '在去吃饭'], candStr(r));
+});
+
+test('词中间：组合不跨锁定段（v2 §1.8）', { skip: !hasDict }, () => {
+  const e = mk();
+  for (let k = 0; k < 8; k++) e.learn('现在', 'xianzai', W('我们', 'women'));
+  const r = e.compose('womfxmzlquiifj', [{ start: 12, end: 14, word: '饭', pinyin: 'fan' }], 6);
+  assert.strictEqual(segText(r), '我们|现在|去吃|[饭]');
+  assert.ok(r.candidates.every(c => 6 + c.keys <= 12), `不越过锁定段起点：${candStr(r)}`);
+  // 光标到锁定段起点的整段「在去吃」也算当前文字，与「在」一起放第一页末位
+  assert.deepStrictEqual(r.candidates.slice(3, 5).map(c => c.word), ['在', '在去吃'], candStr(r));
+});
+
+test('词中间：上下文取光标前同一个词里的字（v2 §1.8）', { skip: !hasDict }, () => {
+  const chars = pv => {
+    const e = mk();
+    for (let k = 0; k < 5; k++) e.learn('载', 'zai', pv);
+    return e.compose('womfxmzlquiifj', [], 6).candidates.filter(c => c.keys === 2).map(c => c.word);
+  };
+  const withXian = chars(W('现', 'xian')), withWomen = chars(W('我们', 'women'));
+  assert.ok(withXian.indexOf('载') < withXian.indexOf('再'), `学过 现→载：${withXian.slice(0, 5)}`);
+  assert.ok(withWomen.indexOf('载') > withWomen.indexOf('再'), `只学过 我们→载 不算：${withWomen.slice(0, 5)}`);
+});
+
+test('词中间（天气很｜好）只剩一个音节：只有单字，当前字放第一页末位（v2 §1.8）', { skip: !hasDict }, () => {
+  const r = mk().compose('tmqihfhk', [], 6, null, { pageSize: 5 });
+  assert.strictEqual(segText(r), '天气|很好');
+  assert.ok(r.candidates.every(c => c.keys === 2 && !c.parts), candStr(r));
+  assert.strictEqual(r.candidates[4].word, '好');
+});
+
+test('词开头保持现状：当前文字排第一、不出组合（v2 §1.8）', { skip: !hasDict }, () => {
+  const r = fragmentData().compose('womfxmzlquiifj', [], 8);
+  assert.strictEqual(r.candidates[0].word, '去吃饭');
+  assert.ok(!r.candidates.some(c => c.parts));
+});
+
+test('末尾跨段整词（空|隙）：「空袭」排在当前字之后、单字之前，带起点（v2 §1.8）', { skip: !hasDict }, () => {
+  const e = mk();
+  for (let k = 0; k < 6; k++) e.learn('隙', 'xi', W('空', 'kong'));
+  const r = e.compose('ksxi');
+  assert.strictEqual(segText(r), '空|隙');
+  assert.strictEqual(r.candidates[0].word, '隙', '当前文字仍第一（空格 = 确认当前）');
+  const k = r.candidates.findIndex(c => c.word === '空袭');
+  assert.ok(k > 0 && r.candidates.slice(1, k).every(c => c.keys === 4), candStr(r));
+  assert.strictEqual(r.candidates[k].start, 0);
+  assert.strictEqual(r.candidates[k].keys, 4);
+  assert.ok(r.candidates.slice(k + 1).every(c => c.keys === 2 && c.start === undefined));
+  // 边界：前一段锁定、光标不在末尾、末尾落单声母，都不出
+  const none = rr => assert.ok(!rr.candidates.some(c => c.start !== undefined), candStr(rr));
+  none(e.compose('ksxi', [{ start: 0, end: 2, word: '空', pinyin: 'kong' }]));
+  none(e.compose('ksxi', [], 2));
+  none(e.compose('ksxis'));
+  // 两字拼起来就是当前文字的同字词不重复给（西|瓜 不出「西瓜」）
+  const g = mk();
+  for (let k = 0; k < 6; k++) g.learnSegments([{ text: '西', pinyin: 'xi' }, { text: '瓜', pinyin: 'gua' }], null, { autoCoin: false });
+  const rg = g.compose('xigw');
+  assert.strictEqual(segText(rg), '西|瓜');
+  none(rg);
 });

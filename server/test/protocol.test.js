@@ -767,3 +767,49 @@ test('组合 cancel 带本地文字对账：不一致回滚学习、一致保留
   assert.strictEqual(bad.type, 'error');
   c.close();
 });
+
+test('组合：词中间选关联组合按 parts 拆段锁定、上屏逐段学习（v2 §1.8）', async () => {
+  const c = await connect();
+  await helloComp(c);
+  await typeKeys(c, 'cmb1', 'womfxmzlquiifj');
+  await op(c, { type: 'composition.move', compositionId: 'cmb1', to: 'start' });
+  let st;
+  for (let k = 0; k < 3; k++) st = await op(c, { type: 'composition.move', compositionId: 'cmb1', unit: 'char', delta: 1 });
+  assert.strictEqual(st.cursor, 6);
+  const i = st.candidates.findIndex(x => x.text === '再去吃饭');
+  assert.ok(i >= 0, `组合在第一页：${st.candidates.map(x => x.text)}`);
+  assert.deepStrictEqual(st.candidates[i].parts.map(p => p.word), ['再去', '吃饭']);
+  assert.strictEqual(st.candidates[i].start, undefined, '起点就是当前候选位置时不带 start');
+  const done = await op(c, { type: 'composition.select', compositionId: 'cmb1', index: i });
+  assert.strictEqual(done.type, 'composition.committed', '锁到句尾即整句上屏');
+  assert.strictEqual(done.text, '我们现再去吃饭');
+  // 逐段学：记了 再去→吃饭 的关联，没把「再去吃饭」当一个词学
+  c.send({ type: 'query', seq: 960, code: 'zlquiifj', page: 0 });
+  const q = await c.waitFor(m => m.type === 'candidates' && m.seq === 960);
+  const it = q.items.find(x => x.text === '再去吃饭');
+  assert.ok(it && it.parts && it.parts.length === 2, JSON.stringify(it));
+  assert.strictEqual(it.source, 'user', '段间关联已学');
+  c.close();
+});
+
+test('组合：末尾跨段整词带 start，选中覆盖前一段并整句上屏（v2 §1.8）', async () => {
+  const c = await connect();
+  await helloComp(c);
+  for (let k = 0; k < 6; k++) {
+    c.send({ type: 'commit', seq: 970 + k, text: '吗上', pinyin: 'mashang', autoCoin: false,
+             segments: [{ text: '吗', pinyin: 'ma' }, { text: '上', pinyin: 'shang' }] });
+    await c.waitFor(m => m.seq === 970 + k);
+  }
+  const st = await typeKeys(c, 'xs1', 'mauh');
+  assert.strictEqual(view(st), '吗|上');
+  assert.strictEqual(st.candidates[0].text, '上', '当前文字仍第一');
+  const i = st.candidates.findIndex(x => x.text === '马上');
+  assert.ok(i > 0, st.candidates.map(x => x.text).join(' '));
+  assert.strictEqual(st.candidates[i].start, 0);
+  assert.strictEqual(st.candidates[i].keys, 4);
+  const done = await op(c, { type: 'composition.select', compositionId: 'xs1', index: i });
+  assert.strictEqual(done.type, 'composition.committed');
+  assert.strictEqual(done.text, '马上');
+  assert.strictEqual(done.coined, undefined, '整词上屏不触发含单字段的自动造词');
+  c.close();
+});
