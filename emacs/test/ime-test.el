@@ -480,7 +480,7 @@
     (let ((commit (car (seq-filter (lambda (m) (equal (alist-get 'type m) "commit"))
                                    (reverse ime-test--sent)))))
       (should (= (length (alist-get 'segments commit)) 2))
-      (should (alist-get 'autoCoin commit)))))
+      (should (eq (alist-get 'autoCoin commit) t)))))
 
 (ert-deftest ime-test-pending-discarded-by-c-g ()
   "C-g 丢弃已选结果，不插入也不学习（同 pyim-quit-clear）。"
@@ -891,7 +891,7 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
       (let ((commit (car (seq-filter (lambda (m) (equal (alist-get 'type m) "commit"))
                                      (reverse ime-test--sent)))))
         (should (= (length (alist-get 'segments commit)) 2))
-        (should (alist-get 'autoCoin commit))))))
+        (should (eq (alist-get 'autoCoin commit) t))))))
 
 (ert-deftest ime-test-sentence-return-cursor-middle ()
   "整句模式开、光标不在末尾：回车查整串，候选回来整句上屏。"
@@ -1058,3 +1058,260 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
     (setq ime--candidates nil ime--selected 0)
     (ime-delete-word)
     (should-not (ime-test-word-deletes))))
+
+;;; 分号：只在音节第二键位置进编码，音节首键位置是标点
+
+(ert-deftest ime-test-semicolon-final-word-mode ()
+  "逐词模式：落单声母后按 ; 是 ing 韵母键，进编码（x; = xing）。"
+  (ime-test-with-buffer "你"
+    (ime-test-type "x;")
+    (should (equal ime--code "x;"))
+    (should (equal (buffer-string) "你"))))
+
+(ert-deftest ime-test-semicolon-punct-word-mode ()
+  "逐词模式：音节刚打完（偶数位置）按 ; 是标点：组合上屏，再出全角分号。"
+  (ime-test-with-buffer "你"
+    (ime-test-type "wowo")
+    (setq ime--candidates (list '((word . "我我") (pinyin . "wowo") (consumed . 4))))
+    (ime-test-type ";")
+    (should (equal ime--code ""))
+    (should (equal (buffer-string) "你我我；"))))
+
+(ert-deftest ime-test-semicolon-final-sentence-mode ()
+  "整句模式：落单声母后按 ; 发 composition.key。"
+  (ime-test-with-comp "你"
+    (ime-test-type "x;")
+    (should (equal (ime-test-ops) '(("composition.key" . "x") ("composition.key" . ";"))))))
+
+(ert-deftest ime-test-semicolon-punct-sentence-mode ()
+  "整句模式：服务端光标在音节边界（偶数位置）时按 ; 先整句上屏，再出全角分号；
+还没回状态时按已发按键数算位置。"
+  (ime-test-with-comp "你"
+    (ime-test-type "wowo")
+    (ime-test-state '(rawCode . "wowo") '(cursor . 4) '(preview . [((text . "我我"))]))
+    (ime-test-type ";")
+    (should (equal (car (car (last (ime-test-ops)))) "composition.commit"))
+    (ime--comp-on-committed `((type . "composition.committed") (compositionId . ,(car ime--comp-committing)) (text . "我我")))
+    (should (equal (buffer-string) "你我我；")))
+  (ime-test-with-comp "你"
+    (ime-test-type "wo")                ; 没回状态：位置 = 0 + 2
+    (ime-test-type ";")
+    (should (equal (car (car (last (ime-test-ops)))) "composition.commit"))))
+
+(ert-deftest ime-test-semicolon-sentence-cursor-middle ()
+  "整句模式：服务端光标在奇数位置（声母之后）时 ; 进编码。"
+  (ime-test-with-comp "你"
+    (ime-test-type "w")
+    (ime-test-state '(rawCode . "wowo") '(cursor . 1) '(preview . [((text . "我我"))]))
+    (setq ime-test--sent nil)
+    (ime-test-type ";")
+    (should (equal (ime-test-ops) '(("composition.key" . ";"))))))
+
+;;; autoCoin 显式发送
+
+(ert-deftest ime-test-autocoin-false-with-raw-tail ()
+  "有原样编码一起上屏时 commit 显式带 autoCoin=false（不依赖服务端缺省）。"
+  (ime-test-with-buffer "我"
+    (ime-test-select-first-part "nihkuiji" "你好" 4)
+    (ime--return)
+    (should (equal (buffer-string) "我你好uiji"))
+    (let ((commit (car (seq-filter (lambda (m) (equal (alist-get 'type m) "commit"))
+                                   (reverse ime-test--sent)))))
+      (should (eq (alist-get 'autoCoin commit) :json-false)))))
+
+;;; 撤回记录的 marker 释放
+
+(ert-deftest ime-test-undo-expired-marker-released ()
+  "过期撤回记录被丢弃时释放 marker（新记录进来、删字时都会清理）。"
+  (ime-test-with-buffer "你"
+    (let ((ime--undo-records nil) (start (point)))
+      (insert "空隙")
+      (ime--record-undo "emacs-m1" start 2)
+      (let ((m1 (plist-get (car ime--undo-records) :start)))
+        (plist-put (car ime--undo-records) :time (- (float-time) 3))
+        (ime--record-undo "emacs-m2" (point) 1)
+        (should-not (marker-buffer m1))
+        (should (= (length ime--undo-records) 1))
+        (let ((m2 (plist-get (car ime--undo-records) :start)))
+          (plist-put (car ime--undo-records) :time (- (float-time) 3))
+          (insert "a") (delete-char -1)
+          (should-not (marker-buffer m2))
+          (should-not ime--undo-records))))))
+
+;;; word.ok demoted
+
+(ert-deftest ime-test-word-ok-demoted-refreshes ()
+  "单字删词改为降权（demoted）：提示并和删词一样刷新候选。"
+  (ime-test-with-buffer "你"
+    (ime-test-type "de")
+    (setq ime-test--sent nil)
+    (let ((inhibit-message t))
+      (ime--dispatch '((type . "word.ok") (action . "demoted") (text . "的"))))
+    (should (equal (ime-test-queries) '("de")))))
+
+;;; 卡死兜底：C-g 永远可用
+
+(ert-deftest ime-test-c-g-disconnected-restores-code ()
+  "没连上时 M-j 进了整句组合，C-g 本地退出并把编码放回正文（不发也不等服务端）。"
+  (ime-test-with-comp "hello nihk"
+    (let ((ime--authed nil) (ime--want-connection t) (inhibit-message t))
+      (ime-convert-string-at-point)
+      (should (equal (buffer-string) "hello "))
+      (should (ime--composing-p))
+      (setq ime-test--sent nil ime--last-cancel-time nil)
+      (call-interactively (lookup-key ime-mode-map (kbd "C-g")))
+      (should-not (ime--composing-p))
+      (should (equal (buffer-string) "hello nihk"))
+      (should-not (ime-test-ops)))))
+
+(ert-deftest ime-test-c-g-timeout-discards ()
+  "连着但服务端不回 escape：看门狗超时本地丢弃组合。"
+  (ime-test-with-comp "我"
+    (ime-test-type "wo")
+    (ime-test-state '(rawCode . "wo") '(cursor . 2) '(preview . [((text . "我"))]))
+    (setq ime--last-cancel-time nil)
+    (call-interactively (lookup-key ime-mode-map (kbd "C-g")))
+    (should (equal ime--wait-op "composition.escape"))
+    (let ((inhibit-message t)) (ime--on-wait-timeout))
+    (should-not (ime--composing-p))
+    (should (equal (buffer-string) "我"))))
+
+(ert-deftest ime-test-c-g-twice-forces-discard ()
+  "上一次 C-g 还没回包又快速按一次：直接本地丢弃，不再发第二个 escape。"
+  (ime-test-with-comp "我"
+    (ime-test-type "wo")
+    (ime-test-state '(rawCode . "wo") '(cursor . 2) '(preview . [((text . "我"))]))
+    (setq ime-test--sent nil ime--last-cancel-time nil)
+    (let ((inhibit-message t))
+      (call-interactively (lookup-key ime-mode-map (kbd "C-g")))
+      (call-interactively (lookup-key ime-mode-map (kbd "C-g"))))
+    (should (equal (ime-test-ops) '(("composition.escape"))))
+    (should-not (ime--composing-p))
+    (should (equal (buffer-string) "我"))))
+
+(ert-deftest ime-test-c-g-twice-layered-when-server-answers ()
+  "服务端正常回包时快速连按 C-g 仍逐层取消（第二下照常发 escape）。"
+  (ime-test-with-comp "我"
+    (ime-test-type "wo")
+    (ime-test-state '(rawCode . "wo") '(cursor . 2) '(preview . [((text . "我"))]))
+    (setq ime-test--sent nil ime--last-cancel-time nil)
+    (call-interactively (lookup-key ime-mode-map (kbd "C-g")))
+    (ime-test-state '(rawCode . "wo") '(cursor . 2) '(preview . [((text . "我"))]))
+    (call-interactively (lookup-key ime-mode-map (kbd "C-g")))
+    (should (equal (ime-test-ops) '(("composition.escape") ("composition.escape"))))
+    (should (ime--composing-p))))
+
+(ert-deftest ime-test-c-g-error-hard-resets ()
+  "C-g 处理中出错：退化成硬重置，不会卡在组合里。"
+  (ime-test-with-comp "我"
+    (ime-test-type "wo")
+    (setq ime--last-cancel-time nil)
+    (cl-letf (((symbol-function 'ime--comp-op) (lambda (&rest _) (error "boom"))))
+      (let ((inhibit-message t))
+        (call-interactively (lookup-key ime-mode-map (kbd "C-g")))))
+    (should-not (ime--composing-p))))
+
+(ert-deftest ime-test-response-timeout-flushes ()
+  "服务端不回普通组合操作：超时把预览原样上屏并退出组合。"
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime-test-state '(rawCode . "womf") '(cursor . 4) '(preview . [((text . "我们"))]))
+    (should-not ime--wait-seq)
+    (ime-test-type "x")
+    (should ime--wait-seq)
+    (let ((inhibit-message t)) (ime--on-wait-timeout))
+    (should-not (ime--composing-p))
+    (should (equal (buffer-string) "我我们x"))))
+
+(ert-deftest ime-test-wait-cleared-by-committed-and-error ()
+  "上屏回包、组合操作的 error 回包都算服务端回了话，停掉看门狗。"
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime--return)
+    (should ime--wait-seq)
+    (ime--comp-on-committed `((type . "composition.committed") (compositionId . ,(car ime--comp-committing)) (text . "我们")))
+    (should-not ime--wait-seq))
+  (ime-test-with-comp "我"
+    (ime-test-type "w")
+    (should ime--wait-seq)
+    (let ((inhibit-message t))
+      (ime--dispatch '((type . "error") (code . "bad_request") (message . "composition.highlight 需要整数 delta"))))
+    (should-not ime--wait-seq)
+    (should (ime--composing-p))))
+
+(ert-deftest ime-test-disconnect-flushes-composition ()
+  "断开连接（ime-disconnect / 连接出错）时组合原样上屏并退出，不等重连。"
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime-test-state '(rawCode . "womf") '(cursor . 4) '(preview . [((text . "我们"))]))
+    (let ((ime--want-connection t) (ime--ws nil) (inhibit-message t))
+      (ime-disconnect))
+    (should-not (ime--composing-p))
+    (should (equal (buffer-string) "我我们")))
+  (ime-test-with-buffer "我"
+    (ime-test-type "ni")
+    (let ((ime--want-connection nil) (inhibit-message t))
+      (cl-letf (((symbol-function 'websocket-open) (lambda (&rest _) (error "refused"))))
+        (ime--open)))
+    (should-not (ime--composing-p))
+    (should (equal (buffer-string) "我ni"))))
+
+(ert-deftest ime-test-swallow-disconnected-replays-key ()
+  "没连上时组合中按被屏蔽的键（如 C-x）：组合原样上屏，按键放回输入队列按原绑定执行。"
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime-test-state '(rawCode . "womf") '(cursor . 4) '(preview . [((text . "我们"))]))
+    (let ((ime--authed nil) (unread-command-events nil) (inhibit-message t))
+      (cl-letf (((symbol-function 'ime--current-keys) (lambda () (kbd "C-x"))))
+        (let ((last-input-event ?\C-x)) (call-interactively #'ime--swallow)))
+      (should (equal unread-command-events (listify-key-sequence (kbd "C-x")))))
+    (should-not (ime--composing-p))
+    (should (equal (buffer-string) "我我们"))
+    (should (eq (key-binding (kbd "C-x") t) 'Control-X-prefix))))
+
+(ert-deftest ime-test-on-message-error-flushes ()
+  "处理服务端消息出错：报错并把组合原样上屏退出，不抛到 websocket 层。"
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime-test-state '(rawCode . "womf") '(cursor . 4) '(preview . [((text . "我们"))]))
+    (cl-letf (((symbol-function 'ime--dispatch) (lambda (_m) (error "boom")))
+              ((symbol-function 'websocket-frame-text) (lambda (_f) "{}")))
+      (let ((inhibit-message t)) (ime--on-message nil nil)))
+    (should-not (ime--composing-p))
+    (should (equal (buffer-string) "我我们"))))
+
+(ert-deftest ime-test-command-error-exits-composition ()
+  "ime 命令在组合中出错：普通错误把预览原样上屏，quit 按取消丢弃；别的命令出错不管。"
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime-test-state '(rawCode . "womf") '(cursor . 4) '(preview . [((text . "我们"))]))
+    (let ((this-command 'other-command))
+      (ime--on-command-error '(error "x") nil nil))
+    (should (ime--composing-p))
+    (let ((this-command 'ime--space))
+      (ime--on-command-error '(error "x") nil nil))
+    (should-not (ime--composing-p))
+    (should (equal (buffer-string) "我我们")))
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime-test-state '(rawCode . "womf") '(cursor . 4) '(preview . [((text . "我们"))]))
+    (let ((this-command 'ime--space))
+      (ime--on-command-error '(quit) nil nil))
+    (should-not (ime--composing-p))
+    (should (equal (buffer-string) "我"))))
+
+(ert-deftest ime-test-connect-timeout-restores-code ()
+  "刚打开就 M-j、连接迟迟建不起来：超时把编码放回正文（逐词、整句都一样）。"
+  (dolist (sentence '(nil t))
+    (let ((fns nil))
+      (ime-test-with-buffer "hello nihk"
+        (let ((ime-sentence-mode sentence) (ime--comp-unsupported nil)
+              (ime--authed nil) (ime--want-connection t) (inhibit-message t))
+          (cl-letf (((symbol-function 'run-at-time)
+                     (lambda (_time _rep fn &rest _) (push fn fns) nil)))
+            (ime-convert-string-at-point)
+            (should (equal (buffer-string) "hello "))
+            (should (ime--composing-p))
+            (mapc #'funcall (reverse fns)))
+          (should-not (ime--composing-p))
+          (should (equal (buffer-string) "hello nihk")))))))

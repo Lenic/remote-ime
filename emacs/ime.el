@@ -74,6 +74,7 @@
   "窗口内可撤回的上屏记录：(:id :buffer :start :total :deleted :time)。
 整句上屏一条（commitId 为组合 id），逐词上屏每段一条；
 删除感知见 `ime--after-change'，按累计删除字数发 commit.undo。")
+(defvar ime--connect-timer nil "组合中等连接鉴权的看门狗，见 `ime--start-connect-wait'。")
 (defvar ime--pending-enter nil
   "整句模式回车时光标不在末尾/候选只覆盖前段：等整串候选回来后整句上屏。")
 
@@ -155,6 +156,7 @@
                          ;; 只处理当前连接；主动替换掉的旧连接关闭时不触发重连
                          (when (eq ws ime--ws)
                            (setq ime--authed nil ime--ws nil)
+                           (ime--abandon-composition 'flush "ime: 连接断开，组合已原样上屏")
                            (ime--indicator)
                            (when (timerp ime--ping-timer) (cancel-timer ime--ping-timer))
                            (setq ime--ping-timer nil)
@@ -163,6 +165,7 @@
                              (message "ime: 连接已断开，英文直通"))))))
     (error
      (setq ime--ws nil ime--authed nil)
+     (ime--abandon-composition 'flush "ime: 连接失败，组合已原样上屏")
      (ime--indicator)
      (if ime--want-connection
          (ime--schedule-reconnect)
@@ -195,6 +198,7 @@
   (let ((ws ime--ws))
     (setq ime--ws nil ime--authed nil)
     (when (and ws (websocket-openp ws)) (websocket-close ws)))
+  (ime--abandon-composition 'flush)
   (ime--indicator)
   (message "ime: 已断开"))
 
@@ -227,7 +231,17 @@
       (ime--render)))))
 
 (defun ime--on-message (_ws frame)
-  (let ((msg (json-read-from-string (websocket-frame-text frame))))
+  "收到服务端消息。处理过程出任何错都不能让前端卡在组合里：
+报错信息，组合中就把预览原样上屏并退出组合（同断连）。"
+  (condition-case err
+      (ime--dispatch (json-read-from-string (websocket-frame-text frame)))
+    (error
+     (message "ime: 处理服务端消息出错：%s" (error-message-string err))
+     (ime--abandon-composition 'flush))))
+
+(defun ime--dispatch (msg)
+  "按类型处理一条服务端消息 MSG（已解析的 alist）。"
+  (progn
     (pcase (alist-get 'type msg)
       ("hello.ok"
        (setq ime--token (alist-get 'token msg)
@@ -240,12 +254,13 @@
                 (pcase (alist-get 'action msg)
                   ("added" "已存词") ("unblacklisted" "已移出黑名单并存词")
                   ("blacklisted" "已删词（进黑名单）") ("userWordDeleted" "已删自造词（进黑名单）")
-                  ("associationCleared" "已删词（断关联并进黑名单）") (_ "已处理"))
+                  ("associationCleared" "已删词（断关联并进黑名单）")
+                  ("demoted" "已降权（单字不删）") (_ "已处理"))
                 (alist-get 'text msg))
-       ;; 删词后候选立刻刷新，免得还看到已删的词
+       ;; 删词/降权后候选立刻刷新，免得还看到已删的词或旧排序
        (when (member (alist-get 'action msg)
-                     '("blacklisted" "userWordDeleted" "associationCleared"))
-         (cond ((ime--comp-active-p) (ime--comp-op "composition.highlight" '(delta . 0) t))
+                     '("blacklisted" "userWordDeleted" "associationCleared" "demoted"))
+         (cond ((ime--comp-active-p) (ime--comp-op "composition.highlight" '(delta . 0)))
                ((> (length ime--code) 0) (ime--query)))))
       ("commit.undo.ok" nil) ; 撤回结果不用提示，免得打断删字
       ("pong" (setq ime--last-pong (float-time)))
@@ -256,11 +271,13 @@
        (cond
         ((and ime--comp-id (ime--comp-unsupported-error-p msg))
          ;; 服务端不认组合消息：整句模式退回逐词方式，当前编码按逐词重查
+         (ime--clear-wait)
          (setq ime--comp-unsupported t ime--comp-id nil ime--comp nil)
          (message "ime: 服务端不支持整句组合，已退回逐词方式")
          (when (> (length ime--code) 0) (ime--refresh)))
         ((and ime--comp-id (string-prefix-p "composition." (or (alist-get 'message msg) "")))
-         ;; 组合操作参数被拒（bad_request）：组合状态没变，只提示，不降级
+         ;; 组合操作参数被拒（bad_request）：组合状态没变，只提示，不降级；服务端回了话，不算无响应
+         (ime--clear-wait)
          (message "ime: %s" (alist-get 'message msg)))
         ((and (equal (alist-get 'code msg) "unauthorized") ime--token
               (not ime--authed))
@@ -395,17 +412,122 @@
         ime--comp nil ime--comp-id nil ime--comp-typed "" ime--comp-buffer nil)
   (when (timerp ime--render-timer) (cancel-timer ime--render-timer))
   (setq ime--render-timer nil)
+  (ime--clear-wait)
+  (when (timerp ime--connect-timer) (cancel-timer ime--connect-timer))
+  (setq ime--connect-timer nil)
   (ime--clear-overlay))
+
+;;; 卡死兜底：任何情况下（断连、服务端不回、前端出错）都不能把用户困在组合里。
+;; 组合中专用 keymap 屏蔽了几乎所有按键，整句模式的 C-g/回车/编辑键又都要等服务端回包，
+;; 服务端不回时就出不去。这里统一提供「退出组合」，并在各个失败点调用：
+;; - 断连（on-close、连接出错、ime-disconnect）：原样上屏预览；
+;; - 服务端超时不回（`ime-response-timeout'）：原样上屏预览，C-g 发起的直接丢弃；
+;; - 连接迟迟建不起来（`ime-connect-timeout'）：把编码原样放回正文；
+;; - 处理消息或按键命令出错：原样上屏预览；
+;; - C-g 未连接时本地退出、连按两次强制丢弃，且 C-g 自身出错也退化成硬重置。
+
+(defcustom ime-response-timeout 1.0
+  "组合操作发出后多少秒没收到服务端回包就视为无响应，退出组合。" :type 'number)
+(defcustom ime-connect-timeout 5.0
+  "组合中（如刚打开就 M-j）等连接鉴权最多多少秒，超时把编码放回正文。" :type 'number)
+
+(defvar ime--wait-seq nil "在等回包的最近一次组合操作的 seq；nil 表示没在等。")
+(defvar ime--wait-op nil "在等回包的最近一次组合操作类型（超时时 escape 直接丢弃）。")
+(defvar ime--wait-timer nil)
+(defvar ime--last-cancel-time nil "上一次 C-g 的时间，判断连按两次。")
+
+(defun ime--clear-wait ()
+  "服务端回了话（或组合已结束）：停掉无响应看门狗。"
+  (when (timerp ime--wait-timer) (cancel-timer ime--wait-timer))
+  (setq ime--wait-timer nil ime--wait-seq nil ime--wait-op nil))
+
+(defun ime--start-wait (seq op)
+  "记下在等 SEQ（操作 OP）的回包，（重）启无响应看门狗。"
+  (setq ime--wait-seq seq ime--wait-op op)
+  (when (timerp ime--wait-timer) (cancel-timer ime--wait-timer))
+  (setq ime--wait-timer (run-at-time ime-response-timeout nil #'ime--on-wait-timeout)))
+
+(defun ime--on-wait-timeout ()
+  (setq ime--wait-timer nil)
+  (when ime--wait-seq
+    (ime--abandon-composition (if (equal ime--wait-op "composition.escape") 'discard 'flush)
+                              "ime: 服务端无响应，已退出组合")))
+
+(defun ime--start-connect-wait ()
+  "组合中还没连上：`ime-connect-timeout' 秒后仍没鉴权就把编码放回正文。"
+  (unless (timerp ime--connect-timer)
+    (setq ime--connect-timer
+          (run-at-time ime-connect-timeout nil
+                       (lambda ()
+                         (setq ime--connect-timer nil)
+                         (when (and (ime--composing-p) (not ime--authed))
+                           (ime--abandon-composition 'raw "ime: 连不上服务端，已放回原文")))))))
+
+(defun ime--on-command-error (data _context _signal)
+  "按键命令出错兜底（挂在 `command-error-function' 前）：ime 自己的命令在组合中出错时，
+退出组合免得卡住——普通错误把预览原样上屏，quit（忙时按 C-g）按取消语义丢弃。
+错误信息仍由原来的函数照常显示。keymap 里的命令符号不变，不影响按键绑定。"
+  (when (and (ime--composing-p)
+             (symbolp this-command) this-command
+             (string-prefix-p "ime" (symbol-name this-command)))
+    (ime--abandon-composition (if (eq (car-safe data) 'quit) 'discard 'flush))))
+
+(add-function :before command-error-function #'ime--on-command-error)
+
+(defun ime--composition-buffer ()
+  "进行中的组合所在 buffer：整句用 `ime--comp-buffer'，逐词用预览 overlay 所在 buffer。"
+  (cond ((and ime--comp-id (buffer-live-p ime--comp-buffer)) ime--comp-buffer)
+        ((and (overlayp ime--overlay) (buffer-live-p (overlay-buffer ime--overlay)))
+         (overlay-buffer ime--overlay))
+        (t (current-buffer))))
+
+(defun ime--raw-code ()
+  "组合的原始按键串：整句为服务端 rawCode 在光标处补上还没回包的按键；逐词为本地编码。"
+  (if ime--comp-id
+      (let* ((raw (or (and ime--comp (alist-get 'rawCode ime--comp)) ""))
+             (cur (min (length raw) (max 0 (or (and ime--comp (alist-get 'cursor ime--comp)) (length raw))))))
+        (concat (substring raw 0 cur) (or ime--comp-typed "") (substring raw cur)))
+    ime--code))
+
+(defun ime--abandon-composition (how &optional msg)
+  "不经服务端退出组合。HOW：flush 把当前预览原样上屏（整句为最后预览 + 未回包按键，
+逐词为已选结果 + 编码）；raw 只把原始按键串放回正文（已选结果也保留）；discard 丢弃。
+不在组合中时只清状态。MSG 非 nil 时提示。保证不抛错：出错也硬重置。"
+  (condition-case nil
+      (when (ime--composing-p)
+        (with-current-buffer (ime--composition-buffer)
+          (let ((done (mapconcat (lambda (i) (or (alist-get 'word i) "")) ime--pending ""))
+                (text (pcase how
+                        ('flush (if ime--comp-id (ime--comp-text)
+                                  (concat (mapconcat (lambda (i) (or (alist-get 'word i) "")) ime--pending "")
+                                          ime--code)))
+                        ('raw (ime--raw-code))
+                        (_ ""))))
+            (when (eq how 'raw) (setq text (concat done text)))
+            (setq ime--comp-committing nil)
+            (ime--reset)
+            (unless (string-empty-p text) (insert text))))
+        (when msg (message "%s" msg)))
+    (error (setq ime--comp-committing nil) (ime--reset))))
 
 (defun ime--record-undo (id start total)
   "记录一次上屏供窗口内删字撤回。ID 为 commitId，START 为上屏文字起点，TOTAL 为字数。"
   (when (and id (> total 0))
-    (let ((now (float-time)))
+    (let ((now (float-time)) keep)
+      ;; 过期记录丢弃时释放 marker，不让它继续挂在 buffer 上跟着编辑挪动
+      (dolist (r ime--undo-records)
+        (if (< (- now (plist-get r :time)) ime-commit-undo-window)
+            (push r keep)
+          (ime--release-undo-record r)))
       (setq ime--undo-records
             (cons (list :id id :buffer (current-buffer)
                         :start (copy-marker start) :total total :deleted 0 :time now)
-                  (seq-filter (lambda (r) (< (- now (plist-get r :time)) ime-commit-undo-window))
-                              ime--undo-records))))))
+                  (nreverse keep))))))
+
+(defun ime--release-undo-record (r)
+  "释放撤回记录 R 的 marker。"
+  (let ((m (plist-get r :start)))
+    (when (markerp m) (set-marker m nil))))
 
 (defun ime--after-change (beg end len)
   "删除感知（commitUndo full）：窗口内删掉刚上屏的文字时，按累计删除字数
@@ -419,7 +541,8 @@
                (remaining (and start (- (plist-get r :total) (plist-get r :deleted))))
                (rec-end (and start (+ start remaining))))
           (cond
-           ((>= (- now (plist-get r :time)) ime-commit-undo-window)) ; 过期丢弃
+           ((>= (- now (plist-get r :time)) ime-commit-undo-window) ; 过期丢弃并释放 marker
+            (ime--release-undo-record r))
            ;; 在上屏文字中间插入新字：范围对不齐，宁可漏撤不可误撤
            ((and start (= len 0) (> end beg) (> beg start) (< beg rec-end)))
            (t
@@ -479,7 +602,8 @@
 (defun ime--learn (items auto-coin)
   "上屏后整批通知服务端学习：ITEMS 展开为 segments（整句候选按 parts 展开），
 一条 commit 发出。AUTO-COIN 非 nil（无原样编码，普通/整句一致）时服务端判断：
-总长 2–8 字且含单字段记自造词，无单字只记关联（02 §6.1）。返回 commitId。"
+总长 2–8 字且含单字段记自造词，无单字只记关联（02 §6.1）；有原样编码时显式发
+autoCoin=false（这次输入没转换完，不造词）。返回 commitId。"
   (let ((segments (apply #'append
                          (mapcar (lambda (item)
                                    (let ((parts (append (alist-get 'parts item) nil)))
@@ -496,7 +620,8 @@
                                            `((text . ,(alist-get 'word p))
                                              (pinyin . ,(alist-get 'pinyin p))))
                                          segments)))
-                   ,@(when auto-coin '((autoCoin . t)))))
+                   ;; 显式发 true/false，不依赖服务端缺省（缺省按「判断」处理）
+                   (autoCoin . ,(if auto-coin t :json-false))))
       id)))
 
 (defun ime--commit (index)
@@ -590,12 +715,24 @@
   (or ime--force-chinese
       (and (not ime--input-ascii) (not (ime--auto-english-p)))))
 
+(defun ime--insert-pos ()
+  "组合中下一个按键插入编码的位置（按键下标）。
+整句模式以服务端最近的组合状态为准：状态里的 cursor + 还没回包的按键数
+（没回过状态时为 0 + 已发按键数，M-j 开始的组合按键串即整串）；逐词模式为本地光标。"
+  (if ime--comp-id
+      (+ (or (and ime--comp (alist-get 'cursor ime--comp)) 0)
+         (length (or ime--comp-typed "")))
+    (ime--cursor-pos)))
+
 (defun ime--input-chinese-p (ch)
-  "按键 CH 是否进入中文组合（同 pyim-process-input-chinese-p）。"
+  "按键 CH 是否进入中文组合（同 pyim-process-input-chinese-p）。
+分号在微软双拼里是 ing 韵母键，只可能是音节第二键：插入位置是奇数（前面落单一个声母键）
+才进编码；落在音节首键（偶数位置）时就是标点，由调用方先上屏组合再出全角「；」。"
   (and (ime--chinese-env-p)
        (if (string-empty-p ime--code)
            (seq-contains-p ime--first-chars ch)
-         (seq-contains-p ime--rest-chars ch))))
+         (and (seq-contains-p ime--rest-chars ch)
+              (or (not (eq ch ?\;)) (cl-oddp (ime--insert-pos)))))))
 
 ;;; 标点（同 pyim-punctuation-dict 默认值；成对的引号左右交替）
 
@@ -752,16 +889,36 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
   "C-g 分层取消（微软拼音 Esc 语义，Emacs 里用 C-g 承接）：
 候选选择中先退回组合（高亮/页码复位，组合与已选结果保留）；
 否则取消整句（丢弃已选结果，不插入不学习，同 pyim-quit-clear）。
-局部编辑回滚层等服务端组合状态落地时补（v2 §1）。整句模式关时保持一层取消。"
+局部编辑回滚层等服务端组合状态落地时补（v2 §1）。整句模式关时保持一层取消。
+C-g 永远能退出组合（卡死兜底）：
+- 没连上服务端：本地退出，把原始编码放回正文（M-j 转换时编码已从正文删掉，不能丢）；
+- 连着但服务端没回：`ime-response-timeout' 后看门狗本地丢弃；
+- 上一次 C-g 还没等到回包又在 0.5 秒内按了一次：直接本地丢弃
+  （服务端正常时每层都有回包，快速连按仍是逐层取消）；
+- 本函数出任何错都退化成硬重置。"
   (interactive)
-  (if (ime--comp-active-p)
-      (ime--comp-op "composition.escape")
-  (if (and ime-sentence-mode ime--selecting (> (length ime--code) 0))
-      (progn (setq ime--selecting nil ime--selected 0 ime--page 0)
-             (ime--query)
-             (ime--render))
-    (ime--reset)
-    (message ""))))
+  (condition-case err
+      (let* ((now (float-time))
+             (double (and ime--last-cancel-time (< (- now ime--last-cancel-time) 0.5)
+                          (equal ime--wait-op "composition.escape"))))
+        (setq ime--last-cancel-time now)
+        (cond
+         ((and double (ime--composing-p))
+          (ime--abandon-composition 'discard "ime: 已强制退出组合"))
+         ((and (not ime--authed) (ime--composing-p))
+          (ime--abandon-composition 'raw "ime: 未连接服务端，已退出组合并放回编码"))
+         ((ime--comp-active-p)
+          (ime--comp-op "composition.escape"))
+         ((and ime-sentence-mode ime--selecting (> (length ime--code) 0))
+          (setq ime--selecting nil ime--selected 0 ime--page 0)
+          (ime--query)
+          (ime--render))
+         (t (ime--reset)
+            (message ""))))
+    (error
+     (setq ime--comp-committing nil)
+     (ime--reset)
+     (message "ime: 取消时出错，已重置：%s" (error-message-string err)))))
 
 (defun ime--local-move (target)
   "逐词模式：组合光标移到 TARGET（按键下标，nil 为末尾）并重查。最多退到第一个音节后面。"
@@ -871,13 +1028,25 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
          (or (memq type ime--system-events)
              (string-prefix-p "ns-" (symbol-name type))))))
 
+(defun ime--current-keys ()
+  "当前命令的按键序列（单独包一层，测试里可替换）。"
+  (this-command-keys-vector))
+
 (defun ime--swallow ()
   "组合中屏蔽我们没定义的按键：什么都不做，只把候选重画回来（按键可能清掉了 echo area）。
-系统事件（切换窗口/frame、焦点、macOS 的 ns-* 事件）照常交给原绑定。"
+系统事件（切换窗口/frame、焦点、macOS 的 ns-* 事件）照常交给原绑定。
+没连上服务端时不吞：先把预览原样上屏退出组合，再把这个键放回输入队列，
+按原绑定重新执行（C-x 这类前缀键也能接着读后续按键），保证断连时 C-x、M-x 可用。"
   (interactive)
-  (if (ime--system-event-p last-input-event)
-      (ime--passthrough (this-command-keys-vector))
-    (ime--render)))
+  (cond
+   ((ime--system-event-p last-input-event)
+    (ime--passthrough (this-command-keys-vector)))
+   ((not ime--authed)
+    (let ((keys (ime--current-keys)))
+      (ime--abandon-composition 'flush "ime: 未连接服务端，组合已原样上屏")
+      (setq unread-command-events
+            (append (listify-key-sequence keys) unread-command-events))))
+   (t (ime--render))))
 
 (defun ime--move (delta)
   (if (ime--comp-active-p)
@@ -991,7 +1160,8 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
               (progn (setq ime--force-chinese t) (ime--comp-start (car found)))
             (setq ime--code (car found) ime--page 0 ime--force-chinese t)
             (ime--render)
-            (ime--query))))))))
+            (ime--query)
+            (unless ime--authed (ime--start-connect-wait)))))))))
 
 (defun ime--half-of-full (char)
   "CHAR 是全角标点时返回对应的半角字符串。"
@@ -1169,6 +1339,10 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
   "发一个组合操作。不立即重画，等状态回来一次画好；80ms 没回来先把刚打的键接在旧预览后面。"
   (setq ime--seq (1+ ime--seq))
   (ime--send `((type . ,type) (seq . ,ime--seq) (compositionId . ,ime--comp-id) ,@fields))
+  ;; 卡死兜底：连着就等回包（超时退出组合），没连上就等鉴权（超时放回编码）
+  (if ime--authed
+      (ime--start-wait ime--seq type)
+    (ime--start-connect-wait))
   (when (timerp ime--render-timer) (cancel-timer ime--render-timer))
   (setq ime--render-timer
         (run-with-timer 0.08 nil (let ((buf (current-buffer)))
@@ -1208,6 +1382,8 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
 
 (defun ime--comp-on-state (msg)
   "收到组合状态：只认最新一次操作的回包。"
+  (let ((seq (alist-get 'seq msg)))
+    (when (and ime--wait-seq (numberp seq) (>= seq ime--wait-seq)) (ime--clear-wait)))
   (when (and (eql (alist-get 'seq msg) ime--seq) ime--comp-id)
     (if (not (eq (alist-get 'active msg) t))
         (progn (ime--reset) (message ""))
@@ -1226,6 +1402,7 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
          (rec (and ime--comp-committing (equal (car ime--comp-committing) id) ime--comp-committing))
          (buf (cond (rec (nth 1 rec))
                     ((equal id ime--comp-id) ime--comp-buffer))))
+    (when (or rec (equal id ime--comp-id)) (ime--clear-wait))
     (when (and buf (buffer-live-p buf))
       (when rec (setq ime--comp-committing nil))
       (with-current-buffer buf
