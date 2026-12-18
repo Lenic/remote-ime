@@ -1185,7 +1185,8 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
     (let ((inhibit-message t))
       (call-interactively (lookup-key ime-mode-map (kbd "C-g")))
       (call-interactively (lookup-key ime-mode-map (kbd "C-g"))))
-    (should (equal (ime-test-ops) '(("composition.escape"))))
+    ;; 本地丢弃时通知服务端放弃该组合
+    (should (equal (ime-test-ops) '(("composition.escape") ("composition.cancel"))))
     (should-not (ime--composing-p))
     (should (equal (buffer-string) "我"))))
 
@@ -1235,7 +1236,7 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
     (ime-test-type "w")
     (should ime--wait-seq)
     (let ((inhibit-message t))
-      (ime--dispatch '((type . "error") (code . "bad_request") (message . "composition.highlight 需要整数 delta"))))
+      (ime--dispatch `((type . "error") (seq . ,ime--seq) (code . "bad_request") (message . "composition.highlight 需要整数 delta"))))
     (should-not ime--wait-seq)
     (should (ime--composing-p))))
 
@@ -1315,3 +1316,106 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
             (mapc #'funcall (reverse fns)))
           (should-not (ime--composing-p))
           (should (equal (buffer-string) "hello nihk")))))))
+
+;;; 超时退出后的对账（H5）、插入失败兜底（H6）、过期回包（H7）
+
+(defun ime-test-sent-of (type)
+  (seq-filter (lambda (m) (equal (alist-get 'type m) type)) (reverse ime-test--sent)))
+
+(ert-deftest ime-test-timeout-keeps-punctuation ()
+  "标点发起的上屏超时：预览原样上屏后标点照样插入，不丢。"
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime-test-state '(rawCode . "womf") '(cursor . 4) '(preview . [((text . "我们"))]))
+    (ime-test-type ",")
+    (should ime--comp-committing)
+    (let ((inhibit-message t)) (ime--on-wait-timeout))
+    (should-not (ime--composing-p))
+    (should (equal (buffer-string) "我我们，"))))
+
+(ert-deftest ime-test-late-committed-after-timeout ()
+  "超时退出后服务端迟到的上屏：文字和本地上屏一致就保留学习（记撤回），不一致就撤销学习。"
+  ;; 一致：不发 undo，记撤回记录
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime-test-state '(rawCode . "womf") '(cursor . 4) '(preview . [((text . "我们"))]))
+    (ime--return)
+    (let ((id ime--comp-id) (ime--undo-records nil) (inhibit-message t))
+      (ime--on-wait-timeout)
+      (should (equal (buffer-string) "我我们"))
+      (should (ime-test-sent-of "composition.cancel"))
+      (ime--dispatch `((type . "composition.committed") (seq . 99) (compositionId . ,id)
+                       (commitId . ,id) (text . "我们")))
+      (should (equal (buffer-string) "我我们"))
+      (should-not (ime-test-sent-of "commit.undo"))
+      (should (equal (plist-get (car ime--undo-records) :id) id))))
+  ;; 不一致（C-g 两下丢弃后服务端仍处理了排队的 commit）：整体撤销学习，正文不动
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime-test-state '(rawCode . "womf") '(cursor . 4) '(preview . [((text . "我们"))]))
+    (ime--return)
+    (let ((id ime--comp-id) (inhibit-message t))
+      (setq ime--last-cancel-time nil)
+      (call-interactively (lookup-key ime-mode-map (kbd "C-g")))
+      (ime--abandon-composition 'discard)
+      (should (equal (buffer-string) "我"))
+      (ime--dispatch `((type . "composition.committed") (seq . 99) (compositionId . ,id)
+                       (commitId . ,id) (text . "我们")))
+      (should (equal (buffer-string) "我"))
+      (let ((undo (car (ime-test-sent-of "commit.undo"))))
+        (should undo)
+        (should (equal (alist-get 'commitId undo) id))
+        (should (= (alist-get 'deletedChars undo) 2)))
+      (should-not (assoc id ime--comp-abandoned)))))
+
+(ert-deftest ime-test-abandon-insert-failure-goes-to-kill-ring ()
+  "兜底插入失败（只读 buffer）：文字放进 kill-ring 并提示，不静默丢字。"
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime-test-state '(rawCode . "womf") '(cursor . 4) '(preview . [((text . "我们"))]))
+    (let ((kill-ring nil) (inhibit-message t))
+      (setq buffer-read-only t)
+      (ime--abandon-composition 'flush)
+      (setq buffer-read-only nil)
+      (should-not (ime--composing-p))
+      (should (equal (buffer-string) "我"))
+      (should (equal (car kill-ring) "我们")))))
+
+(ert-deftest ime-test-stale-replies-keep-watchdog ()
+  "过期回包不清看门狗：错 id 的 state、旧 seq 的 error 都不算服务端回了话，也不降级。"
+  (ime-test-with-comp "我"
+    (ime-test-type "wo")
+    (ime-test-state '(rawCode . "wo") '(cursor . 2) '(preview . [((text . "我"))]))
+    (ime-test-type "m")
+    (should ime--wait-seq)
+    (let ((old (1- ime--seq)) (inhibit-message t))
+      (ime--comp-on-state `((type . "composition.state") (seq . ,ime--seq) (active . t)
+                            (compositionId . "other")))
+      (should ime--wait-seq)
+      (ime--dispatch `((type . "error") (seq . ,old) (code . "bad_request") (message . "composition.select 的 index 必须是非负整数")))
+      (should ime--wait-seq)
+      (ime--dispatch `((type . "error") (seq . ,old) (code . "unknown_type") (message . "未知消息类型: composition.key")))
+      (should ime--wait-seq)
+      (should-not ime--comp-unsupported)
+      (should (ime--comp-active-p)))))
+
+(ert-deftest ime-test-internal-error-exits-now ()
+  "当前组合操作回 internal error：服务端回了话，立即退出组合（不等看门狗），C-g 发起的丢弃。"
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime-test-state '(rawCode . "womf") '(cursor . 4) '(preview . [((text . "我们"))]))
+    (ime-test-type "x")
+    (let ((inhibit-message t))
+      (ime--dispatch `((type . "error") (seq . ,ime--seq) (code . "internal") (message . "服务端内部错误"))))
+    (should-not ime--wait-timer)
+    (should-not (ime--composing-p))
+    (should (equal (buffer-string) "我我们x")))
+  (ime-test-with-comp "我"
+    (ime-test-type "wo")
+    (ime-test-state '(rawCode . "wo") '(cursor . 2) '(preview . [((text . "我"))]))
+    (setq ime--last-cancel-time nil)
+    (call-interactively (lookup-key ime-mode-map (kbd "C-g")))
+    (let ((inhibit-message t))
+      (ime--dispatch `((type . "error") (seq . ,ime--seq) (code . "internal") (message . "服务端内部错误"))))
+    (should-not (ime--composing-p))
+    (should (equal (buffer-string) "我"))))

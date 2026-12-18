@@ -78,6 +78,8 @@
 (defvar ime--pending-enter nil
   "整句模式回车时光标不在末尾/候选只覆盖前段：等整串候选回来后整句上屏。")
 
+(defvar ime--wait-op) ; 定义在下面「卡死兜底」一节，消息分派里先用到
+
 (defun ime--send (obj)
   (when (and ime--ws (websocket-openp ime--ws))
     (websocket-send-text ime--ws (json-encode obj))))
@@ -269,7 +271,11 @@
        (ime--handle-candidates msg))
       ("error"
        (cond
-        ((and ime--comp-id (ime--comp-unsupported-error-p msg))
+        ;; 旧操作的迟到 error：组合已往下走了，不清看门狗、不降级，只提示
+        ((and ime--comp-id (string-prefix-p "composition." (or (alist-get 'message msg) ""))
+              (not (ime--reply-current-p msg)))
+         (message "ime: %s" (alist-get 'message msg)))
+        ((and ime--comp-id (ime--comp-unsupported-error-p msg) (ime--reply-current-p msg))
          ;; 服务端不认组合消息：整句模式退回逐词方式，当前编码按逐词重查
          (ime--clear-wait)
          (setq ime--comp-unsupported t ime--comp-id nil ime--comp nil)
@@ -279,6 +285,11 @@
          ;; 组合操作参数被拒（bad_request）：组合状态没变，只提示，不降级；服务端回了话，不算无响应
          (ime--clear-wait)
          (message "ime: %s" (alist-get 'message msg)))
+        ((and ime--comp-id (equal (alist-get 'code msg) "internal") (ime--reply-current-p msg))
+         ;; 组合操作在服务端出错：服务端回了话但组合状态已不可信，立即退出
+         ;; （不等看门狗；也免得每次 C-g 都立刻回 error、连按两次的强制退出永远触发不了）
+         (ime--abandon-composition (if (equal ime--wait-op "composition.escape") 'discard 'flush)
+                                   "ime: 服务端内部错误，已退出组合"))
         ((and (equal (alist-get 'code msg) "unauthorized") ime--token
               (not ime--authed))
          ;; token 失效（服务端重启）：清掉后用密码重连一次
@@ -441,6 +452,12 @@
   (when (timerp ime--wait-timer) (cancel-timer ime--wait-timer))
   (setq ime--wait-timer nil ime--wait-seq nil ime--wait-op nil))
 
+(defun ime--reply-current-p (msg)
+  "MSG 是不是在等的那次组合操作（或之后）的回包：带 seq 且不早于 `ime--wait-seq'。
+旧操作的迟到回包（含 error）不算，不能拿来清看门狗或改组合状态。"
+  (let ((seq (alist-get 'seq msg)))
+    (and ime--wait-seq (numberp seq) (>= seq ime--wait-seq))))
+
 (defun ime--start-wait (seq op)
   "记下在等 SEQ（操作 OP）的回包，（重）启无响应看门狗。"
   (setq ime--wait-seq seq ime--wait-op op)
@@ -489,24 +506,84 @@
         (concat (substring raw 0 cur) (or ime--comp-typed "") (substring raw cur)))
     ime--code))
 
+(defvar ime--comp-abandoned nil
+  "本地退出、服务端可能还在处理的整句组合：((组合 id . (:buffer B :start M :text T)) ...)。
+超时/强制退出后服务端照样可能处理完排队的 select/commit 并学习，迟到的
+composition.committed 靠这里对账（见 `ime--comp-on-abandoned-committed'）。")
+
+(defun ime--safe-insert (text)
+  "在当前 buffer 插入 TEXT；插不进去（只读 buffer、只读文本、hook 报错）时
+放进 kill-ring 并提示，可 C-y 找回。返回是否插入成功。"
+  (condition-case err
+      (progn (insert text) t)
+    (error
+     (kill-new text)
+     (message "ime: 无法插入（%s），「%s」已放入 kill-ring，可 C-y 找回"
+              (error-message-string err) text)
+     nil)))
+
+(defun ime--remember-abandoned (id buffer start text)
+  "记下本地退出的组合 ID（上屏文字 TEXT 从 START 起，插入失败时 START 为 nil）。"
+  (when id
+    (setq ime--comp-abandoned
+          (cons (cons id (list :buffer buffer :start start :text text))
+                (seq-take ime--comp-abandoned 7)))))
+
+(defun ime--comp-on-abandoned-committed (msg rec)
+  "本地已退出的组合 REC 迟到的上屏回包 MSG：服务端已按它学习。
+正文里本地上屏的文字和服务端上屏的一致就保留学习（记撤回记录，窗口内删字照常回滚）；
+不一致（预览没跟上、C-g 丢弃了）就让服务端整体撤销这次学习，正文不动。"
+  (let* ((id (alist-get 'compositionId msg))
+         (text (or (alist-get 'text msg) ""))
+         (buf (plist-get rec :buffer)) (start (plist-get rec :start)))
+    (setq ime--comp-abandoned (assoc-delete-all id ime--comp-abandoned))
+    (if (and start (marker-buffer start) (buffer-live-p buf)
+             (not (string-empty-p text)) (equal text (plist-get rec :text)))
+        (with-current-buffer buf
+          (ime--record-undo (or (alist-get 'commitId msg) id) start (length text)))
+      (unless (string-empty-p text)
+        (setq ime--seq (1+ ime--seq))
+        (ime--send `((type . "commit.undo") (seq . ,ime--seq)
+                     (commitId . ,(or (alist-get 'commitId msg) id))
+                     (deletedChars . ,(length text)) (reason . "abandoned")))
+        (message "ime: 组合已本地退出，服务端迟到的上屏「%s」已撤销学习" text)))
+    (when (markerp start) (set-marker start nil))))
+
 (defun ime--abandon-composition (how &optional msg)
   "不经服务端退出组合。HOW：flush 把当前预览原样上屏（整句为最后预览 + 未回包按键，
 逐词为已选结果 + 编码）；raw 只把原始按键串放回正文（已选结果也保留）；discard 丢弃。
+回车/标点发起的上屏还没等到回包时，flush/raw 照常执行它的后续动作（如插入标点）。
+整句组合记进 `ime--comp-abandoned' 并通知服务端放弃，迟到的上屏回包再对账。
+插入失败时文字进 kill-ring（`ime--safe-insert'）。
 不在组合中时只清状态。MSG 非 nil 时提示。保证不抛错：出错也硬重置。"
   (condition-case nil
       (when (ime--composing-p)
         (with-current-buffer (ime--composition-buffer)
-          (let ((done (mapconcat (lambda (i) (or (alist-get 'word i) "")) ime--pending ""))
-                (text (pcase how
-                        ('flush (if ime--comp-id (ime--comp-text)
-                                  (concat (mapconcat (lambda (i) (or (alist-get 'word i) "")) ime--pending "")
-                                          ime--code)))
-                        ('raw (ime--raw-code))
-                        (_ ""))))
+          (let* ((done (mapconcat (lambda (i) (or (alist-get 'word i) "")) ime--pending ""))
+                 (text (pcase how
+                         ('flush (if ime--comp-id (ime--comp-text)
+                                   (concat (mapconcat (lambda (i) (or (alist-get 'word i) "")) ime--pending "")
+                                           ime--code)))
+                         ('raw (ime--raw-code))
+                         (_ "")))
+                 (id ime--comp-id)
+                 (then (and (not (eq how 'discard)) (equal (car ime--comp-committing) id)
+                            (nth 2 ime--comp-committing)))
+                 (start (point-marker))
+                 inserted)
             (when (eq how 'raw) (setq text (concat done text)))
             (setq ime--comp-committing nil)
+            ;; 服务端还连着：让它放弃这个组合（排在前面的操作它照样会处理完，迟到回包另行对账）
+            (when (and id ime--authed)
+              (ime--send `((type . "composition.cancel") (seq . 0) (compositionId . ,id))))
             (ime--reset)
-            (unless (string-empty-p text) (insert text))))
+            (setq inserted (or (string-empty-p text) (ime--safe-insert text)))
+            (if (and id ime--authed)
+                (ime--remember-abandoned id (current-buffer) (and inserted start) text)
+              (set-marker start nil))
+            (when (and then inserted)
+              (condition-case err (funcall then)
+                (error (message "ime: 上屏后续动作出错：%s" (error-message-string err)))))))
         (when msg (message "%s" msg)))
     (error (setq ime--comp-committing nil) (ime--reset))))
 
@@ -1381,9 +1458,13 @@ C-g 永远能退出组合（卡死兜底）：
   (ime--comp-op "composition.commit"))
 
 (defun ime--comp-on-state (msg)
-  "收到组合状态：只认最新一次操作的回包。"
-  (let ((seq (alist-get 'seq msg)))
-    (when (and ime--wait-seq (numberp seq) (>= seq ime--wait-seq)) (ime--clear-wait)))
+  "收到组合状态：只认最新一次操作的回包。
+先对账再动看门狗：seq 不早于在等的操作、且是当前组合（或组合已结束）的回包才算回了话，
+错 id 的旧回包不能清掉当前组合的看门狗。"
+  (when (and (ime--reply-current-p msg) ime--comp-id
+             (or (not (eq (alist-get 'active msg) t))
+                 (equal (alist-get 'compositionId msg) ime--comp-id)))
+    (ime--clear-wait))
   (when (and (eql (alist-get 'seq msg) ime--seq) ime--comp-id)
     (if (not (eq (alist-get 'active msg) t))
         (progn (ime--reset) (message ""))
@@ -1401,8 +1482,11 @@ C-g 永远能退出组合（卡死兜底）：
   (let* ((id (alist-get 'compositionId msg))
          (rec (and ime--comp-committing (equal (car ime--comp-committing) id) ime--comp-committing))
          (buf (cond (rec (nth 1 rec))
-                    ((equal id ime--comp-id) ime--comp-buffer))))
+                    ((equal id ime--comp-id) ime--comp-buffer)))
+         (abandoned (and (not rec) (not (equal id ime--comp-id))
+                         (cdr (assoc id ime--comp-abandoned)))))
     (when (or rec (equal id ime--comp-id)) (ime--clear-wait))
+    (when abandoned (ime--comp-on-abandoned-committed msg abandoned))
     (when (and buf (buffer-live-p buf))
       (when rec (setq ime--comp-committing nil))
       (with-current-buffer buf
@@ -1410,10 +1494,17 @@ C-g 永远能退出组合（卡死兜底）：
         (let ((text (alist-get 'text msg)) (start (point)))
           (unless (string-empty-p text)
             (ime--chain-check)
-            (insert text)
-            (ime--chain-advance)
-            ;; 整句一条记录：窗口内删几个字，服务端回滚涉及的段间关联
-            (ime--record-undo (or (alist-get 'commitId msg) id) start (length text))))
+            (if (ime--safe-insert text)
+                (progn
+                  (ime--chain-advance)
+                  ;; 整句一条记录：窗口内删几个字，服务端回滚涉及的段间关联
+                  (ime--record-undo (or (alist-get 'commitId msg) id) start (length text)))
+              ;; 插不进正文：服务端已学了，撤销这次学习，免得正文和学习对不上
+              (setq ime--seq (1+ ime--seq))
+              (ime--send `((type . "commit.undo") (seq . ,ime--seq)
+                           (commitId . ,(or (alist-get 'commitId msg) id))
+                           (deletedChars . ,(length text)) (reason . "insertFailed")))
+              (setq rec (and rec (list (car rec) (nth 1 rec) nil))))))
         (when (nth 2 rec) (funcall (nth 2 rec)))
         (when ime--comp-id (ime--render))))))
 

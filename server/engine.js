@@ -31,6 +31,7 @@ const USER_DP_BONUS = 5;        // 切分：用户词在原词频上的加分
 const USER_ONLY_BASE = 80;      // 切分：词库里没有的用户自造词按这个词频算
 const PRESET_LEARN_BONUS_CAP = 10; // 预置词被上屏学习后的档内加分上限（不进用户档，见 learn）
 const ASSOC_PRUNE_EPS = 0.01;   // 启动清理：衰减后热度低于此值的关联行删掉（数据最小化）
+const EXACT_CACHE_TTL = 3600e3; // 精确拼音缓存有效期：分数含时间衰减，过期重算（1 小时内衰减 <0.1%）
 
 const decay = (v, updatedAt, now) => v * Math.pow(0.5, Math.max(0, now - (updatedAt || now)) / HALF_LIFE);
 const wkey = (text, pinyin) => text + '\t' + pinyin;
@@ -132,6 +133,18 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   const blacklist = new Set(user.prepare('SELECT word,pinyin FROM blacklist').all()
     .map(r => wkey(r.word, r.pinyin)));
   const isBlacklisted = (word, pinyin) => blacklist.has(wkey(word, pinyin));
+  // 关联 prev → next 拼起来是某个黑名单词（或其一部分）时不记：删词已经断掉
+  // 能拼成该词的关联链（clearAssocChains），黑名单期间也不能再悄悄攒回来，
+  // 否则移出黑名单时证据已够、直接转正跳过试用期。
+  const assocBlocked = (prev, word, pinyin) => {
+    if (!blacklist.size) return false;
+    const t = prev.word + word, p = prev.pinyin + pinyin;
+    for (const k of blacklist) {
+      const [bw, bp] = k.split('\t');
+      if (bw.includes(t) && bp.includes(p)) return true;
+    }
+    return false;
+  };
   const qBlackPut = user.prepare('INSERT OR IGNORE INTO blacklist(word,pinyin) VALUES(?,?)');
   const qBlackDel = user.prepare('DELETE FROM blacklist WHERE word=? AND pinyin=?');
   const unblacklist = (word, pinyin) => {
@@ -169,11 +182,12 @@ function createEngine({ dict, user, now = () => Date.now() }) {
 
   // 精确拼音 -> 中文词（预置 base/char + 学习记录）。score：预置为词频，
   // 自造词为用户档分数，学过的预置词为词频 + 档内加分（不进用户档）；
-  // presetFreq 留给切分用。结果缓存，学习后只失效该拼音。
+  // presetFreq 留给切分用。结果缓存，学习后只失效该拼音；分数含时间衰减，
+  // 缓存超过 EXACT_CACHE_TTL 就重算，长期不重启也不会一直用旧分数。
   const exactCache = new Map();
   function exactWords(py) {
-    let rows = exactCache.get(py);
-    if (rows) return rows;
+    const hit = exactCache.get(py);
+    if (hit && now() - hit.at < EXACT_CACHE_TTL) return hit.rows;
     const m = new Map();
     for (const r of qExact.all(py, 30)) {
       if (r.layer !== 'base' && r.layer !== 'char') continue;
@@ -194,9 +208,9 @@ function createEngine({ dict, user, now = () => Date.now() }) {
                         presetFreq: null, userFreq: decay(r.freq, r.updated_at, now()) });
       }
     }
-    rows = [...m.values()].map(demoteAdj).sort((a, b) => b.score - a.score);
+    const rows = [...m.values()].map(demoteAdj).sort((a, b) => b.score - a.score);
     if (exactCache.size > 20000) exactCache.clear();
-    exactCache.set(py, rows);
+    exactCache.set(py, { at: now(), rows });
     return rows;
   }
 
@@ -490,7 +504,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       segments: [{ word, pinyin, chars, freqDelta: 1, existed: !!old, undemoted }],
       assocs: [],
     };
-    if (prev && prev.word && prev.pinyin) {
+    if (prev && prev.word && prev.pinyin && !assocBlocked(prev, word, pinyin)) {
       const pk = wkey(prev.word, prev.pinyin), nk = wkey(word, pinyin);
       if (!assoc.has(pk)) assoc.set(pk, new Map());
       const a = assoc.get(pk).get(nk);
@@ -549,6 +563,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       ub.rolled = true;
       blacklist.add(wkey(ub.word, ub.pinyin)); qBlackPut.run(ub.word, ub.pinyin);
       exactCache.delete(ub.pinyin);
+      clearAssocChains(ub.word, ub.pinyin); // 重新进黑名单：同删词一样断掉能拼成它的关联链
     }
     snapshot.segments.forEach((sg, i) => {
       if (!touched.has(i) || sg.rolled || !sg.freqDelta) return;
@@ -751,15 +766,32 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   // 自学习统一判断（Lenic 2026-12-18 定，普通/整句两模式一致，不用快捷键）：
   // commit 上屏组合总长 2–8 字且包含单字段（如空+隙）→ 拼成的整体记为
   // 自造词（试用期，用过 2 次转正进用户档，02 §5.3）；无单字段（多个词连接，
-  // 如我们+学习）→ 只记关联。拼出来的整体若在黑名单里就移出（重新认可）。
-  // 整句模式在最终确认上屏时走同一逻辑。造词增量进 snapshot.coined，
-  // 2 秒内删字回滚。opts.autoCoin=false（前端有原样编码时显式发）不造词也不移出黑名单。
+  // 如我们+学习）→ 只记关联。整句模式在最终确认上屏时走同一逻辑。
+  // 黑名单（02 §6.3）：只有满足造词条件的再次拼出（逐字拼出：含单字段、2–8 字）
+  // 才移出黑名单并从试用期重新开始；不满足时段间关联也不记（见 assocBlocked）。
+  // 原样段打断关联：它两边的词不算相邻。造词增量进 snapshot.coined，2 秒内删字回滚。
+  // opts.autoCoin=false（前端有原样编码时显式发）不造词也不移出黑名单。
   function learnSegments(segments, prev, opts = {}) {
-    let last = prev || null, lastSeg = -1;
     const snapshot = { segments: [], assocs: [] };
+    let coinable = null;
+    if (opts.autoCoin !== false && segments.length >= 2 && segments.every(sg => !sg.raw && sg.pinyin)) {
+      const text = segments.map(sg => sg.text).join('');
+      const pinyin = segments.map(sg => sg.pinyin).join('');
+      const len = [...text].length;
+      if (len >= 2 && len <= 8 && segments.some(sg => [...sg.text].length === 1)
+          && !/\s/.test(text) && /^[a-z]+$/.test(pinyin)) coinable = { text, pinyin, len };
+    }
+    // 先移出黑名单再逐段学：本次段间关联照常从零记起（试用期），不被黑名单挡掉。
+    // 学习记录与关联链在删词时已清空，所以回来后从试用期重新开始，不会直接置顶。
+    if (coinable && unblacklist(coinable.text, coinable.pinyin)) {
+      snapshot.unblacklisted = { word: coinable.text, pinyin: coinable.pinyin };
+      exactCache.delete(coinable.pinyin);
+    }
+    let last = prev || null, lastSeg = -1;
     segments.forEach((sg, i) => {
       if (sg.raw || !sg.pinyin) {
         snapshot.segments.push({ word: sg.text, pinyin: sg.pinyin || '', chars: [...sg.text].length, freqDelta: 0 });
+        last = null; lastSeg = -1; // 原样段两边的词不相邻，不能当关联端点
         return;
       }
       const one = learn(sg.text, sg.pinyin, last);
@@ -768,28 +800,17 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       last = { word: sg.text, pinyin: sg.pinyin }; lastSeg = i;
     });
     let coined = null;
-    if (opts.autoCoin !== false && segments.length >= 2 && segments.every(sg => !sg.raw && sg.pinyin)) {
-      const text = segments.map(sg => sg.text).join('');
-      const pinyin = segments.map(sg => sg.pinyin).join('');
-      const len = [...text].length;
-      // 用户把被删的词/组合重新拼了出来：视为重新认可，移出黑名单（02 §6.3）。
-      // 学习记录在删词时已清空，所以回来后从试用期重新开始，不会直接置顶。
-      if (isBlacklisted(text, pinyin) && unblacklist(text, pinyin)) {
-        snapshot.unblacklisted = { word: text, pinyin };
-        exactCache.delete(pinyin);
-      }
-      if (len >= 2 && len <= 8 && segments.some(sg => [...sg.text].length === 1)
-          && !/\s/.test(text) && /^[a-z]+$/.test(pinyin)) {
-        // 造词只记学习（频次、次数 +1），manual 不动：是预置词就按预置词档内加分，
-        // 不是就按统一评分从试用期开始（用过 2 次转正）
-        const t = now();
-        const old = qUserGet.get(text, pinyin);
-        const freq = (old ? decay(old.freq, old.updated_at, t) : 0) + 1;
-        qUserPut.run(text, pinyin, freq, t, (old ? old.uses ?? 1 : 0) + 1);
-        exactCache.delete(pinyin);
-        if (!qPresetGet.get(text, pinyin)) coined = text;
-        snapshot.coined = { word: text, pinyin, chars: len, freqDelta: 1, existed: !!old };
-      }
+    if (coinable) {
+      // 造词只记学习（频次、次数 +1），manual 不动：是预置词就按预置词档内加分，
+      // 不是就按统一评分从试用期开始（用过 2 次转正）
+      const { text, pinyin, len } = coinable;
+      const t = now();
+      const old = qUserGet.get(text, pinyin);
+      const freq = (old ? decay(old.freq, old.updated_at, t) : 0) + 1;
+      qUserPut.run(text, pinyin, freq, t, (old ? old.uses ?? 1 : 0) + 1);
+      exactCache.delete(pinyin);
+      if (!qPresetGet.get(text, pinyin)) coined = text;
+      snapshot.coined = { word: text, pinyin, chars: len, freqDelta: 1, existed: !!old };
     }
     return { last, snapshot, coined };
   }

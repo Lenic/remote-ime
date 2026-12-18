@@ -725,3 +725,71 @@ test('旧 user.db 迁移：补 uses 列、单字黑名单迁为降权、墓碑�
   assert.strictEqual(user.prepare("SELECT count(*) n FROM user_words WHERE deleted=1").get().n, 0);
   assert.ok(user.prepare('PRAGMA table_info(associations)').all().some(c => c.name === 'uses'));
 });
+
+test('精确拼音缓存按时间失效：整句 compose 的分数随衰减更新，不一直用缓存时的旧分', { skip: !hasDict }, () => {
+  let t = Date.UTC(2026, 0, 1);
+  const e = mk({ now: () => t });
+  const coin = [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }];
+  e.learnSegments(coin, null); e.learnSegments(coin, null); // 转正
+  const seg = () => e.compose('ksxi').candidates.find(c => c.word === '空隙');
+  const before = seg().score;
+  assert.ok(before >= 101, `转正后 ${before} 应在用户档`);
+  t += 365 * DAY; // 一年后：普通查询早已衰减出用户档
+  const q = e.queryCandidates('ksxi', 0, 50).items.find(i => i.word === '空隙');
+  const after = seg().score;
+  assert.ok(after < 101, `compose 分数 ${after} 应随时间衰减，不停在缓存的 ${before}`);
+  assert.ok(!q || Math.abs(q.score - after) < 1e-6, '整句与普通查询分数一致');
+});
+
+test('黑名单期间不攒关联：删「我们学习」后照常打「我们」「学习」，恢复后仍从试用期开始', { skip: !hasDict }, () => {
+  const e = mk();
+  const parts = [{ text: '我们', pinyin: 'women' }, { text: '学习', pinyin: 'xuexi' }];
+  const heat = () => e.assocHeat(W('我们', 'women'), W('学习', 'xuexi'));
+  e.learnSegments(parts, null); e.learnSegments(parts, null);
+  e.deleteWord('我们学习', 'womenxuexi', parts);
+  // 整批 commit 与逐词分开 commit（prev 上下文）两条路都不记
+  e.learnSegments(parts, null); e.learnSegments(parts, null);
+  e.learn('学习', 'xuexi', W('我们', 'women'));
+  assert.strictEqual(heat(), 0, '黑名单期间段间关联不记');
+  assert.ok(!allWords(e, 'womfxtxi').includes('我们学习'), '多词连接不算逐字拼出，不移出黑名单');
+  // 逐字拼出（含单字段）才移出黑名单，本次从零记起
+  e.learnSegments([{ text: '我们', pinyin: 'women' }, { text: '学', pinyin: 'xue' }, { text: '习', pinyin: 'xi' }], null);
+  const back = e.queryCandidates('womfxtxi', 0, 50).items.find(i => i.word === '我们学习');
+  assert.ok(back && back.score < 101, `恢复后应是试用期（${back && back.score}），不直接转正`);
+  // 不相干的词照常记关联
+  e.learn('东西', 'dongxi', W('学习', 'xuexi'));
+  assert.ok(e.assocHeat(W('学习', 'xuexi'), W('东西', 'dongxi')) > 0);
+});
+
+test('移出黑名单与造词同一判断：含单字段且 2–8 字才算再次拼出', { skip: !hasDict }, () => {
+  const e = mk();
+  const nine = '一二三四五六七八九'.split('').map((c, i) =>
+    ({ text: c, pinyin: ['yi', 'er', 'san', 'si', 'wu', 'liu', 'qi', 'ba', 'jiu'][i] }));
+  e.deleteWord('一二三四五六七八九', nine.map(p => p.pinyin).join(''));
+  const r = e.learnSegments(nine, null);
+  assert.ok(!r.snapshot.unblacklisted, '超 8 字不移出黑名单');
+  // 两个词拼起来正好等于被删的组合：不移出
+  e.learnSegments([{ text: '我们', pinyin: 'women' }, { text: '学习', pinyin: 'xuexi' }], null);
+  e.deleteWord('我们学习', 'womenxuexi');
+  const r2 = e.learnSegments([{ text: '我们', pinyin: 'women' }, { text: '学习', pinyin: 'xuexi' }], null);
+  assert.ok(!r2.snapshot.unblacklisted, '无单字段不移出黑名单');
+});
+
+test('原样段打断关联：A + 原样编码 + B 不记 A→B', { skip: !hasDict }, () => {
+  const e = mk();
+  e.learnSegments([{ text: '我们', pinyin: 'women' }, { text: 'qq', pinyin: '', raw: true },
+                   { text: '学习', pinyin: 'xuexi' }], null, { autoCoin: false });
+  assert.strictEqual(e.assocHeat(W('我们', 'women'), W('学习', 'xuexi')), 0);
+});
+
+test('恢复后 2 秒内删字回滚：重新进黑名单并断掉本次记的关联链', { skip: !hasDict }, () => {
+  const e = mk();
+  const parts = [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }];
+  e.learnSegments(parts, null);
+  e.deleteWord('空隙', 'kongxi');
+  const { snapshot } = e.learnSegments(parts, null);
+  assert.ok(snapshot.unblacklisted);
+  e.rollbackLearn(snapshot, 1);
+  assert.strictEqual(e.assocHeat(W('空', 'kong'), W('隙', 'xi')), 0);
+  assert.ok(!allWords(e, 'ksxi').includes('空隙'));
+});
