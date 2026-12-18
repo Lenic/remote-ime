@@ -224,14 +224,19 @@ Emacs 是自动 context 的首选验证场：point、鼠标、周围文本都可
   - 删除链尾文字：发 `context.event delete` 按字数废弃；
     刚上屏 2 秒窗口内的删除已由 commit.undo 处理，不重复上报。
   - 本条由下方「区域镜像追踪」取代（2026-12-19 定稿，待实现），实现时删除。
-- 区域镜像追踪（v2 §10.2、01 §8.1，PR #12 审查后修订，待实现）：
-  - 区域绑定 base buffer（`(or (buffer-base-buffer) (current-buffer))`），两个 marker：
+- 区域镜像追踪（v2 §10.2、01 §8.1，PR #12 三轮审查后修订，待实现）：
+  - 区域记两个 buffer，分开写：**所属 buffer**（开区域时上屏所在的 buffer，可能是
+    indirect/clone，ime-mode 是 buffer-local 的，生命周期判定认它）与 **base buffer**
+    （`(or (buffer-base-buffer) (current-buffer))`，marker 绑它、修改过滤认它）。
+    两个 marker：
     region-start insertion-type 为 t、region-end 为 nil——紧贴开头的插入落在区域外、
     紧贴末尾的插入不自动并入。输入法在区域开头上屏后显式把 region-start 拉回插入点，
     在末尾上屏后显式推进 region-end。区域与 chainId 一一对应。
   - 哈希：`save-restriction` + `widen` 后取 `buffer-substring-no-properties`，
     `(encode-coding-string s 'utf-8-unix t)` 再 `secure-hash 'sha1`，取前 16 位；
-    含非 Unicode 字符就丢弃区域。窄化不影响偏移（marker 与 after-change 都是绝对位置）。
+    含非 Unicode 字符（> U+10FFFF 的 raw byte，或 U+D800–DFFF）就在算哈希、发送前
+    丢弃区域（`badText`）；待报的插入文字同样先查。窄化不影响偏移（marker 与 after-change
+    都是绝对位置）。
   - query / 组合消息（start、key、commit）：组合插入点（无组合时为 point）在区域内
     （含两端）就带 `chainId` + `regionOffset` + `regionHash`（`composition.commit` 为插入前状态），
     否则不带。不另报光标移动，不看命令种类。
@@ -242,8 +247,16 @@ Emacs 是自动 context 的首选验证场：point、鼠标、周围文本都可
     有区域时才挂、区域没了就摘；按 base buffer 过滤，indirect buffer 里的修改照报
     （位置与 base 一致）。分类用 before-change 捕获的**修改前**区域边界
     （after-change 时 marker 已移动，`replace-region-contents` 还会保留 marker）：
-    捕获记 `(beg end start end buffer-modified-tick)`，after-change 找不到配对的捕获
-    （修改失败、嵌套修改）就丢弃区域。修改在区域内、或是紧贴 region-end 的纯插入
+    - 先按 base buffer 过滤再记录（`sort-lines`、`upcase-region` 等会在临时 buffer 里
+      产生交错的 before/after）；捕获是**每个 base buffer 一个栈**，after 与栈顶 LIFO 配对，
+      不用全局单变量。
+    - 捕获记 `(beg end start end buffer-chars-modified-tick)`。tick 只用来判
+      「字符有没有变」，不用差值配对（一次修改 `buffer-modified-tick` 能跳好几格）。
+    - after 时 chars-tick 没涨 → 只改了文本属性，不报、不判跨界，弹栈即可。
+    - after-change 找不到配对的捕获（嵌套修改等）就丢弃区域；`post-command-hook`
+      清掉残留捕获（修改中途出错或被 quit，before 没有配对的 after，buffer 未变，
+      只清不丢区域）。
+    修改在区域内、或是紧贴 region-end 的纯插入
     （先推 region-end 再报）→ `context.edit`，带完整插入文字和修改后哈希；
     跨过区域任一端、或插入超过 512 字 → `context.drop`；修改后区域为空 → 本地清标记、
     发 `context.drop`（`empty`），不复位 marker（空区域再插入两 marker 会反转）。
@@ -254,13 +267,20 @@ Emacs 是自动 context 的首选验证场：point、鼠标、周围文本都可
     区域开头裁到光标所在句的前一句开头，发 `context.trim`；仍超过 512 字就丢弃区域。
   - 切到别的 buffer 是暂停，不发 `bufferChanged`、不丢区域；回来后下一条消息靠哈希确认。
     在别处上屏（开新区域）时旧区域自然丢弃。
-  - 生命周期：在区域 buffer 里关 ime-mode 或切 major mode（`change-major-mode-hook`，
-    ime-mode 会随之关掉，不能还在上报）→ `context.drop`；区域 buffer 被 kill
-    （`kill-buffer-hook`）→ `context.drop`（`bufferKilled`）；在别的 buffer 关 ime-mode 不动区域。
+  - 生命周期：在**所属 buffer** 里关 ime-mode 或切 major mode（`change-major-mode-hook`，
+    ime-mode 会随之关掉，不能还在上报）→ `context.drop`；在别的 buffer（含同一 base 的其它
+    clone）关 ime-mode 不动区域。**base buffer** 被 kill（`kill-buffer-hook`）→ `context.drop`
+    （`bufferKilled`）；kill 所属的 clone 不 drop（文字还在 base 里），所属 buffer 改记为
+    base。kill base 时 clone 的 kill-buffer-hook 先跑，判定只认 base，不能在 clone 那步 drop。
     任何哈希/偏移计算前先判 marker 还活着，死了就本地清标记。
     断线/重连清区域、换新 chainId；收到 `context.regionDropped` 只清 chainId 匹配的标记。
   - hook 里绝不抛错：哈希算不出、marker 已死、发送失败，一律本地清区域后吞掉
     （`condition-case`），不能打断用户正在执行的编辑命令。
+  - 实现测试清单（Emacs 实测行为，写成 ERT）：在 before/after-change hook 内部做的修改
+    不触发嵌套 hook，别的包在 hook 里改区域文字是静默的——下一条消息哈希对不上即丢弃，
+    fail-closed 成立；属性修改不报 edit；临时 buffer 的交错 before/after 不污染配对；
+    quit 打断后残留捕获被清；跨区域开头 `replace-region-contents` 走 crossBoundary；
+    插入 `#xD800` 走 badText；kill clone 不 drop、kill base drop。
 - 句末/逗号标点见 §4。
 
 ## 8. commit.undo 触发（full 等级，已实现）
