@@ -849,3 +849,32 @@ test('微软双拼 ü：ü=y（kkly 考虑、ny 女）、üe=t/v（lt 略）、j
   assert.notStrictEqual(words(e, 'lvse')[0], '绿色', 'lvse 不是绿色');
   assert.strictEqual(words(e, 'lyse')[0], '绿色');
 });
+
+test('字数=音节数：xian 一个音节不出「西安」，两个音节照常；手工造的西安不抢「先」', { skip: !hasDict }, () => {
+  const e = mk();
+  const all = c => e.queryCandidates(c, 0, 200).items.map(i => i.word);
+  assert.ok(!all('xm').includes('西安') && !all('xm').includes('西岸'), '预置两字词不进单音节候选');
+  assert.ok(words(e, 'xioj').includes('西安'), '两个音节照常出西安');
+  const r = e.addWord('西安', "xi'an");
+  assert.deepStrictEqual([r.ok, r.pinyin], [true, 'xian']);
+  assert.strictEqual(words(e, 'xm')[0], '先', '手工造的西安不抢单音节首选');
+  assert.ok(!all('xm').includes('西安'));
+  assert.strictEqual(words(e, 'xioj')[0], '西安');
+  assert.ok(!e.compose('xm').candidates.some(c => c.word === '西安'), '组合候选同样过滤');
+});
+
+test('造词拼音归一：lue/nue 按字数消歧转 lve/nve，切不出字数个音节拒绝', { skip: !hasDict }, () => {
+  const e = mk();
+  const a = e.addWord('谋略家', 'mou lue jia');
+  assert.deepStrictEqual([a.ok, a.pinyin], [true, 'moulvejia'], 'lue 记词库写法 lve');
+  const top = e.queryCandidates('mbltjw', 0, 5).items[0];
+  assert.deepStrictEqual([top.word, top.layer], ['谋略家', 'user'], '手工造词可打出且在用户档');
+  assert.strictEqual(e.addWord('虐待', 'nue4 dai4').pinyin, 'nvedai');
+  assert.strictEqual(e.addWord('怒额', 'nue').pinyin, 'nue', '两个字时 nue 是 nu+e，不转');
+  assert.strictEqual(e.addWord('西安', 'xian').pinyin, 'xian', '不写隔音符号也能按字数切成 xi+an');
+  const bad = e.addWord('西安路', 'xian');
+  assert.strictEqual(bad.ok, false, '3 个字切不出 3 个音节，拒绝');
+  assert.ok(e.addWord('C语言', 'cyuyan').ok, '非纯汉字词不做音节校验');
+  const d = e.deleteWord('谋略家', 'mou lue jia');
+  assert.deepStrictEqual([d.ok, d.action], [true, 'userWordDeleted'], '删词与造词同一归一，能删掉');
+});

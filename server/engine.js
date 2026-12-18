@@ -9,7 +9,7 @@
 //   之后照样衰减、可跌出用户档；只有手工造词（word.add）保留 101 下限。
 // - 关联热度见 02 §6.2：先后上屏的两个词记 (prev → next) 热度与次数，不设上限，
 //   与自造词频次同款累加/衰减；排序与整句切分都参考它，上一次上屏的词作为句首上下文。
-const { decode, displayPinyin, partialPrefixes, INITIALS } = require('./shuangpin');
+const { decode, displayPinyin, partialPrefixes, normalizePinyin, canonicalPinyin, INITIALS } = require('./shuangpin');
 
 const MAX_WORD_SYLLABLES = 8;   // 单个词最多跨几个音节
 const MAX_SPAN_COMBOS = 16;     // 多义韵母在一个跨度内最多展开几种拼音
@@ -35,6 +35,11 @@ const EXACT_CACHE_TTL = 3600e3; // 精确拼音缓存有效期：分数含时间
 
 const decay = (v, updatedAt, now) => v * Math.pow(0.5, Math.max(0, now - (updatedAt || now)) / HALF_LIFE);
 const wkey = (text, pinyin) => text + '\t' + pinyin;
+// 汉字词一字一音节（词库 base 层 7 万词无例外）：匹配时字数须等于占的音节数，
+// 否则拼音串去掉分隔符后的歧义会串（xian 一个音节「先」与两个音节「西安」）。
+// 含英文/数字/符号的词不按这条过滤。返回字数，非纯汉字返回 0。
+const HAN = /^\p{Script=Han}+$/u;
+const hanChars = w => (HAN.test(w) ? [...w].length : 0);
 
 function ensureSchema(user) {
   user.exec(`CREATE TABLE IF NOT EXISTS user_words(
@@ -212,7 +217,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
                         presetFreq: null, userFreq: decay(r.freq, r.updated_at, now()) });
       }
     }
-    const rows = [...m.values()].map(demoteAdj).sort((a, b) => b.score - a.score);
+    const rows = [...m.values()].map(demoteAdj).map(r => ({ ...r, hanN: hanChars(r.word) }))
+      .sort((a, b) => b.score - a.score);
     if (exactCache.size > 20000) exactCache.clear();
     exactCache.set(py, { at: now(), rows });
     return rows;
@@ -252,8 +258,10 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   function spanWords(options, i, j) {
     const m = new Map();
     for (const py of spanPinyins(options, i, j))
-      for (const r of exactWords(py))
+      for (const r of exactWords(py)) {
+        if (r.hanN && r.hanN !== j - i) continue; // 字数与音节数对不上（xian 一个音节不出「西安」）
         if (!m.has(r.word) || r.score > m.get(r.word).score) m.set(r.word, r);
+      }
     return [...m.values()].sort((a, b) => b.score - a.score);
   }
 
@@ -324,8 +332,16 @@ function createEngine({ dict, user, now = () => Date.now() }) {
 
   // 整串匹配：整串精确 + 前缀补全；末尾有未成对声母时按前缀匹配
   // 排序：整串精确在前，同覆盖内按统一分数（用户档 101 起自然在预置档之前）
-  function wholeMatches(pinyinList, partials, prev) {
+  // syllables：已解出的音节数，末尾落单声母键再算一个。汉字词字数须不少于它；
+  // 拼音与输入完全相同的（不是更长的补全）字数还须正好相等：xian 一个音节不出「西安」。
+  function wholeMatches(pinyinList, partials, prev, syllables) {
     const partial = partials.length > 0;
+    const need = syllables + (partial ? 1 : 0);
+    const fits = (w, rowPy, py) => {
+      const k = hanChars(w);
+      return !k || (k >= need && (partial || rowPy !== py || k === need));
+    };
+    const isExact = (w, rowPy, py) => { const k = hanChars(w); return !partial && rowPy === py && (!k || k === need); };
     const seen = new Map();
     for (const py of pinyinList) {
       if (!py) continue;
@@ -333,21 +349,21 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         ? partials.flatMap(pp => presetRows('prefix', py + pp))
         : [...presetRows('exact', py), ...presetRows('prefix', py)];
       for (const r of rows) {
-        if (isBlacklisted(r.word, r.pinyin)) continue;
+        if (isBlacklisted(r.word, r.pinyin) || !fits(r.word, r.pinyin, py)) continue;
         const prevSeen = seen.get(r.word);
         const score = r.freq - (isDemoted(r.word, r.pinyin) ? DEMOTE_PENALTY : 0);
         if (!prevSeen || score > prevSeen.score)
-          seen.set(r.word, { ...r, score, exact: !partial && r.pinyin === py });
+          seen.set(r.word, { ...r, score, exact: isExact(r.word, r.pinyin, py) });
       }
       for (const r of (partial ? partials : ['']).flatMap(pp => qUser.all(py + pp + '%', 20))) { // 末尾声母键也要参与学习记录前缀匹配
-        if (isBlacklisted(r.word, r.pinyin)) continue;
+        if (isBlacklisted(r.word, r.pinyin) || !fits(r.word, r.pinyin, py)) continue;
         const preset = qPresetGet.get(r.word, r.pinyin);
         const score = (preset && !r.manual ? presetLearnScore(preset.freq, r.freq, r.updated_at) : rowScore(r))
           - (isDemoted(r.word, r.pinyin) ? DEMOTE_PENALTY : 0);
         const prevSeen = seen.get(r.word);
         if (!prevSeen || score > prevSeen.score)
           seen.set(r.word, { word: r.word, pinyin: r.pinyin, layer: preset && !r.manual ? preset.layer : 'user',
-                             score, exact: !partial && r.pinyin === py });
+                             score, exact: isExact(r.word, r.pinyin, py) });
       }
     }
     return [...seen.values()].sort(rankCmp(prev));
@@ -402,7 +418,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     const { pinyinList, partial: partialKey, options } = decode(code);
     // 末尾未成对的是声母键，u/i/v 要先映射成 sh/ch/zh 才能做拼音前缀匹配
     // 末尾未成对的首键按前缀匹配：u/i/v 映射成 sh/ch/zh，o（零声母键）对应 a/e/o
-    const whole = wholeMatches(pinyinList, partialPrefixes(partialKey), prev);
+    const whole = wholeMatches(pinyinList, partialPrefixes(partialKey), prev, options.length);
 
     let list;
     if (options.length < 2) {
@@ -830,13 +846,18 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     if (typeof text !== 'string' || typeof pinyin !== 'string')
       return { ok: false, error: 'word.add 需要 text 与 pinyin' };
     const word = text.trim();
-    const py = pinyin.trim().toLowerCase()
-      .replace(/ü/g, 'v').replace(/u:/g, 'v')
-      .replace(/[\s'’\-]/g, '').replace(/[1-5]/g, '');
+    let py = normalizePinyin(pinyin);
     const len = [...word].length;
     if (len < 2 || len > 8) return { ok: false, error: `造词长度须为 2–8 字（当前 ${len} 字）` };
     if (/\s/.test(word)) return { ok: false, error: '造词不能含空白' };
     if (!/^[a-z]+$/.test(py)) return { ok: false, error: 'pinyin 须为全拼无调字母（ü 记 v）' };
+    // 汉字词：切成恰好字数个音节并转成词库写法（lue→lve 等），切不出就拒绝，
+    // 免得存一条永远打不出来的词
+    if (hanChars(word)) {
+      const canon = canonicalPinyin(py, len);
+      if (!canon) return { ok: false, error: `拼音「${py}」切不成 ${len} 个音节，与字数对不上` };
+      py = canon;
+    }
     const t = now();
     const unblacklisted = unblacklist(word, py); // 手工再造自动移出黑名单
     const old = qUserGet.get(word, py);
@@ -858,8 +879,12 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   // 或手工造词（word.add）；单页候选 learn 不移出（黑名单词不露面也选不到）。
   // 单字不删、不进黑名单，只降权（排到同音单字最后），再次选中即取消（learn）。
   const qUserRow = user.prepare('SELECT freq,updated_at,manual,deleted FROM user_words WHERE word=? AND pinyin=?');
-  const normPinyin = p => typeof p === 'string'
-    ? p.trim().toLowerCase().replace(/ü/g, 'v').replace(/u:/g, 'v').replace(/[\s'’\-]/g, '').replace(/[1-5]/g, '') : '';
+  // 删词的拼音归一与造词一致；切不出音节时保留原样（删除要宽松，能删掉旧数据）
+  const normPinyin = (p, text) => {
+    const py = normalizePinyin(p);
+    const n = typeof text === 'string' ? hanChars(text.trim()) : 0;
+    return (n && canonicalPinyin(py, n)) || py;
+  };
   function clearAssocPair(prev, next) {
     const pk = wkey(prev.word, prev.pinyin), nk = wkey(next.word, next.pinyin);
     const m = assoc.get(pk);
@@ -905,11 +930,11 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   function deleteWord(text, pinyin, parts) {
     if (typeof text !== 'string' || !text.trim()) return { ok: false, error: 'word.delete 需要 text' };
     const word = text.trim();
-    const py = normPinyin(pinyin);
+    const py = normPinyin(pinyin, word);
     if (!/^[a-z]+$/.test(py)) return { ok: false, error: 'pinyin 须为全拼无调字母（ü 记 v）' };
     const validParts = Array.isArray(parts)
-      ? parts.filter(pt => pt && typeof pt.text === 'string' && /^[a-z]+$/.test(normPinyin(pt.pinyin)))
-             .map(pt => ({ word: pt.text.trim(), pinyin: normPinyin(pt.pinyin) }))
+      ? parts.filter(pt => pt && typeof pt.text === 'string' && /^[a-z]+$/.test(normPinyin(pt.pinyin, pt.text)))
+             .map(pt => ({ word: pt.text.trim(), pinyin: normPinyin(pt.pinyin, pt.text) }))
       : [];
     const row = qUserRow.get(word, py);
     const preset = qPresetGet.get(word, py);

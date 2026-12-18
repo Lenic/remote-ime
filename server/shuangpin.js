@@ -132,4 +132,45 @@ function displayPinyin(code) {
   return parts.join("'");
 }
 
-module.exports = { decode, displayPinyin, partialPrefixes, INITIALS, FINALS };
+// 手工造词的拼音别名：lue/nue 是 lüe/nüe 的常见写法，词库记 lve/nve。
+const SYLLABLE_ALIASES = { lue: 'lve', nue: 'nve' };
+
+// 全拼归一第一步（word.add / word.delete 共用，00 §5.4）：小写、ü/u: 记 v，
+// 去掉声调数字、空白与分隔符。lue/nue 是否转写要看字数，见 canonicalPinyin。
+function normalizePinyin(p) {
+  if (typeof p !== 'string') return '';
+  return p.trim().toLowerCase()
+    .replace(/ü/g, 'v').replace(/u:/g, 'v')
+    .replace(/[1-5\s'’\-]/g, '');
+}
+
+// 把全拼串 py 切成恰好 n 个合法音节并转成词库写法（汉字词一字一音节，
+// 词库 base 层 7 万词无例外），切不出返回 null。lue/nue 作为别名参与切分，
+// 由字数消歧，不依赖用户写隔音符号：nue 配 1 字是 nve（虐），配 2 字是 nu+e（怒额）；
+// 「西安」写 xian 配 2 字切成 xi+an 通过。优先不用别名的切法。
+function canonicalPinyin(py, n) {
+  if (!py || !(n > 0)) return null;
+  const memo = new Map();
+  const go = (i, k) => {
+    if (i === py.length) return k === 0 ? '' : null;
+    if (k === 0) return null;
+    const key = i * 16 + k;
+    if (memo.has(key)) return memo.get(key);
+    let out = null;
+    for (const alias of [false, true]) {
+      for (let L = 1; L <= 6 && out === null && i + L <= py.length; L++) {
+        const sy = py.slice(i, i + L);
+        const canon = alias ? SYLLABLE_ALIASES[sy] : (VALID_SYLLABLES.has(sy) ? sy : undefined);
+        if (!canon) continue;
+        const rest = go(i + L, k - 1);
+        if (rest !== null) out = canon + rest;
+      }
+      if (out !== null) break;
+    }
+    memo.set(key, out);
+    return out;
+  };
+  return go(0, n);
+}
+
+module.exports = { decode, displayPinyin, partialPrefixes, normalizePinyin, canonicalPinyin, INITIALS, FINALS };
