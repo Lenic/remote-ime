@@ -97,18 +97,33 @@ function createSessionManager({
       authFailures: 0, authLocks: 0, lockedUntil: 0,
       last: null, // 上一次上屏的词 {word, pinyin, at}；60 秒无新上屏、句末标点、断链时清空
       comp: null, // 进行中的组合 {id, rawCode, locks, history, cursor, version}（只存内存）
-      undoSnapshots: new Map(), // commitId -> {snapshot, expiresAt}，只存内存，过期即弃
+      undoSnapshots: new Map(), // commitId -> {snapshot, text, undoExpiresAt, expiresAt}，只存内存
+      cancelledComps: new Map(), // compositionId -> {localText, processed, expiresAt}：本地已退出的组合
     };
     sessions.add(session);
     const CONTEXT_TTL = 60e3;
     const prevWord = () => (session.last && Date.now() - session.last.at < CONTEXT_TTL ? session.last : null);
     const send = (o) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(o)); };
-    // 记本次学习增量快照，窗口内删字按删除字数回滚（commit.undo）
-    const rememberUndo = (commitId, snapshot) => {
+    // 记本次学习增量快照，窗口内删字按删除字数回滚（commit.undo）。
+    // 快照本身保留 60 秒：composition.cancel 带本地上屏文字对账时（前端超时
+    // 本地退出、服务端已学习），不受 2 秒删字窗口限制（2026-12-18 三审）。
+    const rememberUndo = (commitId, snapshot, text) => {
       if (!commitId || !snapshot) return;
       const nowMs = Date.now();
       for (const [id, e] of session.undoSnapshots) if (e.expiresAt <= nowMs) session.undoSnapshots.delete(id);
-      session.undoSnapshots.set(commitId, { snapshot, expiresAt: nowMs + (session.config.commitUndoWindowMs ?? 2000) });
+      session.undoSnapshots.set(commitId, { snapshot, text,
+        undoExpiresAt: nowMs + (session.config.commitUndoWindowMs ?? 2000),
+        expiresAt: nowMs + 60e3 });
+    };
+    // cancel 对账：本地上屏文字与服务端学习文字一致保留学习，不一致整体回滚
+    // （回滚对象是服务端自己的 snapshot，不信任前端文字做任何学习）。幂等。
+    const reconcileCancel = (id, localText) => {
+      const entry = session.undoSnapshots.get(id);
+      if (!entry || entry.text === undefined || entry.text === localText) return false;
+      const total = entry.snapshot.segments.reduce((a, sg) => a + sg.chars, 0);
+      const r = engine.rollbackLearn(entry.snapshot, total);
+      if (r.applied) session.last = null;
+      return r.applied;
     };
     const sendError = (code, message, seq, extra = {}) =>
       send({ type: 'error', ...(seq !== undefined ? { seq } : {}), code, message, ...extra });
@@ -227,7 +242,7 @@ function createSessionManager({
           for (const id of ids) {
             const entry = session.undoSnapshots.get(id);
             if (!entry) continue;
-            if (entry.expiresAt <= Date.now()) { session.undoSnapshots.delete(id); continue; }
+            if (entry.undoExpiresAt <= Date.now()) continue; // 快照留给 cancel 对账，删字窗口已过
             const r = engine.rollbackLearn(entry.snapshot, msg.deletedChars);
             if (r.applied) applied = true;
           }
@@ -329,10 +344,20 @@ function createSessionManager({
       // 只有最终确认（上屏）才学习；组合/锁定过程中不记（Lenic 2026-12-18 定）。
       // 自学习判断与普通模式统一：含单字段且总长 2–8 字记自造词，否则记关联。
       const { last, snapshot, coined } = engine.learnSegments(r.segments, prevWord());
-      if (last) session.last = { ...last, at: Date.now() };
-      rememberUndo(c.id, snapshot); // commitId 用组合 id，前端删字时带回
+      const text = r.segments.map(sg => sg.text).join('');
+      rememberUndo(c.id, snapshot, text); // commitId 用组合 id，前端删字时带回
+      // cancel 先到（本地已退出）：服务端已按队列学完，按本地文字对账决定去留
+      const cancelled = session.cancelledComps.get(c.id);
+      let reconciled = false;
+      if (cancelled && !cancelled.processed) {
+        cancelled.processed = true;
+        reconciled = cancelled.localText !== undefined && reconcileCancel(c.id, cancelled.localText);
+        if (reconciled) session.last = null;
+      }
+      if (!reconciled && last) session.last = { ...last, at: Date.now() };
       session.comp = null;
-      return send({ type: 'composition.committed', seq, compositionId: c.id, commitId: c.id, text: r.segments.map(sg => sg.text).join(''), ...(coined ? { coined } : {}) });
+      return send({ type: 'composition.committed', seq, compositionId: c.id, commitId: c.id, text,
+                    ...(coined ? { coined } : {}), ...(cancelled ? { reconciled: true } : {}) });
     }
 
     // 编辑编码：锁定段平移或解锁，高亮复位
@@ -346,6 +371,25 @@ function createSessionManager({
         return sendError('bad_request', '整句组合需在 hello.capabilities 声明 composition', msg.seq);
       }
       if (typeof msg.compositionId !== 'string') return sendError('bad_request', 'composition 消息需要 compositionId', msg.seq);
+      // 本地已退出的组合：迟到操作一律忽略（防 cancel 后 select 再学习）；
+      // cancel 本身幂等，重复 cancel 不重复回滚。
+      const nowMs = Date.now();
+      for (const [id, e] of session.cancelledComps) if (e.expiresAt <= nowMs) session.cancelledComps.delete(id);
+      if (msg.type === 'composition.cancel') {
+        if (msg.localText !== undefined && (typeof msg.localText !== 'string' || [...msg.localText].length > 1024))
+          return sendError('bad_request', 'composition.cancel.localText 须为不超过 1024 字的字符串', msg.seq);
+        const prev = session.cancelledComps.get(msg.compositionId);
+        if (!prev) {
+          const localText = msg.localText; // 缺省（旧前端）：不对账，保持旧行为
+          const processed = localText !== undefined && session.undoSnapshots.has(msg.compositionId);
+          if (processed) reconcileCancel(msg.compositionId, localText);
+          session.cancelledComps.set(msg.compositionId,
+            { localText, processed, expiresAt: nowMs + 60e3 });
+        }
+        if (session.comp && session.comp.id === msg.compositionId) session.comp = null;
+        return sendCompState(msg.seq);
+      }
+      if (session.cancelledComps.has(msg.compositionId)) return sendCompState(msg.seq);
       let c = session.comp;
       // 新组合：第一条消息带新 id 时自动开始；旧 id 的迟到消息丢弃（回最新状态）
       const fresh = () => ({ id: msg.compositionId, rawCode: '', cursor: 0, locks: [], history: [], selected: 0, selecting: false, version: 0 });
@@ -476,8 +520,7 @@ function createSessionManager({
           else if (c.history.length) { c.locks = c.history.pop(); c.version += 1; }
           else session.comp = null;
           return sendCompState(msg.seq);
-        case 'composition.cancel': // 放弃整句：不上屏不学习
-          session.comp = null;
+        case 'composition.cancel': // 已在上方统一处理（带本地文字对账）
           return sendCompState(msg.seq);
         default:
           return sendError('unknown_type', `未知消息类型: ${msg.type}`, msg.seq);

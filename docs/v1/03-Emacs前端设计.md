@@ -158,7 +158,9 @@ Emacs 前端是全功能前端：两种输入模式共用同一条 WebSocket
 对账（2026-12-18 审查修订）：
 
 - 本地退出整句组合（超时、连按 C-g、internal error）时，还连着就发
-  `composition.cancel`，并记下组合 id、上屏文字与位置。服务端可能已在
+  `composition.cancel` 并带 `localText`（本地实际落进正文的文字，插入失败
+  按空文字），服务端据此对账（快照保留 60 秒，不受 2 秒删字窗口限制）；
+  同时记下组合 id、上屏文字与位置。服务端可能已在
   处理排队的 select/commit：迟到的 `composition.committed` 文字与本地上屏
   一致且正文那段还在、没被删改就保留学习（记撤回记录），不一致（预览没跟上、C-g 丢弃、已删改）就发
   `commit.undo`（`deletedChars` = 全长）整体撤销学习，正文不动。

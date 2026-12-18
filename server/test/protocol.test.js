@@ -739,3 +739,31 @@ test('整句组合最终确认统一自学习：空+隙造词首选、多词只�
   assert.strictEqual(committed2.coined, undefined, '多词整句不造词');
   c.close();
 });
+
+test('组合 cancel 带本地文字对账：不一致回滚学习、一致保留、幂等、迟到操作忽略（三审）', async () => {
+  const c = await connect();
+  await helloComp(c);
+  // 服务端先学完（commit），cancel 带不一致的本地文字 -> 整体回滚
+  await typeKeys(c, 'cx1', 'ltly'); // 略|绿，含单字段造词
+  let r = await op(c, { type: 'composition.commit', compositionId: 'cx1' });
+  assert.strictEqual(r.type, 'composition.committed');
+  await op(c, { type: 'composition.cancel', compositionId: 'cx1', localText: '' });
+  await op(c, { type: 'composition.cancel', compositionId: 'cx1', localText: '' }); // 幂等
+  let q = await op(c, { type: 'query', code: 'ltly', page: 0, pageSize: 5 });
+  assert.ok(!q.items.some(i => i.text === '略绿' && i.source === 'user'), 'cancel 对账回滚后略绿不在用户档');
+  // 一致：保留学习
+  await typeKeys(c, 'cx2', 'ltly');
+  r = await op(c, { type: 'composition.commit', compositionId: 'cx2' });
+  await op(c, { type: 'composition.cancel', compositionId: 'cx2', localText: r.text });
+  q = await op(c, { type: 'query', code: 'ltly', page: 0, pageSize: 5 });
+  assert.ok(q.items.some(i => i.text === '略绿' && i.source === 'user'), '文字一致保留学习');
+  // cancel 先到：后续同 id 操作忽略，不学习
+  await typeKeys(c, 'cx3', 'ltly');
+  await op(c, { type: 'composition.cancel', compositionId: 'cx3', localText: '' });
+  const st = await op(c, { type: 'composition.commit', compositionId: 'cx3' });
+  assert.strictEqual(st.active, false, 'cancel 后迟到 commit 被忽略');
+  // localText 超长拒绝
+  const bad = await op(c, { type: 'composition.cancel', compositionId: 'cx4', localText: 'x'.repeat(1025) });
+  assert.strictEqual(bad.type, 'error');
+  c.close();
+});

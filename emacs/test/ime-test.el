@@ -1344,6 +1344,8 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
       (ime--on-wait-timeout)
       (should (equal (buffer-string) "我我们"))
       (should (ime-test-sent-of "composition.cancel"))
+      ;; cancel 带本地实际落进正文的文字，服务端据此对账（60 秒窗口）
+      (should (equal (alist-get 'localText (car (ime-test-sent-of "composition.cancel"))) "我们"))
       (ime--dispatch `((type . "composition.committed") (seq . 99) (compositionId . ,id)
                        (commitId . ,id) (text . "我们")))
       (should (equal (buffer-string) "我我们"))

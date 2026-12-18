@@ -552,7 +552,9 @@ composition.committed 靠这里对账（见 `ime--comp-on-abandoned-committed'�
                       (equal (buffer-substring-no-properties b (+ b (length text))) text)))))
         (with-current-buffer buf
           (ime--record-undo (or (alist-get 'commitId msg) id) start (length text)))
-      (unless (string-empty-p text)
+      ;; 服务端已按 cancel 的 localText 对账（reconciled）时不再重复撤销；
+      ;; 否则发 commit.undo（cancel 也带了 localText，服务端 60 秒内还会对账兜底）
+      (unless (or (string-empty-p text) (eq (alist-get 'reconciled msg) t))
         (setq ime--seq (1+ ime--seq))
         (ime--send `((type . "commit.undo") (seq . ,ime--seq)
                      (commitId . ,(or (alist-get 'commitId msg) id))
@@ -584,11 +586,14 @@ composition.committed 靠这里对账（见 `ime--comp-on-abandoned-committed'�
                  inserted)
             (when (eq how 'raw) (setq text (concat done text)))
             (setq ime--comp-committing nil)
-            ;; 服务端还连着：让它放弃这个组合（排在前面的操作它照样会处理完，迟到回包另行对账）
-            (when (and id ime--authed)
-              (ime--send `((type . "composition.cancel") (seq . 0) (compositionId . ,id))))
             (ime--reset)
             (setq inserted (or (string-empty-p text) (ime--safe-insert text)))
+            ;; 服务端还连着：让它放弃这个组合，并带本地实际落进正文的文字对账：
+            ;; 排在前面的操作它照样处理完，若已学习且文字不一致，服务端整体
+            ;; 回滚（快照保留 60 秒，不受 2 秒删字窗口限制）；插入失败按空文字算。
+            (when (and id ime--authed)
+              (ime--send `((type . "composition.cancel") (seq . 0) (compositionId . ,id)
+                           (localText . ,(if inserted text "")))))
             (if (and id ime--authed)
                 (ime--remember-abandoned id (current-buffer) (and inserted start) text)
               (set-marker start nil))

@@ -187,6 +187,39 @@ test('displayPinyin：多义取第一种、末尾声母键按声母显示', () =
   assert.strictEqual(displayPinyin('nihk'), "ni'hao");
 });
 
+test('双拼：零声母 ou 双写法、ü 预览取真实音节（三审）', { skip: !hasDict }, () => {
+  const { decode, displayPinyin } = require('../shuangpin');
+  assert.deepStrictEqual(decode('ou').options, [['ou']], 'ou 本身可打（雾凇派生）');
+  assert.deepStrictEqual(decode('ob').options, [['ou']], 'ob（o 零声母键）也可打');
+  assert.ok(words(mk(), 'ou').includes('欧'), '打 ou 出欧');
+  assert.strictEqual(displayPinyin('lt'), 'lve', '略预览不是 lue');
+  assert.strictEqual(displayPinyin('ly'), 'lv', '虑预览不是 luai');
+  assert.strictEqual(displayPinyin('ny'), 'nv', '女预览不是 nuai');
+  assert.strictEqual(displayPinyin('lv'), 'lve');
+  assert.strictEqual(displayPinyin('jy'), 'ju');
+  assert.strictEqual(displayPinyin('kkly'), "kao'lv");
+});
+
+test('黑名单：手工造词移出也清关联证据；重复删刷新 created_at（三审）', { skip: !hasDict }, () => {
+  let t = 1000;
+  const user = new DatabaseSync(':memory:');
+  const e = createEngine({ dict, user, now: () => t });
+  const parts = [{ text: '我们', pinyin: 'women' }, { text: '学习', pinyin: 'xuexi' }];
+  e.deleteWord('我们学习', 'womenxuexi', parts);
+  const at1 = user.prepare("SELECT created_at FROM blacklist WHERE word='我们学习'").get().created_at;
+  t = 2000;
+  e.deleteWord('我们学习', 'womenxuexi', parts); // 已在黑名单重复删：续期
+  const at2 = user.prepare("SELECT created_at FROM blacklist WHERE word='我们学习'").get().created_at;
+  assert.ok(at2 > at1, '重复删刷新 created_at');
+  // 黑名单期间攒关联，手工造词移出时一并清掉（不变量在 unblacklist 内部）
+  e.learnSegments(parts, null, { autoCoin: false });
+  e.learnSegments(parts, null, { autoCoin: false });
+  assert.ok(e.assocHeat(W('我们', 'women'), W('学习', 'xuexi')) > 0, '期间关联已攒下');
+  const r = e.addWord('我们学习', 'womenxuexi');
+  assert.strictEqual(r.unblacklisted, true);
+  assert.strictEqual(e.assocHeat(W('我们', 'women'), W('学习', 'xuexi')), 0, '手工移出也清证据');
+});
+
 test('逐词确认：首选里第一个词占的按键数', { skip: !hasDict }, () => {
   const e = mk();
   assert.strictEqual(e.firstWordKeys('womfxmzlquiifj'), 4);  // 我们|现在|去吃饭

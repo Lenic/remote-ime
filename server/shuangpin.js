@@ -22,11 +22,51 @@ const FINALS = {
 const ZERO = {
   // o 当零声母键
   oa: 'a', oj: 'an', ol: 'ai', ok: 'ao', oh: 'ang', oe: 'e', oz: 'ei', of: 'en', or: 'er', og: 'eng',
-  oo: 'o', ob: 'ou',
+  oo: 'o', ob: 'ou', ou: 'ou', // ou 雾凇双写法：ob（o 零声母键）与 ou 本身
   // 韵母首字母当首键（雾凇兼容）
   aa: 'a', al: 'ai', aj: 'an', ah: 'ang', ak: 'ao',
   ee: 'e', ez: 'ei', ef: 'en', eg: 'eng', er: 'er',
 };
+// 合法音节表（词库 char 层 414 个音节，2026-12-18 三审）：decode 过滤掉
+// 不存在的音节（lt 的 lue、ly 的 luai 等 spurious），预览取真实音节；
+// 全部选项都不合法时保留原样（生僻自造词不被误杀）。
+const VALID_SYLLABLES = new Set((
+  'a ai an ang ao ba bai ban bang bao bei ben ' +
+  'beng bi bian biang biao bie bin bing bo bu ca cai ' +
+  'can cang cao ce cei cen ceng cha chai chan chang chao ' +
+  'che chen cheng chi chong chou chu chua chuai chuan chuang chui ' +
+  'chun chuo ci cong cou cu cuan cui cun cuo da dai ' +
+  'dan dang dao de dei den deng di dia dian diao die ' +
+  'ding diu dong dou du duan dui dun duo e ei en ' +
+  'eng er fa fan fang fei fen feng fiao fo fou fu ' +
+  'ga gai gan gang gao ge gei gen geng gong gou gu ' +
+  'gua guai guan guang gui gun guo ha hai han hang hao ' +
+  'he hei hen heng hong hou hu hua huai huan huang hui ' +
+  'hun huo ji jia jian jiang jiao jie jin jing jiong jiu ' +
+  'ju juan jue jun ka kai kan kang kao ke kei ken ' +
+  'keng kong kou ku kua kuai kuan kuang kui kun kuo la ' +
+  'lai lan lang lao le lei leng li lia lian liang liao ' +
+  'lie lin ling liu lo long lou lu luan lun luo lv ' +
+  'lve ma mai man mang mao me mei men meng mi mian ' +
+  'miao mie min ming miu mo mou mu na nai nan nang ' +
+  'nao ne nei nen neng ni nian niang niao nie nin ning ' +
+  'niu nong nou nu nuan nuo nv nve o ou pa pai ' +
+  'pan pang pao pei pen peng pi pian piao pie pin ping ' +
+  'po pou pu qi qia qian qiang qiao qie qin qing qiong ' +
+  'qiu qu quan que qun ran rang rao re ren reng ri ' +
+  'rong rou ru rua ruan rui run ruo sa sai san sang ' +
+  'sao se sen seng sha shai shan shang shao she shei shen ' +
+  'sheng shi shou shu shua shuai shuan shuang shui shun shuo si ' +
+  'song sou su suan sui sun suo ta tai tan tang tao ' +
+  'te tei teng ti tian tiao tie ting tong tou tu tuan ' +
+  'tui tun tuo wa wai wan wang wei wen weng wo wu ' +
+  'xi xia xian xiang xiao xie xin xing xiong xiu xu xuan ' +
+  'xue xun ya yan yang yao ye yi yin ying yo yong ' +
+  'you yu yuan yue yun za zai zan zang zao ze zei ' +
+  'zen zeng zha zhai zhan zhang zhao zhe zhei zhen zheng zhi ' +
+  'zhong zhou zhu zhua zhuai zhuan zhuang zhui zhun zhuo zi zong ' +
+  'zou zu zuan zui zun zuo ' +
+  '').split(' ').filter(Boolean));
 // 落单的首键（还没打韵母键）能对应的拼音前缀：u/i/v 是 sh/ch/zh；o 是零声母键，
 // 后面可以接 a/e/o 开头的任何音节；a/e 是雾凇兼容写法的首键；其余声母同名。
 function partialPrefixes(key) {
@@ -68,7 +108,9 @@ function decode(code) {
     if (b === 'y' && jqxyU) out.push(initial + 'u');            // jy=ju（雾凇派生）
     if ((b === 't' || b === 'v') && lnV) out.push(initial + 've'); // lt/lv 略、nt/nv 虐
     if (b === 'v' && jqxyU) out.push(initial + 'ue');           // jv=jue（雾凇派生）
-    return [...new Set(out)];
+    const uniq = [...new Set(out)];
+    const valid = uniq.filter(x => VALID_SYLLABLES.has(x));
+    return valid.length ? valid : uniq;
   });
   // 笛卡尔积生成拼音串（多义韵母最多 2 选，音节数有限，封顶 64）
   let combos = [''];
