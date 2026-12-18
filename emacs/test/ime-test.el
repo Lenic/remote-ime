@@ -1460,3 +1460,35 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
       (should-not (marker-buffer (car (last markers))))
       (should (marker-buffer (car markers))))))
 
+;;; 鉴权前的消息与「未鉴权」报错（2026-12-18 冒烟发现：连接建立了却从此断线不重连）
+
+(ert-deftest ime-test-send-only-hello-before-auth ()
+  "鉴权完成前只发 hello，别的消息不发（服务端只会回「未鉴权」）。"
+  (let ((sent nil) (ime--ws 'fake) (ime--authed nil) (ime--hello-pending nil))
+    (cl-letf (((symbol-function 'websocket-openp) (lambda (_) t))
+              ((symbol-function 'websocket-send-text) (lambda (_ws text) (push text sent))))
+      (ime--send '((type . "context.reset")))
+      (ime--send '((type . "composition.key") (seq . 1) (key . "n")))
+      (should-not sent)
+      (ime--send '((type . "hello") (protocol . 1)))
+      (should (= (length sent) 1))
+      (should ime--hello-pending)
+      (let ((ime--authed t))
+        (ime--send '((type . "context.reset")))
+        (should (= (length sent) 2))))))
+
+(ert-deftest ime-test-unauthorized-of-other-message-keeps-reconnect ()
+  "鉴权前别的消息回「未鉴权」不算密码错误：不清 want，连接照常建立后仍会断线重连；
+只有 hello 的回包报鉴权失败才停止重连。"
+  (let ((ime--authed nil) (ime--want-connection t) (ime--token nil)
+        (ime--hello-pending nil) (ime--session-password "pw") (inhibit-message t))
+    (cl-letf (((symbol-function 'ime--cancel-timers) #'ignore))
+      (ime--dispatch '((type . "error") (code . "unauthorized") (message . "未鉴权，请先 hello")))
+      (should ime--want-connection)
+      (should ime--session-password)
+      ;; hello 在等回包时的鉴权失败：真是密码错，停止重连
+      (setq ime--hello-pending t)
+      (ime--dispatch '((type . "error") (code . "unauthorized") (message . "密码错误或 token 已失效")))
+      (should-not ime--want-connection)
+      (should-not ime--session-password))))
+

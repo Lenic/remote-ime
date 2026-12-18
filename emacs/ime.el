@@ -81,8 +81,15 @@
 (defvar ime--wait-op) ; 这两个定义在下面「卡死兜底」一节，消息分派里先用到
 (defvar ime--wait-seq)
 
+(defvar ime--hello-pending nil
+  "已发 hello、还没收到 hello.ok 或错误回包。只有这时收到的鉴权错误才是密码/token 问题。")
+
 (defun ime--send (obj)
-  (when (and ime--ws (websocket-openp ime--ws))
+  "发一条消息。鉴权完成前只发 hello：别的消息服务端只会回「未鉴权」，
+而组合与查询在 `ime--on-authed' 里会重发，学习类消息离线时本就不该记。"
+  (when (and ime--ws (websocket-openp ime--ws)
+             (or ime--authed (equal (alist-get 'type obj) "hello")))
+    (when (equal (alist-get 'type obj) "hello") (setq ime--hello-pending t))
     (websocket-send-text ime--ws (json-encode obj))))
 
 (defcustom ime-reconnect-delays '(1 2 5 30)
@@ -135,7 +142,7 @@
 (defun ime--open ()
   "建立一次连接；失败时安排重连。"
   (let ((old ime--ws))
-    (setq ime--ws nil ime--authed nil)
+    (setq ime--ws nil ime--authed nil ime--hello-pending nil)
     (when (and old (websocket-openp old)) (websocket-close old)))
   (condition-case err
       (setq ime--ws
@@ -247,7 +254,8 @@
   (progn
     (pcase (alist-get 'type msg)
       ("hello.ok"
-       (setq ime--token (alist-get 'token msg)
+       (setq ime--hello-pending nil
+             ime--token (alist-get 'token msg)
              ime--comp-unsupported (not (seq-contains-p (append (alist-get 'capabilities msg) nil) "composition")))
        (ime--on-authed))
       ("composition.state" (ime--comp-on-state msg))
@@ -294,14 +302,17 @@
          (ime--abandon-composition (if (equal ime--wait-op "composition.escape") 'discard 'flush)
                                    "ime: 服务端内部错误，已退出组合"))
         ((and (equal (alist-get 'code msg) "unauthorized") ime--token
-              (not ime--authed))
+              (not ime--authed) ime--hello-pending)
          ;; token 失效（服务端重启）：清掉后用密码重连一次
-         (setq ime--token nil)
+         (setq ime--token nil ime--hello-pending nil)
          (ime--open))
         (t
          (message "ime: %s" (alist-get 'message msg))
-         ;; 鉴权失败：清掉本会话缓存的密码，下次重连重新询问；不再自动重连以免反复报错
-         (unless ime--authed
+         ;; 鉴权失败（只认 hello 的回包）：清掉本会话缓存的密码，下次重连重新询问；
+         ;; 不再自动重连以免反复报错。鉴权前别的消息的「未鉴权」报错不算——
+         ;; 否则连接照样建立、却从此断线不重连（2026-12-18 冒烟发现）
+         (when (and (not ime--authed) ime--hello-pending)
+           (setq ime--hello-pending nil)
            (setq ime--session-password nil ime--want-connection nil)
            (ime--cancel-timers))))))))
 
