@@ -730,20 +730,32 @@ composition.committed 靠这里对账（见 `ime--comp-on-abandoned-committed'�
             (push r keep)))))
       (setq ime--undo-records (nreverse keep)))))
 
-(defun ime--context-after-change (beg _end len)
-  "删除推断（03 §7）：删掉链尾文字时按删除字数废弃被删 commit。
-刚上屏窗口内的删除已由 commit.undo 处理，这里跳过避免重复废弃。"
-  (when (and ime--authed ime-context-enabled (> len 0)
+(defvar-local ime--ctx-tail-deleting nil
+  "before-change 记下的本次修改将删掉的链尾字数（只算碰到链尾的删除）。")
+
+(defun ime--context-before-change (beg end)
+  "删除推断前半段：修改范围碰到链尾（BEG < 链尾 <= END）时，记下链尾被删的字数。
+链尾之前别处的删除（上面几行、句中）不算：删的不是链尾 commit。"
+  (setq ime--ctx-tail-deleting
+        (and ime--authed ime-context-enabled
              (markerp ime--chain-end)
              (eq (marker-buffer ime--chain-end) (current-buffer))
-             (<= beg ime--chain-end)
-             (not (seq-some (lambda (r)
-                              (and (eq (plist-get r :buffer) (current-buffer))
-                                   (< (- (float-time) (plist-get r :time))
-                                      ime-commit-undo-window)))
-                            ime--undo-records)))
-    (ime--context-event "delete" `(deletedChars . ,len))
-    (setq ime--chain-end (copy-marker (min beg (point-max))))))
+             (< beg ime--chain-end) (<= ime--chain-end end)
+             (- ime--chain-end beg))))
+
+(defun ime--context-after-change (_beg _end len)
+  "删除推断（03 §7）：删掉链尾文字时按链尾被删字数废弃被删 commit。
+刚上屏窗口内的删除已由 commit.undo 处理，这里跳过避免重复废弃。
+链尾 marker 随删除自动移到删除起点，不用手动挪。"
+  (let ((n ime--ctx-tail-deleting))
+    (setq ime--ctx-tail-deleting nil)
+    (when (and n (> len 0)
+               (not (seq-some (lambda (r)
+                                (and (eq (plist-get r :buffer) (current-buffer))
+                                     (< (- (float-time) (plist-get r :time))
+                                        ime-commit-undo-window)))
+                              ime--undo-records)))
+      (ime--context-event "delete" `(deletedChars . ,n)))))
 
 (defun ime--finish (&optional raw)
   "结束组合：把已选结果（和原样上屏的 RAW 编码）一次性插入正文，
@@ -1527,10 +1539,12 @@ C-g 永远能退出组合（卡死兜底）：
              (add-hook 'post-command-hook #'ime--indicator)
              (add-hook 'post-command-hook #'ime--context-post-command)
              (add-hook 'after-change-functions #'ime--after-change nil t)
+             (add-hook 'before-change-functions #'ime--context-before-change nil t)
              (add-hook 'after-change-functions #'ime--context-after-change nil t)
              (ime--indicator))
     (ime--reset)
     (remove-hook 'after-change-functions #'ime--after-change t)
+    (remove-hook 'before-change-functions #'ime--context-before-change t)
     (remove-hook 'after-change-functions #'ime--context-after-change t)
     (setq ime--force-chinese nil)
     ;; 直接 M-x ime-mode 关掉时，同步清掉输入法状态（不调 deactivate-input-method，免得递归）

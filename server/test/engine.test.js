@@ -1157,3 +1157,13 @@ test('上下文联动：多项 contexts 只给切分首词加分，不污染组�
   const c = e.compose('ksxi', [], 4, [{ ...W('我们', 'women'), weight: 0.35 }]);
   assert.strictEqual(c.segments.map(s => s.text).join('|'), '空|隙');
 });
+
+test('上下文联动：句内前文按距链尾衰减，紧邻词的关联占主导（排序与联想）', { skip: !hasDict }, () => {
+  const e = mk();
+  for (let k = 0; k < 4; k++) e.learn('实现', 'shixian', W('我们', 'women')); // 隔两个词的前文，关联更热
+  for (let k = 0; k < 2; k++) e.learn('事先', 'shixian', W('提前', 'tiqian')); // 紧邻词
+  const ctx = { contexts: [W('我们', 'women'), W('要', 'yao'), W('提前', 'tiqian')] };
+  assert.strictEqual(words(e, 'uixm', ctx)[0], '事先', '「我们 要 提前|」接 uixm：紧邻的 提前 说了算');
+  const next = e.queryCandidates('', 0, 5, ctx).items.map(i => i.word);
+  assert.strictEqual(next[0], '事先', `联想以紧邻词的后继为先：${next.join(' ')}`);
+});

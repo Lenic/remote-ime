@@ -60,6 +60,7 @@ Emacs 前端是全功能前端：两种输入模式共用同一条 WebSocket
 | 造词/删词 | commit 自动造词（普通/整句统一）（不用快捷键）；整句/普通自学习统一；删词命令 `ime-delete-word` 不预绑键、服务端全清+统一黑名单；自造词管理工具在 Node 端网页（类型转换，v2），Emacs 不做管理界面 |
 | 英文 | v1 纯直通；英文补全（编程 symbol 分段补全）放 v2 |
 | 上下文联动 | 完整版已实现：句内历史、chainId、显式 context、surroundingBefore、推断事件（§7）；`ime-context-enabled` 可关 |
+| 2026-12-18 | PR #10 审查修订：删除推断只认碰到链尾的删除，按链尾被删字数上报（§11） |
 | 2026-12-18 | 上下文联动完整版并入：chainId、显式 context、surroundingBefore、光标/删除/buffer 事件上报；切 buffer 只发 context.event 断链、不发 capabilities.update（无 App 状态，§6） |
 
 ## 1. 路线决定
@@ -280,6 +281,8 @@ Emacs 是自动 context 的首选验证场：point、鼠标、周围文本都可
 - 句末 `;` 出全角「；」，`x;` 仍是 xing。
 - 切 buffer/移光标断链且不发 capabilities.update；上下/鼠标移动
   只降权、左右移动与删除推断废弃 commit；逗号降权、句末换链。
+  删除推断只认碰到链尾的删除（before-change 记链尾被删字数），
+  链尾之前别处（上面几行）的删除不报。
 - 2 秒内退格/选中删除/覆盖各触发 undo，部分删除按字数回滚涉及的关联；
   超窗口不触发。
 

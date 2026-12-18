@@ -1574,3 +1574,30 @@ surroundingBefore 作参考；服务端不会把旧链尾当相邻 prev。"
       (should (equal (alist-get 'chainId commit) ime--chain-id))
       (should (= (length (alist-get 'segments commit)) 2))
       (should (eq (alist-get 'autoCoin commit) t)))))
+
+(ert-deftest ime-test-context-delete-only-counts-chain-tail ()
+  "删除推断只认碰到链尾的删除：退格删链尾按字数报；链尾之前别处
+（上面几行）、链尾之后的删除都不报；跨过链尾只算链尾那部分字数。"
+  (let ((ime--undo-records nil))
+    (ime-test-with-buffer "第一行旧文字\n"
+      (insert "我们去")
+      (setq ime--chain-end (copy-marker (point)))
+      (insert "abc")
+      (setq ime-test--sent nil)
+      ;; 上面一行删 3 字：不是链尾
+      (save-excursion (goto-char (point-min)) (delete-char 3))
+      ;; 链尾之后删 1 字（向前删 a）
+      (save-excursion (goto-char ime--chain-end) (delete-char 1))
+      (should-not (ime-test-sent-of-type "context.event"))
+      ;; 跨过链尾：删「去bc」，链尾只占 1 字
+      (save-excursion (goto-char (1- ime--chain-end)) (delete-char 3))
+      (should (equal (mapcar (lambda (m) (alist-get 'deletedChars m))
+                             (ime-test-sent-of-type "context.event"))
+                     '(1)))
+      ;; 退格删链尾 1 字（们）
+      (setq ime-test--sent nil)
+      (goto-char ime--chain-end)
+      (delete-char -1)
+      (should (equal (mapcar (lambda (m) (alist-get 'deletedChars m))
+                             (ime-test-sent-of-type "context.event"))
+                     '(1))))))

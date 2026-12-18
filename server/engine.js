@@ -148,8 +148,13 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     if (ctx && ctx.word && ctx.pinyin) return [ctx];
     return [];
   };
+  // 关联记的是「A 后面紧跟 B」，句内越往前的词越不是相邻证据：按距链尾的
+  // 词数衰减（链尾 ×1，往前每词 ×CTX_DIST_DECAY），紧邻词始终占主导。
+  // contexts 按先后排列（最后一项是光标前紧邻的词）。
+  const CTX_DIST_DECAY = 0.35;
+  const ctxWeight = (contexts, i) => (contexts[i].weight ?? 1) * CTX_DIST_DECAY ** (contexts.length - 1 - i);
   const assocHeatCtx = (contexts, next) =>
-    contexts.reduce((a, c) => a + (c.weight ?? 1) * assocHeat(c, next), 0);
+    contexts.reduce((a, c, i) => a + ctxWeight(contexts, i) * assocHeat(c, next), 0);
   const ctxBonus = (prev, r) => ASSOC_RANK_W * Math.log2(1 + assocHeatCtx(normContexts(prev), r));
 
   // 黑名单常驻内存集合（02 §5.2）：候选生成时 O(1) 过滤，不进热路径 SQL。
@@ -471,13 +476,14 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   // 空 code + context = 联想下一词（01 §6）：候选由关联表生成。
   function predictNext(contexts, page, pageSize) {
     const m = new Map();
-    for (const c of contexts) {
+    contexts.forEach((c, ci) => {
       const nexts = assoc.get(wkey(c.word, c.pinyin));
-      if (!nexts) continue;
+      if (!nexts) return;
       for (const [nk, a] of nexts) {
         const [word, pinyin] = nk.split('\t');
         if (isBlacklisted(word, pinyin)) continue; // 删词黑名单全覆盖，联想也不露面
-        const heat = (c.weight ?? 1) * decay(a.heat, a.updatedAt, now());
+        // 距链尾衰减同 assocHeatCtx：联想以紧邻词的后继为主
+        const heat = ctxWeight(contexts, ci) * decay(a.heat, a.updatedAt, now());
         // 与关联组合同一 learnedScore（试用期/转正/衰减，02 §5.2），不另设联想档；
         // 权重只缩放热度证据，不改使用次数。降权单字同口径减分、排在词后
         const score = learnedScore(heat, a.uses, false)
@@ -485,7 +491,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         const old = m.get(nk);
         if (!old || score > old.score) m.set(nk, { word, pinyin, layer: 'user', heat, score });
       }
-    }
+    });
     const list = [...m.values()].sort((a, b) =>
       isChar(a) - isChar(b) || b.score - a.score);
     return { items: list.slice(page * pageSize, page * pageSize + pageSize),
@@ -910,7 +916,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       if (host) {
         const subEnd = Math.min(stop, 2 * n);
         if (subEnd - at >= 4) {
-          for (const r of queryCandidates(code.slice(at, subEnd), 0, 200, { contexts: ctx ? [ctx] : [] }).items) {
+          for (const r of queryCandidates(code.slice(at, subEnd), 0, 200, ctx || {}).items) {
             const keys = r.consumed;
             if (!(keys >= 4 && keys % 2 === 0 && keys <= subEnd - at) || hanChars(r.word) !== keys / 2) continue;
             const combo = r.parts && r.parts.length > 1;

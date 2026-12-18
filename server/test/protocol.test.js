@@ -1003,3 +1003,17 @@ test('context：上下移动降权后恢复相邻学习；keepSentences 保留�
   assert.equal(r.contextUsed, 2, '保留的上一句降权参与新链联动');
   c2.close();
 });
+
+test('context：不带 chainId 的前端，context.reset 后旧历史不再自动联动、也不跨断链学关联', async () => {
+  const c = await connect(); await helloCtx(c);
+  c.send({ type: 'commit', seq: 1, commitId: 'auto-a', text: '春天', pinyin: 'chuntian' });
+  await c.waitFor(m => m.type === 'commit.ok' && m.seq === 1);
+  c.send({ type: 'context.reset', seq: 2 });
+  c.send({ type: 'commit', seq: 3, commitId: 'auto-b', text: '花朵', pinyin: 'huaduo' });
+  await c.waitFor(m => m.type === 'commit.ok' && m.seq === 3);
+  const q = await queryCtx(c, 4, { chainId: undefined });
+  assert.equal(q.contextUsed, 1, '断链后只剩新链的 花朵');
+  const r = await queryCtx(c, 5, { chainId: undefined, code: '', context: [{ text: '春天', pinyin: 'chuntian' }] });
+  assert.ok(!r.items.some(i => i.text === '花朵'), '没有跨断链学到 春天→花朵');
+  c.close();
+});

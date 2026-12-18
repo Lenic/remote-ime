@@ -108,6 +108,7 @@ function createSessionManager({
       chainId: null, chainReference: false, // 当前连续输入链；reference=上下/鼠标移动后只降权参考
       boundaryAfter: false, // 逗号后：前文降权，且不跨逗号记相邻关联
       lastActivityAt: Date.now(), appId: null,
+      autoChainSeq: 0, // 不带 chainId 的前端：断链后换新的自动链 id，旧链历史不再自动联动
       comp: null, // 进行中的组合 {id, rawCode, locks, history, cursor, version}（只存内存）
       undoSnapshots: new Map(), // commitId -> {snapshot, text, undoExpiresAt, expiresAt}，只存内存
       cancelledComps: new Map(), // compositionId -> {expiresAt}：本地已退出的组合，同 id 迟到操作一律忽略
@@ -214,7 +215,7 @@ function createSessionManager({
         if (chainId !== session.chainId) {
           session.chainId = chainId; session.chainReference = false; session.boundaryAfter = false;
         }
-      } else if (!session.chainId) session.chainId = 'chain-auto';
+      } else if (!session.chainId) session.chainId = `auto-${++session.autoChainSeq}`;
       return session.chainId;
     };
     // 整批/整句上屏逐段进历史，commitId 用 `${id}#${i}`，undo/cancel 按 id 前缀整批废弃
@@ -527,7 +528,7 @@ function createSessionManager({
       const weak = c.locks.length === 0;
       const { snapshot, coined } = engine.learnSegments(r.segments, learnPrev(c.chainId), { weak });
       const text = r.segments.map(sg => sg.text).join('');
-      if (c.chainId) adoptChain(c.chainId); else adoptChain(null);
+      adoptChain(c.chainId);
       addSegmentsHistory(c.id, r.segments);
       rememberUndo(c.id, snapshot, text); // commitId 用组合 id，前端删字时带回
       // cancel 先到的组合在 handleComposition 的 guard 处就被忽略、到不了这里；
