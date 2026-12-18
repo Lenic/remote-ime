@@ -346,7 +346,10 @@ function createSessionManager({
       const r = compView();
       // 只有最终确认（上屏）才学习；组合/锁定过程中不记（Lenic 2026-12-18 定）。
       // 自学习判断与普通模式统一：含单字段且总长 2–8 字记自造词，否则记关联。
-      const { last, snapshot, coined } = engine.learnSegments(r.segments, prevWord());
+      // 没有任何锁定（没选过词，回车或末段空格照单全收自动切分）是弱确认：
+      // 只记关联、热度减半、次数不加（v2 §1.6 第 4 步，Lenic 2026-12-18 定）。
+      const weak = c.locks.length === 0;
+      const { last, snapshot, coined } = engine.learnSegments(r.segments, prevWord(), { weak });
       const text = r.segments.map(sg => sg.text).join('');
       rememberUndo(c.id, snapshot, text); // commitId 用组合 id，前端删字时带回
       // cancel 先到的组合在 handleComposition 的 guard 处就被忽略、到不了这里；

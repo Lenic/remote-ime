@@ -24,6 +24,7 @@ const DAY = 86400e3;
 const HALF_LIFE = 30 * DAY;     // 用户词频与关联热度的半衰期
 const USER_TIER = 101;          // 用户档起点（只有手工造词保留它作下限）
 const CONFIRM_USES = 2;         // 学习所得（自造词/关联组合）用过几次转正进用户档
+const WEAK_ASSOC_HEAT = 0.5;    // 整句弱确认（没锁定直接上屏）记关联的热度，正常为 1；次数不加（v2 §1.6 第 4 步）
 const TENTATIVE_BASE = 70;      // 试用期分数（预置档前 15% 左右），按衰减后频次等比下沉
 const DEMOTE_PENALTY = 200;     // 删单字=降权：分数减这么多，排到同音单字最后
 const ASSOC_RANK_W = 15;        // 排序：上下文关联加分系数（预置档内，封顶不跨用户档）
@@ -598,21 +599,29 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       segments: [{ word, pinyin, chars, freqDelta: 1, existed: !!old, undemoted }],
       assocs: [],
     };
-    if (prev && prev.word && prev.pinyin) {
-      const pk = wkey(prev.word, prev.pinyin), nk = wkey(word, pinyin);
-      if (!assoc.has(pk)) assoc.set(pk, new Map());
-      const a = assoc.get(pk).get(nk);
-      const heatBefore = a ? decay(a.heat, a.updatedAt, t) : 0;
-      const heat = heatBefore + 1; // 与自造词频次一致：衰减后 +1，不另设封顶
-      const uses = (a ? a.uses ?? 1 : 0) + 1;
-      assoc.get(pk).set(nk, { heat, updatedAt: t, uses });
-      qAssocPut.run(prev.word, prev.pinyin, word, pinyin, heat, t, uses);
-      snapshot.assocs.push({ prev: { word: prev.word, pinyin: prev.pinyin },
-                             next: { word, pinyin }, heatDelta: heat - heatBefore, existed: !!a,
-                             prevSeg: -1, nextSeg: 0 });
-    }
+    const a = addAssoc(prev, word, pinyin, t, false);
+    if (a) snapshot.assocs.push(a);
     exactCache.delete(pinyin); // 只失效受影响的拼音，不全清（逐词 commit 是高频路径）
     return snapshot;
+  }
+
+  // 记 (prev → 本词) 一次关联，返回快照项（commit.undo 用）；prev 无效返回 null。
+  // 正常：热度衰减后 +1（与自造词频次一致，不封顶）、次数 +1。
+  // weak（整句弱确认，v2 §1.6 第 4 步）：热度只加 WEAK_ASSOC_HEAT、次数不加，
+  // 光靠照单全收的自动切分永远转不了正，要用户主动选中一次才算数。
+  function addAssoc(prev, word, pinyin, t, weak) {
+    if (!prev || !prev.word || !prev.pinyin) return null;
+    const pk = wkey(prev.word, prev.pinyin), nk = wkey(word, pinyin);
+    if (!assoc.has(pk)) assoc.set(pk, new Map());
+    const a = assoc.get(pk).get(nk);
+    const heatBefore = a ? decay(a.heat, a.updatedAt, t) : 0;
+    const heat = heatBefore + (weak ? WEAK_ASSOC_HEAT : 1);
+    const uses = (a ? a.uses ?? 1 : 0) + (weak ? 0 : 1);
+    assoc.get(pk).set(nk, { heat, updatedAt: t, uses });
+    qAssocPut.run(prev.word, prev.pinyin, word, pinyin, heat, t, uses);
+    return { prev: { word: prev.word, pinyin: prev.pinyin }, next: { word, pinyin },
+             heatDelta: heat - heatBefore, existed: !!a, prevSeg: -1, nextSeg: 0,
+             ...(weak ? { weak: true } : {}) };
   }
 
   // 回滚一行学习记录的一次增量：频次减 delta、次数减 1；本次新建且已归零的删行。
@@ -673,7 +682,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       const cur = assoc.get(pk) && assoc.get(pk).get(nk);
       if (!cur) continue;
       const heat = decay(cur.heat, cur.updatedAt, t) - a.heatDelta;
-      const uses = Math.max(0, (cur.uses ?? 1) - 1);
+      const uses = a.weak ? (cur.uses ?? 1) : Math.max(0, (cur.uses ?? 1) - 1); // 弱确认没加次数
       if (heat <= 1e-9 || (!a.existed && uses === 0)) {
         assoc.get(pk).delete(nk); qAssocDel.run(a.prev.word, a.prev.pinyin, a.next.word, a.next.pinyin);
       } else {
@@ -950,10 +959,13 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   // 移出时先断掉能拼成该词的关联链，期间攒下的证据不能让它直接转正。
   // 原样段打断关联：它两边的词不算相邻。造词增量进 snapshot.coined，2 秒内删字回滚。
   // opts.autoCoin=false（前端有原样编码时显式发）不造词也不移出黑名单。
+  // opts.weak（整句弱确认：上屏时没有任何用户锁定，照单全收自动切分，v2 §1.6
+  // 第 4 步，Lenic 2026-12-18 定）：不学段频次、不造词、不移出黑名单、不取消降权，
+  // 只记段间关联且热度减半、次数不加（见 addAssoc），免得自动切分的错误被强化。
   function learnSegments(segments, prev, opts = {}) {
     const snapshot = { segments: [], assocs: [] };
     let coinable = null;
-    if (opts.autoCoin !== false && segments.length >= 2 && segments.every(sg => !sg.raw && sg.pinyin)) {
+    if (opts.autoCoin !== false && !opts.weak && segments.length >= 2 && segments.every(sg => !sg.raw && sg.pinyin)) {
       const text = segments.map(sg => sg.text).join('');
       const pinyin = segments.map(sg => sg.pinyin).join('');
       const len = [...text].length;
@@ -977,9 +989,16 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         last = null; lastSeg = -1; // 原样段两边的词不相邻，不能当关联端点
         return;
       }
-      const one = learn(sg.text, sg.pinyin, last);
-      snapshot.segments.push(one.segments[0]);
-      for (const a of one.assocs) snapshot.assocs.push({ ...a, prevSeg: lastSeg, nextSeg: i });
+      if (opts.weak) {
+        // 段本身不学（freqDelta 0，只占字数供删字定位）；黑名单词同 learn 不记关联
+        snapshot.segments.push({ word: sg.text, pinyin: sg.pinyin, chars: [...sg.text].length, freqDelta: 0 });
+        const a = !isBlacklisted(sg.text, sg.pinyin) && addAssoc(last, sg.text, sg.pinyin, now(), true);
+        if (a) snapshot.assocs.push({ ...a, prevSeg: lastSeg, nextSeg: i });
+      } else {
+        const one = learn(sg.text, sg.pinyin, last);
+        snapshot.segments.push(one.segments[0]);
+        for (const a of one.assocs) snapshot.assocs.push({ ...a, prevSeg: lastSeg, nextSeg: i });
+      }
       last = { word: sg.text, pinyin: sg.pinyin }; lastSeg = i;
     });
     let coined = null;

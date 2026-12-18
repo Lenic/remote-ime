@@ -1078,3 +1078,39 @@ test('末尾跨段整词（空|隙）：「空袭」排在当前字之后、单�
   assert.strictEqual(segText(rg), '西|瓜');
   none(rg);
 });
+
+test('整句弱确认：不学段频次、不造词，只记关联且热度减半、次数不加（v2 §1.6 第 4 步）', { skip: !hasDict }, () => {
+  const e = mk();
+  const segs = [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }];
+  const combo = () => e.queryCandidates('ksxi', 0, 50).items.find(i => i.word === '空隙');
+  const heat = () => e.assocHeat(W('空', 'kong'), W('隙', 'xi'));
+  const r = e.learnSegments(segs, null, { weak: true });
+  assert.strictEqual(r.coined, null, '弱确认不造词');
+  assert.ok(Math.abs(heat() - 0.5) < 1e-6, '关联热度只加 0.5');
+  assert.ok(r.snapshot.segments.every(sg => sg.freqDelta === 0), '段频次不学');
+  assert.ok(!e.queryCandidates('ks', 0, 50).items.some(i => i.word === '空' && i.source === 'user'), '单字不进学习记录');
+  // 光靠弱确认永远转不了正：次数不加，停在试用档
+  for (let k = 0; k < 5; k++) e.learnSegments(segs, null, { weak: true });
+  assert.ok(combo().score < 101, `弱确认多次仍在试用档（${combo().score}）`);
+  // 主动选中两次才转正
+  e.learnSegments(segs, null, { autoCoin: false });
+  assert.ok(combo().score < 101, '主动选中 1 次仍是试用期');
+  e.learnSegments(segs, null, { autoCoin: false });
+  assert.ok(combo().score >= 101, '主动选中 2 次转正');
+});
+
+test('整句弱确认的 2 秒删字回滚：新关联删掉，已有关联只退热度不退次数', { skip: !hasDict }, () => {
+  const e = mk();
+  const segs = [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }];
+  const heat = () => e.assocHeat(W('空', 'kong'), W('隙', 'xi'));
+  const r1 = e.learnSegments(segs, null, { weak: true });
+  assert.strictEqual(e.rollbackLearn(r1.snapshot, 1).rolledAssocs, 1);
+  assert.strictEqual(heat(), 0, '本次新建的弱关联整行删掉');
+  // 已有一次主动选中（次数 1）：弱确认回滚后次数仍是 1，再主动选中一次即转正
+  e.learnSegments(segs, null, { autoCoin: false });
+  const r2 = e.learnSegments(segs, null, { weak: true });
+  e.rollbackLearn(r2.snapshot, 2);
+  assert.ok(Math.abs(heat() - 1) < 1e-6, '只退回 0.5 热度');
+  e.learnSegments(segs, null, { autoCoin: false });
+  assert.ok(e.queryCandidates('ksxi', 0, 50).items.find(i => i.word === '空隙').score >= 101, '次数没被多扣');
+});

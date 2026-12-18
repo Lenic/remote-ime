@@ -740,11 +740,44 @@ test('整句组合最终确认统一自学习：空+隙造词首选、多词只�
   c.close();
 });
 
+test('整句弱确认：没锁定就上屏（回车或末段空格）不造词，锁定过才照常学（v2 §1.6 第 4 步）', async () => {
+  const c = await connect();
+  await helloComp(c);
+  // 回包里分数字段是 freq（v1/01 候选字段）
+  const top = async () => (await op(c, { type: 'query', code: 'nvlt', page: 0, pageSize: 5 })).items
+    .find(i => i.text === '虐略');
+  // 回车照单全收：弱确认，不造词，组合停在试用档
+  for (let k = 0; k < 3; k++) {
+    await typeKeys(c, `wk${k}`, 'nvlt');
+    const r = await op(c, { type: 'composition.commit', compositionId: `wk${k}` });
+    assert.strictEqual(r.type, 'composition.committed');
+    assert.strictEqual(r.text, '虐略');
+    assert.strictEqual(r.coined, undefined, '弱确认不造词');
+  }
+  // 末段空格整句上屏也一样（看有没有锁定，不看按键）
+  await typeKeys(c, 'wk-sp', 'nvlt');
+  const sp = await op(c, { type: 'composition.select', compositionId: 'wk-sp' });
+  assert.strictEqual(sp.type, 'composition.committed');
+  assert.strictEqual(sp.coined, undefined, '末段空格没锁定也是弱确认');
+  assert.ok((await top()).freq < 101, '多次弱确认仍在试用档');
+  // 锁定过一段（选了「虐」）再上屏：照常学，含单字段造词
+  await typeKeys(c, 'st1', 'nvlt');
+  await op(c, { type: 'composition.move', compositionId: 'st1', to: 'start' });
+  let st = await op(c, { type: 'composition.highlight', compositionId: 'st1', delta: 0 });
+  for (let p = 0; p < 20 && !st.candidates.some(i => i.text === '虐'); p++)
+    st = await op(c, { type: 'composition.highlight', compositionId: 'st1', page: 1 });
+  st = await op(c, { type: 'composition.select', compositionId: 'st1', index: st.candidates.findIndex(i => i.text === '虐') });
+  const r = await op(c, { type: 'composition.commit', compositionId: 'st1' });
+  assert.strictEqual(r.type, 'composition.committed');
+  assert.strictEqual(r.coined, '虐略', '锁定过再上屏照常造词');
+  c.close();
+});
+
 test('组合 cancel 带本地文字对账：不一致回滚学习、一致保留、幂等、迟到操作忽略（三审）', async () => {
   const c = await connect();
   await helloComp(c);
   // 服务端先学完（commit），cancel 带不一致的本地文字 -> 整体回滚
-  await typeKeys(c, 'cx1', 'ltly'); // 略|绿，含单字段造词
+  await typeKeys(c, 'cx1', 'ltly'); // 略|绿，没锁定直接上屏是弱确认：只记关联（v2 §1.6 第 4 步）
   let r = await op(c, { type: 'composition.commit', compositionId: 'cx1' });
   assert.strictEqual(r.type, 'composition.committed');
   await op(c, { type: 'composition.cancel', compositionId: 'cx1', localText: '' });
