@@ -250,7 +250,7 @@ Emacs 是自动 context 的首选验证场：point、鼠标、周围文本都可
     - 先按 base buffer 过滤再记录（`sort-lines`、`upcase-region` 等会在临时 buffer 里
       产生交错的 before/after）；捕获是**每个 base buffer 一个栈**，after 与栈顶 LIFO 配对，
       不用全局单变量。
-    - 捕获记 `(beg end start end buffer-chars-modified-tick)`。tick 只用来判
+    - 捕获记 `(beg end region-start region-end buffer-chars-modified-tick)`。tick 只用来判
       「字符有没有变」，不用差值配对（一次修改 `buffer-modified-tick` 能跳好几格）。
     - after 时 chars-tick 没涨 → 只改了文本属性，不报、不判跨界，弹栈即可。
     - after-change 找不到配对的捕获（嵌套修改等）就丢弃区域；`post-command-hook`
@@ -270,8 +270,9 @@ Emacs 是自动 context 的首选验证场：point、鼠标、周围文本都可
   - 生命周期：在**所属 buffer** 里关 ime-mode 或切 major mode（`change-major-mode-hook`，
     ime-mode 会随之关掉，不能还在上报）→ `context.drop`；在别的 buffer（含同一 base 的其它
     clone）关 ime-mode 不动区域。**base buffer** 被 kill（`kill-buffer-hook`）→ `context.drop`
-    （`bufferKilled`）；kill 所属的 clone 不 drop（文字还在 base 里），所属 buffer 改记为
-    base。kill base 时 clone 的 kill-buffer-hook 先跑，判定只认 base，不能在 clone 那步 drop。
+    （`bufferKilled`）；kill 所属的 clone 不 drop（文字还在 base 里）：base 上 ime-mode
+    开着就把所属 buffer 改记为 base，没开就 drop（`disabled`）——ime-mode 是 buffer-local 的，
+    clone 与 base 不共享，否则输入法已关还在上报。kill base 时 clone 的 kill-buffer-hook 先跑，判定只认 base，不能在 clone 那步 drop。
     任何哈希/偏移计算前先判 marker 还活着，死了就本地清标记。
     断线/重连清区域、换新 chainId；收到 `context.regionDropped` 只清 chainId 匹配的标记。
   - hook 里绝不抛错：哈希算不出、marker 已死、发送失败，一律本地清区域后吞掉
