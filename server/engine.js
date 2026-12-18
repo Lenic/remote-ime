@@ -282,6 +282,38 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     return [...m.values()].sort((a, b) => b.score - a.score);
   }
 
+  // 切分里一条关联边的加分（v2 §1.9）。加分按边累加，切得越碎边越多：两个单字
+  // 之间多出的一条边，可能让「先|在」反超同跨度上用户真正常用的「现在」。
+  // 所以单字→单字的边只算超出同跨度双字词使用证据的那部分：
+  //   W·max(0, log2(1+边热度) − log2(1+该跨度双字词的最大用户频次))
+  // 同跨度没有用过的双字词时照常全额（空→隙 对 空袭）；词→单字、单字→词不受影响
+  // （「又|觉得」「初始|值」这类正常搭配，全局打折会选错字）。
+  // spanUser(i)：音节 [i-1, i+1) 上双字词的最大用户频次，每次切分内缓存。
+  // 两字拼起来恰好是这个词（没→有 对 没有）也算：文字相同，整词切得更干净，
+  // 碎段上屏还会触发自动造词、再加强单字关联。
+  const isSingle = w => !!w && [...w.word].length === 1;
+  function spanUserFreq(options) {
+    const memo = new Map();
+    return i => {
+      if (!memo.has(i)) {
+        let u = 0;
+        for (const r of spanWords(options, i - 1, i + 1)) if (r.hanN === 2 && (r.userFreq || 0) > u) u = r.userFreq;
+        memo.set(i, u);
+      }
+      return memo.get(i);
+    };
+  }
+  // inner：prevW 是本次切分里的前一段（不是上一次上屏的词），且两段都未锁定；i 为 w 的起始音节
+  function assocDpBonus(prevW, w, heat, spanUser, i, inner) {
+    if (!(heat > 0)) return 0;
+    let x = Math.log2(1 + heat);
+    if (inner && i >= 1 && isSingle(prevW) && isSingle(w)) {
+      const u = spanUser(i);
+      if (u > 0) x = Math.max(0, x - Math.log2(1 + u));
+    }
+    return ASSOC_DP_W * x;
+  }
+
   // 切分里一个词的代价（不含关联）
   function wordCost(r, syllables) {
     let f;
@@ -299,6 +331,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     const n = options.length;
     const beams = Array.from({ length: n + 1 }, () => []);
     beams[0] = [{ cost: 0, words: [], last: prev || null, assocV: Infinity, assocUses: Infinity }];
+    const spanUser = spanUserFreq(options);
     for (let i = 0; i < n; i++) {
       if (!beams[i].length) continue;
       for (let j = i + 1; j <= Math.min(n, i + MAX_WORD_SYLLABLES); j++) {
@@ -308,7 +341,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
           for (const w of words) {
             const a = assocEntry(path.last, w);
             const heat = a ? decay(a.heat, a.updatedAt, now()) : 0;
-            const cost = path.cost + wordCost(w, j - i) - ASSOC_DP_W * Math.log2(1 + heat);
+            const cost = path.cost + wordCost(w, j - i) - assocDpBonus(path.last, w, heat, spanUser, i, path.words.length > 0);
             // 组合自身的学习证据只看内部段间（prev 上下文那一对只影响切分代价）：
             // 取各段间热度与次数的最小值——整条组合被用过几次，与自造词的频次/次数同口径
             const internal = path.words.length > 0;
@@ -317,11 +350,15 @@ function createEngine({ dict, user, now = () => Date.now() }) {
                             assocUses: internal ? Math.min(path.assocUses, a ? a.uses : 0) : path.assocUses });
           }
         }
-        // 剪枝：按代价保留前 BEAM 条，同一末词只留最优
+        // 剪枝：按代价保留前 BEAM 条，同一末词只留最优；另外保留最多 2 条段间全程
+        // 有关联的路径：它们是关联组合候选的来源，代价没进前列（如同跨度有更常用的
+        // 自造词，见 assocDpBonus）也要留在候选池里按统一分数竞争（02 §5.2）
         const seen = new Set();
-        beams[j] = beams[j].sort((a, b) => a.cost - b.cost)
-          .filter(p => { const k = wkey(p.last.word, p.last.pinyin); if (seen.has(k)) return false; seen.add(k); return true; })
-          .slice(0, BEAM);
+        const sorted = beams[j].sort((a, b) => a.cost - b.cost)
+          .filter(p => { const k = wkey(p.last.word, p.last.pinyin); if (seen.has(k)) return false; seen.add(k); return true; });
+        beams[j] = sorted.slice(0, BEAM);
+        beams[j].push(...sorted.slice(BEAM)
+          .filter(p => p.words.length > 1 && p.assocV > 0 && Number.isFinite(p.assocV)).slice(0, 2));
       }
     }
     // paths：同覆盖范围的备选切分（已按代价排序）；候选生成用它把带关联热度的
@@ -460,22 +497,41 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       // （试用期在预置档、用过 2 次转正进用户档、照样衰减）；分数不低于构成词
       // 均值（封顶 100），有学习证据不会比没证据更靠后。
       // 段间没有全程关联的备选切分不给，避免候选被任意切法淹没；关联备选最多 2 条。
+      // 未转正（仍在预置档）的备选切分，均值保底不高于最优切分：均值只防它
+      // 沉到无证据的词后面，不能靠几个高频单字拉高均值反超切分结果（v2 §1.9）；
+      // 学习分本身不受封顶，试用期证据照常可压过低频预置词（空→隙 70 对空袭 60）。
       const seg = segment(options, prev);
       if (seg) {
         let assocGiven = 0;
+        let bestScore = Infinity;
         seg.paths.forEach((path, idx) => {
-          if (path.words.length < 2) return;
           // 组合整体在黑名单（删词最后统一进黑名单，02 §6.3）时不露面：
-          // 重新学习段间关联也不能让已删组合换个身份回来
+          // 重新学习段间关联也不能让已删组合换个身份回来。黑名单的最优
+          // 切分不记 bestScore：删掉最优后备选居首是合理的，不封顶。
           if (isBlacklisted(path.words.map(w => w.word).join(''),
                             path.words.map(w => w.pinyin).join(''))) return;
+          if (path.words.length < 2) {
+            // 最优切分是单个词时也要记 bestScore，否则未转正备选组合
+            // 靠高频单字均值反超整词（如学一次是→先，uixm 是先压实现）
+            if (idx === 0) {
+              const w = path.words[0];
+              bestScore = Math.min(100, w.score ?? w.freq ?? 0);
+            }
+            return;
+          }
           const learned = path.assocV > 0 && Number.isFinite(path.assocV);
           if (idx > 0 && !learned) return;
           if (idx > 0 && ++assocGiven > 2) return;
           const full = seg.reach === options.length && !partialKey;
           const avg = Math.min(100, path.words.reduce((a, w) => a + Math.min(100, w.score ?? w.freq ?? 0), 0) / path.words.length);
+          const learnScore = learned ? learnedScore(path.assocV, path.assocUses, false) : 0;
+          // 备选切分的均值保底封顶到最优切分（最优是单个词时 bestScore 同样
+          // 已记）；学习分不封顶，转正组合与试用期证据都照常竞争
+          const cappedAvg = idx === 0 ? avg : Math.min(avg, bestScore);
+          const score = learned ? Math.max(cappedAvg, learnScore) : cappedAvg;
+          if (idx === 0) bestScore = score;
           push({ word: path.words.map(w => w.word).join(''), pinyin: path.words.map(w => w.pinyin).join(''), layer: 'sentence',
-                 score: learned ? Math.max(avg, learnedScore(path.assocV, path.assocUses, false)) : avg,
+                 score,
                  ...(learned && { learned: true }) },
                full ? code.length : seg.reach * 2,
                // keys：该词占的按键数（音节数 × 2），前端「逐词确认」时用来移动光标
@@ -662,6 +718,10 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     const nextLockStart = (from) => { let m = Infinity; for (const l of locks) if (l.start > from && l.start < m) m = l.start; return m; };
     const beams = Array.from({ length: n + 1 }, () => []);
     beams[0] = [{ cost: 0, segs: [], last: prev || null }];
+    const spanUser = spanUserFreq(options);
+    // 前一段是本次组合里未锁定的段：锁定段（及以锁定段结尾的边）的跨度不能
+    // 被别的词覆盖，同跨度的双字词不构成对手，不做 assocDpBonus 的证据比较
+    const innerFree = path => path.segs.length > 0 && !path.segs[path.segs.length - 1].locked;
     const prune = (j) => {
       const seen = new Set();
       beams[j] = beams[j].sort((a, b) => a.cost - b.cost)
@@ -675,7 +735,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         const j = lock.end / 2;
         const w = { word: lock.word, pinyin: lock.pinyin };
         for (const path of beams[i])
-          beams[j].push({ cost: path.cost - ASSOC_DP_W * Math.log2(1 + assocHeat(path.last, w)),
+          beams[j].push({ cost: path.cost - assocDpBonus(path.last, w, assocHeat(path.last, w), spanUser, i, false),
                           segs: [...path.segs, { start: 2 * i, end: lock.end, word: lock.word, pinyin: lock.pinyin, locked: true }],
                           last: w });
         prune(j);
@@ -690,7 +750,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
         any = true;
         for (const path of beams[i])
           for (const w of words)
-            beams[j].push({ cost: path.cost + wordCost(w, j - i) - ASSOC_DP_W * Math.log2(1 + assocHeat(path.last, w)),
+            beams[j].push({ cost: path.cost + wordCost(w, j - i) - assocDpBonus(path.last, w, assocHeat(path.last, w), spanUser, i, innerFree(path)),
                             segs: [...path.segs, { start: 2 * i, end: 2 * j, word: w.word, pinyin: w.pinyin, layer: w.layer, score: w.score }],
                             last: w });
         prune(j);

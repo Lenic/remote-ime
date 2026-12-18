@@ -168,9 +168,9 @@ node tools/build-dict.js ./rime-ice server/dict.db
 自造词的管理与类型转换后续在 Node 端以网页工具提供
 （不只手工添加），见 [v2 后续规划 §8](docs/v2/后续规划.md#8-自造词工具node-端网页管理页)；
 Emacs 前端不做管理界面。上下文联动的完整版
-（commit 历史、输入链推断）后续独立分支做，
+（commit 历史、输入链推断）后续从 main 新开分支重写（参考归档标签 `archive/context-linkage`），
 现状只有上一次上屏词的最小上下文，见
-[v2 后续规划 §10](docs/v2/后续规划.md#10-上下文联动完整版独立分支)。
+[v2 后续规划 §10](docs/v2/后续规划.md#10-上下文联动完整版参考归档标签-archivecontext-linkage)。
 
 ### 4.4 整句模式
 
