@@ -1,4 +1,5 @@
 node_modules/
+rime-ice/
 server/user.db
 server/user.db-*
 server/dict.db
