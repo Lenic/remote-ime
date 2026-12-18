@@ -1419,3 +1419,42 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
       (ime--dispatch `((type . "error") (seq . ,ime--seq) (code . "internal") (message . "服务端内部错误"))))
     (should-not (ime--composing-p))
     (should (equal (buffer-string) "我"))))
+
+(ert-deftest ime-test-internal-error-of-side-command-keeps-composition ()
+  "组合中发的旁路命令（删词等，seq 更大）回 internal error：不算组合出错，不退出。"
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime-test-state '(rawCode . "womf") '(cursor . 4) '(preview . [((text . "我们"))]))
+    (ime-test-type "x")
+    (setq ime--seq (1+ ime--seq)) ; 模拟随后发出的 word.delete
+    (let ((inhibit-message t))
+      (ime--dispatch `((type . "error") (seq . ,ime--seq) (code . "internal") (message . "服务端内部错误"))))
+    (should (ime--composing-p))
+    (should ime--wait-seq)))
+
+(ert-deftest ime-test-late-committed-text-edited-undoes ()
+  "迟到上屏文字和本地上屏一致，但正文那段已被删改：按不一致处理，撤销学习。"
+  (ime-test-with-comp "我"
+    (ime-test-type "womf")
+    (ime-test-state '(rawCode . "womf") '(cursor . 4) '(preview . [((text . "我们"))]))
+    (ime--return)
+    (let ((id ime--comp-id) (inhibit-message t))
+      (ime--on-wait-timeout)
+      (should (equal (buffer-string) "我我们"))
+      (delete-char -1)
+      (ime--dispatch `((type . "composition.committed") (seq . 99) (compositionId . ,id)
+                       (commitId . ,id) (text . "我们")))
+      (should (ime-test-sent-of "commit.undo")))))
+
+(ert-deftest ime-test-abandoned-records-release-markers ()
+  "本地退出记录最多留 8 条，挤出去的释放 marker。"
+  (with-temp-buffer
+    (let ((ime--comp-abandoned nil) markers)
+      (dotimes (i 9)
+        (let ((m (copy-marker (point))))
+          (push m markers)
+          (ime--remember-abandoned (format "c%d" i) (current-buffer) m "x")))
+      (should (= (length ime--comp-abandoned) 8))
+      (should-not (marker-buffer (car (last markers))))
+      (should (marker-buffer (car markers))))))
+

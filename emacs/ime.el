@@ -78,7 +78,8 @@
 (defvar ime--pending-enter nil
   "整句模式回车时光标不在末尾/候选只覆盖前段：等整串候选回来后整句上屏。")
 
-(defvar ime--wait-op) ; 定义在下面「卡死兜底」一节，消息分派里先用到
+(defvar ime--wait-op) ; 这两个定义在下面「卡死兜底」一节，消息分派里先用到
+(defvar ime--wait-seq)
 
 (defun ime--send (obj)
   (when (and ime--ws (websocket-openp ime--ws))
@@ -285,8 +286,10 @@
          ;; 组合操作参数被拒（bad_request）：组合状态没变，只提示，不降级；服务端回了话，不算无响应
          (ime--clear-wait)
          (message "ime: %s" (alist-get 'message msg)))
-        ((and ime--comp-id (equal (alist-get 'code msg) "internal") (ime--reply-current-p msg))
-         ;; 组合操作在服务端出错：服务端回了话但组合状态已不可信，立即退出
+        ((and ime--comp-id (equal (alist-get 'code msg) "internal")
+              ime--wait-seq (eql (alist-get 'seq msg) ime--wait-seq))
+         ;; 组合操作在服务端出错：服务端回了话但组合状态已不可信，立即退出。
+         ;; seq 精确匹配在等的组合操作：组合中发的删词/造词等旁路命令出错不算组合出错
          ;; （不等看门狗；也免得每次 C-g 都立刻回 error、连按两次的强制退出永远触发不了）
          (ime--abandon-composition (if (equal ime--wait-op "composition.escape") 'discard 'flush)
                                    "ime: 服务端内部错误，已退出组合"))
@@ -525,9 +528,12 @@ composition.committed 靠这里对账（见 `ime--comp-on-abandoned-committed'�
 (defun ime--remember-abandoned (id buffer start text)
   "记下本地退出的组合 ID（上屏文字 TEXT 从 START 起，插入失败时 START 为 nil）。"
   (when id
-    (setq ime--comp-abandoned
-          (cons (cons id (list :buffer buffer :start start :text text))
-                (seq-take ime--comp-abandoned 7)))))
+    (let ((keep (seq-take ime--comp-abandoned 7)))
+      ;; 挤出去的旧记录释放 marker，不让它继续挂在 buffer 上
+      (dolist (r (nthcdr 7 ime--comp-abandoned))
+        (let ((m (plist-get (cdr r) :start))) (when (markerp m) (set-marker m nil))))
+      (setq ime--comp-abandoned
+            (cons (cons id (list :buffer buffer :start start :text text)) keep)))))
 
 (defun ime--comp-on-abandoned-committed (msg rec)
   "本地已退出的组合 REC 迟到的上屏回包 MSG：服务端已按它学习。
@@ -538,7 +544,12 @@ composition.committed 靠这里对账（见 `ime--comp-on-abandoned-committed'�
          (buf (plist-get rec :buffer)) (start (plist-get rec :start)))
     (setq ime--comp-abandoned (assoc-delete-all id ime--comp-abandoned))
     (if (and start (marker-buffer start) (buffer-live-p buf)
-             (not (string-empty-p text)) (equal text (plist-get rec :text)))
+             (not (string-empty-p text)) (equal text (plist-get rec :text))
+             ;; 正文里那段文字还在、没被删改，才算和服务端一致
+             (with-current-buffer buf
+               (let ((b (marker-position start)))
+                 (and (<= (+ b (length text)) (point-max))
+                      (equal (buffer-substring-no-properties b (+ b (length text))) text)))))
         (with-current-buffer buf
           (ime--record-undo (or (alist-get 'commitId msg) id) start (length text)))
       (unless (string-empty-p text)

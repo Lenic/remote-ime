@@ -741,24 +741,35 @@ test('精确拼音缓存按时间失效：整句 compose 的分数随衰减更�
   assert.ok(!q || Math.abs(q.score - after) < 1e-6, '整句与普通查询分数一致');
 });
 
-test('黑名单期间不攒关联：删「我们学习」后照常打「我们」「学习」，恢复后仍从试用期开始', { skip: !hasDict }, () => {
+test('黑名单期间关联照常学，恢复时清掉攒下的证据：删「我们学习」后照常打「我们」「学习」，恢复后仍从试用期开始', { skip: !hasDict }, () => {
   const e = mk();
   const parts = [{ text: '我们', pinyin: 'women' }, { text: '学习', pinyin: 'xuexi' }];
   const heat = () => e.assocHeat(W('我们', 'women'), W('学习', 'xuexi'));
   e.learnSegments(parts, null); e.learnSegments(parts, null);
   e.deleteWord('我们学习', 'womenxuexi', parts);
-  // 整批 commit 与逐词分开 commit（prev 上下文）两条路都不记
+  // 整批 commit 与逐词分开 commit（prev 上下文）都照常记关联，但组合不露面
   e.learnSegments(parts, null); e.learnSegments(parts, null);
   e.learn('学习', 'xuexi', W('我们', 'women'));
-  assert.strictEqual(heat(), 0, '黑名单期间段间关联不记');
-  assert.ok(!allWords(e, 'womfxtxi').includes('我们学习'), '多词连接不算逐字拼出，不移出黑名单');
-  // 逐字拼出（含单字段）才移出黑名单，本次从零记起
+  assert.ok(heat() > 0, '黑名单期间短组合的关联照常学');
+  assert.ok(!allWords(e, 'womfxtxi').includes('我们学习'), '黑名单组合不露面；多词连接不算逐字拼出，不移出黑名单');
+  // 逐字拼出（含单字段）才移出黑名单：先清掉攒下的证据，本次从零记起
   e.learnSegments([{ text: '我们', pinyin: 'women' }, { text: '学', pinyin: 'xue' }, { text: '习', pinyin: 'xi' }], null);
+  assert.strictEqual(heat(), 0, '恢复时断掉黑名单期间攒下的、能拼成该词的关联');
   const back = e.queryCandidates('womfxtxi', 0, 50).items.find(i => i.word === '我们学习');
   assert.ok(back && back.score < 101, `恢复后应是试用期（${back && back.score}），不直接转正`);
-  // 不相干的词照常记关联
-  e.learn('东西', 'dongxi', W('学习', 'xuexi'));
-  assert.ok(e.assocHeat(W('学习', 'xuexi'), W('东西', 'dongxi')) > 0);
+});
+
+test('长组合进黑名单不误伤短组合：删「我们学习的方法」后「我们→学习」照常学到转正', { skip: !hasDict }, () => {
+  const e = mk();
+  const long = [{ text: '我们', pinyin: 'women' }, { text: '学习', pinyin: 'xuexi' },
+                { text: '的', pinyin: 'de' }, { text: '方法', pinyin: 'fangfa' }];
+  e.learnSegments(long, null);
+  const r = e.deleteWord('我们学习的方法', 'womenxuexidefangfa', long);
+  assert.strictEqual(r.blacklisted, true);
+  const parts = [{ text: '我们', pinyin: 'women' }, { text: '学习', pinyin: 'xuexi' }];
+  e.learnSegments(parts, null); e.learnSegments(parts, null);
+  const combo = e.queryCandidates('womfxtxi', 0, 50).items.find(i => i.word === '我们学习');
+  assert.ok(combo && combo.score >= 101, `短组合应能转正（${combo && combo.score}）`);
 });
 
 test('移出黑名单与造词同一判断：含单字段且 2–8 字才算再次拼出', { skip: !hasDict }, () => {
@@ -792,4 +803,16 @@ test('恢复后 2 秒内删字回滚：重新进黑名单并断掉本次记的�
   e.rollbackLearn(snapshot, 1);
   assert.strictEqual(e.assocHeat(W('空', 'kong'), W('隙', 'xi')), 0);
   assert.ok(!allWords(e, 'ksxi').includes('空隙'));
+});
+
+test('微软双拼 ü：ü=y（kkly 考虑、ny 女）、üe=t/v（lt 略）、jy=ju；ü 不在 v 键（自然码）', { skip: !hasDict }, () => {
+  const e = mk();
+  assert.strictEqual(words(e, 'kkly')[0], '考虑');
+  assert.ok(!words(e, 'kklv').includes('考虑'), 'kklv 不是微软双拼的考虑');
+  assert.ok(words(e, 'ny').includes('女'));
+  assert.ok(words(e, 'lt').includes('略'));
+  assert.ok(words(e, 'lv').includes('略'), '雾凇派生：üe 也可打 v');
+  assert.deepStrictEqual(words(e, 'jy'), words(e, 'ju'), 'jy=ju（雾凇派生）');
+  assert.notStrictEqual(words(e, 'lvse')[0], '绿色', 'lvse 不是绿色');
+  assert.strictEqual(words(e, 'lyse')[0], '绿色');
 });

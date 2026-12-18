@@ -4,6 +4,9 @@
 // iu=q ia/ua=w er/uan=r ue=t uai=y uo=o un=p ong=s iang/uang=d en=f eng=g
 // ang=h an=j ai=l ei=z ie=x ui=v ou=b in=n iao=c ao=k ing=; ian=m
 // 注：ing 在微软双拼是 ; 键；v 键同时是 zh 声母与 ui 韵母，按位置区分。
+// ü（词库记 v）：微软双拼 ü=y（lü=ly 虑、nü=ny 女），üe=t（lüe=lt 略），
+// 雾凇另派生 üe/ue 也可打 v（lv=lüe、jv=jue）、ju/qu/xu/yu 也可打 y（jy=ju）。
+// ü 放 v 键是自然码的键位，不是微软双拼（2026-12-18 修正：原实现 lv 解成 lü）。
 const INITIALS = { v: 'zh', i: 'ch', u: 'sh' };
 const FINALS = {
   q: ['iu'], w: ['ia', 'ua'], e: ['e'], r: ['er', 'uan'], t: ['ue'],
@@ -53,15 +56,18 @@ function decode(code) {
     const finals = FINALS[b] || [];
     const out = [];
     for (const f of finals) {
-      // jqx + u 实际为 ü，词库拼音记 v 的情况：ju/qu/xu 词库写作 ju/qu/xu，yu 写作 yu
       out.push(initial + f);
-      if (f === 'ue' && 'jqxy'.includes(initial)) out.push(initial + 'ue');
       // s 键是 ong，jqx 后面实际是 iong（jiong/qiong/xiong）
       if (f === 'ong' && 'jqx'.includes(initial)) out.push(initial + 'iong');
     }
-    // 声母 + 单韵母 i/u/v 本身：如 ni = n+i, bu = b+u, lv = l+v(ü)
+    // 声母 + 单韵母 i/u 本身：如 ni = n+i, bu = b+u
     if (b === 'i' || b === 'u') out.push(initial + b);
-    if (b === 'v' && 'nml'.includes(initial)) out.push(initial + 'v');
+    // ü 相关（见文件头）：词库 lü/nü 记 lv/nv、lüe/nüe 记 lve/nve；jqxy 后的 ü 记 u
+    const lnV = 'ln'.includes(initial), jqxyU = 'jqxy'.includes(initial);
+    if (b === 'y' && lnV) out.push(initial + 'v');              // ly 虑、ny 女
+    if (b === 'y' && jqxyU) out.push(initial + 'u');            // jy=ju（雾凇派生）
+    if ((b === 't' || b === 'v') && lnV) out.push(initial + 've'); // lt/lv 略、nt/nv 虐
+    if (b === 'v' && jqxyU) out.push(initial + 'ue');           // jv=jue（雾凇派生）
     return [...new Set(out)];
   });
   // 笛卡尔积生成拼音串（多义韵母最多 2 选，音节数有限，封顶 64）

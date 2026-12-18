@@ -51,8 +51,11 @@ function ensureSchema(user) {
       PRIMARY KEY(prev_text, prev_pinyin, next_text, next_pinyin));
     CREATE INDEX IF NOT EXISTS idx_assoc_prev ON associations(prev_pinyin, prev_text);
     -- 黑名单：删掉的词（02 §6.3），查询时过滤；用户再次拼出来（自学习）或手工造词时移出
+    -- created_at：进黑名单时间；pinned：用户标记不可自动移除。两列给 v2 的
+    -- 黑名单过期（v2 §8.6）预留，当前只记录不生效
     CREATE TABLE IF NOT EXISTS blacklist(
-      word TEXT NOT NULL, pinyin TEXT NOT NULL, PRIMARY KEY(word, pinyin));
+      word TEXT NOT NULL, pinyin TEXT NOT NULL,
+      created_at INTEGER, pinned INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(word, pinyin));
     -- 降权单字：单字不删只降权（02 §6.3），排到同音单字最后；再次选中即取消
     CREATE TABLE IF NOT EXISTS demoted(
       word TEXT NOT NULL, pinyin TEXT NOT NULL, PRIMARY KEY(word, pinyin));`);
@@ -60,6 +63,9 @@ function ensureSchema(user) {
   const cols = user.prepare('PRAGMA table_info(user_words)').all().map(r => r.name);
   if (!cols.includes('manual')) user.exec('ALTER TABLE user_words ADD COLUMN manual INTEGER DEFAULT 0');
   if (!cols.includes('uses')) user.exec('ALTER TABLE user_words ADD COLUMN uses INTEGER DEFAULT 1');
+  const bcols = user.prepare('PRAGMA table_info(blacklist)').all().map(r => r.name);
+  if (!bcols.includes('created_at')) user.exec('ALTER TABLE blacklist ADD COLUMN created_at INTEGER');
+  if (!bcols.includes('pinned')) user.exec('ALTER TABLE blacklist ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0');
   const acols = user.prepare('PRAGMA table_info(associations)').all().map(r => r.name);
   if (!acols.includes('uses')) user.exec('ALTER TABLE associations ADD COLUMN uses INTEGER NOT NULL DEFAULT 1');
   // 删词改为彻底删除（黑名单即删除记录）：旧版留下的墓碑行清掉
@@ -133,19 +139,9 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   const blacklist = new Set(user.prepare('SELECT word,pinyin FROM blacklist').all()
     .map(r => wkey(r.word, r.pinyin)));
   const isBlacklisted = (word, pinyin) => blacklist.has(wkey(word, pinyin));
-  // 关联 prev → next 拼起来是某个黑名单词（或其一部分）时不记：删词已经断掉
-  // 能拼成该词的关联链（clearAssocChains），黑名单期间也不能再悄悄攒回来，
-  // 否则移出黑名单时证据已够、直接转正跳过试用期。
-  const assocBlocked = (prev, word, pinyin) => {
-    if (!blacklist.size) return false;
-    const t = prev.word + word, p = prev.pinyin + pinyin;
-    for (const k of blacklist) {
-      const [bw, bp] = k.split('\t');
-      if (bw.includes(t) && bp.includes(p)) return true;
-    }
-    return false;
-  };
-  const qBlackPut = user.prepare('INSERT OR IGNORE INTO blacklist(word,pinyin) VALUES(?,?)');
+  user.prepare('UPDATE blacklist SET created_at=? WHERE created_at IS NULL').run(now());
+  const qBlackIns = user.prepare('INSERT OR IGNORE INTO blacklist(word,pinyin,created_at) VALUES(?,?,?)');
+  const qBlackPut = { run: (word, pinyin) => qBlackIns.run(word, pinyin, now()) };
   const qBlackDel = user.prepare('DELETE FROM blacklist WHERE word=? AND pinyin=?');
   const unblacklist = (word, pinyin) => {
     if (!blacklist.delete(wkey(word, pinyin))) return false;
@@ -504,7 +500,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       segments: [{ word, pinyin, chars, freqDelta: 1, existed: !!old, undemoted }],
       assocs: [],
     };
-    if (prev && prev.word && prev.pinyin && !assocBlocked(prev, word, pinyin)) {
+    if (prev && prev.word && prev.pinyin) {
       const pk = wkey(prev.word, prev.pinyin), nk = wkey(word, pinyin);
       if (!assoc.has(pk)) assoc.set(pk, new Map());
       const a = assoc.get(pk).get(nk);
@@ -768,7 +764,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   // 自造词（试用期，用过 2 次转正进用户档，02 §5.3）；无单字段（多个词连接，
   // 如我们+学习）→ 只记关联。整句模式在最终确认上屏时走同一逻辑。
   // 黑名单（02 §6.3）：只有满足造词条件的再次拼出（逐字拼出：含单字段、2–8 字）
-  // 才移出黑名单并从试用期重新开始；不满足时段间关联也不记（见 assocBlocked）。
+  // 才移出黑名单并从试用期重新开始。黑名单期间关联照常学（长组合不误伤短组合），
+  // 移出时先断掉能拼成该词的关联链，期间攒下的证据不能让它直接转正。
   // 原样段打断关联：它两边的词不算相邻。造词增量进 snapshot.coined，2 秒内删字回滚。
   // opts.autoCoin=false（前端有原样编码时显式发）不造词也不移出黑名单。
   function learnSegments(segments, prev, opts = {}) {
@@ -781,9 +778,11 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       if (len >= 2 && len <= 8 && segments.some(sg => [...sg.text].length === 1)
           && !/\s/.test(text) && /^[a-z]+$/.test(pinyin)) coinable = { text, pinyin, len };
     }
-    // 先移出黑名单再逐段学：本次段间关联照常从零记起（试用期），不被黑名单挡掉。
-    // 学习记录与关联链在删词时已清空，所以回来后从试用期重新开始，不会直接置顶。
+    // 先移出黑名单、断掉黑名单期间攒下的能拼成它的关联链，再逐段学：
+    // 本次段间关联从零记起（试用期）。学习记录在删词时已清空，所以回来后
+    // 从试用期重新开始，不会直接置顶。
     if (coinable && unblacklist(coinable.text, coinable.pinyin)) {
+      clearAssocChains(coinable.text, coinable.pinyin);
       snapshot.unblacklisted = { word: coinable.text, pinyin: coinable.pinyin };
       exactCache.delete(coinable.pinyin);
     }
