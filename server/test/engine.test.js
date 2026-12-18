@@ -838,6 +838,28 @@ test('恢复后 2 秒内删字回滚：重新进黑名单并断掉本次记的�
   assert.ok(!allWords(e, 'ksxi').includes('空隙'));
 });
 
+test('撤回移出黑名单原样恢复原行：pinned 不丢、created_at 不刷新', { skip: !hasDict }, () => {
+  let t = 1000;
+  const user = new DatabaseSync(':memory:');
+  const e = createEngine({ dict, user, now: () => t });
+  const parts = [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }];
+  e.learnSegments(parts, null);
+  e.deleteWord('空隙', 'kongxi');
+  user.prepare("UPDATE blacklist SET pinned=1 WHERE word='空隙'").run(); // 用户钉死，不可自动移除
+  const before = user.prepare("SELECT created_at, pinned FROM blacklist WHERE word='空隙'").get();
+  assert.deepStrictEqual([before.created_at, before.pinned], [1000, 1]);
+  t = 2000;
+  const { snapshot } = e.learnSegments(parts, null); // 再次逐字拼出 → 移出黑名单
+  assert.ok(snapshot.unblacklisted);
+  assert.strictEqual(user.prepare("SELECT COUNT(*) c FROM blacklist WHERE word='空隙'").get().c, 0);
+  t = 3000;
+  e.rollbackLearn(snapshot, 1); // 2 秒内删字撤回 → 重新进黑名单
+  const after = user.prepare("SELECT created_at, pinned FROM blacklist WHERE word='空隙'").get();
+  assert.deepStrictEqual([after.created_at, after.pinned], [1000, 1],
+    '撤回恢复原行：pinned 仍为 1、created_at 仍为进黑名单时间，不按撤回时间刷新');
+  assert.ok(!allWords(e, 'ksxi').includes('空隙'));
+});
+
 test('微软双拼 ü：ü=y（kkly 考虑、ny 女）、üe=t/v（lt 略）、jy=ju；ü 不在 v 键（自然码）', { skip: !hasDict }, () => {
   const e = mk();
   assert.strictEqual(words(e, 'kkly')[0], '考虑');

@@ -346,18 +346,12 @@ function createSessionManager({
       const { last, snapshot, coined } = engine.learnSegments(r.segments, prevWord());
       const text = r.segments.map(sg => sg.text).join('');
       rememberUndo(c.id, snapshot, text); // commitId 用组合 id，前端删字时带回
-      // cancel 先到（本地已退出）：服务端已按队列学完，按本地文字对账决定去留
-      const cancelled = session.cancelledComps.get(c.id);
-      let reconciled = false;
-      if (cancelled && !cancelled.processed) {
-        cancelled.processed = true;
-        reconciled = cancelled.localText !== undefined && reconcileCancel(c.id, cancelled.localText);
-        if (reconciled) session.last = null;
-      }
-      if (!reconciled && last) session.last = { ...last, at: Date.now() };
+      // cancel 先到的组合在 handleComposition 的 guard 处就被忽略、到不了这里；
+      // 本地退出后的对账在 cancel 处理里做（commit 先到、cancel 后到时回滚）。
+      if (last) session.last = { ...last, at: Date.now() };
       session.comp = null;
       return send({ type: 'composition.committed', seq, compositionId: c.id, commitId: c.id, text,
-                    ...(coined ? { coined } : {}), ...(cancelled ? { reconciled: true } : {}) });
+                    ...(coined ? { coined } : {}) });
     }
 
     // 编辑编码：锁定段平移或解锁，高亮复位

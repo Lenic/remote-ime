@@ -150,16 +150,25 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     ON CONFLICT(word,pinyin) DO UPDATE SET created_at=excluded.created_at`);
   const qBlackPut = { run: (word, pinyin) => qBlackIns.run(word, pinyin, now()) };
   const qBlackDel = user.prepare('DELETE FROM blacklist WHERE word=? AND pinyin=?');
+  const qBlackGet = user.prepare('SELECT created_at, pinned FROM blacklist WHERE word=? AND pinyin=?');
+  // 撤回移出黑名单时原样恢复原行（created_at/pinned 都不刷新、不丢失）
+  const qBlackRestore = user.prepare(`INSERT INTO blacklist(word,pinyin,created_at,pinned) VALUES(?,?,?,?)
+    ON CONFLICT(word,pinyin) DO UPDATE SET created_at=excluded.created_at, pinned=excluded.pinned`);
   // 不变量：移出黑名单必清证据——能拼成该词的关联链一并断掉，黑名单期间
   // 攒下的关联不能让它直接转正。收进 unblacklist 内部，所有移出路径
   // （再次拼出、手工造词、将来黑名单过期）自动满足，不靠调用方记得调
   // （2026-12-18 三审：手工造词路径曾漏清）。
+  // 返回被移出的原行 {created_at, pinned}（不在黑名单返回 null）：调用方
+  // 若要支持撤回（再次拼出移出、2 秒内删字），把原行存进 snapshot，
+  // rollback 时原样恢复——撤回是回到学习前状态，pinned 不能被洗掉、
+  // created_at 不能被刷新（显式删词才续期）。
   const unblacklist = (word, pinyin) => {
-    if (!blacklist.delete(wkey(word, pinyin))) return false;
+    if (!blacklist.delete(wkey(word, pinyin))) return null;
+    const row = qBlackGet.get(word, pinyin) || { created_at: null, pinned: 0 };
     qBlackDel.run(word, pinyin);
     clearAssocChains(word, pinyin);
     exactCache.delete(pinyin);
-    return true;
+    return row;
   };
 
   // 降权单字（02 §6.3）：单字不删只降权，常驻内存集合；再次选中（learn）即取消。
@@ -581,7 +590,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     if (snapshot.unblacklisted && !snapshot.unblacklisted.rolled) {
       const ub = snapshot.unblacklisted;
       ub.rolled = true;
-      blacklist.add(wkey(ub.word, ub.pinyin)); qBlackPut.run(ub.word, ub.pinyin);
+      blacklist.add(wkey(ub.word, ub.pinyin));
+      qBlackRestore.run(ub.word, ub.pinyin, ub.createdAt ?? t, ub.pinned ?? 0);
       exactCache.delete(ub.pinyin);
       clearAssocChains(ub.word, ub.pinyin); // 重新进黑名单：同删词一样断掉能拼成它的关联链
     }
@@ -805,8 +815,10 @@ function createEngine({ dict, user, now = () => Date.now() }) {
     // 先移出黑名单、断掉黑名单期间攒下的能拼成它的关联链，再逐段学：
     // 本次段间关联从零记起（试用期）。学习记录在删词时已清空，所以回来后
     // 从试用期重新开始，不会直接置顶。
-    if (coinable && unblacklist(coinable.text, coinable.pinyin)) {
-      snapshot.unblacklisted = { word: coinable.text, pinyin: coinable.pinyin };
+    const ubRow = coinable && unblacklist(coinable.text, coinable.pinyin);
+    if (ubRow) {
+      snapshot.unblacklisted = { word: coinable.text, pinyin: coinable.pinyin,
+                                 createdAt: ubRow.created_at, pinned: ubRow.pinned };
       exactCache.delete(coinable.pinyin);
     }
     let last = prev || null, lastSeg = -1;
@@ -859,7 +871,7 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       py = canon;
     }
     const t = now();
-    const unblacklisted = unblacklist(word, py); // 手工再造自动移出黑名单
+    const unblacklisted = !!unblacklist(word, py); // 手工再造自动移出黑名单
     const old = qUserGet.get(word, py);
     const freq = (old ? decay(old.freq, old.updated_at, t) : 0) + 1;
     const uses = (old ? old.uses ?? 1 : 0) + 1;

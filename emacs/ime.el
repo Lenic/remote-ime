@@ -552,9 +552,9 @@ composition.committed 靠这里对账（见 `ime--comp-on-abandoned-committed'�
                       (equal (buffer-substring-no-properties b (+ b (length text))) text)))))
         (with-current-buffer buf
           (ime--record-undo (or (alist-get 'commitId msg) id) start (length text)))
-      ;; 服务端已按 cancel 的 localText 对账（reconciled）时不再重复撤销；
-      ;; 否则发 commit.undo（cancel 也带了 localText，服务端 60 秒内还会对账兜底）
-      (unless (or (string-empty-p text) (eq (alist-get 'reconciled msg) t))
+      ;; 发 commit.undo 撤销学习（cancel 也带了 localText，服务端 60 秒内
+      ;; 还会对账兜底；两边都回滚也幂等，不重复扣）
+      (unless (string-empty-p text)
         (setq ime--seq (1+ ime--seq))
         (ime--send `((type . "commit.undo") (seq . ,ime--seq)
                      (commitId . ,(or (alist-get 'commitId msg) id))
