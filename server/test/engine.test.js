@@ -838,16 +838,15 @@ test('恢复后 2 秒内删字回滚：重新进黑名单并断掉本次记的�
   assert.ok(!allWords(e, 'ksxi').includes('空隙'));
 });
 
-test('撤回移出黑名单原样恢复原行：pinned 不丢、created_at 不刷新', { skip: !hasDict }, () => {
+test('撤回移出黑名单原样恢复原行：created_at 不刷新（pinned 的词不会被移出，见下一条）', { skip: !hasDict }, () => {
   let t = 1000;
   const user = new DatabaseSync(':memory:');
   const e = createEngine({ dict, user, now: () => t });
   const parts = [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }];
   e.learnSegments(parts, null);
   e.deleteWord('空隙', 'kongxi');
-  user.prepare("UPDATE blacklist SET pinned=1 WHERE word='空隙'").run(); // 用户钉死，不可自动移除
   const before = user.prepare("SELECT created_at, pinned FROM blacklist WHERE word='空隙'").get();
-  assert.deepStrictEqual([before.created_at, before.pinned], [1000, 1]);
+  assert.deepStrictEqual([before.created_at, before.pinned], [1000, 0]);
   t = 2000;
   const { snapshot } = e.learnSegments(parts, null); // 再次逐字拼出 → 移出黑名单
   assert.ok(snapshot.unblacklisted);
@@ -855,8 +854,8 @@ test('撤回移出黑名单原样恢复原行：pinned 不丢、created_at 不�
   t = 3000;
   e.rollbackLearn(snapshot, 1); // 2 秒内删字撤回 → 重新进黑名单
   const after = user.prepare("SELECT created_at, pinned FROM blacklist WHERE word='空隙'").get();
-  assert.deepStrictEqual([after.created_at, after.pinned], [1000, 1],
-    '撤回恢复原行：pinned 仍为 1、created_at 仍为进黑名单时间，不按撤回时间刷新');
+  assert.deepStrictEqual([after.created_at, after.pinned], [1000, 0],
+    '撤回恢复原行：created_at 仍为进黑名单时间，不按撤回时间刷新');
   assert.ok(!allWords(e, 'ksxi').includes('空隙'));
 });
 
@@ -899,4 +898,23 @@ test('造词拼音归一：lue/nue 按字数消歧转 lve/nve，切不出字数�
   assert.ok(e.addWord('C语言', 'cyuyan').ok, '非纯汉字词不做音节校验');
   const d = e.deleteWord('谋略家', 'mou lue jia');
   assert.deepStrictEqual([d.ok, d.action], [true, 'userWordDeleted'], '删词与造词同一归一，能删掉');
+});
+
+test('pinned 黑名单词任何路径都不移出：再次逐字拼出不移出也不造词，手工造词拒绝', { skip: !hasDict }, () => {
+  const user = new DatabaseSync(':memory:');
+  const e = createEngine({ dict, user });
+  const parts = [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }];
+  e.learnSegments(parts, null);
+  e.deleteWord('空隙', 'kongxi');
+  user.prepare("UPDATE blacklist SET pinned=1 WHERE word='空隙'").run();
+  const { snapshot, coined } = e.learnSegments(parts, null);
+  assert.ok(!snapshot.unblacklisted && !snapshot.coined && !coined, '逐字拼出不移出、不造词');
+  assert.strictEqual(user.prepare("SELECT pinned FROM blacklist WHERE word='空隙'").get().pinned, 1);
+  assert.ok(!user.prepare("SELECT 1 FROM user_words WHERE word='空隙'").get(), '没有学习记录');
+  const r = e.addWord('空隙', 'kongxi');
+  assert.strictEqual(r.ok, false, '手工造词拒绝');
+  assert.ok(!allWords(e, 'ksxi').includes('空隙'));
+  // 未标记的照常可以移出
+  e.deleteWord('空袭', 'kongxi');
+  assert.strictEqual(e.addWord('空袭', 'kongxi').unblacklisted, true);
 });

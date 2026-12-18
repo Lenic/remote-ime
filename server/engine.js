@@ -162,8 +162,16 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   // 若要支持撤回（再次拼出移出、2 秒内删字），把原行存进 snapshot，
   // rollback 时原样恢复——撤回是回到学习前状态，pinned 不能被洗掉、
   // created_at 不能被刷新（显式删词才续期）。
+  // 用户标记不可移除（pinned）的黑名单词任何路径都不移出：再次拼出、手工造词、
+  // 将来过期都不行，只能在管理页取消标记（Lenic 2026-12-18 定，v2 §8.6）
+  const isPinned = (word, pinyin) => {
+    if (!isBlacklisted(word, pinyin)) return false;
+    const row = qBlackGet.get(word, pinyin);
+    return !!(row && row.pinned);
+  };
   const unblacklist = (word, pinyin) => {
-    if (!blacklist.delete(wkey(word, pinyin))) return null;
+    if (!isBlacklisted(word, pinyin) || isPinned(word, pinyin)) return null;
+    blacklist.delete(wkey(word, pinyin));
     const row = qBlackGet.get(word, pinyin) || { created_at: null, pinned: 0 };
     qBlackDel.run(word, pinyin);
     clearAssocChains(word, pinyin);
@@ -834,7 +842,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       last = { word: sg.text, pinyin: sg.pinyin }; lastSeg = i;
     });
     let coined = null;
-    if (coinable) {
+    // 仍在黑名单里（pinned 不移出）的不造词，免得学习记录换个身份露面
+    if (coinable && !isBlacklisted(coinable.text, coinable.pinyin)) {
       // 造词只记学习（频次、次数 +1），manual 不动：是预置词就按预置词档内加分，
       // 不是就按统一评分从试用期开始（用过 2 次转正）
       const { text, pinyin, len } = coinable;
@@ -870,6 +879,8 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       if (!canon) return { ok: false, error: `拼音「${py}」切不成 ${len} 个音节，与字数对不上` };
       py = canon;
     }
+    if (isPinned(word, py))
+      return { ok: false, error: `「${word}」是标记为不可移除的黑名单词，需先在管理页取消标记` };
     const t = now();
     const unblacklisted = !!unblacklist(word, py); // 手工再造自动移出黑名单
     const old = qUserGet.get(word, py);

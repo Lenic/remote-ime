@@ -98,7 +98,7 @@ function createSessionManager({
       last: null, // 上一次上屏的词 {word, pinyin, at}；60 秒无新上屏、句末标点、断链时清空
       comp: null, // 进行中的组合 {id, rawCode, locks, history, cursor, version}（只存内存）
       undoSnapshots: new Map(), // commitId -> {snapshot, text, undoExpiresAt, expiresAt}，只存内存
-      cancelledComps: new Map(), // compositionId -> {localText, processed, expiresAt}：本地已退出的组合
+      cancelledComps: new Map(), // compositionId -> {expiresAt}：本地已退出的组合，同 id 迟到操作一律忽略
     };
     sessions.add(session);
     const CONTEXT_TTL = 60e3;
@@ -374,11 +374,9 @@ function createSessionManager({
           return sendError('bad_request', 'composition.cancel.localText 须为不超过 1024 字的字符串', msg.seq);
         const prev = session.cancelledComps.get(msg.compositionId);
         if (!prev) {
-          const localText = msg.localText; // 缺省（旧前端）：不对账，保持旧行为
-          const processed = localText !== undefined && session.undoSnapshots.has(msg.compositionId);
-          if (processed) reconcileCancel(msg.compositionId, localText);
-          session.cancelledComps.set(msg.compositionId,
-            { localText, processed, expiresAt: nowMs + 60e3 });
+          // 已学习的按本地文字对账；缺省 localText（旧前端）不对账，保持旧行为
+          if (msg.localText !== undefined) reconcileCancel(msg.compositionId, msg.localText);
+          session.cancelledComps.set(msg.compositionId, { expiresAt: nowMs + 60e3 });
         }
         if (session.comp && session.comp.id === msg.compositionId) session.comp = null;
         return sendCompState(msg.seq);
