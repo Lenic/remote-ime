@@ -28,7 +28,7 @@
 | 2026-12-18 | 二次审查修订（§5.1 对账）：本地退出后迟到的上屏回包对账（一致保留学习、不一致撤销学习）并通知服务端放弃组合；超时时标点等后续动作照常执行；插入失败放 kill-ring；看门狗先校验 seq 与组合 id，旧 error 不清看门狗不降级，internal error 立即退出 |
 | 2026-12-18 | 三审修订：internal error 按 seq 精确匹配在等的组合操作；迟到对账核对正文是否已删改；本地退出记录挤出时释放 marker |
 | 2026-12-18 | 冒烟修复：鉴权前只发 hello；只有 hello 的鉴权失败才停止自动重连（原先任何「未鉴权」报错都会关掉重连，连接建立后从此断线不重连，§3） |
-| 2026-12-19 | §7 区域镜像追踪（v2 §10.2 定稿，待实现）：两个 marker 标区域，区域内任何修改照实报 `context.edit`、query 自带区域偏移与哈希、裁剪报 `context.trim`、跨边界即 `context.drop`；取代按命令分类的光标/删除推断（PR #12 审查后修订） |
+| 2026-12-19 | §7 区域镜像追踪（v2 §10.2 定稿，待实现）：两个 marker 标区域，区域内任何修改照实报 `context.edit`、query 自带区域偏移与哈希、裁剪报 `context.trim`、跨边界（按修改前边界判定）、区域变空即 `context.drop`；取代按命令分类的光标/删除推断（PR #12 两轮审查后修订） |
 
 ## 目录
 
@@ -232,16 +232,21 @@ Emacs 是自动 context 的首选验证场：point、鼠标、周围文本都可
   - 哈希：`save-restriction` + `widen` 后取 `buffer-substring-no-properties`，
     `(encode-coding-string s 'utf-8-unix t)` 再 `secure-hash 'sha1`，取前 16 位；
     含非 Unicode 字符就丢弃区域。窄化不影响偏移（marker 与 after-change 都是绝对位置）。
-  - query / 组合消息：组合插入点（无组合时为 point）在区域内（含两端）就带
-    `regionOffset` + `regionHash`，否则不带。不另报光标移动，不看命令种类。
+  - query / 组合消息（start、key、commit）：组合插入点（无组合时为 point）在区域内
+    （含两端）就带 `chainId` + `regionOffset` + `regionHash`（`composition.commit` 为插入前状态），
+    否则不带。不另报光标移动，不看命令种类。
   - 普通模式上屏：先插入，再发 commit 带插入偏移与插入后哈希；插入点不在区域内
     就以本次上屏开新区域（`regionOpen`、新 chainId）。整句模式收到
     `composition.committed` 插入成功后发 `context.place`；插入失败不发。
-  - `after-change-functions` **全局**挂（不用 buffer-local，切 major mode 的
-    `kill-all-local-variables` 不会摘掉），按 base buffer 过滤，indirect buffer 里的
-    修改照报（位置与 base 一致）。修改在区域内、或是紧贴 region-end 的纯插入
+  - `before-change-functions` 与 `after-change-functions` **全局**挂（不用 buffer-local），
+    有区域时才挂、区域没了就摘；按 base buffer 过滤，indirect buffer 里的修改照报
+    （位置与 base 一致）。分类用 before-change 捕获的**修改前**区域边界
+    （after-change 时 marker 已移动，`replace-region-contents` 还会保留 marker）：
+    捕获记 `(beg end start end buffer-modified-tick)`，after-change 找不到配对的捕获
+    （修改失败、嵌套修改）就丢弃区域。修改在区域内、或是紧贴 region-end 的纯插入
     （先推 region-end 再报）→ `context.edit`，带完整插入文字和修改后哈希；
-    跨过区域任一端、或插入超过 512 字 → `context.drop`。
+    跨过区域任一端、或插入超过 512 字 → `context.drop`；修改后区域为空 → 本地清标记、
+    发 `context.drop`（`empty`），不复位 marker（空区域再插入两 marker 会反转）。
     输入法自己的上屏只用一个动态变量包住那一次 `insert`，不包整个命令：
     electric-pair 的闭合括号、auto-fill 换行、abbrev 展开是后续独立修改，照报。
     输入法插入的标点也走 `context.edit`，不再发 `comma`/`sentenceEnd`。
@@ -249,8 +254,13 @@ Emacs 是自动 context 的首选验证场：point、鼠标、周围文本都可
     区域开头裁到光标所在句的前一句开头，发 `context.trim`；仍超过 512 字就丢弃区域。
   - 切到别的 buffer 是暂停，不发 `bufferChanged`、不丢区域；回来后下一条消息靠哈希确认。
     在别处上屏（开新区域）时旧区域自然丢弃。
-  - 关闭 ime-mode 时发 `context.drop`；断线/重连清区域、换新 chainId；
-    收到 `context.regionDropped` 清 marker，下次上屏开新区域。
+  - 生命周期：在区域 buffer 里关 ime-mode 或切 major mode（`change-major-mode-hook`，
+    ime-mode 会随之关掉，不能还在上报）→ `context.drop`；区域 buffer 被 kill
+    （`kill-buffer-hook`）→ `context.drop`（`bufferKilled`）；在别的 buffer 关 ime-mode 不动区域。
+    任何哈希/偏移计算前先判 marker 还活着，死了就本地清标记。
+    断线/重连清区域、换新 chainId；收到 `context.regionDropped` 只清 chainId 匹配的标记。
+  - hook 里绝不抛错：哈希算不出、marker 已死、发送失败，一律本地清区域后吞掉
+    （`condition-case`），不能打断用户正在执行的编辑命令。
 - 句末/逗号标点见 §4。
 
 ## 8. commit.undo 触发（full 等级，已实现）
