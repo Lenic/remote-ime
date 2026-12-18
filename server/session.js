@@ -1,11 +1,11 @@
-// 会话/协议层：hello 协商、内存 token、会话 config、error code、候选双发。
+// 会话/协议层：hello 协商、内存 token、会话 config、error code、候选字段映射。
 // 与 engine.js（候选查询/学习）并列，server.js 只做装配（DB、密码、监听）。
 // 协议见 docs/v1/01-协议接口.md；实际差异见 docs/v1/05-实现现状.md §2。
 const crypto = require('crypto');
 
 // 服务端当前实际启用的能力，不提前宣称未实现的能力。appState（每 App 策略/
-// 管理页面）未做不宣称；capabilities.update 只做清历史 + 回 app.state 供其它
-// 前端过渡，Emacs 按 03 §6 不发它（无 App 状态）。
+// 管理页面）未做不宣称，capabilities.update 未实现（01 §5 目标设计，
+// App 状态批次再加）；Emacs 按 03 §6 不发它（无 App 状态）。
 const SERVER_CAPABILITIES = ['candidates', 'config', 'commit', 'composition', 'wordManage',
   'context', 'cursorTracking', 'surroundingText'];
 
@@ -18,7 +18,6 @@ const DEFAULT_CONFIG = {
   commitUndoWindowMs: 2000, // 上屏后删字撤回学习的窗口（02 §6.4）
   contextHistory: { enabled: true, maxItems: 50, maxChars: 512, idleClearMs: 60000 },
   contextAuto: true,
-  contextKeepSentences: 0,
   sentenceBoundary: '。？！…；\n',
   surroundingBeforeMax: 64,
   // 键位不在 config 里：服务端只认命令（01 §3 Command），命令→快捷键
@@ -32,13 +31,14 @@ function mergeConfig(base, patch) {
   if (base.contextHistory || patch.contextHistory)
     out.contextHistory = { ...(base.contextHistory || {}), ...(patch.contextHistory || {}) };
   delete out.keybindings; // 旧前端带的键位不回显、不保存（见上）
+  delete out.contextKeepSentences; // 已退场（v2 §10.3 清理）：句完一律清空，不保留降权句
   return out;
 }
 
-// 候选新字段（01 §6）与旧字段双发：旧前端读 word/layer，新前端读
-// text/source/type/freq。freq 直接用 engine 的真实排序分（预置档 0–100、
-// 用户档 101 起），不再做映射伪造。consumed/parts/rest 原样透传。
-// 双发退场条件见 05-实现现状 §2.2。
+// 候选字段（01 §6）：text/source/type/freq，旧字段 word/layer 双发已退场
+// （v2 §10.3 清理，ime.el 已改读 text）。freq 直接用 engine 的真实排序分
+// （预置档 0–100、用户档 101 起），不再做映射伪造。consumed/rest 原样透传；
+// parts 构成同样只给 text/pinyin/keys。
 function candidateOut(i) {
   const source = i.layer === 'user' ? 'user'
     : i.layer === 'en' ? 'en'
@@ -51,9 +51,8 @@ function candidateOut(i) {
     : [...i.word].length === 1 ? 'char' : 'word';
   return {
     text: i.word, pinyin: i.pinyin, freq: i.score ?? i.freq ?? 0, source, type,
-    word: i.word, layer: i.layer,
     ...(i.consumed !== undefined && { consumed: i.consumed }),
-    ...(i.parts && { parts: i.parts }),
+    ...(i.parts && { parts: i.parts.map(pt => ({ text: pt.word, pinyin: pt.pinyin, keys: pt.keys })) }),
     ...(i.rest && { rest: i.rest }),
   };
 }
@@ -104,10 +103,10 @@ function createSessionManager({
     const session = {
       ws, authed: false, config: structuredClone(DEFAULT_CONFIG), capabilities: [],
       authFailures: 0, authLocks: 0, lockedUntil: 0,
-      history: [], // commit 历史（只存内存）：{commitId,chainId,word,pinyin,at,weight,closed}
-      chainId: null, chainReference: false, // 当前连续输入链；reference=上下/鼠标移动后只降权参考
+      history: [], // commit 历史（只存内存）：{commitId,chainId,word,pinyin,at,weight}
+      chainId: null, // 当前连续输入链
       boundaryAfter: false, // 逗号后：前文降权，且不跨逗号记相邻关联
-      lastActivityAt: Date.now(), appId: null,
+      lastActivityAt: Date.now(),
       autoChainSeq: 0, // 不带 chainId 的前端：断链后换新的自动链 id，旧链历史不再自动联动
       comp: null, // 进行中的组合 {id, rawCode, locks, history, cursor, version}（只存内存）
       undoSnapshots: new Map(), // commitId -> {snapshot, text, undoExpiresAt, expiresAt}，只存内存
@@ -115,11 +114,11 @@ function createSessionManager({
     };
     sessions.add(session);
     // ---- 上下文联动完整版（02 §7）：句内全保留、逗号降权、句末断开、
-    // 删除/左右移动推断、上下/鼠标只参考、capabilities.update/context.clear
-    // 整表清空、60 秒无 query 活动清空。历史只存内存、永不落库。
+    // 删除/左右移动推断、上下/鼠标只参考、context.clear 整表清空、
+    // 60 秒无 query 活动清空。历史只存内存、永不落库。
     const histCfg = () => session.config.contextHistory || {};
     const clearHistory = () => { session.history = []; session.chainId = null;
-      session.chainReference = false; session.boundaryAfter = false; };
+      session.boundaryAfter = false; };
     const touchActivity = () => {
       const idle = histCfg().idleClearMs ?? 60000;
       if (idle > 0 && Date.now() - session.lastActivityAt > idle) clearHistory();
@@ -133,7 +132,7 @@ function createSessionManager({
     };
     const addHistory = (entry) => {
       if (histCfg().enabled === false) return;
-      session.history.push({ weight: 1, closed: false, at: Date.now(), ...entry });
+      session.history.push({ weight: 1, at: Date.now(), ...entry });
       pruneHistory();
     };
     // 当前链自动组装的 context（句内全保留，权重已含逗号降权/参考降权）
@@ -141,17 +140,16 @@ function createSessionManager({
       if (!session.config.contextAuto || histCfg().enabled === false) return [];
       const id = chainId || session.chainId;
       if (!id || id !== session.chainId) return [];
-      const ref = session.chainReference ? 0.35 : 1;
-      // closed 是句完保留的降权参考（contextKeepSentences>0），跨链也参与；
-      // 当前链条目照常。reset 后 chainId 为空、上面已返回，不自动联动
-      return session.history.filter(e => e.chainId === id || e.closed)
-        .map(e => ({ word: e.word, pinyin: e.pinyin, weight: e.weight * ref }));
+      // 只组装当前链条目，不跨链（句完保留已退场）；reset 后 chainId 为空、
+      // 上面已返回，不自动联动
+      return session.history.filter(e => e.chainId === id)
+        .map(e => ({ word: e.word, pinyin: e.pinyin, weight: e.weight }));
     };
     // 学习用的相邻 prev：链尾且未降权/未跨逗号/未参考化才记关联
     const learnPrev = (chainId) => {
-      if (session.chainReference || session.boundaryAfter) return null;
+      if (session.boundaryAfter) return null;
       const id = chainId || session.chainId;
-      const tail = [...session.history].reverse().find(e => e.chainId === id && !e.closed);
+      const tail = [...session.history].reverse().find(e => e.chainId === id);
       return tail && tail.weight >= 1 ? { word: tail.word, pinyin: tail.pinyin } : null;
     };
     // 解析 query 的 context 来源，手动显式 > surroundingBefore > 链自动（prev 已退场，不再读取）
@@ -183,18 +181,11 @@ function createSessionManager({
       if (auto.length) return auto;
       return [];
     };
-    const sentenceEnd = () => {
-      const keep = session.config.contextKeepSentences ?? 0;
-      if (keep > 0) { // 保留最近 keep 句降权参考，其余清掉
-        for (const e of session.history) { e.closed = true; e.weight = Math.min(e.weight, 0.2); }
-        session.chainId = null; session.chainReference = false; session.boundaryAfter = false;
-      } else clearHistory();
-    };
     // 上下/鼠标移动后只降权参考：把当前链已有条目权重降到 0.35 并设
     // boundaryAfter（不跨参考点记相邻关联）；之后新 commit 权重为 1，
     // 再下一个 commit 恢复与它记关联，旧条目保持降权不回升
     const referenceDowngrade = () => {
-      for (const e of session.history) if (e.chainId === session.chainId && !e.closed)
+      for (const e of session.history) if (e.chainId === session.chainId)
         e.weight = Math.min(e.weight, 0.35);
       session.boundaryAfter = true;
     };
@@ -213,7 +204,7 @@ function createSessionManager({
     const adoptChain = (chainId) => {
       if (typeof chainId === 'string' && chainId) {
         if (chainId !== session.chainId) {
-          session.chainId = chainId; session.chainReference = false; session.boundaryAfter = false;
+          session.chainId = chainId; session.boundaryAfter = false;
         }
       } else if (!session.chainId) session.chainId = `auto-${++session.autoChainSeq}`;
       return session.chainId;
@@ -407,22 +398,22 @@ function createSessionManager({
         } else if (msg.type.startsWith('composition.')) {
           handleComposition(msg);
         } else if (msg.type === 'context.clear') {
-          // sentenceEnd 只清当前句（keepSentences>0 时降权保留）；其余整表+断链
-          if (msg.reason === 'sentenceEnd') sentenceEnd(); else clearHistory();
+          // 句末与其余 reason 一律整表清空+断链（句完保留已退场）
+          clearHistory();
           touchActivity();
         } else if (msg.type === 'context.reset') {
           // 只断链不清历史：停自动联动，手动 ContextRef 仍可引用
-          session.chainId = null; session.chainReference = false; session.boundaryAfter = false;
+          session.chainId = null; session.boundaryAfter = false;
           touchActivity();
         } else if (msg.type === 'context.event') {
           // Emacs 上报的光标/删除/标点事件（03 §7）：kind 见 01 §8
           touchActivity();
           switch (msg.kind) {
             case 'comma': // 逗号/顿号：前文降权为参考，不跨逗号记相邻关联
-              for (const e of session.history) if (e.chainId === session.chainId && !e.closed)
+              for (const e of session.history) if (e.chainId === session.chainId)
                 e.weight = Math.min(e.weight, 0.35);
               session.boundaryAfter = true; break;
-            case 'sentenceEnd': sentenceEnd(); break;
+            case 'sentenceEnd': clearHistory(); break;
             case 'delete': invalidateTail(msg.deletedChars ?? msg.count ?? 1); break;
             case 'moveLeftRight': // 左右移动：按距链尾字数推断仍可用的 commit
               if (Number.isInteger(msg.distance) && msg.distance > 0) invalidateTail(msg.distance);
@@ -430,20 +421,9 @@ function createSessionManager({
               break;
             case 'moveUpDownMouse': referenceDowngrade(); break; // 只降权参考，不断链
             case 'focusChanged': case 'bufferChanged':
-              session.chainId = null; session.chainReference = false; session.boundaryAfter = false; break;
+              session.chainId = null; session.boundaryAfter = false; break;
             default: return sendError('bad_request', `未知 context.event kind: ${msg.kind}`, msg.seq);
           }
-        } else if (msg.type === 'capabilities.update') {
-          // 切 App/焦点：整表清空 commit 历史并断链（02 §7.1）。
-          // App 策略/管理页面是后续批次，这里只裁剪能力并回当前状态，不落库。
-          clearHistory(); touchActivity();
-          const actual = Array.isArray(msg.capabilities) ? msg.capabilities : session.capabilities;
-          session.capabilities = session.capabilities.filter(c => actual.includes(c));
-          session.appId = msg.app && typeof msg.app.id === 'string' ? msg.app.id : session.appId;
-          send({ type: 'app.state', seq: msg.seq, appId: session.appId,
-                 policy: 'remember', mode: msg.mode === 'en' ? 'en' : 'zh',
-                 capabilities: session.capabilities,
-                 commitUndo: msg.commitUndo || 'none' });
         } else if (msg.type === 'config.update') {
           if (!msg.config || typeof msg.config !== 'object' || Array.isArray(msg.config)) {
             return sendError('bad_request', 'config.update 需要 config 对象', msg.seq);
@@ -575,7 +555,7 @@ function createSessionManager({
       }
       if (typeof msg.chainId === 'string' && msg.chainId) {
         c.chainId = msg.chainId;
-        if (msg.chainId !== session.chainId) { session.chainId = msg.chainId; session.chainReference = false; }
+        if (msg.chainId !== session.chainId) session.chainId = msg.chainId;
       }
       if (msg.context || msg.surroundingBefore) c.contexts = resolveContexts(msg);
       else touchActivity();
