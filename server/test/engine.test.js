@@ -116,7 +116,7 @@ test('关联：上一次上屏的词作为上下文，影响下一次的档内�
   e.learn('事先', 'shixian', W('提前', 'tiqian'));
   e.learn('实现', 'shixian'); // 实现频次更高
   assert.strictEqual(words(e, 'uixm')[0], '实现');
-  assert.strictEqual(words(e, 'uixm', { prev: W('提前', 'tiqian') })[0], '事先');
+  assert.strictEqual(words(e, 'uixm', { contexts: [W('提前', 'tiqian')] })[0], '事先');
 });
 
 test('关联：只在给出 prev 时记录，跨句（无 prev）不学', { skip: !hasDict }, () => {
@@ -1113,4 +1113,78 @@ test('整句弱确认的 2 秒删字回滚：新关联删掉，已有关联只�
   assert.ok(Math.abs(heat() - 1) < 1e-6, '只退回 0.5 热度');
   e.learnSegments(segs, null, { autoCoin: false });
   assert.ok(e.queryCandidates('ksxi', 0, 50).items.find(i => i.word === '空隙').score >= 101, '次数没被多扣');
+});
+
+test('上下文联动：contextsFromText 跨句断开、跨逗号降权、黑名单读法不取', { skip: !hasDict }, () => {
+  const e = mk();
+  assert.deepStrictEqual(e.contextsFromText('我们去大阪。'), [], '以句末标点结尾：新句无上下文');
+  const after = e.contextsFromText('上一句。我们');
+  assert.deepStrictEqual(after.map(c => c.word), ['我们'], '只取句末标点之后的词');
+  const comma = e.contextsFromText('我们，中国');
+  const women = comma.find(c => c.word === '我们');
+  const zhongguo = comma.find(c => c.word === '中国');
+  assert.ok(women && zhongguo && women.weight < zhongguo.weight,
+    `逗号前降权：${JSON.stringify(comma)}`);
+  e.deleteWord('中国', 'zhongguo');
+  assert.ok(!e.contextsFromText('我们中国').some(c => c.word === '中国' && c.pinyin === 'zhongguo'),
+    '黑名单词不作周围文本上下文');
+});
+
+test('上下文联动：空 code 联想用统一 learnedScore，黑名单不露面、单字在词后', { skip: !hasDict }, () => {
+  const e = mk();
+  e.learn('中国', 'zhongguo', W('我们', 'women')); // 关联用过 1 次：试用期
+  e.learn('好', 'hao', W('我们', 'women'));
+  let items = e.queryCandidates('', 0, 10, { contexts: [W('我们', 'women')] }).items;
+  const zg = items.find(i => i.word === '中国');
+  assert.ok(zg && zg.score < 101, `联想试用期应在预置档，实际 ${zg && zg.score}`);
+  assert.ok(items.findIndex(i => i.word === '中国') < items.findIndex(i => i.word === '好'),
+    '单字排在词之后');
+  e.learn('中国', 'zhongguo', W('我们', 'women')); // 用过 2 次：转正
+  items = e.queryCandidates('', 0, 10, { contexts: [W('我们', 'women')] }).items;
+  assert.ok(items.find(i => i.word === '中国').score >= 101, '联想转正进用户档');
+  e.deleteWord('中国', 'zhongguo');
+  items = e.queryCandidates('', 0, 10, { contexts: [W('我们', 'women')] }).items;
+  assert.ok(!items.some(i => i.word === '中国'), '删词进黑名单后联想不露面');
+});
+
+test('上下文联动：多项 contexts 只给切分首词加分，不污染组合学习证据', { skip: !hasDict }, () => {
+  const e = mk();
+  for (let k = 0; k < 6; k++) e.learn('隙', 'xi', W('空', 'kong'));
+  // 上下文 空 与首词 空 的自关联不存在；组合 空+隙 的证据仍是段间热度
+  const items = e.queryCandidates('ksxi', 0, 10,
+    { contexts: [{ ...W('我们', 'women'), weight: 0.35 }, W('中国', 'zhongguo')] }).items;
+  assert.ok(items.some(i => i.word === '空隙' && i.parts), '多项上下文下关联组合照常露面');
+  const c = e.compose('ksxi', [], 4, [{ ...W('我们', 'women'), weight: 0.35 }]);
+  assert.strictEqual(c.segments.map(s => s.text).join('|'), '空|隙');
+});
+
+test('上下文联动：句内前文按距链尾衰减，紧邻词的关联占主导（排序与联想）', { skip: !hasDict }, () => {
+  const e = mk();
+  for (let k = 0; k < 4; k++) e.learn('实现', 'shixian', W('我们', 'women')); // 隔两个词的前文，关联更热
+  for (let k = 0; k < 2; k++) e.learn('事先', 'shixian', W('提前', 'tiqian')); // 紧邻词
+  const ctx = { contexts: [W('我们', 'women'), W('要', 'yao'), W('提前', 'tiqian')] };
+  assert.strictEqual(words(e, 'uixm', ctx)[0], '事先', '「我们 要 提前|」接 uixm：紧邻的 提前 说了算');
+  const next = e.queryCandidates('', 0, 5, ctx).items.map(i => i.word);
+  assert.strictEqual(next[0], '事先', `联想以紧邻词的后继为先：${next.join(' ')}`);
+});
+
+test('上下文联动：联想按距链尾分层，远处转正的后继不压过链尾试用期的后继', { skip: !hasDict }, () => {
+  const e = mk();
+  for (let k = 0; k < 6; k++) e.learn('中国', 'zhongguo', W('我们', 'women')); // 远处词的后继：转正、热度高
+  e.learn('事先', 'shixian', W('提前', 'tiqian')); // 链尾的后继：试用期
+  const items = e.queryCandidates('', 0, 5,
+    { contexts: [W('我们', 'women'), W('要', 'yao'), W('提前', 'tiqian')] }).items;
+  assert.deepStrictEqual(items.slice(0, 2).map(i => i.word), ['事先', '中国'],
+    `链尾后继在前、远处后继补位：${items.map(i => `${i.word}:${i.score}`).join(' ')}`);
+});
+
+test('上下文联动：联想层的先后看有效权重，显式 context 把链尾压得更低时前文先出', { skip: !hasDict }, () => {
+  const e = mk();
+  e.learn('中国', 'zhongguo', W('我们', 'women'));
+  e.learn('事先', 'shixian', W('提前', 'tiqian'));
+  const order = (tail) => e.queryCandidates('', 0, 5,
+    { contexts: [W('我们', 'women'), { ...W('提前', 'tiqian'), weight: tail }] }).items.slice(0, 2).map(i => i.word);
+  assert.deepStrictEqual(order(1), ['事先', '中国'], '常规：链尾先');
+  assert.deepStrictEqual(order(0.35), ['事先', '中国'], '链尾逗号降权 0.35 仍高于前一词 0.35');
+  assert.deepStrictEqual(order(0.01), ['中国', '事先'], '链尾权重 0.01 低于前文 0.35：前文先');
 });

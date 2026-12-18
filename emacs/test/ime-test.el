@@ -507,12 +507,12 @@
     (should (equal (buffer-string) "我你好世界，"))))
 
 (ert-deftest ime-test-pending-prev-context-in-query ()
-  "已选未插入的最后一个词作为查询上下文发给服务端。"
+  "已选未插入的词以显式 context 发给服务端。"
   (ime-test-with-buffer "我"
     (ime-test-select-first-part "nihkuiji" "你好" 4)
     (ime--set-cursor nil) (setq ime--awaiting-first-word nil)
     (ime--refresh)
-    (should (equal (alist-get 'word (alist-get 'prev (ime-test-last-query))) "你好"))))
+    (should (equal (alist-get 'text (aref (alist-get 'context (ime-test-last-query)) 0)) "你好"))))
 
 ;;; 整句组合会话（薄前端：只发操作、按服务端状态显示）
 
@@ -1492,3 +1492,112 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
       (should-not ime--want-connection)
       (should-not ime--session-password))))
 
+
+;;; 上下文联动（03 §7）
+
+(defun ime-test-sent-of-type (type)
+  (seq-filter (lambda (m) (equal (alist-get 'type m) type)) (reverse ime-test--sent)))
+
+(ert-deftest ime-test-query-carries-chain-and-surrounding ()
+  "链断时 query 带 chainId + surroundingBefore；链连续时只带 chainId。"
+  (ime-test-with-buffer "我们去大阪"
+    (setq ime--chain-end nil ime--chain-id nil)
+    (ime-test-type "ni")
+    (let ((q (ime-test-last-query)))
+      (should (alist-get 'chainId q))
+      (should (equal (alist-get 'surroundingBefore q) "我们去大阪")))))
+
+(ert-deftest ime-test-comma-and-sentence-context-events ()
+  "逗号发 comma 降权事件；句号发 context.clear sentenceEnd 并换链。"
+  (ime-test-with-buffer "你好"
+    (ime--new-chain)
+    (let ((old ime--chain-id))
+      (ime-test-type ",")
+      (should (seq-some (lambda (m) (equal (alist-get 'kind m) "comma"))
+                        (ime-test-sent-of-type "context.event")))
+      (ime-test-type ".")
+      (should (seq-some (lambda (m) (equal (alist-get 'reason m) "sentenceEnd"))
+                        (ime-test-sent-of-type "context.clear")))
+      (should-not (equal ime--chain-id old)))))
+
+(ert-deftest ime-test-context-post-command-mouse-and-left ()
+  "上下/鼠标只参考；左移按距离推断。"
+  (ime-test-with-buffer "你好世界"
+    (setq ime--chain-end (copy-marker (point))
+          ime--ctx-last-buffer (current-buffer)
+          ime--ctx-last-window (selected-window)
+          ime--ctx-last-major major-mode
+          ime--ctx-last-point (point))
+    (backward-char 2)
+    (let ((this-command 'next-line)) (ime--context-post-command))
+    (should (seq-some (lambda (m) (equal (alist-get 'kind m) "moveUpDownMouse"))
+                      (ime-test-sent-of-type "context.event")))))
+
+(ert-deftest ime-test-buffer-change-breaks-chain-no-app-state ()
+  "切 buffer 只发 context.event 断链换新 chainId；Emacs 无 App 状态，
+不发 capabilities.update（03 §6，基底新决定优先于联动原版）。"
+  (ime-test-with-buffer "你好"
+    (ime--new-chain)
+    (let ((old ime--chain-id))
+      (setq ime--ctx-last-buffer (get-buffer-create " *ime-test-other*")
+            ime--ctx-last-window (selected-window)
+            ime--ctx-last-major major-mode)
+      (ime--context-post-command)
+      (should (seq-some (lambda (m) (equal (alist-get 'kind m) "bufferChanged"))
+                        (ime-test-sent-of-type "context.event")))
+      (should-not (ime-test-sent-of-type "capabilities.update"))
+      (should-not (equal ime--chain-id old))
+      (kill-buffer " *ime-test-other*"))))
+
+(ert-deftest ime-test-comp-first-key-breaks-chain ()
+  "整句组合第一键光标不在链尾：先断链换新 chainId 再发键，
+surroundingBefore 作参考；服务端不会把旧链尾当相邻 prev。"
+  (ime-test-with-buffer "我们去大阪"
+    (let ((ime-sentence-mode t))
+      (ime--new-chain)
+      (setq ime--chain-end nil)
+      (let ((old ime--chain-id))
+        (ime-test-type "k")
+        (should (ime-test-sent-of-type "context.reset"))
+        (should-not (equal ime--chain-id old))
+        (let ((key (car (ime-test-sent-of-type "composition.key"))))
+          (should (equal (alist-get 'chainId key) ime--chain-id))
+          (should (equal (alist-get 'surroundingBefore key) "我们去大阪")))))))
+
+(ert-deftest ime-test-learn-carries-chain-and-segments ()
+  "普通模式整批 commit 同时带 chainId 与 segments/autoCoin（两套语义叠加）。"
+  (ime-test-with-buffer "我"
+    (ime--new-chain)
+    (ime--learn (list '((word . "空") (pinyin . "kong"))
+                      '((word . "隙") (pinyin . "xi"))) t)
+    (let ((commit (car (ime-test-sent-of-type "commit"))))
+      (should (equal (alist-get 'chainId commit) ime--chain-id))
+      (should (= (length (alist-get 'segments commit)) 2))
+      (should (eq (alist-get 'autoCoin commit) t)))))
+
+(ert-deftest ime-test-context-delete-only-counts-chain-tail ()
+  "删除推断只认碰到链尾的删除：退格删链尾按字数报；链尾之前别处
+（上面几行）、链尾之后的删除都不报；跨过链尾只算链尾那部分字数。"
+  (let ((ime--undo-records nil))
+    (ime-test-with-buffer "第一行旧文字\n"
+      (insert "我们去")
+      (setq ime--chain-end (copy-marker (point)))
+      (insert "abc")
+      (setq ime-test--sent nil)
+      ;; 上面一行删 3 字：不是链尾
+      (save-excursion (goto-char (point-min)) (delete-char 3))
+      ;; 链尾之后删 1 字（向前删 a）
+      (save-excursion (goto-char ime--chain-end) (delete-char 1))
+      (should-not (ime-test-sent-of-type "context.event"))
+      ;; 跨过链尾：删「去bc」，链尾只占 1 字
+      (save-excursion (goto-char (1- ime--chain-end)) (delete-char 3))
+      (should (equal (mapcar (lambda (m) (alist-get 'deletedChars m))
+                             (ime-test-sent-of-type "context.event"))
+                     '(1)))
+      ;; 退格删链尾 1 字（们）
+      (setq ime-test--sent nil)
+      (goto-char ime--chain-end)
+      (delete-char -1)
+      (should (equal (mapcar (lambda (m) (alist-get 'deletedChars m))
+                             (ime-test-sent-of-type "context.event"))
+                     '(1))))))

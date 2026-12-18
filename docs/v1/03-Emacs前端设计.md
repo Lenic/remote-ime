@@ -59,7 +59,9 @@ Emacs 前端是全功能前端：两种输入模式共用同一条 WebSocket
 | 同步 | 不在客户端：无同步入口、不发 `sync.trigger`，预置拉取是服务端职责（04） |
 | 造词/删词 | commit 自动造词（普通/整句统一）（不用快捷键）；整句/普通自学习统一；删词命令 `ime-delete-word` 不预绑键、服务端全清+统一黑名单；自造词管理工具在 Node 端网页（类型转换，v2），Emacs 不做管理界面 |
 | 英文 | v1 纯直通；英文补全（编程 symbol 分段补全）放 v2 |
-| 上下文联动 | 本 PR 只有最小版（上一次上屏词 + `prev` + 断链标记）；完整版在独立分支 `feat/context-linkage`，未进本 PR（§7） |
+| 上下文联动 | 完整版已实现：句内历史、chainId、显式 context、surroundingBefore、推断事件（§7）；`ime-context-enabled` 可关 |
+| 2026-12-18 | PR #10 审查修订：删除推断只认碰到链尾的删除，按链尾被删字数上报（§11） |
+| 2026-12-18 | 上下文联动完整版并入：chainId、显式 context、surroundingBefore、光标/删除/buffer 事件上报；切 buffer 只发 context.event 断链、不发 capabilities.update（无 App 状态，§6） |
 
 ## 1. 路线决定
 
@@ -120,16 +122,15 @@ Emacs 前端是全功能前端：两种输入模式共用同一条 WebSocket
   （前面落单一个声母，如 `x;`→xing）才进编码；落在音节首键（偶数位置，
   如 `wo` 之后）就是标点，先上屏组合再出「；」。整句模式的位置按服务端
   状态的 `cursor` 加还没回包的按键数算。修正句末分号总以半角原样上屏的问题。
-- 句末标点上屏后通知服务端句完（清空当前句 context）。
+- 句末标点（`。！？；…`）上屏后发 `context.clear`（sentenceEnd）并换新 chainId；逗号/顿号发 `context.event comma` 前文降权；其他标点只推进链尾。
 
 ## 5. 连接与降级
 
 - hello 带密码（或 token）、能力声明、完整 config（一次同步）；
   能力声明为全功能基线：`candidates`/`config`/`commit`/
-  `composition`/`wordManage`，`commitUndo: "full"`。
-  不声明 `context`/`appState`/`cursorTracking`/
-  `surroundingText`：Emacs 无 App 状态（§6），上下文联动
-  完整版未进本 PR（§7）。
+  `composition`/`wordManage`/`context`/`cursorTracking`/
+  `surroundingText`，`commitUndo: "full"`。
+  不声明 `appState`：Emacs 无 App 状态（§6）。
 - token 存本地，常规重连优先 token；
   服务端重启后 token 失效，用本地保存的密码自动重连，
   没存则提示输入。
@@ -197,35 +198,31 @@ app.state 切换模式（协议中这些消息保留给其它前端，Emacs 不�
   短横线 kebab-case 等按段切分、每段可独立补全，
   不只是整词前缀补全（设计见 v2 文档）。
 
-## 7. 上下文与输入链（前端职责）
-
-### 7.1 本 PR 最小版（已实现）
-
-- 服务端每连接只在内存记上一次上屏词；多步选词时 query 带
-  `prev`（已选未插入的最后一个词）作显式上下文，优先于
-  服务端记住的上一次上屏。
-- 前端维护链尾标记（上屏结束位置）：光标不在链尾即断链，
-  发 `context.reset`；句末标点发 `context.clear` 跨句不学关联。
-- 没有 `chainId`、没有 `context: ContextRef[]`、没有联动推断。
-
-### 7.2 完整版设计（独立分支，未进本 PR）
-
-上下文联动完整版在独立分支 `feat/context-linkage`，
-**未进本 PR**，以下为该分支的设计口径，不要当作本 PR 已实现：
+## 7. 上下文与输入链（前端职责，已实现）
 
 Emacs 是自动 context 的首选验证场：point、鼠标、周围文本都可感知。
+开关 `ime-context-enabled`（默认开），周围文本上限
+`ime-surrounding-before-max`（默认 64 字，0 不带）。
 
-- 维护 chainId 与联动集合；commit 带 commitId（本地生成）与 chainId。
-- 持续输入未移光标：query 带 chainId，服务端自动组装未完句 context。
-- 断链事件：切 buffer/窗口、焦点丢失 → context.reset 或换新 chainId。
-- 光标移动分级上报/推断：
-  - 左右移动：按距离推断哪些 commit 仍可用。
-  - 上下/鼠标移动：降权参考，不断链不清历史。
-  - 连续删除键：按次数推断废弃被删 commit；
-    选词/标点后推断基准重置。
-- 周围文本：组合开始可带 surroundingBefore（默认至多 64 字）；
-  与按键推断是两套逻辑，不混用同一集合判定。
-- 显式 context 优先：手动指定时不自动组装。
+- 维护 chainId 与链尾 marker；commit 带 commitId（本地生成）与
+  chainId，整批 commit 同时带 `segments`/`autoCoin`（造词判断不变）。
+- 多步选词已选未插入的词以显式 `context: ContextRef[]`（text+pinyin）
+  发送，优先于链自动组装；持续输入未移光标时 query/组合键带
+  chainId，服务端自动组装句内历史。
+- 链断（光标不在链尾/换 buffer）时 query 带 surroundingBefore
+  （光标前文本）作参考，与按键推断两套逻辑不混用；整句组合第一键
+  先断链换新 chainId 再发键，服务端不会把旧链尾当相邻 prev 学习，
+  上屏历史归新链。组合上屏回包插入时只推进链尾、不再换链
+  （学习已按组合的 chainId 在服务端完成）。
+- 断链事件：切 buffer/窗口/major mode 发 `context.event
+  bufferChanged` 并换新 chainId；不发 `capabilities.update`
+  （无 App 状态，§6）。
+- 光标移动分级上报/推断（组合中不报）：
+  - 左右移动：按距链尾字数发 `moveLeftRight`，服务端推断废弃；
+  - 上下/鼠标/滚轮移动：发 `moveUpDownMouse`，只降权参考，不断链；
+  - 删除链尾文字：发 `context.event delete` 按字数废弃；
+    刚上屏 2 秒窗口内的删除已由 commit.undo 处理，不重复上报。
+- 句末/逗号标点见 §4。
 
 ## 8. commit.undo 触发（full 等级，已实现）
 
@@ -282,8 +279,10 @@ Emacs 是自动 context 的首选验证场：point、鼠标、周围文本都可
 - 断连英文直通 + 提示 + 自动重连；组合中断连原样上屏退出组合。
 - 任何错误下 C-g 都能退出组合（§5.1 各情形）。
 - 句末 `;` 出全角「；」，`x;` 仍是 xing。
-- 切 buffer/移光标断链（本 PR 最小版）；上下移动降权、删除推断
-  废弃 commit 属完整版（`feat/context-linkage`），不在本 PR 验收内。
+- 切 buffer/移光标断链且不发 capabilities.update；上下/鼠标移动
+  只降权、左右移动与删除推断废弃 commit；逗号降权、句末换链。
+  删除推断只认碰到链尾的删除（before-change 记链尾被删字数），
+  链尾之前别处（上面几行）的删除不报。
 - 2 秒内退格/选中删除/覆盖各触发 undo，部分删除按字数回滚涉及的关联；
   超窗口不触发。
 
