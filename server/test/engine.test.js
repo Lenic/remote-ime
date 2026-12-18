@@ -297,6 +297,17 @@ test('切分：两个单字间的弱关联不反超同跨度上常用的双字�
     `试用期组合排在最优切分之后：${items.map(i => i.word).join(' ')}`);
 });
 
+test('切分：最优切分是单个词时，未转正备选组合也不反超整词（v2 §1.9）', { skip: !hasDict }, () => {
+  const e = mk();
+  e.learn('先', 'xian', W('是', 'shi')); // 是→先 只学一次，试用期
+  const items = e.queryCandidates('uixm', 0, 10).items;
+  assert.strictEqual(items[0].word, '实现', '试用期组合是先不靠高频单字均值反超整词');
+  const alt = items.find(i => i.word === '是先');
+  assert.ok(alt && alt.score <= items[0].score, '是先仍在候选池、分数被最优切分封顶');
+  e.learn('先', 'xian', W('是', 'shi')); // 用过 2 次转正
+  assert.strictEqual(words(e, 'uixm')[0], '是先', '转正组合仍可排到最优切分前面');
+});
+
 test('切分：两字拼起来就是常用词时取整词，不按碎切上屏学来的单字关联切开', { skip: !hasDict }, () => {
   const e = mk();
   for (let k = 0; k < 3; k++) { e.learn('没', 'mei'); e.learn('有', 'you', W('没', 'mei')); }

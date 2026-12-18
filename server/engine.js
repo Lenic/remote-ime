@@ -497,26 +497,39 @@ function createEngine({ dict, user, now = () => Date.now() }) {
       // （试用期在预置档、用过 2 次转正进用户档、照样衰减）；分数不低于构成词
       // 均值（封顶 100），有学习证据不会比没证据更靠后。
       // 段间没有全程关联的备选切分不给，避免候选被任意切法淹没；关联备选最多 2 条。
-      // 未转正（仍在预置档）的备选切分不排到最优切分前面：均值保底只防它沉到
-      // 无证据的词后面，不能靠几个高频单字拉高均值反超切分结果（v2 §1.9）。
+      // 未转正（仍在预置档）的备选切分，均值保底不高于最优切分：均值只防它
+      // 沉到无证据的词后面，不能靠几个高频单字拉高均值反超切分结果（v2 §1.9）；
+      // 学习分本身不受封顶，试用期证据照常可压过低频预置词（空→隙 70 对空袭 60）。
       const seg = segment(options, prev);
       if (seg) {
         let assocGiven = 0;
         let bestScore = Infinity;
         seg.paths.forEach((path, idx) => {
-          if (path.words.length < 2) return;
           // 组合整体在黑名单（删词最后统一进黑名单，02 §6.3）时不露面：
-          // 重新学习段间关联也不能让已删组合换个身份回来
+          // 重新学习段间关联也不能让已删组合换个身份回来。黑名单的最优
+          // 切分不记 bestScore：删掉最优后备选居首是合理的，不封顶。
           if (isBlacklisted(path.words.map(w => w.word).join(''),
                             path.words.map(w => w.pinyin).join(''))) return;
+          if (path.words.length < 2) {
+            // 最优切分是单个词时也要记 bestScore，否则未转正备选组合
+            // 靠高频单字均值反超整词（如学一次是→先，uixm 是先压实现）
+            if (idx === 0) {
+              const w = path.words[0];
+              bestScore = Math.min(100, w.score ?? w.freq ?? 0);
+            }
+            return;
+          }
           const learned = path.assocV > 0 && Number.isFinite(path.assocV);
           if (idx > 0 && !learned) return;
           if (idx > 0 && ++assocGiven > 2) return;
           const full = seg.reach === options.length && !partialKey;
           const avg = Math.min(100, path.words.reduce((a, w) => a + Math.min(100, w.score ?? w.freq ?? 0), 0) / path.words.length);
-          let score = learned ? Math.max(avg, learnedScore(path.assocV, path.assocUses, false)) : avg;
+          const learnScore = learned ? learnedScore(path.assocV, path.assocUses, false) : 0;
+          // 备选切分的均值保底封顶到最优切分（最优是单个词时 bestScore 同样
+          // 已记）；学习分不封顶，转正组合与试用期证据都照常竞争
+          const cappedAvg = idx === 0 ? avg : Math.min(avg, bestScore);
+          const score = learned ? Math.max(cappedAvg, learnScore) : cappedAvg;
           if (idx === 0) bestScore = score;
-          else if (score < USER_TIER) score = Math.min(score, bestScore);
           push({ word: path.words.map(w => w.word).join(''), pinyin: path.words.map(w => w.pinyin).join(''), layer: 'sentence',
                  score,
                  ...(learned && { learned: true }) },
