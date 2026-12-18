@@ -41,11 +41,17 @@ test('末尾单个声母键不被吞掉（用户词前缀匹配也要带上它�
   assert.ok(top.consumed < 'wohfgkx;l'.length, `consumed=${top.consumed} 应留下末尾的 l`);
 });
 
-test('分档：自造词排在同编码预置词之前', { skip: !hasDict }, () => {
+test('统一评分：自造词用过 1 次是试用期（预置档、能上第一页不压最常用词），用过 2 次转正进用户档', { skip: !hasDict }, () => {
   const e = mk();
   assert.strictEqual(words(e, 'uixm')[0], '实现');
-  e.learn('事仙', 'shixian'); // 词库里没有的自造词，进用户档
+  e.learn('事仙', 'shixian'); // 词库里没有的词，第一次：试用期
+  const tent = e.queryCandidates('uixm', 0, 5).items.find(i => i.word === '事仙');
+  assert.ok(tent, '试用期自造词应在第一页');
+  assert.ok(tent.score < 101, `试用期分数 ${tent.score} 应在预置档`);
+  assert.strictEqual(words(e, 'uixm')[0], '实现');
+  e.learn('事仙', 'shixian'); // 第二次：转正
   assert.strictEqual(words(e, 'uixm')[0], '事仙');
+  assert.ok(first(e, 'uixm').score >= 101);
 });
 
 test('分档：学过的预置词不进用户档，只在档内加分', { skip: !hasDict }, () => {
@@ -55,21 +61,43 @@ test('分档：学过的预置词不进用户档，只在档内加分', { skip: 
   const shixian = items.find(i => i.word === '事先');
   assert.ok(shixian.score <= 100, `预置词分数 ${shixian.score} 不应进用户档`);
   assert.notStrictEqual(shixian.layer, 'user');
-  e.learn('事仙', 'shixian'); // 自造词仍恒在学过的预置词之前
+  e.learn('事仙', 'shixian'); e.learn('事仙', 'shixian'); // 转正的自造词在学过的预置词之前
   assert.strictEqual(words(e, 'uixm')[0], '事仙');
 });
 
-test('分档：衰减一年后用户词仍在预置词之前（不跌破 101）', { skip: !hasDict }, () => {
+test('统一评分：转正的自造词照样衰减、可跌出用户档；手工造词保留 101 下限', { skip: !hasDict }, () => {
   let t = Date.now();
   const e = mk({ now: () => t });
-  e.learn('事仙', 'shixian');
-  t += 365 * DAY;
+  e.learn('事仙', 'shixian'); e.learn('事仙', 'shixian');
   assert.strictEqual(words(e, 'uixm')[0], '事仙');
+  assert.ok(e.addWord('事贤', 'shixian').ok);
+  t += 30 * DAY; // 一个半衰期掉 10 分
+  const s30 = e.queryCandidates('uixm', 0, 10).items.find(i => i.word === '事仙').score;
+  assert.ok(Math.abs(s30 - 101) < 0.01, `转正 v=2 一个半衰期后应约 101，实际 ${s30}`);
+  t += 335 * DAY;
+  const items = e.queryCandidates('uixm', 0, 20).items;
+  assert.strictEqual(items[0].word, '事贤', '手工造词一年后仍在用户档');
+  const sx = items.find(i => i.word === '事仙');
+  assert.ok(!sx || sx.score < 101, '一年没用的自动造词应跌出用户档');
+  assert.ok(items.findIndex(i => i.word === '实现') < (sx ? items.indexOf(sx) : Infinity));
+});
+
+test('统一评分：试用期误选一次，一个月后沉到常用词之后', { skip: !hasDict }, () => {
+  let t = Date.now();
+  const e = mk({ now: () => t });
+  e.learnSegments([{ text: '我', pinyin: 'wo' }, { text: '市', pinyin: 'shi' }], null); // 我市是预置词：只档内加分
+  e.learnSegments([{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null); // 空隙不在词库：试用期
+  const k0 = e.queryCandidates('ksxi', 0, 5).items.find(i => i.word === '空隙');
+  assert.ok(k0 && k0.score < 101 && k0.score > 60);
+  assert.notStrictEqual(e.queryCandidates('woui', 0, 5).items.find(i => i.word === '我市').layer, 'user');
+  t += 60 * DAY;
+  const k1 = e.queryCandidates('ksxi', 0, 10).items.find(i => i.word === '空隙');
+  assert.ok(!k1 || k1.score < 20, `两个月没用的试用期词应沉底，实际 ${k1 && k1.score}`);
 });
 
 test('分档：末尾带声母的前缀匹配中自造词也在前', { skip: !hasDict }, () => {
   const e = mk();
-  e.learn('你号', 'nihao'); // 自造词，前缀 nih 应命中且排在预置词之前
+  e.learn('你号', 'nihao'); e.learn('你号', 'nihao'); // 转正自造词，前缀 nih 应命中且排在预置词之前
   assert.strictEqual(words(e, 'nih')[0], '你号');
 });
 
@@ -98,21 +126,27 @@ test('关联：只在给出 prev 时记录，跨句（无 prev）不学', { skip
   assert.strictEqual(first(e, 'womfuixm').word, '我们实现');
 });
 
-test('关联组合：手动组词一次后与预置词同池统一排序，热度同自造词公式，不造词条', { skip: !hasDict }, () => {
+test('关联组合：组词一次是试用期（预置档），用过 2 次转正进用户档，不造词条', { skip: !hasDict }, () => {
   const e = mk();
   // 学之前：词库无「空隙」，候选里不应出现这个组合
   assert.ok(!words(e, 'ksxi').includes('空隙'));
-  // 手动逐字组「空→隙」上屏一次，只记关联热度 +1
+  // 手动逐字组「空→隙」上屏一次，只记关联热度/次数 +1
   e.learn('空', 'kong');
   e.learn('隙', 'xi', W('空', 'kong'));
-  const items = e.queryCandidates('ksxi', 0, 5).items;
-  // 关联优先级参考自造词：热度 1 套自造词同款公式 101+10·log2(1+1)=111，进用户档
-  assert.strictEqual(items[0].word, '空隙', '关联组合与预置词同池按统一分数排序');
-  assert.ok(Math.abs(items[0].score - 111) < 0.01, `空隙分数 ${items[0].score}`);
-  assert.strictEqual(items[0].layer, 'sentence', '仍是组合、不是词条');
-  assert.strictEqual(items[1].word, '空袭', '预置精确词仍在第一页紧随其后');
-  assert.deepStrictEqual(items[0].parts.map(p => p.word), ['空', '隙'],
+  let items = e.queryCandidates('ksxi', 0, 5).items;
+  const tent = items.find(i => i.word === '空隙');
+  assert.ok(tent, '关联组合与预置词同池出现在第一页');
+  assert.ok(tent.score >= 70 && tent.score < 101, `试用期分数 ${tent.score}`);
+  assert.strictEqual(tent.layer, 'sentence', '仍是组合、不是词条');
+  assert.deepStrictEqual(tent.parts.map(p => p.word), ['空', '隙'],
     '带构成 parts，选中后逐段学习、不造新词条');
+  // 第二次：与自造词同一公式转正 101+10·log2(2)=111
+  e.learn('空', 'kong');
+  e.learn('隙', 'xi', W('空', 'kong'));
+  items = e.queryCandidates('ksxi', 0, 5).items;
+  assert.strictEqual(items[0].word, '空隙');
+  assert.ok(Math.abs(items[0].score - 111) < 0.01, `转正分数 ${items[0].score}`);
+  assert.ok(items.some(i => i.word === '空袭'), '预置精确词仍在第一页');
 });
 
 test('切分：常用单字进用户档后不把整句拆碎', { skip: !hasDict }, () => {
@@ -293,21 +327,30 @@ test('单字平时有上限，翻页翻过末页才补齐：低频字（隙，xi
   assert.strictEqual(full.moreCandidates, false);
 });
 
-test('统一排序：预置词、自造词、关联组合同池竞争，只看统一分数', { skip: !hasDict }, () => {
+test('统一排序：预置词、自造词、关联组合同池竞争，同一公式只看使用', { skip: !hasDict }, () => {
   const e = mk();
-  // 关联组合空隙热度 1（111 分）；自造词空希造两次频次 2（101+10·log2(3)≈116.8 分）；
-  // 预置词空袭 60.4 分。三者同为整串覆盖、同一池，顺序只由分数决定。
-  e.learn('空', 'kong'); e.learn('隙', 'xi', W('空', 'kong'));
-  e.addWord('空希', 'kongxi'); e.addWord('空希', 'kongxi');
+  // 关联组合空隙用 2 次（111 分）；自造词空希用 3 次（101+10·log2(3)≈116.8 分）；
+  // 预置词空袭 60.4 分。三者同为整串覆盖、同一池，顺序只由使用决定。
+  for (let k = 0; k < 2; k++) { e.learn('空', 'kong'); e.learn('隙', 'xi', W('空', 'kong')); }
+  for (let k = 0; k < 3; k++) e.learn('空希', 'kongxi');
   let items = e.queryCandidates('ksxi', 0, 5).items;
   assert.deepStrictEqual(items.slice(0, 3).map(i => i.word), ['空希', '空隙', '空袭']);
   assert.ok(Math.abs(items[0].score - (101 + 10 * Math.log2(3))) < 0.01, '自造词公式');
   assert.ok(Math.abs(items[1].score - 111) < 0.01, '关联组合与自造词同公式');
-  // 关联热度再 +2（热度 3，121 分）后反超自造词：同一热度量纲直接竞争
-  e.learn('隙', 'xi', W('空', 'kong')); e.learn('隙', 'xi', W('空', 'kong'));
+  // 关联再用 2 次（4 次，121 分）后反超自造词：同一量纲直接竞争
+  for (let k = 0; k < 2; k++) e.learn('隙', 'xi', W('空', 'kong'));
   items = e.queryCandidates('ksxi', 0, 5).items;
   assert.deepStrictEqual(items.slice(0, 3).map(i => i.word), ['空隙', '空希', '空袭']);
   assert.ok(Math.abs(items[0].score - 121) < 0.01, `空隙分数 ${items[0].score}`);
+});
+
+test('统一评分：三段组合的证据取段间最小值，与自造词次数同口径', { skip: !hasDict }, () => {
+  const e = mk();
+  const segs = [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }, { text: '间', pinyin: 'jian' }];
+  e.learnSegments(segs, null, { autoCoin: false });
+  e.learnSegments(segs.slice(0, 2), null, { autoCoin: false }); // 只有前一对多用一次
+  const c = e.queryCandidates('ksxijm', 0, 10).items.find(i => i.word === '空隙间');
+  assert.ok(c && c.score < 101, `整条只用过 1 次，仍是试用期：${c && c.score}`);
 });
 
 test('单字靠后：多音节与单字母都是词语排完才轮到单字，翻页补齐保留', { skip: !hasDict }, () => {
@@ -335,12 +378,13 @@ test('单字靠后：多音节与单字母都是词语排完才轮到单字，�
 test('关联热度衰减与自造词一致：半衰期 30 天，分数套同一公式', { skip: !hasDict }, () => {
   let t = Date.now();
   const e = mk({ now: () => t });
-  e.learn('空', 'kong'); e.learn('隙', 'xi', W('空', 'kong'));
-  t += 30 * DAY; // 热度 1 衰减为 0.5
-  const top = e.queryCandidates('ksxi', 0, 5).items[0];
-  assert.strictEqual(top.word, '空隙');
-  assert.ok(Math.abs(top.score - (101 + 10 * Math.log2(1.5))) < 0.01,
-    `衰减后分数 ${top.score}，与自造词频次衰减同公式`);
+  for (let k = 0; k < 2; k++) { e.learn('空', 'kong'); e.learn('隙', 'xi', W('空', 'kong')); }
+  for (let k = 0; k < 2; k++) e.learn('空希', 'kongxi');
+  t += 30 * DAY; // 热度/频次 2 衰减为 1
+  const items = e.queryCandidates('ksxi', 0, 5).items;
+  const a = items.find(i => i.word === '空隙'), w = items.find(i => i.word === '空希');
+  assert.ok(Math.abs(a.score - 101) < 0.01, `关联组合衰减后 ${a.score}`);
+  assert.ok(Math.abs(w.score - a.score) < 0.01, '同样用 2 次、同样过 30 天：分数相同');
 });
 
 test('前缀缓存：重复查询结果一致，缓存后学习立即生效', { skip: !hasDict }, () => {
@@ -424,18 +468,25 @@ test('commit.undo 回滚：按删除字数回滚涉及的段间关联，逐字�
   assert.strictEqual(r.rolledSegments, 1);
 });
 
-test('自动造词（普通/整句统一）：空+隙 commit 后 ksxi 首选空隙（用户档）', { skip: !hasDict }, () => {
+test('自动造词（普通/整句统一）：空+隙 commit 后进试用期，再造一次转正首选', { skip: !hasDict }, () => {
   const e = mk();
   assert.notStrictEqual(words(e, 'ksxi')[0], '空隙');
-  const r = e.learnSegments(
-    [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null, { autoCoin: true });
+  const segs = [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }];
+  const r = e.learnSegments(segs, null, { autoCoin: true });
   assert.strictEqual(r.coined, '空隙');
-  const top = e.queryCandidates('ksxi', 0, 5).items[0];
-  assert.strictEqual(top.word, '空隙', '自动造词后首选');
-  assert.strictEqual(top.layer, 'user');
-  assert.ok(top.score >= 101);
+  let c = e.queryCandidates('ksxi', 0, 5).items.find(i => i.word === '空隙');
+  assert.strictEqual(c.layer, 'user');
+  assert.ok(c.score < 101, `试用期 ${c.score}`);
+  e.learnSegments(segs, null, { autoCoin: true });
+  c = e.queryCandidates('ksxi', 0, 5).items[0];
+  assert.strictEqual(c.word, '空隙');
+  assert.ok(c.score >= 101);
   // 关联也照记
   assert.ok(e.assocHeat(W('空', 'kong'), W('隙', 'xi')) > 0);
+  // 拼成的整体是预置词时不造词、不改 manual，只在预置档内加分
+  const r2 = e.learnSegments([{ text: '我', pinyin: 'wo' }, { text: '市', pinyin: 'shi' }], null);
+  assert.strictEqual(r2.coined, null);
+  assert.notStrictEqual(e.queryCandidates('woui', 0, 5).items.find(i => i.word === '我市').layer, 'user');
 });
 
 test('多词连接只记关联不造词（普通/整句统一）：我们+学习', { skip: !hasDict }, () => {
@@ -533,7 +584,7 @@ test('删词：学过的预置词删掉进黑名单，学习记录不换身份�
   assert.ok(!words(e, 'ksxi').includes('空袭'), '学习后仍不出现');
 });
 
-test('删词补强：自造/关联/预置任意组合删净并进黑名单，自动重学不复活', { skip: !hasDict }, () => {
+test('删词补强：自造/关联/预置任意组合删净并进黑名单，再次拼出才回来（试用期）', { skip: !hasDict }, () => {
   const parts = [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }];
   const heat = e => e.assocHeat(W('空', 'kong'), W('隙', 'xi'));
   // 两者都有（统一自学习：commit 含单字段同时造词+记关联），候选不带 parts 删
@@ -546,9 +597,12 @@ test('删词补强：自造/关联/预置任意组合删净并进黑名单，自
     assert.deepStrictEqual([r.ok, r.action, r.blacklisted], [true, 'userWordDeleted', true]);
     assert.strictEqual(heat(e), 0, '段间关联一并清掉，不残留顶回候选');
     assert.ok(!allWords(e, 'ksxi').includes('空隙'), '删后候选彻底消失');
-    e.learnSegments(parts, null); // 自动重学：不造词、不移出黑名单
-    assert.ok(!allWords(e, 'ksxi').includes('空隙'), '自动重学不复活');
-    const re = e.addWord('空隙', 'kongxi'); // 只有手工造词移出黑名单
+    assert.ok(!e.queryCandidates('ksxi', 0, 50).items.some(i => i.word === '空隙'));
+    e.learnSegments(parts, null); // 用户再次逐字拼出来：移出黑名单，从试用期重新开始
+    const back = e.queryCandidates('ksxi', 0, 5).items.find(i => i.word === '空隙');
+    assert.ok(back && back.score < 101, '再次拼出后回来，但只是试用期，不直接置顶');
+    e.deleteWord('空隙', 'kongxi');
+    const re = e.addWord('空隙', 'kongxi'); // 手工造词也移出黑名单，直接进用户档
     assert.strictEqual(re.unblacklisted, true);
     assert.strictEqual(words(e, 'ksxi')[0], '空隙', '手工再造后回来');
   }
@@ -575,8 +629,11 @@ test('删词补强：自造/关联/预置任意组合删净并进黑名单，自
     assert.deepStrictEqual([r.action, r.blacklisted], ['blacklisted', true]);
     assert.strictEqual(e.assocHeat(W('空', 'kong'), W('袭', 'xi')), 0, '段间关联清掉');
     assert.ok(!allWords(e, 'ksxi').includes('空袭'), '预置词不残留');
-    e.learnSegments(p2, null);
-    assert.ok(!allWords(e, 'ksxi').includes('空袭'), '自动重学不复活');
+    e.learnSegments(p2, null, { autoCoin: false }); // 前端有原样编码（不造词）时不移出黑名单
+    assert.ok(!allWords(e, 'ksxi').includes('空袭'), '不造词的重学不复活');
+    e.learnSegments(p2, null); // 再次逐字拼出：移出黑名单，按预置词回来（学习记录已清，档内无加分残留）
+    const back = e.queryCandidates('ksxi', 0, 5).items.find(i => i.word === '空袭');
+    assert.ok(back && back.score <= 100);
   }
   // 预置 + 手工造词：删后不回落预置档，统一黑名单
   {
@@ -599,4 +656,72 @@ test('删词补强：自造/关联/预置任意组合删净并进黑名单，自
     assert.strictEqual(e.assocHeat(W('隙', 'xi'), W('间', 'jian')), 0);
     assert.ok(!allWords(e, 'ksxijm').includes('空隙间'));
   }
+});
+
+test('撤回：自动造词不改 manual，删字撤回后预置词不会被抬进用户档，新造的词整行撤掉', { skip: !hasDict }, () => {
+  const e = mk();
+  e.learn('卧室', 'woshi'); // 预置词已有自动学习记录
+  const segs = [{ text: '卧', pinyin: 'wo' }, { text: '室', pinyin: 'shi' }];
+  const r = e.learnSegments(segs, null);
+  assert.strictEqual(r.coined, null, '拼成预置词不算造新词');
+  e.rollbackLearn(r.snapshot, 1);
+  const w = e.queryCandidates('woui', 0, 10).items.find(i => i.word === '卧室');
+  assert.notStrictEqual(w.layer, 'user', '撤回后仍是预置档');
+  assert.ok(w.score <= 100);
+  // 新造的词：撤回后整行消失
+  const r2 = e.learnSegments([{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }], null);
+  assert.strictEqual(r2.coined, '空隙');
+  e.rollbackLearn(r2.snapshot, 1);
+  assert.ok(!allWords(e, 'ksxi').includes('空隙'), '撤回后新造的词不残留');
+});
+
+test('删单字只降权：排到同音单字最后、可选；再次选中取消降权；撤回选中恢复降权', { skip: !hasDict }, () => {
+  const e = mk();
+  const deChars = () => e.queryCandidates('de', 0, 80).items.filter(i => i.pinyin === 'de' && [...i.word].length === 1).map(i => i.word);
+  assert.strictEqual(deChars()[0], '的');
+  const r = e.deleteWord('的', 'de');
+  assert.deepStrictEqual([r.ok, r.action], [true, 'demoted']);
+  let cs = deChars();
+  assert.strictEqual(cs[cs.length - 1], '的', '降权单字在同音单字最后');
+  assert.ok(e.queryCandidates('d', 0, 200).items.some(i => i.word === '的'), '单字母候选里也还在');
+  const snap = e.learn('的', 'de'); // 再次选中
+  assert.strictEqual(deChars()[0], '的', '选中即取消降权');
+  e.rollbackLearn(snap, 1); // 2 秒内删掉：选中作废，降权恢复
+  cs = deChars();
+  assert.strictEqual(cs[cs.length - 1], '的');
+  assert.strictEqual(e.deleteWord('不存在字', 'bucunzaizi').ok, false);
+});
+
+test('撤回：再次拼出移出黑名单后 2 秒内删字，重新进黑名单', { skip: !hasDict }, () => {
+  const e = mk();
+  const segs = [{ text: '空', pinyin: 'kong' }, { text: '隙', pinyin: 'xi' }];
+  e.learnSegments(segs, null);
+  e.deleteWord('空隙', 'kongxi');
+  const r = e.learnSegments(segs, null);
+  assert.ok(allWords(e, 'ksxi').includes('空隙'));
+  e.rollbackLearn(r.snapshot, 2);
+  assert.ok(!allWords(e, 'ksxi').includes('空隙'), '撤回后回到黑名单');
+});
+
+test('关联热度不封顶：与自造词频次同口径累加', { skip: !hasDict }, () => {
+  const e = mk();
+  for (let k = 0; k < 60; k++) e.learn('隙', 'xi', W('空', 'kong'));
+  assert.ok(e.assocHeat(W('空', 'kong'), W('隙', 'xi')) > 50);
+});
+
+test('旧 user.db 迁移：补 uses 列、单字黑名单迁为降权、墓碑行清掉', { skip: !hasDict }, () => {
+  const user = new DatabaseSync(':memory:');
+  user.exec(`CREATE TABLE user_words(id INTEGER PRIMARY KEY, word TEXT, pinyin TEXT, freq REAL DEFAULT 1,
+      updated_at INTEGER, deleted INTEGER DEFAULT 0, manual INTEGER DEFAULT 0, UNIQUE(word, pinyin));
+    CREATE TABLE associations(prev_text TEXT NOT NULL, prev_pinyin TEXT NOT NULL, next_text TEXT NOT NULL,
+      next_pinyin TEXT NOT NULL, heat REAL NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL,
+      PRIMARY KEY(prev_text, prev_pinyin, next_text, next_pinyin));
+    CREATE TABLE blacklist(word TEXT NOT NULL, pinyin TEXT NOT NULL, PRIMARY KEY(word, pinyin));
+    INSERT INTO blacklist VALUES('的','de'),('空袭','kongxi');
+    INSERT INTO user_words(word,pinyin,freq,updated_at,deleted) VALUES('事仙','shixian',3,${Date.now()},1);`);
+  const e = createEngine({ dict, user });
+  assert.ok(e.queryCandidates('de', 0, 80).items.some(i => i.word === '的'), '旧版删掉的单字回来了（降权）');
+  assert.ok(!allWords(e, 'ksxi').includes('空袭'), '多字黑名单保留');
+  assert.strictEqual(user.prepare("SELECT count(*) n FROM user_words WHERE deleted=1").get().n, 0);
+  assert.ok(user.prepare('PRAGMA table_info(associations)').all().some(c => c.name === 'uses'));
 });

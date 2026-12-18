@@ -34,9 +34,9 @@ function candidateOut(i) {
   const source = i.layer === 'user' ? 'user'
     : i.layer === 'en' ? 'en'
     : i.layer === 'emoji' ? 'emoji'
-    // 带用户关联热度的组合/整句分数在用户档（101 起），source 同自造词归 user；
+    // 带用户学习证据（段间关联）的组合/整句与自造词一样归 user（试用期也算）；
     // 无关联的整句归 preset。构成见 parts
-    : i.layer === 'sentence' && (i.score ?? 0) >= 101 ? 'user' : 'preset';
+    : i.layer === 'sentence' && (i.learned || (i.score ?? 0) >= 101) ? 'user' : 'preset';
   const type = i.layer === 'en' ? 'english'
     : i.layer === 'emoji' ? 'symbol'
     : [...i.word].length === 1 ? 'char' : 'word';
@@ -242,7 +242,7 @@ function createSessionManager({
           if (!r.ok) return sendError('bad_request', r.error, msg.seq);
           send({ type: 'word.ok', seq: msg.seq, action: r.unblacklisted ? 'unblacklisted' : 'added', text: r.text, pinyin: r.pinyin });
         } else if (msg.type === 'word.delete') {
-          // 删词三语义（01 §9、02 §6.3）：来源判定在服务端，前端只报 text/pinyin/parts
+          // 删词（01 §9、02 §6.3）：来源判定在服务端，前端只报 text/pinyin/parts；单字只降权（demoted）
           if (!session.capabilities.includes('wordManage')) {
             return sendError('bad_request', 'word.delete 需在 hello.capabilities 声明 wordManage', msg.seq);
           }

@@ -666,19 +666,32 @@ test('word.delete：全清+统一黑名单回 word.ok.action，未声明 wordMan
   c.send({ type: 'word.add', seq: 11, text: '空袭', pinyin: 'kongxi' });
   r = await c.waitFor(m => m.type === 'word.ok');
   assert.strictEqual(r.action, 'unblacklisted');
-  // 自造词 → userWordDeleted，并统一进黑名单：自动 commit 重学不复活
+  // 自造词 → userWordDeleted，并统一进黑名单
   // （用事仙避开与后续空隙造词测试共享同一用户库的顺序依赖）
   c.send({ type: 'word.add', seq: 12, text: '事仙', pinyin: 'shixian' });
   await c.waitFor(m => m.type === 'word.ok');
   r = await del({ text: '事仙', pinyin: 'shixian' });
   assert.strictEqual(r.action, 'userWordDeleted');
-  c.send({ type: 'commit', seq: 13, commitId: 'del-revive', text: '事仙', pinyin: 'shixian', autoCoin: true,
-           segments: [{ text: '事', pinyin: 'shi' }, { text: '仙', pinyin: 'xian' }] });
+  const segs = [{ text: '事', pinyin: 'shi' }, { text: '仙', pinyin: 'xian' }];
+  // 有原样编码（autoCoin:false）的 commit 不造词、不移出黑名单
+  c.send({ type: 'commit', seq: 13, commitId: 'del-raw', text: '事仙', pinyin: 'shixian', autoCoin: false, segments: segs });
   const ok3 = await c.waitFor(m => m.type === 'commit.ok' || m.type === 'error');
-  assert.strictEqual(ok3.coined, undefined, '黑名单词自动造词不复活');
+  assert.strictEqual(ok3.coined, undefined, 'autoCoin:false 不造词');
   c.send({ type: 'query', seq: 14, code: 'uixm', page: 0 });
   q = await c.waitFor(m => m.type === 'candidates');
   assert.ok(!q.items.some(i => i.text === '事仙'), '删后候选不出现');
+  // 用户再次逐字拼出来：移出黑名单，回到试用期
+  c.send({ type: 'commit', seq: 15, commitId: 'del-revive', text: '事仙', pinyin: 'shixian', autoCoin: true, segments: segs });
+  const ok4 = await c.waitFor(m => m.type === 'commit.ok' || m.type === 'error');
+  assert.strictEqual(ok4.coined, '事仙', '再次拼出即重新认可');
+  // 单字 → demoted：不删、不进黑名单，只排到同音单字最后
+  r = await del({ text: '的', pinyin: 'de' });
+  assert.deepStrictEqual([r.type, r.action], ['word.ok', 'demoted']);
+  c.send({ type: 'query', seq: 16, code: 'de', page: 0, pageSize: 60 });
+  q = await c.waitFor(m => m.type === 'candidates' && m.seq === 16);
+  const chars = q.items.filter(i => [...i.text].length === 1 && i.pinyin === 'de').map(i => i.text);
+  assert.ok(chars.includes('的'), '单字降权后仍可选');
+  assert.strictEqual(chars[chars.length - 1], '的', '降权单字排在同音单字最后');
   c.close();
   const c2 = await connect();
   await hello(c2);
