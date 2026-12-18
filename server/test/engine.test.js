@@ -1167,3 +1167,13 @@ test('上下文联动：句内前文按距链尾衰减，紧邻词的关联占�
   const next = e.queryCandidates('', 0, 5, ctx).items.map(i => i.word);
   assert.strictEqual(next[0], '事先', `联想以紧邻词的后继为先：${next.join(' ')}`);
 });
+
+test('上下文联动：联想按距链尾分层，远处转正的后继不压过链尾试用期的后继', { skip: !hasDict }, () => {
+  const e = mk();
+  for (let k = 0; k < 6; k++) e.learn('中国', 'zhongguo', W('我们', 'women')); // 远处词的后继：转正、热度高
+  e.learn('事先', 'shixian', W('提前', 'tiqian')); // 链尾的后继：试用期
+  const items = e.queryCandidates('', 0, 5,
+    { contexts: [W('我们', 'women'), W('要', 'yao'), W('提前', 'tiqian')] }).items;
+  assert.deepStrictEqual(items.slice(0, 2).map(i => i.word), ['事先', '中国'],
+    `链尾后继在前、远处后继补位：${items.map(i => `${i.word}:${i.score}`).join(' ')}`);
+});

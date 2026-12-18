@@ -475,25 +475,33 @@ function createEngine({ dict, user, now = () => Date.now() }) {
   // ctx.contexts：句内多项上下文（带权重）；旧 ctx.prev 已退场。
   // 空 code + context = 联想下一词（01 §6）：候选由关联表生成。
   function predictNext(contexts, page, pageSize) {
+    // 联想预测的是「紧跟光标的下一个词」，关联记的是「紧跟某词」：只有链尾的
+    // 后继是直接证据，前文各词的后继只作补位。所以按距链尾分层：先链尾的后继，
+    // 链尾的出完才轮到再往前一词的，层内按统一 learnedScore 排。不能把远处词的
+    // 热度衰减后与链尾混排：衰减只压热度、压不了使用次数，远处转正的后继
+    // （101 档）照样压过链尾试用期的后继（70 档）。单字仍排在所有词之后。
     const m = new Map();
     contexts.forEach((c, ci) => {
+      if (!((c.weight ?? 1) > 0)) return;
+      const dist = contexts.length - 1 - ci;
       const nexts = assoc.get(wkey(c.word, c.pinyin));
       if (!nexts) return;
       for (const [nk, a] of nexts) {
         const [word, pinyin] = nk.split('\t');
         if (isBlacklisted(word, pinyin)) continue; // 删词黑名单全覆盖，联想也不露面
-        // 距链尾衰减同 assocHeatCtx：联想以紧邻词的后继为主
-        const heat = ctxWeight(contexts, ci) * decay(a.heat, a.updatedAt, now());
+        const heat = decay(a.heat, a.updatedAt, now());
         // 与关联组合同一 learnedScore（试用期/转正/衰减，02 §5.2），不另设联想档；
-        // 权重只缩放热度证据，不改使用次数。降权单字同口径减分、排在词后
+        // 降权单字同口径减分、排在词后
         const score = learnedScore(heat, a.uses, false)
           - (isDemoted(word, pinyin) ? DEMOTE_PENALTY : 0);
         const old = m.get(nk);
-        if (!old || score > old.score) m.set(nk, { word, pinyin, layer: 'user', heat, score });
+        if (!old || dist < old.dist || (dist === old.dist && score > old.score))
+          m.set(nk, { word, pinyin, layer: 'user', heat, score, dist });
       }
     });
     const list = [...m.values()].sort((a, b) =>
-      isChar(a) - isChar(b) || b.score - a.score);
+      isChar(a) - isChar(b) || a.dist - b.dist || b.score - a.score)
+      .map(({ dist, ...r }) => r);
     return { items: list.slice(page * pageSize, page * pageSize + pageSize),
              hasMore: list.length > (page + 1) * pageSize, total: list.length };
   }
