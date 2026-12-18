@@ -269,6 +269,47 @@ test('组合：锁定段是硬约束，其余段重新解码', { skip: !hasDict 
   assert.strictEqual(r.candidatesAt, 6);
 });
 
+// v2 §1.9 的数据量级：「现在」用 29 次（我们→现在 8），先/在 8/40 次（我们→先 3，先→在 2），
+// 还有一次错切上屏学进来的 在→去吃饭、先→再去→吃饭
+function fragmentData() {
+  const e = mk();
+  for (let k = 0; k < 8; k++) e.learn('现在', 'xianzai', W('我们', 'women'));
+  for (let k = 0; k < 21; k++) e.learn('现在', 'xianzai');
+  for (let k = 0; k < 3; k++) e.learn('先', 'xian', W('我们', 'women'));
+  for (let k = 0; k < 5; k++) e.learn('先', 'xian');
+  for (let k = 0; k < 2; k++) e.learn('在', 'zai', W('先', 'xian'));
+  for (let k = 0; k < 38; k++) e.learn('在', 'zai');
+  e.learn('去吃饭', 'quchifan', W('在', 'zai'));
+  e.learn('再去', 'zaiqu', W('先', 'xian'));
+  e.learn('吃饭', 'chifan', W('再去', 'zaiqu'));
+  return e;
+}
+
+test('切分：两个单字间的弱关联不反超同跨度上常用的双字词（v2 §1.9）', { skip: !hasDict }, () => {
+  const e = fragmentData();
+  assert.strictEqual(segText(e.compose('womfxmzlquiifj')), '我们|现在|去吃饭');
+  const items = e.queryCandidates('womfxmzlquiifj', 0, 10).items;
+  assert.strictEqual(items[0].word, '我们现在去吃饭', '普通模式首选同样不碎切');
+  // 试用期（只用过 1 次）的关联组合仍在候选池里，但不排到最优切分前面
+  // （主线上它靠各词均值 82.5 反超了最优切分 78.4）
+  const alt = items.findIndex(i => i.word === '我们先再去吃饭');
+  assert.ok(alt > 0 && items[alt].learned && items[alt].score <= items[0].score,
+    `试用期组合排在最优切分之后：${items.map(i => i.word).join(' ')}`);
+});
+
+test('切分：两字拼起来就是常用词时取整词，不按碎切上屏学来的单字关联切开', { skip: !hasDict }, () => {
+  const e = mk();
+  for (let k = 0; k < 3; k++) { e.learn('没', 'mei'); e.learn('有', 'you', W('没', 'mei')); }
+  for (let k = 0; k < 10; k++) e.learn('没有', 'meiyou');
+  assert.strictEqual(segText(e.compose('ceuimzyb')), '测试|没有');
+});
+
+test('切分：前一段锁定时同跨度的词不构成对手，照常按关联接字', { skip: !hasDict }, () => {
+  const e = fragmentData();
+  const r = e.compose('womfxmzlquiifj', [{ start: 4, end: 6, word: '先', pinyin: 'xian' }]);
+  assert.strictEqual(segText(r), '我们|[先]|在|去吃饭');
+});
+
 test('组合：末尾落单声母原样成段，可单独锁定', { skip: !hasDict }, () => {
   const e = mk();
   const r = e.compose('wohfgkx;l');
