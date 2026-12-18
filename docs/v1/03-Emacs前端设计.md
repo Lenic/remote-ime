@@ -28,6 +28,7 @@
 | 2026-12-18 | 二次审查修订（§5.1 对账）：本地退出后迟到的上屏回包对账（一致保留学习、不一致撤销学习）并通知服务端放弃组合；超时时标点等后续动作照常执行；插入失败放 kill-ring；看门狗先校验 seq 与组合 id，旧 error 不清看门狗不降级，internal error 立即退出 |
 | 2026-12-18 | 三审修订：internal error 按 seq 精确匹配在等的组合操作；迟到对账核对正文是否已删改；本地退出记录挤出时释放 marker |
 | 2026-12-18 | 冒烟修复：鉴权前只发 hello；只有 hello 的鉴权失败才停止自动重连（原先任何「未鉴权」报错都会关掉重连，连接建立后从此断线不重连，§3） |
+| 2026-12-19 | §7 区域镜像追踪（v2 §10.2 定稿，待实现）：两个 marker 标区域，区域内任何修改照实报 `context.edit`、光标报 `context.cursor`、封句裁剪报 `context.trim`；取代按命令分类的光标/删除推断 |
 
 ## 目录
 
@@ -222,6 +223,24 @@ Emacs 是自动 context 的首选验证场：point、鼠标、周围文本都可
   - 上下/鼠标/滚轮移动：发 `moveUpDownMouse`，只降权参考，不断链；
   - 删除链尾文字：发 `context.event delete` 按字数废弃；
     刚上屏 2 秒窗口内的删除已由 commit.undo 处理，不重复上报。
+  - 本条由下方「区域镜像追踪」取代（2026-12-19 定稿，待实现），实现时删除。
+- 区域镜像追踪（v2 §10.2、01 §8.1，待实现）：
+  - 两个 marker 标区域 `[region-start, region-end]`，insertion-type 都为 nil，
+    输入法上屏时由前端显式推进 region-end；区域与 chainId 一一对应。
+  - 上屏：光标在区域内（含两端）则带 `regionOffset`/`regionLength` 插入；
+    不在则不带，以本次上屏开新区域、换新 chainId。组合预编辑不进区域。
+  - `after-change-functions`：修改范围与区域相交、或是紧贴 region-end 的插入，
+    都报 `context.edit`（偏移、删除字数、插入字数，≤64 字带文字）；
+    紧贴 region-start 的插入在区域外。紧贴 region-end 的非输入法插入
+    （如上屏后接着打英文）并入区域：先把 region-end 推过去再报。
+    输入法自己的上屏不报；输入法插入的标点也走这里，不再发 `comma`/`sentenceEnd`。
+  - `post-command-hook`：point 变了就报 `context.cursor`，离开区域报
+    `offset: null`；不看命令种类。
+  - 句末标点进入区域后，把 region-start 推到前一句开头，报 `context.trim`；
+    区域超过 512 字（如上屏后长时间打英文、没有句末标点）也从开头裁到 512 字。
+  - 收到 `context.regionDropped` 清 marker，下次上屏开新区域。
+  - indirect buffer、`revert-buffer`、hook 被抑制等改动前端不知道，
+    靠每条消息带的 `regionLength` 由服务端发现。
 - 句末/逗号标点见 §4。
 
 ## 8. commit.undo 触发（full 等级，已实现）
