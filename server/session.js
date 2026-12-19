@@ -2,12 +2,17 @@
 // 与 engine.js（候选查询/学习）并列，server.js 只做装配（DB、密码、监听）。
 // 协议见 docs/v1/01-协议接口.md；实际差异见 docs/v1/05-实现现状.md §2。
 const crypto = require('crypto');
+const region = require('./region');
+const { uniqueSyllables } = require('./shuangpin');
 
 // 服务端当前实际启用的能力，不提前宣称未实现的能力。appState（每 App 策略/
 // 管理页面）未做不宣称，capabilities.update 未实现（01 §5 目标设计，
 // App 状态批次再加）；Emacs 按 03 §6 不发它（无 App 状态）。
+// contextRegion（区域镜像，v2 §10.2 第一期）只给 hello 里显式声明的前端：不带
+// capabilities 的旧前端按全部能力处理，但不能因此被当成会报区域修改的前端。
 const SERVER_CAPABILITIES = ['candidates', 'config', 'commit', 'composition', 'wordManage',
-  'context', 'cursorTracking', 'surroundingText'];
+  'context', 'cursorTracking', 'surroundingText', 'contextRegion'];
+const EXPLICIT_ONLY_CAPABILITIES = ['contextRegion'];
 
 // 只给已实现字段的默认值；未实现功能（模糊音、简繁、App 策略等）不预置
 // 默认值，前端在 hello 里带了仍按开放对象透传保留。
@@ -111,6 +116,9 @@ function createSessionManager({
       comp: null, // 进行中的组合 {id, rawCode, locks, history, cursor, version}（只存内存）
       undoSnapshots: new Map(), // commitId -> {snapshot, text, undoExpiresAt, expiresAt}，只存内存
       cancelledComps: new Map(), // compositionId -> {expiresAt}：本地已退出的组合，同 id 迟到操作一律忽略
+      region: null, // 区域镜像 {chainId, segs, hash}（contextRegion，02 §7.4），每会话至多一个，只存内存
+      nextSegId: region.createIds(), // 镜像段实例 id，会话内单调递增
+      pendingPlaces: new Map(), // 组合 id -> {parts, weak, expiresAt}：整句上屏到 context.place 之间的暂存
     };
     sessions.add(session);
     // ---- 上下文联动完整版（02 §7）：句内全保留、逗号降权、句末断开、
@@ -121,7 +129,7 @@ function createSessionManager({
       session.boundaryAfter = false; };
     const touchActivity = () => {
       const idle = histCfg().idleClearMs ?? 60000;
-      if (idle > 0 && Date.now() - session.lastActivityAt > idle) clearHistory();
+      if (idle > 0 && Date.now() - session.lastActivityAt > idle) { clearHistory(); dropRegion('idle'); }
       session.lastActivityAt = Date.now();
     };
     const pruneHistory = () => {
@@ -152,9 +160,13 @@ function createSessionManager({
       const tail = [...session.history].reverse().find(e => e.chainId === id);
       return tail && tail.weight >= 1 ? { word: tail.word, pinyin: tail.pinyin } : null;
     };
-    // 解析 query 的 context 来源，手动显式 > surroundingBefore > 链自动（prev 已退场，不再读取）
-    const resolveContexts = (msg) => {
+    // 解析 query 的 context 来源，手动显式 > surroundingBefore > 区域 / 链自动（prev 已退场，不再读取）。
+    // 声明 contextRegion 的会话用区域取代链自动组装，对不上账就没有区域上下文，不回退到链（§10.2 实现方案 §4.1）。
+    // info.region：区域对上账时记 {chainId, offset, hash}，整句模式上屏取左邻用。
+    const resolveContexts = (msg, info = {}) => {
       touchActivity();
+      const reg = regionAt(msg);
+      if (reg) info.region = reg;
       if (Array.isArray(msg.context) && msg.context.length) {
         const out = [];
         for (const ref of msg.context.slice(0, 50)) {
@@ -177,6 +189,7 @@ function createSessionManager({
         const max = session.config.surroundingBeforeMax ?? 64;
         if (max > 0) return engine.contextsFromText(msg.surroundingBefore.slice(-max), 8, session.config.sentenceBoundary);
       }
+      if (regionOn()) return reg ? region.contextsAt(session.region.segs, reg.offset, session.nextSegId) : [];
       const auto = chainContexts(msg.chainId);
       if (auto.length) return auto;
       return [];
@@ -224,6 +237,113 @@ function createSessionManager({
         && !(typeof e.commitId === 'string' && ids.some(id => e.commitId.startsWith(id + '#'))));
     };
     const send = (o) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(o)); };
+
+    // ---- 区域镜像（v2 §10.2 第一期，01 §8.1、02 §7.4）----
+    // 只对 hello 显式声明 contextRegion 的会话生效；未声明的会话区域字段一律忽略、不建镜像。
+    // 每条区域消息先校验、再对哈希（edit/place/trim/commit 在副本上应用后比，query/组合消息直接比），
+    // 不合法或对不上就丢弃区域并回 context.regionDropped，不去猜。
+    // 第一期不做右关联挂起与话题加分；段实例 id、暂存的确认等级已按第二期需要存下。
+    const regionOn = () => session.capabilities.includes('contextRegion');
+    const isIndex = (v) => Number.isInteger(v) && v >= 0;
+    const notifyDropped = (chainId, reason) => send({ type: 'context.regionDropped', chainId, reason });
+    const dropRegion = (reason) => { // reason 为 null 时静默丢弃（前端主动 drop、开新区域）
+      const r = session.region;
+      if (!r) return;
+      session.region = null;
+      if (reason) notifyDropped(r.chainId, reason);
+    };
+    const setRegion = (chainId, segs) => {
+      session.region = { chainId, segs, hash: region.regionHash(region.textOf(segs)) };
+    };
+    // 当前区域是否就是 chainId 的区域；不是就回 unknownChain（未知或已丢弃的 chainId），不动当前区域
+    const ownRegion = (chainId) => {
+      if (typeof chainId !== 'string' || !chainId) return null;
+      if (session.region && session.region.chainId === chainId) return session.region;
+      notifyDropped(chainId, 'unknownChain');
+      return null;
+    };
+    // 在副本上算出的新镜像：超长按 invalid、变空按 empty、哈希不符按 hashMismatch 丢弃，都对上才替换
+    const commitRegionUpdate = (chainId, next, hash) => {
+      if (region.lengthOf(next) > region.MAX_CHARS) { dropRegion('invalid'); return false; }
+      if (!next.length) { dropRegion('empty'); return false; }
+      if (region.regionHash(region.textOf(next)) !== hash) { dropRegion('hashMismatch'); return false; }
+      setRegion(chainId, next);
+      return true;
+    };
+    // query / 组合消息（start、key、commit）自带的光标状态：对上账返回 {chainId, offset, hash}
+    const regionAt = (msg) => {
+      if (!regionOn() || msg.regionOffset === undefined) return null;
+      const r = ownRegion(msg.chainId);
+      if (!r) return null;
+      if (!isIndex(msg.regionOffset) || msg.regionOffset > region.lengthOf(r.segs)
+          || typeof msg.regionHash !== 'string') { dropRegion('invalid'); return null; }
+      if (msg.regionHash !== r.hash) { dropRegion('hashMismatch'); return null; }
+      return { chainId: r.chainId, offset: msg.regionOffset, hash: r.hash };
+    };
+    // 汉字词按字数切音节（切法唯一才用，§10.2 实现方案 §4.3）；非纯汉字不拆
+    const HAN = /^\p{Script=Han}+$/u;
+    const syllablesOf = (text, pinyin) =>
+      (HAN.test(text) && typeof pinyin === 'string' && uniqueSyllables(pinyin, region.cpLen(text))) || null;
+    // 落位：普通模式 commit 与整句模式 context.place 共用。parts 为上屏的段构成，
+    // 返回插入点的左邻（落位前算，哈希对上才有），开新区域或对不上返回 null。
+    const placeInRegion = (msg, text, parts, commitId) => {
+      const chainId = msg.chainId;
+      if (typeof chainId !== 'string' || !chainId) return null;
+      const fresh = region.wordSegments(parts, commitId, session.nextSegId);
+      const okText = region.wellFormed(text) && region.textOf(fresh) === text && typeof msg.regionHash === 'string';
+      if (msg.regionOpen === true) {
+        dropRegion(null); // 开新区域：旧区域丢弃（前端已清自己的标记）
+        if (!okText || msg.regionOffset !== 0 || region.regionHash(text) !== msg.regionHash
+            || region.cpLen(text) > region.MAX_CHARS) notifyDropped(chainId, 'invalid');
+        else setRegion(chainId, fresh);
+        return null;
+      }
+      const r = ownRegion(chainId);
+      if (!r) return null;
+      if (!okText || !isIndex(msg.regionOffset) || msg.regionOffset > region.lengthOf(r.segs)) {
+        dropRegion('invalid'); return null;
+      }
+      const prev = region.leftNeighborAt(r.segs, msg.regionOffset, session.nextSegId);
+      const next = region.insertAt(r.segs, msg.regionOffset, fresh, session.nextSegId);
+      return commitRegionUpdate(chainId, next, msg.regionHash) ? prev : null;
+    };
+    const takePlace = (id) => {
+      const nowMs = Date.now();
+      for (const [k, e] of session.pendingPlaces) if (e.expiresAt <= nowMs) session.pendingPlaces.delete(k);
+      const e = session.pendingPlaces.get(id);
+      session.pendingPlaces.delete(id);
+      return e;
+    };
+    function handleRegionMessage(msg) {
+      touchActivity();
+      if (msg.type === 'context.drop') { // 前端主动丢弃：只清匹配的区域，不回包
+        if (session.region && session.region.chainId === msg.chainId) dropRegion(null);
+        return;
+      }
+      if (msg.type === 'context.place') { // 整句组合插入成功后把暂存的段放进镜像
+        const staged = typeof msg.commitId === 'string' ? takePlace(msg.commitId) : undefined;
+        if (!staged) { // commitId 未知或已 place 过
+          if (msg.regionOpen === true) { dropRegion(null); if (typeof msg.chainId === 'string' && msg.chainId) notifyDropped(msg.chainId, 'invalid'); }
+          else if (ownRegion(msg.chainId)) dropRegion('invalid');
+          return;
+        }
+        placeInRegion(msg, staged.parts.map(p => p.text).join(''), staged.parts, msg.commitId);
+        return;
+      }
+      const r = ownRegion(msg.chainId);
+      if (!r) return;
+      const len = region.lengthOf(r.segs);
+      if (typeof msg.regionHash !== 'string') return dropRegion('invalid');
+      if (msg.type === 'context.edit') {
+        if (!isIndex(msg.offset) || !isIndex(msg.deletedChars) || msg.offset + msg.deletedChars > len
+            || typeof msg.text !== 'string' || !region.wellFormed(msg.text) || region.cpLen(msg.text) > 512
+            || (!msg.text && msg.deletedChars === 0)) return dropRegion('invalid');
+        commitRegionUpdate(r.chainId, region.applyEdit(r.segs, msg.offset, msg.deletedChars, msg.text, session.nextSegId), msg.regionHash);
+      } else { // context.trim：裁掉区域开头 chars 字
+        if (!isIndex(msg.chars) || msg.chars > len) return dropRegion('invalid');
+        commitRegionUpdate(r.chainId, region.removeRange(r.segs, 0, msg.chars, session.nextSegId), msg.regionHash);
+      }
+    }
     // 记本次学习增量快照，窗口内删字按删除字数回滚（commit.undo）。
     // 快照本身保留 60 秒：composition.cancel 带本地上屏文字对账时（前端超时
     // 本地退出、服务端已学习），不受 2 秒删字窗口限制（2026-12-18 三审）。
@@ -289,7 +409,8 @@ function createSessionManager({
         session.authed = true;
         clearTimeout(helloTimer);
         session.config = mergeConfig(DEFAULT_CONFIG, msg.config);
-        const baseline = Array.isArray(msg.capabilities) ? msg.capabilities : SERVER_CAPABILITIES;
+        const baseline = Array.isArray(msg.capabilities) ? msg.capabilities
+          : SERVER_CAPABILITIES.filter(c => !EXPLICIT_ONLY_CAPABILITIES.includes(c));
         session.capabilities = SERVER_CAPABILITIES.filter(c => baseline.includes(c));
         return send({
           type: 'hello.ok',
@@ -328,26 +449,32 @@ function createSessionManager({
             return sendError('bad_request', 'commit 需要 text/word 与 pinyin', msg.seq);
           }
           touchActivity();
+          const segmentsOk = msg.segments === undefined || (Array.isArray(msg.segments) && msg.segments.length
+            && msg.segments.length <= 32 && msg.segments.every(sg => sg && typeof sg.text === 'string' && sg.text
+                                                                  && typeof sg.pinyin === 'string' && sg.pinyin));
+          if (!segmentsOk) return sendError('bad_request', 'commit.segments 须为 [{text,pinyin}] 非空数组', msg.seq);
+          // 左邻：声明区域的会话从镜像取（落位前、哈希对上才有，对不上照常学但不带左邻），否则取链尾
+          const parts = (msg.segments || [{ text, pinyin: msg.pinyin }])
+            .map(sg => ({ text: sg.text, pinyin: sg.pinyin, syllables: syllablesOf(sg.text, sg.pinyin) }));
+          const regionPrev = regionOn() && (msg.regionOffset !== undefined || msg.regionOpen === true)
+            ? placeInRegion(msg, text, parts, msg.commitId) : null;
           adoptChain(msg.chainId);
+          // 未声明区域的会话照旧取链尾（在 adoptChain 之后，与改动前顺序一致）
+          const prev = regionOn() ? regionPrev : learnPrev(msg.chainId);
           // 整批上屏带 segments（本次选好的段）：服务端 commit 时统一判断
           // 造词还是只记关联（02 §6.1，普通/整句一致）。无 segments 的
           // 旧式单段 commit 照旧只学本词。整句组合走 composition，同一判断。
           // 学习用的相邻 prev 只取链尾未降权项：跨逗号/参考/断链不记关联。
           if (msg.segments !== undefined) {
-            if (!Array.isArray(msg.segments) || !msg.segments.length || msg.segments.length > 32
-                || msg.segments.some(sg => !sg || typeof sg.text !== 'string' || !sg.text
-                                           || typeof sg.pinyin !== 'string' || !sg.pinyin)) {
-              return sendError('bad_request', 'commit.segments 须为 [{text,pinyin}] 非空数组', msg.seq);
-            }
             const { snapshot, coined } =
-              engine.learnSegments(msg.segments, learnPrev(msg.chainId), { autoCoin: msg.autoCoin !== false });
+              engine.learnSegments(msg.segments, prev, { autoCoin: msg.autoCoin !== false });
             rememberUndo(msg.commitId, snapshot, text);
             addSegmentsHistory(msg.commitId, msg.segments);
             return send({ type: 'commit.ok', seq: msg.seq,
                           ...(msg.commitId ? { commitId: msg.commitId } : {}),
                           ...(coined ? { coined } : {}) });
           }
-          rememberUndo(msg.commitId, engine.learn(text, msg.pinyin, learnPrev(msg.chainId)), text);
+          rememberUndo(msg.commitId, engine.learn(text, msg.pinyin, prev), text);
           addHistory({ commitId: msg.commitId || null, chainId: session.chainId, word: text, pinyin: msg.pinyin });
           session.boundaryAfter = false;
           send({ type: 'commit.ok', seq: msg.seq, ...(msg.commitId ? { commitId: msg.commitId } : {}) });
@@ -361,6 +488,8 @@ function createSessionManager({
           if (msg.deletedChars !== undefined && (!Number.isInteger(msg.deletedChars) || msg.deletedChars < 0)) {
             return sendError('bad_request', 'commit.undo.deletedChars 必须是非负整数', msg.seq);
           }
+          // 整句上屏插不进宿主：暂存的段不会再 place，清掉（02 §7.4）
+          if (msg.reason === 'insertFailed') for (const id of ids) session.pendingPlaces.delete(id);
           let applied = false;
           for (const id of ids) {
             const entry = session.undoSnapshots.get(id);
@@ -401,6 +530,7 @@ function createSessionManager({
           // 句末与其余 reason 一律整表清空+断链（句完保留已退场）
           clearHistory();
           touchActivity();
+          dropRegion('cleared');
         } else if (msg.type === 'context.reset') {
           // 只断链不清历史：停自动联动，手动 ContextRef 仍可引用
           session.chainId = null; session.boundaryAfter = false;
@@ -424,6 +554,9 @@ function createSessionManager({
               session.chainId = null; session.boundaryAfter = false; break;
             default: return sendError('bad_request', `未知 context.event kind: ${msg.kind}`, msg.seq);
           }
+        } else if (['context.edit', 'context.place', 'context.trim', 'context.drop'].includes(msg.type)
+                   && regionOn()) {
+          handleRegionMessage(msg); // 未声明 contextRegion 的会话落到下面回 unknown_type
         } else if (msg.type === 'config.update') {
           if (!msg.config || typeof msg.config !== 'object' || Array.isArray(msg.config)) {
             return sendError('bad_request', 'config.update 需要 config 对象', msg.seq);
@@ -459,7 +592,7 @@ function createSessionManager({
       // 单字平时有上限；翻页翻过末页后（fullVersion 等于当前版本）才不设上限。
       // 任何编辑、移光标、确认都会让 version 变化，自动回到有上限的列表。
       return engine.compose(c.rawCode, c.locks, c.cursor,
-                            c.contexts || chainContexts(c.chainId),
+                            c.contexts || (regionOn() ? [] : chainContexts(c.chainId)),
                             { fullChars: c.fullVersion === c.version, pageSize: pageSizeOf() });
     }
 
@@ -506,11 +639,25 @@ function createSessionManager({
       // 相邻 prev 只取链尾未降权项，跨逗号/参考/断链不记关联。
       touchActivity();
       const weak = c.locks.length === 0;
-      const { snapshot, coined } = engine.learnSegments(r.segments, learnPrev(c.chainId), { weak });
+      // 声明区域的会话：左邻取组合插入点（composition.commit 自带的插入前状态；空格确认末段触发的上屏
+      // 没有区域字段，用最近一条 start/key 的状态，镜像哈希仍等于当时的才用，否则只学段内）
+      let prev;
+      if (regionOn()) {
+        const at = c.regionAt, reg = session.region;
+        prev = at && reg && reg.chainId === at.chainId && reg.hash === at.hash
+          ? region.leftNeighborAt(reg.segs, at.offset, session.nextSegId) : null;
+      } else prev = learnPrev(c.chainId);
+      const { snapshot, coined } = engine.learnSegments(r.segments, prev, { weak });
       const text = r.segments.map(sg => sg.text).join('');
       adoptChain(c.chainId);
       addSegmentsHistory(c.id, r.segments);
       rememberUndo(c.id, snapshot, text); // commitId 用组合 id，前端删字时带回
+      if (regionOn()) { // 暂存到 context.place：段（带精确音节）与确认等级，60 秒未 place 即清
+        session.pendingPlaces.set(c.id, { weak, expiresAt: Date.now() + 60e3,
+          parts: r.segments.map(sg => ({ text: sg.text, pinyin: sg.pinyin, raw: sg.raw,
+            syllables: sg.raw ? null : (engine.splitSyllables(c.rawCode, sg.start, sg.end, sg.pinyin, sg.text)
+                                        || syllablesOf(sg.text, sg.pinyin)) })) });
+      }
       // cancel 先到的组合在 handleComposition 的 guard 处就被忽略、到不了这里；
       // 本地退出后的对账在 cancel 处理里做（commit 先到、cancel 后到时回滚）。
       session.comp = null;
@@ -537,6 +684,7 @@ function createSessionManager({
         if (msg.localText !== undefined && (typeof msg.localText !== 'string' || [...msg.localText].length > 1024))
           return sendError('bad_request', 'composition.cancel.localText 须为不超过 1024 字的字符串', msg.seq);
         const prev = session.cancelledComps.get(msg.compositionId);
+        session.pendingPlaces.delete(msg.compositionId); // 已取消的组合不会再 place
         if (!prev) {
           // 已学习的按本地文字对账；缺省 localText（旧前端）不对账，保持旧行为
           if (msg.localText !== undefined) reconcileCancel(msg.compositionId, msg.localText);
@@ -557,7 +705,15 @@ function createSessionManager({
         c.chainId = msg.chainId;
         if (msg.chainId !== session.chainId) session.chainId = msg.chainId;
       }
-      if (msg.context || msg.surroundingBefore) c.contexts = resolveContexts(msg);
+      if (regionOn() && (msg.type === 'composition.start' || msg.type === 'composition.key')) {
+        // 声明区域的会话：start/key 每条都刷新上下文（光标不在区域内就没有区域上下文）
+        const info = {};
+        c.contexts = resolveContexts(msg, info);
+        c.regionAt = info.region || null;
+      } else if (regionOn() && msg.type === 'composition.commit') {
+        touchActivity();
+        c.regionAt = regionAt(msg); // 插入点的插入前状态，直接比哈希
+      } else if (msg.context || msg.surroundingBefore) c.contexts = resolveContexts(msg);
       else touchActivity();
       switch (msg.type) {
         case 'composition.start': { // 整串开始（M-j 转换、重连恢复）
