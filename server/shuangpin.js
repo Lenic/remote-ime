@@ -173,4 +173,40 @@ function canonicalPinyin(py, n) {
   return go(0, n);
 }
 
-module.exports = { decode, displayPinyin, partialPrefixes, normalizePinyin, canonicalPinyin, INITIALS, FINALS };
+// 把全拼串 py 切成恰好 n 个音节，返回词库写法的音节数组；**切法不唯一或切不出都返回 null**
+// （v2 §10.2 区域镜像按音节拆词用，宁可拆不开也不用错的读音）。canonicalPinyin 从短到长
+// 取第一种切法，歧义拼音会切错（fangan → fan+gan，正确是 fang+an；词库 7 万多字词里 232 例），
+// 这里不能沿用。先数不用别名的切法，恰一种就用；一种都没有再数用别名的切法，恰一种才用。
+// 不查词库 pinyin_seg：04 数据最小化不存该列，自造词也没有。
+function uniqueSyllables(py, n) {
+  if (typeof py !== 'string' || !py || !Number.isInteger(n) || n <= 0 || n > 64) return null;
+  for (const alias of [false, true]) {
+    const memo = new Map();
+    // 返回 {count, first}：从 i 起切 k 个音节的切法数（封顶 2）与第一种切法
+    const go = (i, k) => {
+      if (i === py.length) return k === 0 ? { count: 1, first: [] } : { count: 0 };
+      if (k === 0) return { count: 0 };
+      const key = i * 128 + k;
+      if (memo.has(key)) return memo.get(key);
+      let count = 0, first = null;
+      for (let L = 1; L <= 6 && i + L <= py.length && count < 2; L++) {
+        const sy = py.slice(i, i + L);
+        const canon = VALID_SYLLABLES.has(sy) ? sy : (alias ? SYLLABLE_ALIASES[sy] : undefined);
+        if (!canon) continue;
+        const rest = go(i + L, k - 1);
+        if (!rest.count) continue;
+        if (!first) first = [canon, ...rest.first];
+        count += rest.count;
+      }
+      const out = { count: Math.min(count, 2), first };
+      memo.set(key, out);
+      return out;
+    };
+    const r = go(0, n);
+    if (r.count === 1) return r.first;
+    if (r.count > 1) return null;
+  }
+  return null;
+}
+
+module.exports = { decode, displayPinyin, partialPrefixes, normalizePinyin, canonicalPinyin, uniqueSyllables, INITIALS, FINALS };
