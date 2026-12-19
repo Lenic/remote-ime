@@ -77,15 +77,22 @@
 (defvar ime--connect-timer nil "组合中等连接鉴权的看门狗，见 `ime--start-connect-wait'。")
 (defcustom ime-context-enabled t "上下文联动（句内 commit 历史）开关。" :type 'boolean)
 (defcustom ime-surrounding-before-max 64 "组合开始带光标前文本的最大字数，0 不带。" :type 'integer)
-(defvar ime--chain-end nil
-  "上一次上屏（或句内标点）结束处的 marker。下次上屏时光标不在这里、或换了 buffer，
-就是断链（02 §6.2 断链不学、03 §7），先发 context.reset。")
-(defvar ime--chain-counter 0)
-(defvar ime--chain-id nil "当前连续输入链 id（03 §7）；断链/句完换新。")
-(defvar ime--ctx-last-buffer nil)
-(defvar ime--ctx-last-window nil)
-(defvar ime--ctx-last-point nil)
-(defvar ime--ctx-last-major nil)
+(defvar ime--chain-counter 0 "区域 id（即 chainId）计数。")
+(defvar ime--region-supported nil "hello.ok 协商到 contextRegion 时为 t（01 §8.1）。")
+(defvar ime--region nil
+  "当前区域（v2 §10.2、01 §8.1、03 §7），同一时刻至多一个。
+形如 (:chain 区域id :owner 所属buffer :base 基buffer :start 开头 :end 末尾)。
+所属 buffer 是开区域时上屏所在的 buffer（可能是 indirect/clone），
+生命周期判定认它；marker 绑在 base buffer 上，修改过滤也认 base。
+start 的 insertion-type 为 t、end 为 nil：紧贴开头的插入落在区域外，
+紧贴末尾的插入由 after-change 显式并入。")
+(defvar ime--region-captures (make-hash-table :test 'eq :weakness 'key)
+  "base buffer → before-change 捕获栈，与 after-change LIFO 配对。
+元素为 (beg end 区域开头 区域末尾 chars-tick)。")
+(defvar ime--region-suppress nil "非 nil 时区域 change hook 不报：只包住输入法自己上屏的那一次 insert。")
+(defconst ime--region-end-chars "。？！…；\n" "句末字符与换行（与服务端同一字符集，01 §8.1）。")
+(defconst ime--region-trim-target 512 "区域裁剪目标字数；裁完仍超过就丢弃区域（01 §8.1）。")
+(defconst ime--region-max-insert 512 "单次插入超过这么多字就丢弃区域（01 §8.1）。")
 (defvar ime--pending-enter nil
   "整句模式回车时光标不在末尾/候选只覆盖前段：等整串候选回来后整句上屏。")
 
@@ -170,7 +177,7 @@
                              (protocol . 1)
                              (client . ((kind . "emacs") (name . "ime.el")
                                         (version . "0.1.0")))
-                             (capabilities . ["candidates" "config" "commit" "composition" "wordManage" "context" "cursorTracking" "surroundingText"])
+                             (capabilities . ["candidates" "config" "commit" "composition" "wordManage" "context" "cursorTracking" "surroundingText" "contextRegion"])
                              (commitUndo . "full")
                              (config . ,(ime--config))
                              ,@(if ime--token
@@ -181,6 +188,7 @@
                          ;; 只处理当前连接；主动替换掉的旧连接关闭时不触发重连
                          (when (eq ws ime--ws)
                            (setq ime--authed nil ime--ws nil)
+                           (ime--region-clear) ; 断线清区域，重连后下次上屏开新区域
                            (ime--abandon-composition 'flush "ime: 连接断开，组合已原样上屏")
                            (ime--indicator)
                            (when (timerp ime--ping-timer) (cancel-timer ime--ping-timer))
@@ -190,6 +198,7 @@
                              (message "ime: 连接已断开，英文直通"))))))
     (error
      (setq ime--ws nil ime--authed nil)
+     (ime--region-clear)
      (ime--abandon-composition 'flush "ime: 连接失败，组合已原样上屏")
      (ime--indicator)
      (if ime--want-connection
@@ -199,6 +208,7 @@
 (defun ime--on-authed ()
   "鉴权通过：重置退避、启动心跳；组合串还在就重发 query。"
   (setq ime--authed t ime--reconnect-attempt 0 ime--last-pong (float-time))
+  (ime--region-clear) ; 新会话：服务端没有旧区域，换新 chainId
   (ime--indicator)
   (when (timerp ime--ping-timer) (cancel-timer ime--ping-timer))
   (setq ime--ping-timer (run-at-time ime-ping-interval ime-ping-interval #'ime--ping))
@@ -223,6 +233,7 @@
   (let ((ws ime--ws))
     (setq ime--ws nil ime--authed nil)
     (when (and ws (websocket-openp ws)) (websocket-close ws)))
+  (ime--region-clear)
   (ime--abandon-composition 'flush)
   (ime--indicator)
   (message "ime: 已断开"))
@@ -271,7 +282,8 @@
       ("hello.ok"
        (setq ime--hello-pending nil
              ime--token (alist-get 'token msg)
-             ime--comp-unsupported (not (seq-contains-p (append (alist-get 'capabilities msg) nil) "composition")))
+             ime--comp-unsupported (not (seq-contains-p (append (alist-get 'capabilities msg) nil) "composition"))
+             ime--region-supported (seq-contains-p (append (alist-get 'capabilities msg) nil) "contextRegion"))
        (ime--on-authed))
       ("composition.state" (ime--comp-on-state msg))
       ("composition.committed" (ime--comp-on-committed msg))
@@ -289,6 +301,9 @@
          (cond ((ime--comp-active-p) (ime--comp-op "composition.highlight" '(delta . 0)))
                ((> (length ime--code) 0) (ime--query)))))
       ("commit.undo.ok" nil) ; 撤回结果不用提示，免得打断删字
+      ;; 服务端丢弃了区域：只清 chainId 匹配的标记，下次上屏开新区域
+      ("context.regionDropped"
+       (when (equal (alist-get 'chainId msg) (ime--region-chain)) (ime--region-clear)))
       ("pong" (setq ime--last-pong (float-time)))
       ("candidates"
        ;; 只认最新 seq 且编码与当前组合一致的回复；组合已清空/已变化时丢弃
@@ -353,57 +368,265 @@
     (when (cl-oddp n) (push n out))
     (nreverse out)))
 
-(defun ime--new-chain ()
-  (setq ime--chain-id (format "emacs-chain-%d" (cl-incf ime--chain-counter))))
+;;; 区域镜像追踪（v2 §10.2、01 §8.1、03 §7）
+;; 只在能精确知道光标在哪时追踪：区域 = 从开区域那次上屏起、经输入法上屏与区域内各种修改
+;; 连续形成的一段文字。区域内每次修改照实上报（context.edit），服务端维护镜像，
+;; 每条消息带区域文字哈希对账，对不上就丢弃，不去猜。光标不在区域内就不带区域字段。
+;; hook 里绝不抛错：出任何错都本地清区域后吞掉，不能打断用户正在执行的命令。
 
-(defun ime--chain-continuous-p ()
-  (and (markerp ime--chain-end)
-       (eq (marker-buffer ime--chain-end) (current-buffer))
-       (= (point) ime--chain-end)))
+(defun ime--new-chain ()
+  (format "emacs-chain-%d" (cl-incf ime--chain-counter)))
+
+(defun ime--region-chain () (plist-get ime--region :chain))
+
+(defun ime--base-buffer () (or (buffer-base-buffer) (current-buffer)))
+
+(defun ime--region-hooks (on)
+  "有区域时才全局挂 change hook 等，区域没了就摘。"
+  (dolist (h '((before-change-functions . ime--region-before-change)
+               (after-change-functions . ime--region-after-change)
+               (post-command-hook . ime--region-post-command)
+               (change-major-mode-hook . ime--region-major-mode-change)
+               (kill-buffer-hook . ime--region-kill-buffer)))
+    (if on (add-hook (car h) (cdr h)) (remove-hook (car h) (cdr h)))))
+
+(defun ime--region-clear (&optional reason)
+  "清掉区域标记并摘 hook；REASON 非 nil 时发 context.drop（前端主动丢弃）。不抛错。"
+  (let ((r ime--region))
+    (setq ime--region nil)
+    (clrhash ime--region-captures)
+    (ime--region-hooks nil)
+    (when r
+      (ignore-errors
+        (set-marker (plist-get r :start) nil)
+        (set-marker (plist-get r :end) nil))
+      (when (and reason ime--authed)
+        ;; 不占 ime--seq：区域消息不等回包，占了会让在等的候选/组合回包被当成过期
+        (ignore-errors
+          (ime--send `((type . "context.drop") (seq . 0) (chainId . ,(plist-get r :chain))
+                       (reason . ,reason))))))))
+
+(defun ime--region-live-p ()
+  "区域还在且 marker 都活着；marker 死了（buffer 没了）就本地清标记。"
+  (when ime--region
+    (or (and (marker-buffer (plist-get ime--region :start))
+             (marker-buffer (plist-get ime--region :end))
+             (buffer-live-p (plist-get ime--region :base)))
+        (progn (ime--region-clear) nil))))
+
+(defun ime--region-here-p ()
+  "当前 buffer 与区域同一 base buffer（indirect/clone 里的位置与 base 一致）。"
+  (and ime--region (eq (ime--base-buffer) (plist-get ime--region :base))))
+
+(defun ime--region-bounds ()
+  (cons (marker-position (plist-get ime--region :start))
+        (marker-position (plist-get ime--region :end))))
+
+(defun ime--region-text ()
+  "区域文字：widen 后取、不带文本属性（01 §8.1）。"
+  (let ((b (ime--region-bounds)))
+    (with-current-buffer (plist-get ime--region :base)
+      (save-restriction (widen) (buffer-substring-no-properties (car b) (cdr b))))))
+
+(defun ime--region-bad-text-p (text)
+  "TEXT 含非 Unicode 字符：raw byte（> U+10FFFF）或代理码点 U+D800–DFFF。"
+  (seq-some (lambda (c) (or (> c #x10FFFF) (<= #xD800 c #xDFFF))) text))
+
+(defun ime--region-hash-of (text)
+  "UTF-8 的 SHA-1 取前 16 个十六进制字符（01 §8.1）。"
+  (substring (secure-hash 'sha1 (encode-coding-string text 'utf-8-unix t)) 0 16))
+
+(defun ime--region-hash ()
+  "当前区域哈希；区域含非 Unicode 字符就先丢弃区域（badText）、返回 nil。"
+  (let ((text (ime--region-text)))
+    (if (ime--region-bad-text-p text)
+        (progn (ime--region-clear "badText") nil)
+      (ime--region-hash-of text))))
+
+(defun ime--region-offset (pos)
+  "POS（当前 buffer）在区域内（含两端）时返回偏移（字数即码点数），否则 nil。"
+  (when (and ime--region-supported ime-context-enabled (ime--region-live-p) (ime--region-here-p))
+    (let ((b (ime--region-bounds)))
+      (and (<= (car b) pos (cdr b)) (- pos (car b))))))
+
+(defun ime--region-fields (pos)
+  "插入点 POS 在区域内就返回 chainId + regionOffset + regionHash，否则 nil。"
+  (condition-case nil
+      (let ((off (ime--region-offset pos)))
+        (when off
+          (let ((hash (ime--region-hash)))
+            (when hash
+              `((chainId . ,(ime--region-chain)) (regionOffset . ,off) (regionHash . ,hash))))))
+    (error (ime--region-clear) nil)))
+
+(defun ime--region-open (beg end)
+  "以 [BEG, END) 这次上屏开新区域（旧区域本地清，服务端在 regionOpen 时丢弃旧的）。"
+  (ime--region-clear)
+  (let* ((base (ime--base-buffer))
+         (s (set-marker (make-marker) beg base))
+         (e (set-marker (make-marker) end base)))
+    (set-marker-insertion-type s t)
+    (setq ime--region (list :chain (ime--new-chain) :owner (current-buffer) :base base :start s :end e))
+    (ime--region-hooks t)))
+
+(defun ime--region-insert (text)
+  "输入法上屏：在 point 插入 TEXT，只这一次 insert 不报 change hook。
+返回落位信息 (:chain :offset :hash :open) 供 commit / context.place 带上；
+不追踪（未协商、上下文关、文字含非 Unicode 字符）返回 nil。插入失败照常抛错。"
+  (let* ((pos (point))
+         (track (and ime--region-supported ime-context-enabled))
+         (off (and track (ime--region-offset pos))))
+    (let ((ime--region-suppress t)) (insert text))
+    (when track
+      (condition-case nil
+          (if off
+              (let ((s (plist-get ime--region :start)) (e (plist-get ime--region :end)))
+                ;; 开头上屏：start（insertion-type t）被推到文字之后，拉回插入点；
+                ;; 末尾上屏：end 留在插入点，推进到文字之后
+                (when (= off 0) (set-marker s pos))
+                (when (= (marker-position e) pos) (set-marker e (+ pos (length text))))
+                (let ((hash (ime--region-hash)))
+                  (when hash (list :chain (ime--region-chain) :offset off :hash hash :open nil))))
+            (if (ime--region-bad-text-p text)
+                (progn (ime--region-clear) nil)
+              (ime--region-open pos (+ pos (length text)))
+              (list :chain (ime--region-chain) :offset 0 :hash (ime--region-hash-of text) :open t)))
+        (error (ime--region-clear) nil)))))
+
+(defun ime--region-placement-fields (reg)
+  "落位信息 REG 转成消息字段。"
+  (when reg
+    `((chainId . ,(plist-get reg :chain)) (regionOffset . ,(plist-get reg :offset))
+      (regionHash . ,(plist-get reg :hash)) ,@(when (plist-get reg :open) '((regionOpen . t))))))
+
+(defun ime--region-send-edit (offset deleted text)
+  (let ((hash (ime--region-hash)))
+    (when hash
+      (ime--send `((type . "context.edit") (seq . 0) (chainId . ,(ime--region-chain))
+                   (offset . ,offset) (deletedChars . ,deleted) (text . ,text) (regionHash . ,hash))))))
+
+(defun ime--region-before-change (beg end)
+  "捕获修改前的区域边界（after-change 时 marker 已移动）。先按 base buffer 过滤再记，
+临时 buffer 里交错的 before/after 不进栈。"
+  (unless ime--region-suppress
+    (condition-case nil
+        (when (and (ime--region-here-p) (ime--region-live-p))
+          (let ((b (ime--region-bounds)) (base (ime--base-buffer)))
+            (puthash base (cons (list beg end (car b) (cdr b) (buffer-chars-modified-tick))
+                                (gethash base ime--region-captures))
+                     ime--region-captures)))
+      (error (ime--region-clear)))))
+
+(defun ime--region-after-change (beg end len)
+  "按修改前边界分类：区域内（含紧贴末尾的纯插入）报 context.edit；跨界、超长丢弃区域。"
+  (unless ime--region-suppress
+    (condition-case nil
+        (when (ime--region-here-p)
+          (let* ((base (ime--base-buffer))
+                 (stack (gethash base ime--region-captures))
+                 (cap (car stack)))
+            (puthash base (cdr stack) ime--region-captures)
+            (cond
+             ((not (ime--region-live-p)))
+             ;; 找不到配对的捕获（嵌套修改等）：不知道修改前边界，fail-closed
+             ((null cap) (ime--region-clear "crossBoundary"))
+             ;; 字符没变，只改了文本属性：不报
+             ((= (buffer-chars-modified-tick) (nth 4 cap)))
+             (t (ime--region-classify beg end len (nth 2 cap) (nth 3 cap))))))
+      (error (ime--region-clear)))))
+
+(defun ime--region-classify (beg end len rs re)
+  "一次修改：修改前删掉 [BEG, BEG+LEN)、插入后为 [BEG, END)；RS/RE 为修改前的区域边界。"
+  (let ((del-end (+ beg len)) (ins (- end beg)))
+    (cond
+     ((and (= len 0) (= ins 0)))
+     ;; 区域外：紧贴开头的纯插入、在区域前结束的删除、从区域末尾起的修改
+     ((if (= len 0) (or (<= beg rs) (> beg re)) (or (<= del-end rs) (>= beg re))))
+     ;; 跨过区域任一端
+     ((not (and (<= rs beg) (<= del-end re))) (ime--region-clear "crossBoundary"))
+     ((> ins ime--region-max-insert) (ime--region-clear "tooLong"))
+     (t
+      (let ((text (buffer-substring-no-properties beg end)))
+        (if (ime--region-bad-text-p text)
+            (ime--region-clear "badText")
+          ;; 修改前开头之前的位置不变：start 拉回原处（开头处替换时它被推过了插入文字），
+          ;; end 按增量平移（紧贴末尾的插入、末尾处替换时它留在插入点之前）
+          (set-marker (plist-get ime--region :start) rs)
+          (set-marker (plist-get ime--region :end) (+ re (- ins len)))
+          (if (= rs (+ re (- ins len)))
+              (ime--region-clear "empty") ; 区域变空：不复位 marker 续用，两 marker 再插入会反转
+            (ime--region-send-edit (- beg rs) len text))))))))
+
+(defun ime--region-trim-scan ()
+  "命令结束时：区域开头裁到光标所在句的前一句开头，发 context.trim；仍超过 512 字就丢弃。"
+  (let* ((b (ime--region-bounds))
+         (before (save-restriction (widen) (buffer-substring-no-properties (car b) (point))))
+         ends)
+    (dotimes (i (length before))
+      (when (seq-contains-p ime--region-end-chars (aref before i)) (push i ends)))
+    ;; ends 从后往前：第一个是光标所在句开头前的句末，第二个是前一句开头前的句末
+    (let ((cut (if (cdr ends) (1+ (cadr ends)) 0)))
+      (when (> cut 0)
+        (set-marker (plist-get ime--region :start) (+ (car b) cut))
+        (let ((hash (ime--region-hash)))
+          (when hash
+            (ime--send `((type . "context.trim") (seq . 0) (chainId . ,(ime--region-chain))
+                         (chars . ,cut) (regionHash . ,hash))))))
+      (when (and ime--region
+                 (let ((nb (ime--region-bounds))) (> (- (cdr nb) (car nb)) ime--region-trim-target)))
+        (ime--region-clear "tooLong")))))
+
+(defun ime--region-post-command ()
+  "清残留捕获（修改中途出错或被 quit：before 没有配对的 after，buffer 未变，只清不丢区域）；
+光标在区域内且不在组合中时裁剪。"
+  (condition-case nil
+      (progn
+        (clrhash ime--region-captures)
+        (when (and (not (ime--composing-p)) (ime--region-offset (point)))
+          (ime--region-trim-scan)))
+    (error (ime--region-clear))))
+
+(defun ime--region-major-mode-change ()
+  "所属 buffer 切 major mode（ime-mode 随之关掉，不能还在上报）→ 丢弃区域。"
+  (ignore-errors
+    (when (and ime--region (eq (current-buffer) (plist-get ime--region :owner)))
+      (ime--region-clear "disabled"))))
+
+(defun ime--region-kill-buffer ()
+  "kill base buffer → 丢弃（bufferKilled）。kill 所属的 clone：文字还在 base 里，
+base 上 ime-mode 开着就改记所属 buffer 为 base，没开就丢弃（disabled）。"
+  (ignore-errors
+    (when ime--region
+      (let ((buf (current-buffer)) (base (plist-get ime--region :base)))
+        (cond ((eq buf base) (ime--region-clear "bufferKilled"))
+              ((eq buf (plist-get ime--region :owner))
+               (if (and (buffer-live-p base) (buffer-local-value 'ime-mode base))
+                   (setq ime--region (plist-put ime--region :owner base))
+                 (ime--region-clear "disabled"))))))))
 
 (defun ime--surrounding-before ()
-  "光标前文本（至多 `ime-surrounding-before-max' 字）；链连续时不带，
-避免与链自动组装混用同一集合判定（03 §7 两套逻辑不混用）。"
-  (when (and (> ime-surrounding-before-max 0) (not (ime--chain-continuous-p)))
+  "光标前文本（至多 `ime-surrounding-before-max' 字），光标不在区域内时作参考。"
+  (when (> ime-surrounding-before-max 0)
     (let ((text (buffer-substring-no-properties
                  (max (point-min) (- (point) ime-surrounding-before-max)) (point))))
       (unless (string-empty-p text) text))))
 
 (defun ime--query-context-fields ()
-  "query/composition 的上下文：已选未插入的词显式 context 优先；
-否则带 chainId 由服务端组装句内历史；链断时带 surroundingBefore。"
-  (cond
-   ((not ime-context-enabled) nil)
-   (ime--pending
-    (let (refs)
-      (dolist (item ime--pending)
-        (dolist (part (or (append (alist-get 'parts item) nil) (list item)))
-          (push `((text . ,(alist-get 'text part)) (pinyin . ,(alist-get 'pinyin part))) refs)))
-      `((context . ,(vconcat (nreverse refs)))
-        ,@(when ime--chain-id `((chainId . ,ime--chain-id))))))
-   (t
-    (unless ime--chain-id (ime--new-chain))
-    `((chainId . ,ime--chain-id)
-      ,@(let ((sb (ime--surrounding-before)))
-          (when sb `((surroundingBefore . ,sb))))))))
-
-(defun ime--comp-context-fields (new-p)
-  "整句组合的上下文。NEW-P（组合第一键/整串开始）且光标不在链尾时，
-先取 surroundingBefore，再断链换新 chainId：服务端学习只认新链，
-不会把旧位置的链尾当相邻 prev；上屏历史也归新链，后续同句继续联动。
-后续键沿用普通字段（surroundingBefore 重发同文本无害，服务端覆盖同值）。"
-  (if (and new-p ime-context-enabled (not ime--pending)
-           (not (ime--chain-continuous-p)))
-      (let ((sb (ime--surrounding-before)))
-        (ime--chain-check)
-        `((chainId . ,ime--chain-id)
-          ,@(when sb `((surroundingBefore . ,sb)))))
-    (ime--query-context-fields)))
-
-(defun ime--context-event (kind &rest fields)
-  (when (and ime--authed ime-context-enabled)
-    (setq ime--seq (1+ ime--seq))
-    (ime--send `((type . "context.event") (seq . ,ime--seq) (kind . ,kind) ,@fields))))
+  "query/组合消息的上下文：已选未插入的词以显式 context 发；插入点在区域内带区域字段
+（服务端从镜像取光标左侧精确上下文），不在区域内带 surroundingBefore 作参考。"
+  (when ime-context-enabled
+    (let ((reg (ime--region-fields (point))))
+      (append
+       (when ime--pending
+         (let (refs)
+           (dolist (item ime--pending)
+             (dolist (part (or (append (alist-get 'parts item) nil) (list item)))
+               (push `((text . ,(alist-get 'text part)) (pinyin . ,(alist-get 'pinyin part))) refs)))
+           `((context . ,(vconcat (nreverse refs))))))
+       reg
+       (unless (or reg ime--pending)
+         (let ((sb (ime--surrounding-before)))
+           (when sb `((surroundingBefore . ,sb)))))))))
 
 (defun ime--query (&optional first-word)
   "查光标前那段编码的候选。FIRST-WORD 非 nil 时查整串，并问首选里第一个词的长度。"
@@ -587,11 +810,15 @@
 超时/强制退出后服务端照样可能处理完排队的 select/commit 并学习，迟到的
 composition.committed 靠这里对账（见 `ime--comp-on-abandoned-committed'）。")
 
-(defun ime--safe-insert (text)
+(defvar ime--last-placement nil "最近一次 `ime--safe-insert' 以输入法上屏插入时的落位信息。")
+
+(defun ime--safe-insert (text &optional as-commit)
   "在当前 buffer 插入 TEXT；插不进去（只读 buffer、只读文本、hook 报错）时
-放进 kill-ring 并提示，可 C-y 找回。返回是否插入成功。"
+放进 kill-ring 并提示，可 C-y 找回。返回是否插入成功。
+AS-COMMIT 非 nil 时按输入法上屏插入（`ime--region-insert'），落位信息记进 `ime--last-placement'。"
+  (setq ime--last-placement nil)
   (condition-case err
-      (progn (insert text) t)
+      (progn (if as-commit (setq ime--last-placement (ime--region-insert text)) (insert text)) t)
     (error
      (kill-new text)
      (message "ime: 无法插入（%s），「%s」已放入 kill-ring，可 C-y 找回"
@@ -730,74 +957,29 @@ composition.committed 靠这里对账（见 `ime--comp-on-abandoned-committed'�
             (push r keep)))))
       (setq ime--undo-records (nreverse keep)))))
 
-(defvar-local ime--ctx-tail-deleting nil
-  "before-change 记下的本次修改将删掉的链尾字数（只算碰到链尾的删除）。")
-
-(defun ime--context-before-change (beg end)
-  "删除推断前半段：修改范围碰到链尾（BEG < 链尾 <= END）时，记下链尾被删的字数。
-链尾之前别处的删除（上面几行、句中）不算：删的不是链尾 commit。"
-  (setq ime--ctx-tail-deleting
-        (and ime--authed ime-context-enabled
-             (markerp ime--chain-end)
-             (eq (marker-buffer ime--chain-end) (current-buffer))
-             (< beg ime--chain-end) (<= ime--chain-end end)
-             (- ime--chain-end beg))))
-
-(defun ime--context-after-change (_beg _end len)
-  "删除推断（03 §7）：删掉链尾文字时按链尾被删字数废弃被删 commit。
-刚上屏窗口内的删除已由 commit.undo 处理，这里跳过避免重复废弃。
-链尾 marker 随删除自动移到删除起点，不用手动挪。"
-  (let ((n ime--ctx-tail-deleting))
-    (setq ime--ctx-tail-deleting nil)
-    (when (and n (> len 0)
-               (not (seq-some (lambda (r)
-                                (and (eq (plist-get r :buffer) (current-buffer))
-                                     (< (- (float-time) (plist-get r :time))
-                                        ime-commit-undo-window)))
-                              ime--undo-records)))
-      (ime--context-event "delete" `(deletedChars . ,n)))))
-
 (defun ime--finish (&optional raw)
   "结束组合：把已选结果（和原样上屏的 RAW 编码）一次性插入正文，
 再整批通知服务端学习（带 segments，服务端 commit 时判断造词/关联）。"
-  (let ((items ime--pending)
-        (text (concat (mapconcat (lambda (i) (alist-get 'text i)) ime--pending "") (or raw "")))
-        (start (point)))
+  (let* ((items ime--pending)
+         (done (mapconcat (lambda (i) (alist-get 'text i)) ime--pending ""))
+         (raw (or raw ""))
+         (start (point)) id)
     (ime--reset)
-    (unless (string-empty-p text)
-      (ime--chain-check)
-      (insert text)
-      (ime--chain-advance)
-      ;; 整批学习并记录上屏范围，窗口内删字按字数撤回（含自动造的词）
-      (when items
-        (let ((id (ime--learn items (or (null raw) (string-empty-p raw)))))
-          (ime--record-undo id start (length text)))))))
+    ;; 输入法上屏：先插入、再发 commit 带落位（插入偏移与插入后哈希，或开新区域）
+    (unless (string-empty-p done)
+      (let ((reg (ime--region-insert done)))
+        (when items (setq id (ime--learn items (string-empty-p raw) reg)))))
+    ;; 原样编码不是输入法上屏的词：照常插入，在区域内由 change hook 报 context.edit
+    (unless (string-empty-p raw) (insert raw))
+    ;; 整批学习并记录上屏范围，窗口内删字按字数撤回（含自动造的词）
+    (when id (ime--record-undo id start (+ (length done) (length raw))))))
 
-(defun ime--chain-check ()
-  "上屏前检查是否断链：光标不在链尾或换了 buffer 就断链换新 chainId，
-旧历史保留供显式 ContextRef 引用（context.reset 只断链不清历史）。"
-  (unless (ime--chain-continuous-p)
-    (when ime--chain-id
-      (setq ime--seq (1+ ime--seq))
-      (ime--send `((type . "context.reset") (seq . ,ime--seq)
-                   (chainId . ,ime--chain-id) (reason . "edited"))))
-    (ime--new-chain)))
-
-(defun ime--chain-advance ()
-  (setq ime--chain-end (copy-marker (point))))
-
-(defun ime--chain-end-sentence ()
-  "句末标点：通知服务端句子结束，跨句不学关联；新句换新 chainId。"
-  (setq ime--seq (1+ ime--seq))
-  (ime--send `((type . "context.clear") (seq . ,ime--seq) (reason . "sentenceEnd")))
-  (setq ime--chain-end nil)
-  (ime--new-chain))
-
-(defun ime--learn (items auto-coin)
+(defun ime--learn (items auto-coin &optional reg)
   "上屏后整批通知服务端学习：ITEMS 展开为 segments（整句候选按 parts 展开），
 一条 commit 发出。AUTO-COIN 非 nil（无原样编码，普通/整句一致）时服务端判断：
 总长 2–8 字且含单字段记自造词，无单字只记关联（02 §6.1）；有原样编码时显式发
-autoCoin=false（这次输入没转换完，不造词）。返回 commitId。"
+autoCoin=false（这次输入没转换完，不造词）。REG 为 `ime--region-insert' 返回的落位信息，
+带上插入偏移与插入后哈希（或开新区域）。返回 commitId。"
   (let ((segments (apply #'append
                          (mapcar (lambda (item)
                                    (let ((parts (append (alist-get 'parts item) nil)))
@@ -807,7 +989,7 @@ autoCoin=false（这次输入没转换完，不造词）。返回 commitId。"
     (let ((id (format "emacs-%d" ime--commit-counter)))
       (ime--send `((type . "commit") (seq . ,ime--seq)
                    (commitId . ,id)
-                   ,@(when ime--chain-id `((chainId . ,ime--chain-id)))
+                   ,@(ime--region-placement-fields reg)
                    (text . ,(mapconcat (lambda (p) (alist-get 'text p)) segments ""))
                    (pinyin . ,(mapconcat (lambda (p) (or (alist-get 'pinyin p) "")) segments ""))
                    (segments . ,(vconcat
@@ -967,12 +1149,9 @@ WAS-COMPOSING 为非 nil 时按中文环境算（pyim 在组合中输入标点�
            (or was-composing (not (ime--auto-english-p)))
            (not (ime--half-width-p ch)))
       (insert (ime--full-width ch))
-    (insert ch))
-  (when (ime--punct-p ch)
-    ;; 句末标点断句；逗号/顿号前文降权；其他标点链不断，只推进链尾
-    (cond ((memq ch '(?. ?! ?? ?\; ?^)) (ime--chain-end-sentence))
-          ((memq ch '(?, ?/)) (ime--context-event "comma") (ime--chain-advance))
-          (t (ime--chain-advance)))))
+    ;; 标点不是输入法上屏的词：在区域内由 change hook 报 context.edit，
+    ;; 服务端据字符分类成逗号段/句末段（不再发 comma/sentenceEnd 事件）
+    (insert ch)))
 
 ;;; 按键
 
@@ -1493,38 +1672,6 @@ C-g 永远能退出组合（卡死兜底）：
       (unless (and (display-graphic-p) (equal color (frame-parameter nil 'cursor-color)))
         (set-cursor-color color)))))
 
-(defun ime--context-post-command ()
-  "光标/焦点事件上报（03 §7）：切 buffer/窗口/major mode 只发 context.event
-断链换新 chainId（Emacs 无 App 状态，不发 capabilities.update，03 §6）；
-上下/鼠标移动只降权参考；左右移动按距链尾字数推断。组合中不报。"
-  (ignore-errors
-    (when (and ime--authed ime-context-enabled ime-mode
-               (string-empty-p ime--code) (not ime--comp-id))
-      (cond
-       ((or (not (eq (current-buffer) ime--ctx-last-buffer))
-            (not (eq (selected-window) ime--ctx-last-window))
-            (not (eq major-mode ime--ctx-last-major)))
-        (when ime--ctx-last-buffer
-          (ime--context-event "bufferChanged")
-          (setq ime--chain-end nil)
-          (ime--new-chain)))
-       ((and ime--ctx-last-point (/= (point) ime--ctx-last-point)
-             (markerp ime--chain-end)
-             (eq (marker-buffer ime--chain-end) (current-buffer)))
-        (cond
-         ((memq this-command '(next-line previous-line scroll-up-command scroll-down-command
-                               mouse-set-point mouse-drag-region mwheel-scroll))
-          (ime--context-event "moveUpDownMouse"))
-         ((< (point) ime--chain-end)
-          (ime--context-event "moveLeftRight" `(distance . ,(- ime--chain-end (point))))
-          (setq ime--chain-end (copy-marker (point))))
-         ((> (point) ime--chain-end)
-          (ime--context-event "moveLeftRight" `(distance . ,(- ime--chain-end (point)))))))))
-    (setq ime--ctx-last-buffer (current-buffer)
-          ime--ctx-last-window (selected-window)
-          ime--ctx-last-point (point)
-          ime--ctx-last-major major-mode)))
-
 (defun ime--any-buffer-on-p ()
   (seq-some (lambda (b) (buffer-local-value 'ime-mode b)) (buffer-list)))
 
@@ -1536,23 +1683,20 @@ C-g 永远能退出组合（卡死兜底）：
   (if ime-mode
       (progn (unless (or ime--authed ime--want-connection) (ime-connect))
              (add-hook 'post-command-hook #'ime--indicator)
-             (add-hook 'post-command-hook #'ime--context-post-command)
              (add-hook 'after-change-functions #'ime--after-change nil t)
-             (add-hook 'before-change-functions #'ime--context-before-change nil t)
-             (add-hook 'after-change-functions #'ime--context-after-change nil t)
              (ime--indicator))
     (ime--reset)
+    ;; 在所属 buffer 里关 ime-mode：丢弃区域；在别的 buffer（含同一 base 的其它 clone）关不动
+    (when (and ime--region (eq (current-buffer) (plist-get ime--region :owner)))
+      (ime--region-clear "disabled"))
     (remove-hook 'after-change-functions #'ime--after-change t)
-    (remove-hook 'before-change-functions #'ime--context-before-change t)
-    (remove-hook 'after-change-functions #'ime--context-after-change t)
     (setq ime--force-chinese nil)
     ;; 直接 M-x ime-mode 关掉时，同步清掉输入法状态（不调 deactivate-input-method，免得递归）
     (when (equal current-input-method "ime")
       (setq current-input-method nil current-input-method-title nil))
     ;; 其他 buffer 都没开时停掉指示器，恢复主题光标色（同 pyim-indicator--stop-daemon）
     (unless (ime--any-buffer-on-p)
-      (remove-hook 'post-command-hook #'ime--indicator)
-      (remove-hook 'post-command-hook #'ime--context-post-command))
+      (remove-hook 'post-command-hook #'ime--indicator))
     (ime--indicator)))
 
 ;;; 整句组合会话（微软拼音式，protocol §1.4.2，v2 §1.6 第 2、3 步）
@@ -1592,13 +1736,13 @@ C-g 永远能退出组合（卡死兜底）：
           ime--comp nil ime--comp-typed "" ime--comp-buffer (current-buffer))))
 
 (defun ime--comp-insert (ch)
-  (let ((new-p (not ime--comp-id)))
-    (ime--comp-begin)
-    ;; 只用来判断「正在组合」（中英探针、后续字符）；真正的编码以服务端为准
-    (when (string-empty-p ime--code) (setq ime--code (string ch)))
-    (setq ime--comp-typed (concat ime--comp-typed (string ch)))
-    (apply #'ime--comp-op "composition.key" `(key . ,(string ch))
-           (ime--comp-context-fields new-p))))
+  (ime--comp-begin)
+  ;; 只用来判断「正在组合」（中英探针、后续字符）；真正的编码以服务端为准
+  (when (string-empty-p ime--code) (setq ime--code (string ch)))
+  (setq ime--comp-typed (concat ime--comp-typed (string ch)))
+  ;; 每个键都带插入点的区域状态，服务端每条都刷新上下文（01 §8.1）
+  (apply #'ime--comp-op "composition.key" `(key . ,(string ch))
+         (ime--query-context-fields)))
 
 (defun ime--comp-start (code)
   "整串开始组合（M-j 转换、重连恢复）。"
@@ -1606,7 +1750,7 @@ C-g 永远能退出组合（卡死兜底）：
   (ime--comp-begin)
   (setq ime--code code ime--comp-typed code)
   (apply #'ime--comp-op "composition.start" `(code . ,code)
-         (ime--comp-context-fields t)))
+         (ime--query-context-fields)))
 
 (defun ime--comp-text ()
   "当前整句文字（断连时原样上屏用）：最后一次预览 + 还没回包的按键。"
@@ -1616,7 +1760,9 @@ C-g 永远能退出组合（卡死兜底）：
 (defun ime--comp-commit (&optional then)
   "整句上屏：服务端按顺序处理完前面所有按键后回上屏文字，前端插入。THEN 在插入后执行（如标点）。"
   (setq ime--comp-committing (list ime--comp-id (current-buffer) then))
-  (ime--comp-op "composition.commit"))
+  ;; 插入点的插入前状态：服务端哈希对上才用左邻学习（01 §8.1）
+  (apply #'ime--comp-op "composition.commit"
+         (and ime-context-enabled (ime--region-fields (point)))))
 
 (defun ime--comp-on-state (msg)
   "收到组合状态：只认最新一次操作的回包。
@@ -1654,12 +1800,13 @@ C-g 永远能退出组合（卡死兜底）：
         (when (equal ime--comp-id id) (ime--reset))
         (let ((text (alist-get 'text msg)) (start (point)))
           (unless (string-empty-p text)
-            ;; 不在这里 chain-check：学习已在服务端按组合的 chainId 完成，
-            ;; 此时换链会让刚上屏的历史成孤儿；断链判断在组合第一键已做
-            ;; （`ime--comp-context-fields'），这里只推进链尾
-            (if (ime--safe-insert text)
-                (progn
-                  (ime--chain-advance)
+            (if (ime--safe-insert text t)
+                (let ((reg ime--last-placement))
+                  ;; 插入成功才把组合的段放进镜像；插入失败不发（只发 commit.undo insertFailed）
+                  (when reg
+                    (ime--send `((type . "context.place") (seq . 0)
+                                 (commitId . ,(or (alist-get 'commitId msg) id))
+                                 ,@(ime--region-placement-fields reg))))
                   ;; 整句一条记录：窗口内删几个字，服务端回滚涉及的段间关联
                   (ime--record-undo (or (alist-get 'commitId msg) id) start (length text)))
               ;; 插不进正文：服务端已学了，撤销这次学习，免得正文和学习对不上
