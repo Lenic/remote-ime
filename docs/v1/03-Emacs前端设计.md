@@ -29,6 +29,7 @@
 | 2026-12-18 | 三审修订：internal error 按 seq 精确匹配在等的组合操作；迟到对账核对正文是否已删改；本地退出记录挤出时释放 marker |
 | 2026-12-18 | 冒烟修复：鉴权前只发 hello；只有 hello 的鉴权失败才停止自动重连（原先任何「未鉴权」报错都会关掉重连，连接建立后从此断线不重连，§3） |
 | 2026-12-19 | §7 区域镜像追踪（v2 §10.2 定稿，待实现）：两个 marker 标区域，区域内任何修改照实报 `context.edit`、query 自带区域偏移与哈希、裁剪报 `context.trim`、跨边界（按修改前边界判定）、区域变空即 `context.drop`；取代按命令分类的光标/删除推断（PR #12 两轮审查后修订） |
+| 2026-12-19 | §7 区域镜像追踪实现（PR-B）：删除链尾 marker 与按字数/按命令的推断事件，标点不再发 comma/sentenceEnd；§4、§11 同步；实测 Emacs 31.1 kill base 时先跑 base 自己的 kill-buffer-hook、再 kill clone，§7 生命周期描述更正 |
 
 ## 目录
 
@@ -60,7 +61,7 @@ Emacs 前端是全功能前端：两种输入模式共用同一条 WebSocket
 | 同步 | 不在客户端：无同步入口、不发 `sync.trigger`，预置拉取是服务端职责（04） |
 | 造词/删词 | commit 自动造词（普通/整句统一）（不用快捷键）；整句/普通自学习统一；删词命令 `ime-delete-word` 不预绑键、服务端全清+统一黑名单；自造词管理工具在 Node 端网页（类型转换，v2），Emacs 不做管理界面 |
 | 英文 | v1 纯直通；英文补全（编程 symbol 分段补全）放 v2 |
-| 上下文联动 | 完整版已实现：句内历史、chainId、显式 context、surroundingBefore、推断事件（§7）；`ime-context-enabled` 可关 |
+| 上下文联动 | 区域镜像追踪（§7，v2 §10.2 第一期）：插入点在区域内带区域偏移与哈希，区域内修改照实报；显式 context、surroundingBefore；`ime-context-enabled` 可关 |
 | 2026-12-18 | PR #10 审查修订：删除推断只认碰到链尾的删除，按链尾被删字数上报（§11） |
 | 2026-12-18 | 上下文联动完整版并入：chainId、显式 context、surroundingBefore、光标/删除/buffer 事件上报；切 buffer 只发 context.event 断链、不发 capabilities.update（无 App 状态，§6） |
 
@@ -123,7 +124,7 @@ Emacs 前端是全功能前端：两种输入模式共用同一条 WebSocket
   （前面落单一个声母，如 `x;`→xing）才进编码；落在音节首键（偶数位置，
   如 `wo` 之后）就是标点，先上屏组合再出「；」。整句模式的位置按服务端
   状态的 `cursor` 加还没回包的按键数算。修正句末分号总以半角原样上屏的问题。
-- 句末标点（`。！？；…`）上屏后发 `context.clear`（sentenceEnd）并换新 chainId；逗号/顿号发 `context.event comma` 前文降权；其他标点只推进链尾。
+- 标点插入在区域内时作为普通修改报 `context.edit`，服务端按字符分类成逗号段/句末段（§7）；不再发 `context.clear sentenceEnd` / `context.event comma`。
 
 ## 5. 连接与降级
 
@@ -205,26 +206,15 @@ Emacs 是自动 context 的首选验证场：point、鼠标、周围文本都可
 开关 `ime-context-enabled`（默认开），周围文本上限
 `ime-surrounding-before-max`（默认 64 字，0 不带）。
 
-- 维护 chainId 与链尾 marker；commit 带 commitId（本地生成）与
-  chainId，整批 commit 同时带 `segments`/`autoCoin`（造词判断不变）。
-- 多步选词已选未插入的词以显式 `context: ContextRef[]`（text+pinyin）
-  发送，优先于链自动组装；持续输入未移光标时 query/组合键带
-  chainId，服务端自动组装句内历史。
-- 链断（光标不在链尾/换 buffer）时 query 带 surroundingBefore
-  （光标前文本）作参考，与按键推断两套逻辑不混用；整句组合第一键
-  先断链换新 chainId 再发键，服务端不会把旧链尾当相邻 prev 学习，
-  上屏历史归新链。组合上屏回包插入时只推进链尾、不再换链
-  （学习已按组合的 chainId 在服务端完成）。
-- 断链事件：切 buffer/窗口/major mode 发 `context.event
-  bufferChanged` 并换新 chainId；不发 `capabilities.update`
-  （无 App 状态，§6）。
-- 光标移动分级上报/推断（组合中不报）：
-  - 左右移动：按距链尾字数发 `moveLeftRight`，服务端推断废弃；
-  - 上下/鼠标/滚轮移动：发 `moveUpDownMouse`，只降权参考，不断链；
-  - 删除链尾文字：发 `context.event delete` 按字数废弃；
-    刚上屏 2 秒窗口内的删除已由 commit.undo 处理，不重复上报。
-  - 本条由下方「区域镜像追踪」取代（2026-12-19 定稿，待实现），实现时删除。
-- 区域镜像追踪（v2 §10.2、01 §8.1，PR #12 三轮审查后修订，待实现）：
+- commit 带 commitId（本地生成）；整批 commit 同时带 `segments`/`autoCoin`（造词判断不变）。
+- 多步选词已选未插入的词以显式 `context: ContextRef[]`（text+pinyin）发送，
+  优先于区域上下文。
+- 插入点在区域内时 query/组合消息带区域字段，不在区域内时带 surroundingBefore
+  （光标前文本）作参考，两者不同时带。
+- 不再维护链尾 marker、不发 `context.reset` / `context.event`：
+  按字数推断的光标/删除事件、标点的 comma/sentenceEnd 事件、切 buffer 的 bufferChanged
+  都由下方区域镜像追踪取代（2026-12-19 PR-B 实现）。区域即链，chainId 是区域 id。
+- 区域镜像追踪（v2 §10.2、01 §8.1，PR #12 三轮审查后修订；2026-12-19 PR-B 已实现，见 05 §2.4）：
   - 区域记两个 buffer，分开写：**所属 buffer**（开区域时上屏所在的 buffer，可能是
     indirect/clone，ime-mode 是 buffer-local 的，生命周期判定认它）与 **base buffer**
     （`(or (buffer-base-buffer) (current-buffer))`，marker 绑它、修改过滤认它）。
@@ -272,7 +262,9 @@ Emacs 是自动 context 的首选验证场：point、鼠标、周围文本都可
     clone）关 ime-mode 不动区域。**base buffer** 被 kill（`kill-buffer-hook`）→ `context.drop`
     （`bufferKilled`）；kill 所属的 clone 不 drop（文字还在 base 里）：base 上 ime-mode
     开着就把所属 buffer 改记为 base，没开就 drop（`disabled`）——ime-mode 是 buffer-local 的，
-    clone 与 base 不共享，否则输入法已关还在上报。kill base 时 clone 的 kill-buffer-hook 先跑，判定只认 base，不能在 clone 那步 drop。
+    clone 与 base 不共享，否则输入法已关还在上报。kill base 时判定只认 base：Emacs 31.1 实测先跑 base 自己的
+    kill-buffer-hook（drop `bufferKilled`），再 kill 各 clone（此时区域已清）；若顺序反过来，clone 那步按上面的规则
+    改记所属或 drop，结果同样是区域被丢弃。
     任何哈希/偏移计算前先判 marker 还活着，死了就本地清标记。
     断线/重连清区域、换新 chainId；收到 `context.regionDropped` 只清 chainId 匹配的标记。
   - hook 里绝不抛错：哈希算不出、marker 已死、发送失败，一律本地清区域后吞掉
@@ -339,10 +331,8 @@ Emacs 是自动 context 的首选验证场：point、鼠标、周围文本都可
 - 断连英文直通 + 提示 + 自动重连；组合中断连原样上屏退出组合。
 - 任何错误下 C-g 都能退出组合（§5.1 各情形）。
 - 句末 `;` 出全角「；」，`x;` 仍是 xing。
-- 切 buffer/移光标断链且不发 capabilities.update；上下/鼠标移动
-  只降权、左右移动与删除推断废弃 commit；逗号降权、句末换链。
-  删除推断只认碰到链尾的删除（before-change 记链尾被删字数），
-  链尾之前别处（上面几行）的删除不报。
+- 区域镜像追踪（§7）：区域内修改照实报 `context.edit`，跨边界、超长、变空、非 Unicode 丢弃，
+  只改属性不报，命令结束裁到前一句；不发 capabilities.update 与推断事件。
 - 2 秒内退格/选中删除/覆盖各触发 undo，部分删除按字数回滚涉及的关联；
   超窗口不触发。
 
