@@ -107,14 +107,15 @@ test('token 重连并轮换：旧 token 作废', async () => {
   c3.close();
 });
 
-test('query 候选新旧字段双发，nihk 首选你好', async () => {
+test('query 候选只发新字段（word/layer 双发已退场），nihk 首选你好', async () => {
   const c = await connect();
   await hello(c);
   c.send({ type: 'query', seq: 2, code: 'nihk', page: 0 });
   const r = await c.waitFor(m => m.type === 'candidates');
   assert.equal(r.pageSize, 5, 'pageSize 取会话 config');
   assert.equal(r.items[0].text, '你好');
-  assert.equal(r.items[0].word, '你好', '旧字段 word 双发');
+  assert.equal(r.items[0].word, undefined, '旧字段 word 已退场');
+  assert.equal(r.items[0].layer, undefined, '旧字段 layer 已退场');
   assert.equal(r.items[0].source, 'preset');
   assert.equal(r.items[0].type, 'word');
   assert.ok(r.items[0].freq >= 0 && r.items[0].freq <= 100);
@@ -167,7 +168,7 @@ test('错误码：未鉴权 / 未知类型 / 坏请求 / 协议版本', async ()
   c2.close();
 });
 
-test('旧前端兼容：只发 password 的 hello、只读 word 的候选', async () => {
+test('旧前端兼容：只发 password 的 hello；候选只带 text', async () => {
   const c = await connect();
   c.send({ type: 'hello', password: PASSWORD });
   const ok = await c.waitFor(m => m.type === 'hello.ok');
@@ -175,7 +176,8 @@ test('旧前端兼容：只发 password 的 hello、只读 word 的候选', asyn
   assert.equal(ok.config.pageSize, 5);
   c.send({ type: 'query', seq: 1, code: 'vsgo', page: 0, pageSize: 5 });
   const r = await c.waitFor(m => m.type === 'candidates');
-  assert.equal(r.items[0].word, '中国');
+  assert.equal(r.items[0].text, '中国');
+  assert.equal(r.items[0].word, undefined);
   c.close();
 });
 
@@ -811,7 +813,7 @@ test('组合：词中间选关联组合按 parts 拆段锁定、上屏逐段学�
   assert.strictEqual(st.cursor, 6);
   const i = st.candidates.findIndex(x => x.text === '再去吃饭');
   assert.ok(i >= 0, `组合在第一页：${st.candidates.map(x => x.text)}`);
-  assert.deepStrictEqual(st.candidates[i].parts.map(p => p.word), ['再去', '吃饭']);
+  assert.deepStrictEqual(st.candidates[i].parts.map(p => p.text), ['再去', '吃饭'], 'parts 也只带 text');
   assert.strictEqual(st.candidates[i].start, undefined, '起点就是当前候选位置时不带 start');
   const done = await op(c, { type: 'composition.select', compositionId: 'cmb1', index: i });
   assert.strictEqual(done.type, 'composition.committed', '锁到句尾即整句上屏');
@@ -883,7 +885,7 @@ test('context：句内全保留、逗号降权、句末清空、显式 ContextRe
   c.close();
 });
 
-test('context：删除/左右移动推断、上下鼠标只参考、capabilities.update 清空', async () => {
+test('context：删除/左右移动推断、上下鼠标只参考；capabilities.update 未实现', async () => {
   const c = await connect(); await helloCtx(c);
   await commit(c, 1, 'd-1', '我们', 'women');
   await commit(c, 2, 'd-2', '中国', 'zhongguo');
@@ -894,11 +896,13 @@ test('context：删除/左右移动推断、上下鼠标只参考、capabilities
   c.send({ type:'context.event', seq:7, kind:'moveLeftRight', distance:2 });
   assert.equal((await queryCtx(c, 8)).contextUsed, 0, '左移推断废弃');
   await commit(c, 9, 'd-3', '你好', 'nihao');
+  // capabilities.update 半成品已删（v2 §10.3）：未实现即 unknown_type，
+  // 不清历史、不回写死的 app.state，App 状态批次再加
   c.send({ type:'capabilities.update', seq:10, app:{id:'macos:example',displayName:'Example',kind:'normal'},
            capabilities:['candidates','config','commit','context'], commitUndo:'full', mode:'zh' });
-  const st = await c.waitFor(m => m.type==='app.state');
-  assert.equal(st.appId, 'macos:example');
-  assert.equal((await queryCtx(c, 11)).contextUsed, 0, 'capabilities.update 整表清空');
+  const err = await c.waitFor(m => m.type==='error' && m.seq===10);
+  assert.equal(err.code, 'unknown_type');
+  assert.equal((await queryCtx(c, 11)).contextUsed, 1, '未实现消息不清历史');
   c.close();
 });
 
@@ -982,7 +986,7 @@ test('context：word.delete 后历史与联想都不再带被删词', async () =
   c.close();
 });
 
-test('context：上下移动降权后恢复相邻学习；keepSentences 保留句降权联动', async () => {
+test('context：上下移动降权后恢复相邻学习；句完一律清空（keepSentences 已退场）', async () => {
   const c = await connect(); await helloCtx(c);
   await commit(c, 1, 'ref-1', '我们', 'women');
   c.send({ type: 'context.event', seq: 2, kind: 'moveUpDownMouse' });
@@ -995,12 +999,16 @@ test('context：上下移动降权后恢复相邻学习；keepSentences 保留�
   c.close();
 
   const c2 = await connect();
-  await helloCtx(c2, { schemaVersion: 1, scheme: 'microsoft-shuangpin', pageSize: 5, contextKeepSentences: 1 });
+  // 旧前端仍带 contextKeepSentences 也无效：不回显、句完照常整表清空
+  const ok2 = await helloCtx(c2, { schemaVersion: 1, scheme: 'microsoft-shuangpin', pageSize: 5, contextKeepSentences: 1 });
+  assert.equal(ok2.config.contextKeepSentences, undefined, '退场字段不回显');
   await commit(c2, 1, 'keep-1', '我们', 'women', 'chain-a');
   c2.send({ type: 'context.clear', seq: 2, reason: 'sentenceEnd' });
   await commit(c2, 3, 'keep-2', '中国', 'zhongguo', 'chain-b');
   r = await queryCtx(c2, 4, { chainId: 'chain-b' });
-  assert.equal(r.contextUsed, 2, '保留的上一句降权参与新链联动');
+  assert.equal(r.contextUsed, 1, '上一句不保留降权联动，只剩新链');
+  r = await queryCtx(c2, 5, { context: [{ commitId: 'keep-1' }] });
+  assert.equal(r.contextUsed, 0, '句完后旧 commitId 失效');
   c2.close();
 });
 

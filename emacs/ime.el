@@ -128,7 +128,7 @@
     (sentenceMode . ,(if ime-sentence-mode t :json-false))
     (contextHistory . ((enabled . ,(if ime-context-enabled t :json-false))
                        (maxItems . 50) (maxChars . 512) (idleClearMs . 60000)))
-    (contextAuto . t) (contextKeepSentences . 0)
+    (contextAuto . t)
     (surroundingBeforeMax . ,ime-surrounding-before-max)))
 
 (defun ime--cancel-timers ()
@@ -378,7 +378,7 @@
     (let (refs)
       (dolist (item ime--pending)
         (dolist (part (or (append (alist-get 'parts item) nil) (list item)))
-          (push `((text . ,(alist-get 'word part)) (pinyin . ,(alist-get 'pinyin part))) refs)))
+          (push `((text . ,(alist-get 'text part)) (pinyin . ,(alist-get 'pinyin part))) refs)))
       `((context . ,(vconcat (nreverse refs)))
         ,@(when ime--chain-id `((chainId . ,ime--chain-id))))))
    (t
@@ -437,7 +437,7 @@
   "同 pyim：只预览光标前那段（候选 + 这段里没转换的拼音）；光标后的编码只在选词框里显示。"
   (let ((item (nth ime--selected ime--candidates))
         (before (ime--before))
-        (done (mapconcat (lambda (i) (alist-get 'word i)) ime--pending "")))
+        (done (mapconcat (lambda (i) (alist-get 'text i)) ime--pending "")))
     (if (not item)
         (concat done before)
       (let* ((consumed (alist-get 'consumed item))
@@ -445,7 +445,7 @@
                          ((and (integerp consumed) (< consumed (length before)))
                           (substring before consumed))
                          (t ""))))
-        (concat done (alist-get 'word item) rest)))))
+        (concat done (alist-get 'text item) rest)))))
 
 (defun ime--spaced (code)
   "按两个按键一组用空格隔开（同 pyim 双拼选词框）。"
@@ -483,7 +483,7 @@
      (ime--code-display)
      (mapconcat
       (lambda (i)
-        (let ((w (alist-get 'word (nth i ime--candidates))))
+        (let ((w (alist-get 'text (nth i ime--candidates))))
           (if (= i ime--selected)
               (propertize (format "%d.%s" (1+ i) w) 'face 'ime-candidate-selected-face)
             (format "%d.%s" (1+ i) w))))
@@ -645,10 +645,10 @@ composition.committed 靠这里对账（见 `ime--comp-on-abandoned-committed'�
   (condition-case nil
       (when (ime--composing-p)
         (with-current-buffer (ime--composition-buffer)
-          (let* ((done (mapconcat (lambda (i) (or (alist-get 'word i) "")) ime--pending ""))
+          (let* ((done (mapconcat (lambda (i) (or (alist-get 'text i) "")) ime--pending ""))
                  (text (pcase how
                          ('flush (if ime--comp-id (ime--comp-text)
-                                   (concat (mapconcat (lambda (i) (or (alist-get 'word i) "")) ime--pending "")
+                                   (concat (mapconcat (lambda (i) (or (alist-get 'text i) "")) ime--pending "")
                                            ime--code)))
                          ('raw (ime--raw-code))
                          (_ "")))
@@ -761,7 +761,7 @@ composition.committed 靠这里对账（见 `ime--comp-on-abandoned-committed'�
   "结束组合：把已选结果（和原样上屏的 RAW 编码）一次性插入正文，
 再整批通知服务端学习（带 segments，服务端 commit 时判断造词/关联）。"
   (let ((items ime--pending)
-        (text (concat (mapconcat (lambda (i) (alist-get 'word i)) ime--pending "") (or raw "")))
+        (text (concat (mapconcat (lambda (i) (alist-get 'text i)) ime--pending "") (or raw "")))
         (start (point)))
     (ime--reset)
     (unless (string-empty-p text)
@@ -808,11 +808,11 @@ autoCoin=false（这次输入没转换完，不造词）。返回 commitId。"
       (ime--send `((type . "commit") (seq . ,ime--seq)
                    (commitId . ,id)
                    ,@(when ime--chain-id `((chainId . ,ime--chain-id)))
-                   (text . ,(mapconcat (lambda (p) (alist-get 'word p)) segments ""))
+                   (text . ,(mapconcat (lambda (p) (alist-get 'text p)) segments ""))
                    (pinyin . ,(mapconcat (lambda (p) (or (alist-get 'pinyin p) "")) segments ""))
                    (segments . ,(vconcat
                                  (mapcar (lambda (p)
-                                           `((text . ,(alist-get 'word p))
+                                           `((text . ,(alist-get 'text p))
                                              (pinyin . ,(alist-get 'pinyin p))))
                                          segments)))
                    ;; 显式发 true/false，不依赖服务端缺省（缺省按「判断」处理）
@@ -1274,7 +1274,7 @@ C-g 永远能退出组合（卡死兜底）：
    (t
     (let* ((item (nth ime--selected ime--candidates))
            (items (append ime--pending (and item (list item))))
-           (text (mapconcat (lambda (i) (alist-get 'word i)) items ""))
+           (text (mapconcat (lambda (i) (alist-get 'text i)) items ""))
            (pinyin (mapconcat (lambda (i) (or (alist-get 'pinyin i) "")) items "")))
       (cond
        ((null items) (message "ime: 没有可存的词（先选好字再按造词键）"))
@@ -1302,7 +1302,7 @@ C-g 永远能退出组合（卡死兜底）：
                   (nth ime--selected ime--candidates))))
       (if (null item)
           (message "ime: 没有高亮候选可删")
-        (let ((text (or (alist-get 'text item) (alist-get 'word item)))
+        (let ((text (alist-get 'text item))
               (pinyin (alist-get 'pinyin item))
               (parts (append (alist-get 'parts item) nil)))
           (if (or (null text) (null pinyin) (string-empty-p pinyin))
@@ -1314,8 +1314,7 @@ C-g 永远能退出组合（卡死兜底）：
                ,@(when (> (length parts) 1)
                    `((parts . ,(vconcat
                                 (mapcar (lambda (pt)
-                                          `((text . ,(or (alist-get 'text pt)
-                                                         (alist-get 'word pt)))
+                                          `((text . ,(alist-get 'text pt))
                                             (pinyin . ,(alist-get 'pinyin pt))))
                                         parts))))))))))))))
 

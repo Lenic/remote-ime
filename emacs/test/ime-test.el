@@ -124,7 +124,7 @@
   "组合中按标点：先上屏当前候选，再出全角标点。"
   (ime-test-with-buffer "你"
     (ime-test-type "hk")
-    (setq ime--candidates (list '((word . "好") (pinyin . "hao"))))
+    (setq ime--candidates (list '((text . "好") (pinyin . "hao"))))
     (ime-test-type ",")
     (should (equal (buffer-string) "你好，"))
     (should (equal ime--code ""))))
@@ -133,7 +133,7 @@
   "组合中按大写字母（不是后续字符）：上屏候选再输入该字母（同 pyim）。"
   (ime-test-with-buffer "你"
     (ime-test-type "hk")
-    (setq ime--candidates (list '((word . "好") (pinyin . "hao"))))
+    (setq ime--candidates (list '((text . "好") (pinyin . "hao"))))
     (ime-test-type "A")
     (should (equal (buffer-string) "你好A"))))
 
@@ -153,7 +153,7 @@
     (ime-convert-string-at-point)
     (ime-test-type "uiji")
     (should (equal ime--code "nihkuiji"))
-    (setq ime--candidates (list '((word . "你好世界") (pinyin . "nihaoshijie"))))
+    (setq ime--candidates (list '((text . "你好世界") (pinyin . "nihaoshijie"))))
     (ime-test-type " ")
     (should (equal (buffer-string) "hello 你好世界"))
     (should-not ime--force-chinese)))
@@ -258,12 +258,12 @@
   "M-b 之后旧预览保持不动，候选回来才一次画好（不闪成编码）。"
   (ime-test-with-buffer "我"
     (ime-test-type "nihkuiji")
-    (setq ime--candidates (list '((word . "你好世界") (consumed . 8))))
+    (setq ime--candidates (list '((text . "你好世界") (consumed . 8))))
     (ime--render)
     (ime-backward-syllable)
     (should (equal (substring-no-properties (ime-test-preview)) "你好世界"))
     (ime--handle-candidates `((type . "candidates") (seq . ,ime--seq) (code . "nihkui")
-                              (items . [((word . "你好是") (consumed . 6))])))
+                              (items . [((text . "你好是") (consumed . 6))])))
     (should (equal (substring-no-properties (ime-test-preview)) "你好是"))
     (should-not ime--render-timer)))
 
@@ -271,8 +271,8 @@
   "候选回来后显示首选替换编码，带下划线；buffer 内容不变。"
   (ime-test-with-buffer "你"
     (ime-test-type "hk")
-    (setq ime--candidates (list '((word . "好") (pinyin . "hao") (consumed . 2))
-                                '((word . "号") (pinyin . "hao") (consumed . 2))))
+    (setq ime--candidates (list '((text . "好") (pinyin . "hao") (consumed . 2))
+                                '((text . "号") (pinyin . "hao") (consumed . 2))))
     (ime--render)
     (should (equal (substring-no-properties (ime-test-preview)) "好"))
     (should (eq (get-text-property 0 'face (ime-test-preview)) 'ime-preview-face))
@@ -282,8 +282,8 @@
   "预览跟着高亮走；只覆盖前段的候选后面接剩余拼音。"
   (ime-test-with-buffer "你"
     (ime-test-type "nihkuiji")
-    (setq ime--candidates (list '((word . "你好世界") (pinyin . "nihaoshijie") (consumed . 8))
-                                '((word . "你好") (pinyin . "nihao") (consumed . 4) (rest . "shi'ji"))))
+    (setq ime--candidates (list '((text . "你好世界") (pinyin . "nihaoshijie") (consumed . 8))
+                                '((text . "你好") (pinyin . "nihao") (consumed . 4) (rest . "shi'ji"))))
     (ime--render)
     (should (equal (substring-no-properties (ime-test-preview)) "你好世界"))
     (ime--move 1)
@@ -292,7 +292,7 @@
 (ert-deftest ime-test-preview-cleared-after-commit ()
   (ime-test-with-buffer "你"
     (ime-test-type "hk")
-    (setq ime--candidates (list '((word . "好") (pinyin . "hao"))))
+    (setq ime--candidates (list '((text . "好") (pinyin . "hao"))))
     (ime--render)
     (ime-test-type " ")
     (should (equal (buffer-string) "你好"))
@@ -367,11 +367,11 @@
   (ime-test-with-buffer "我"
     (ime-test-type "nihkuiji")
     (ime-backward-syllable) (ime-backward-syllable)
-    (setq ime--candidates (list '((word . "你") (pinyin . "ni") (consumed . 2) (rest . "hao"))))
+    (setq ime--candidates (list '((text . "你") (pinyin . "ni") (consumed . 2) (rest . "hao"))))
     (ime-test-type "1")
     ;; 选好的词先留在预览里（同 pyim），不插入正文
     (should (equal (buffer-string) "我"))
-    (should (equal (mapcar (lambda (i) (alist-get 'word i)) ime--pending) '("你")))
+    (should (equal (mapcar (lambda (i) (alist-get 'text i)) ime--pending) '("你")))
     (should (equal ime--code "hkuiji"))
     (should (equal (ime--before) "hk"))
     (should (equal (alist-get 'code (ime-test-last-query)) "hk"))))
@@ -382,7 +382,7 @@
     (ime-test-type "nihkuijidajx")
     (dotimes (_ 4) (ime-backward-syllable))
     (should (equal (ime--before) "nihk"))
-    (setq ime--candidates (list '((word . "你好") (pinyin . "nihao") (consumed . 4))))
+    (setq ime--candidates (list '((text . "你好") (pinyin . "nihao") (consumed . 4))))
     (ime-test-type " ")
     (should (equal (buffer-string) "我"))
     (should (equal ime--code "uijidajx"))
@@ -399,10 +399,10 @@
   (ime-test-with-buffer "我"
     (ime-test-type "nihk")
     (ime-backward-syllable)
-    (setq ime--candidates (list '((word . "你") (pinyin . "ni") (consumed . 2))))
+    (setq ime--candidates (list '((text . "你") (pinyin . "ni") (consumed . 2))))
     (ime-test-type " ")
     (should (equal ime--code "hk"))
-    (setq ime--candidates (list '((word . "好") (pinyin . "hao") (consumed . 2))))
+    (setq ime--candidates (list '((text . "好") (pinyin . "hao") (consumed . 2))))
     (ime-test-type " ")
     (should (equal (buffer-string) "我你好"))
     (should (equal ime--code ""))))
@@ -413,22 +413,22 @@
     (ime-test-type "nihkuiji")
     (ime-backward-syllable)
     (ime--handle-candidates `((type . "candidates") (seq . ,ime--seq) (code . "nihkuiji")
-                              (items . [((word . "你好世界"))])))
+                              (items . [((text . "你好世界"))])))
     (should-not ime--candidates)
     (ime--handle-candidates `((type . "candidates") (seq . ,ime--seq) (code . "nihkui")
-                              (items . [((word . "你好是"))])))
-    (should (equal (alist-get 'word (car ime--candidates)) "你好是"))))
+                              (items . [((text . "你好是"))])))
+    (should (equal (alist-get 'text (car ime--candidates)) "你好是"))))
 
 (ert-deftest ime-test-next-word-old-server-fallback ()
   "旧服务端不回 firstWord 时，退回转换剩余整串，不卡住。"
   (ime-test-with-buffer "我"
     (ime-test-type "nihkuiji")
     (ime-backward-syllable) (ime-backward-syllable)
-    (setq ime--candidates (list '((word . "你好") (pinyin . "nihao") (consumed . 4))))
+    (setq ime--candidates (list '((text . "你好") (pinyin . "nihao") (consumed . 4))))
     (ime-test-type " ")
     (ime--handle-candidates `((type . "candidates") (seq . ,ime--seq) (code . "uiji")
-                              (items . [((word . "世界"))])))
-    (should (equal (alist-get 'word (car ime--candidates)) "世界"))
+                              (items . [((text . "世界"))])))
+    (should (equal (alist-get 'text (car ime--candidates)) "世界"))
     (should-not ime--awaiting-first-word)))
 
 (ert-deftest ime-test-preview-only-before-cursor ()
@@ -438,22 +438,22 @@
     (ime-backward-syllable) (ime-backward-syllable)
     (timer-event-handler ime--render-timer)
     (should (equal (substring-no-properties (ime-test-preview)) "nihk"))
-    (setq ime--candidates (list '((word . "你好") (pinyin . "nihao") (consumed . 4))))
+    (setq ime--candidates (list '((text . "你好") (pinyin . "nihao") (consumed . 4))))
     (ime--render)
     (should (equal (substring-no-properties (ime-test-preview)) "你好"))))
 
 ;;; 已选结果（同 pyim outcome）
 
 (defun ime-test-commits ()
-  "测试期间发出的 commit 文本。commit 用新字段 text（协议 01 §7），兼容旧字段 word。"
-  (mapcar (lambda (m) (or (alist-get 'text m) (alist-get 'word m)))
+  "测试期间发出的 commit 文本。commit 用新字段 text（协议 01 §7），候选字段已统一 text。"
+  (mapcar (lambda (m) (or (alist-get 'text m) (alist-get 'text m)))
           (seq-filter (lambda (m) (equal (alist-get 'type m) "commit")) (reverse ime-test--sent))))
 
 (defun ime-test-select-first-part (code word consumed)
   "打 CODE，光标退到首个词后，选 WORD（消耗 CONSUMED 个键）。"
   (ime-test-type code)
   (while (> (ime--cursor-pos) consumed) (ime-backward-syllable))
-  (setq ime--candidates (list `((word . ,word) (pinyin . "x") (consumed . ,consumed))))
+  (setq ime--candidates (list `((text . ,word) (pinyin . "x") (consumed . ,consumed))))
   (ime-test-type " "))
 
 (ert-deftest ime-test-pending-shown-underlined ()
@@ -461,7 +461,7 @@
   (ime-test-with-buffer "我"
     (ime-test-select-first-part "nihkuiji" "你好" 4)
     (should (equal (buffer-string) "我"))
-    (setq ime--candidates (list '((word . "世界") (consumed . 4))))
+    (setq ime--candidates (list '((text . "世界") (consumed . 4))))
     (ime--render)
     (let ((p (ime-test-preview)))
       (should (equal (substring-no-properties p) "你好世界"))
@@ -472,7 +472,7 @@
   (ime-test-with-buffer "我"
     (ime-test-select-first-part "nihkuiji" "你好" 4)
     (should-not (ime-test-commits))
-    (setq ime--candidates (list '((word . "世界") (pinyin . "shijie") (consumed . 4))))
+    (setq ime--candidates (list '((text . "世界") (pinyin . "shijie") (consumed . 4))))
     (ime-test-type " ")
     (should (equal (buffer-string) "我你好世界"))
     ;; 整批一条 commit，segments 带两段（服务端判断造词/关联）
@@ -502,7 +502,7 @@
   "标点：已选结果 + 当前候选 + 标点。"
   (ime-test-with-buffer "我"
     (ime-test-select-first-part "nihkuiji" "你好" 4)
-    (setq ime--candidates (list '((word . "世界") (pinyin . "shijie") (consumed . 4))))
+    (setq ime--candidates (list '((text . "世界") (pinyin . "shijie") (consumed . 4))))
     (ime-test-type ",")
     (should (equal (buffer-string) "我你好世界，"))))
 
@@ -714,7 +714,7 @@
                (lambda (code cands) (setq shown (substring-no-properties (ime--echo-line code cands))))))
       (ime-test-with-buffer "我"
         (let ((ime-sentence-mode nil))
-          (setq ime--code "nihk" ime--candidates '(((word . "你好")) ((word . "你"))))
+          (setq ime--code "nihk" ime--candidates '(((text . "你好")) ((text . "你"))))
           (ime--render)
           (should (equal shown "[ni hk]  1.你好 2.你")))))))
 
@@ -854,11 +854,11 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
   (ime-test-with-buffer "说"
     (let ((ime-sentence-mode t) (ime--comp-unsupported t)) ; 服务端不支持组合时的退路
       (ime-test-type "wohfgkx;l")
-      (setq ime--candidates (list '((word . "我很高兴") (pinyin . "wohengaoxing") (consumed . 8) (rest . "l"))))
+      (setq ime--candidates (list '((text . "我很高兴") (pinyin . "wohengaoxing") (consumed . 8) (rest . "l"))))
       (ime--return)
       (should ime--pending-enter)
       (ime--handle-candidates `((type . "candidates") (seq . ,ime--seq) (code . "wohfgkx;l")
-                                (items . [((word . "我很高兴") (pinyin . "wohengaoxing") (consumed . 8) (rest . "l"))])))
+                                (items . [((text . "我很高兴") (pinyin . "wohengaoxing") (consumed . 8) (rest . "l"))])))
       (should (equal (buffer-string) "说我很高兴l"))
       (should (equal ime--code ""))
       (should (equal (ime-test-commits) '("我很高兴"))))))
@@ -869,10 +869,10 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
     (let ((ime-sentence-mode t) (ime--comp-unsupported t)) ; 服务端不支持组合时的退路
       (ime-test-select-first-part "nihkuijil" "你好" 4)
       (ime--set-cursor nil) (setq ime--awaiting-first-word nil)
-      (setq ime--candidates (list '((word . "世界") (pinyin . "shijie") (consumed . 4) (rest . "l"))))
+      (setq ime--candidates (list '((text . "世界") (pinyin . "shijie") (consumed . 4) (rest . "l"))))
       (ime--return)
       (ime--handle-candidates `((type . "candidates") (seq . ,ime--seq) (code . ,ime--code)
-                                (items . [((word . "世界") (pinyin . "shijie") (consumed . 4) (rest . "l"))])))
+                                (items . [((text . "世界") (pinyin . "shijie") (consumed . 4) (rest . "l"))])))
       (should (equal (buffer-string) "说你好世界l")))))
 
 (ert-deftest ime-test-sentence-return-commits-conversion ()
@@ -881,9 +881,9 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
     (let ((ime-sentence-mode t) (ime--comp-unsupported t)) ; 服务端不支持组合时的退路
       (ime-test-type "nihkuiji")
       (setq ime--candidates
-            (list '((word . "你好世界") (pinyin . "nihaoshijie") (consumed . 8)
-                    (parts . [((word . "你好") (pinyin . "nihao"))
-                              ((word . "世界") (pinyin . "shijie"))]))))
+            (list '((text . "你好世界") (pinyin . "nihaoshijie") (consumed . 8)
+                    (parts . [((text . "你好") (pinyin . "nihao"))
+                              ((text . "世界") (pinyin . "shijie"))]))))
       (ime--return)
       (should (equal (buffer-string) "我你好世界"))
       ;; 整批一条 commit 带 segments；整句与普通统一带 autoCoin（同一自学习判断）
@@ -904,7 +904,7 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
       (should (equal (alist-get 'code (ime-test-last-query)) "nihkuiji"))
       (ime--handle-candidates
        `((type . "candidates") (seq . ,ime--seq) (code . "nihkuiji")
-         (items . [((word . "你好世界") (pinyin . "nihaoshijie") (consumed . 8))])))
+         (items . [((text . "你好世界") (pinyin . "nihaoshijie") (consumed . 8))])))
       (should (equal (buffer-string) "我你好世界"))
       (should-not ime--pending-enter))))
 
@@ -921,11 +921,11 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
   (ime-test-with-buffer "我"
     (let ((ime-sentence-mode t) (ime--comp-unsupported t)) ; 服务端不支持组合时的退路
       (ime-test-type "nihkuiji")
-      (setq ime--candidates (list '((word . "你好") (pinyin . "nihao") (consumed . 4) (rest . "uiji"))))
+      (setq ime--candidates (list '((text . "你好") (pinyin . "nihao") (consumed . 4) (rest . "uiji"))))
       (ime-test-type " ")
       (should (equal ime--code "uiji"))
       (should (equal (buffer-string) "我"))
-      (setq ime--candidates (list '((word . "世界") (pinyin . "shijie") (consumed . 4))))
+      (setq ime--candidates (list '((text . "世界") (pinyin . "shijie") (consumed . 4))))
       (ime-test-type " ")
       (should (equal (buffer-string) "我你好世界")))))
 
@@ -934,8 +934,8 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
   (ime-test-with-buffer "我"
     (let ((ime-sentence-mode t) (ime--comp-unsupported t)) ; 服务端不支持组合时的退路
       (ime-test-type "nihk")
-      (setq ime--candidates (list '((word . "你好") (consumed . 4))
-                                  '((word . "你号") (consumed . 4))))
+      (setq ime--candidates (list '((text . "你好") (consumed . 4))
+                                  '((text . "你号") (consumed . 4))))
       (ime--move 1)
       (should ime--selecting)
       (ime--cancel)
@@ -958,8 +958,8 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
   "兜底命令：已选「空」+ 高亮「隙」调用存「空隙」；默认不绑 C-t。"
   (ime-test-with-buffer "你"
     (ime-test-type "ksxi")
-    (setq ime--pending (list '((word . "空") (pinyin . "kong")))
-          ime--candidates (list '((word . "隙") (pinyin . "xi"))))
+    (setq ime--pending (list '((text . "空") (pinyin . "kong")))
+          ime--candidates (list '((text . "隙") (pinyin . "xi"))))
     (should-not (eq (key-binding (kbd "C-t") t) 'ime-add-word))
     (ime-add-word)
     (let ((adds (ime-test-word-adds)))
@@ -972,11 +972,11 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
   (ime-test-with-buffer "你"
     (ime-test-type "ks")
     (setq ime--pending nil
-          ime--candidates (list '((word . "空") (pinyin . "kong"))))
+          ime--candidates (list '((text . "空") (pinyin . "kong"))))
     (ime-add-word)
     (should-not (ime-test-word-adds))
     (setq ime--candidates
-          (list '((word . "我吃过晚饭了呀好吗") (pinyin . "wochiguowanfanleyahaoma"))))
+          (list '((text . "我吃过晚饭了呀好吗") (pinyin . "wochiguowanfanleyahaoma"))))
     (ime-add-word)
     (should-not (ime-test-word-adds))))
 
@@ -1039,10 +1039,10 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
   "逐词模式删高亮候选发 word.delete；deleteWord 默认不绑键。"
   (ime-test-with-buffer "你"
     (ime-test-type "ksxi")
-    (setq ime--candidates (list '((word . "空袭") (text . "空袭") (pinyin . "kongxi"))
-                                '((word . "空隙") (text . "空隙") (pinyin . "kongxi")
-                                  (parts . [((word . "空") (pinyin . "kong"))
-                                            ((word . "隙") (pinyin . "xi"))])))
+    (setq ime--candidates (list '((text . "空袭") (text . "空袭") (pinyin . "kongxi"))
+                                '((text . "空隙") (text . "空隙") (pinyin . "kongxi")
+                                  (parts . [((text . "空") (pinyin . "kong"))
+                                            ((text . "隙") (pinyin . "xi"))])))
           ime--selected 1)
     (should-not (cdr (assq 'deleteWord ime-keybindings)))
     (ime-delete-word)
@@ -1072,7 +1072,7 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
   "逐词模式：音节刚打完（偶数位置）按 ; 是标点：组合上屏，再出全角分号。"
   (ime-test-with-buffer "你"
     (ime-test-type "wowo")
-    (setq ime--candidates (list '((word . "我我") (pinyin . "wowo") (consumed . 4))))
+    (setq ime--candidates (list '((text . "我我") (pinyin . "wowo") (consumed . 4))))
     (ime-test-type ";")
     (should (equal ime--code ""))
     (should (equal (buffer-string) "你我我；"))))
@@ -1568,8 +1568,8 @@ surroundingBefore 作参考；服务端不会把旧链尾当相邻 prev。"
   "普通模式整批 commit 同时带 chainId 与 segments/autoCoin（两套语义叠加）。"
   (ime-test-with-buffer "我"
     (ime--new-chain)
-    (ime--learn (list '((word . "空") (pinyin . "kong"))
-                      '((word . "隙") (pinyin . "xi"))) t)
+    (ime--learn (list '((text . "空") (pinyin . "kong"))
+                      '((text . "隙") (pinyin . "xi"))) t)
     (let ((commit (car (ime-test-sent-of-type "commit"))))
       (should (equal (alist-get 'chainId commit) ime--chain-id))
       (should (= (length (alist-get 'segments commit)) 2))

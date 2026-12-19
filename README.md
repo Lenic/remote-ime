@@ -197,7 +197,7 @@ WebSocket，JSON 一帧一条。核心消息：
 - `commit{commitId,chainId?,text,pinyin,segments?,autoCoin?}`：学习用户词与搭配；普通模式整批带 `segments` + `autoCoin`，服务端判断造词/关联，逐段进句内历史
 - `commit.undo{commitId,deletedChars}`：2 秒内删字回滚学习增量并废弃对应历史
 - `word.add` / `word.delete` → `word.ok`：手工造词 / 删词全清+统一黑名单（被删词同时清出历史）
-- `context.clear` / `context.reset` / `context.event`：句末清空 / 只断链 / 逗号降权与光标删除推断；`capabilities.update`（其它前端）切 App 清历史，Emacs 不发
+- `context.clear` / `context.reset` / `context.event`：句末清空 / 只断链 / 逗号降权与光标删除推断；`capabilities.update` 未实现（01 §5），Emacs 不发
 - `composition.*` → `composition.state` / `composition.committed`：整句组合会话（整句模式）
 - 出错返回 `error{code,message}`
 
