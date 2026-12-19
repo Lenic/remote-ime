@@ -110,7 +110,6 @@ function createSessionManager({
       authFailures: 0, authLocks: 0, lockedUntil: 0,
       history: [], // commit 历史（只存内存）：{commitId,chainId,word,pinyin,at,weight}
       chainId: null, // 当前连续输入链
-      boundaryAfter: false, // 逗号后：前文降权，且不跨逗号记相邻关联
       lastActivityAt: Date.now(),
       autoChainSeq: 0, // 不带 chainId 的前端：断链后换新的自动链 id，旧链历史不再自动联动
       comp: null, // 进行中的组合 {id, rawCode, locks, history, cursor, version}（只存内存）
@@ -121,12 +120,10 @@ function createSessionManager({
       pendingPlaces: new Map(), // 组合 id -> {parts, weak, expiresAt}：整句上屏到 context.place 之间的暂存
     };
     sessions.add(session);
-    // ---- 上下文联动完整版（02 §7）：句内全保留、逗号降权、句末断开、
-    // 删除/左右移动推断、上下/鼠标只参考、context.clear 整表清空、
+    // ---- 上下文联动完整版（02 §7）：句内全保留、context.clear 整表清空、
     // 60 秒无 query 活动清空。历史只存内存、永不落库。
     const histCfg = () => session.config.contextHistory || {};
-    const clearHistory = () => { session.history = []; session.chainId = null;
-      session.boundaryAfter = false; };
+    const clearHistory = () => { session.history = []; session.chainId = null; };
     const touchActivity = () => {
       const idle = histCfg().idleClearMs ?? 60000;
       if (idle > 0 && Date.now() - session.lastActivityAt > idle) { clearHistory(); dropRegion('idle'); }
@@ -143,7 +140,7 @@ function createSessionManager({
       session.history.push({ weight: 1, at: Date.now(), ...entry });
       pruneHistory();
     };
-    // 当前链自动组装的 context（句内全保留，权重已含逗号降权/参考降权）
+    // 当前链自动组装的 context（句内全保留）。按字数推断的降权已由区域镜像取代（v2 §10.2）
     const chainContexts = (chainId) => {
       if (!session.config.contextAuto || histCfg().enabled === false) return [];
       const id = chainId || session.chainId;
@@ -155,7 +152,6 @@ function createSessionManager({
     };
     // 学习用的相邻 prev：链尾且未降权/未跨逗号/未参考化才记关联
     const learnPrev = (chainId) => {
-      if (session.boundaryAfter) return null;
       const id = chainId || session.chainId;
       const tail = [...session.history].reverse().find(e => e.chainId === id);
       return tail && tail.weight >= 1 ? { word: tail.word, pinyin: tail.pinyin } : null;
@@ -194,31 +190,10 @@ function createSessionManager({
       if (auto.length) return auto;
       return [];
     };
-    // 上下/鼠标移动后只降权参考：把当前链已有条目权重降到 0.35 并设
-    // boundaryAfter（不跨参考点记相邻关联）；之后新 commit 权重为 1，
-    // 再下一个 commit 恢复与它记关联，旧条目保持降权不回升
-    const referenceDowngrade = () => {
-      for (const e of session.history) if (e.chainId === session.chainId)
-        e.weight = Math.min(e.weight, 0.35);
-      session.boundaryAfter = true;
-    };
-    // 删除/左移推断：从链尾按字数废弃被删 commit（部分碰到也废弃该条）
-    const invalidateTail = (chars) => {
-      let n = Math.max(0, Math.floor(chars) || 0);
-      while (n > 0 && session.history.length) {
-        const tail = session.history[session.history.length - 1];
-        if (tail.chainId !== session.chainId) break;
-        session.history.pop();
-        n -= [...tail.word].length;
-      }
-      session.boundaryAfter = false;
-    };
-    // commit/composition 带 chainId 时采纳为当前链；换链即解除参考/逗号降权状态
+    // commit/composition 带 chainId 时采纳为当前链
     const adoptChain = (chainId) => {
       if (typeof chainId === 'string' && chainId) {
-        if (chainId !== session.chainId) {
-          session.chainId = chainId; session.boundaryAfter = false;
-        }
+        if (chainId !== session.chainId) session.chainId = chainId;
       } else if (!session.chainId) session.chainId = `auto-${++session.autoChainSeq}`;
       return session.chainId;
     };
@@ -230,7 +205,6 @@ function createSessionManager({
           addHistory({ commitId: id ? `${id}#${i}` : null, chainId: session.chainId,
                        word: text, pinyin: sg.pinyin });
       });
-      session.boundaryAfter = false;
     };
     const removeHistoryFor = (ids) => {
       session.history = session.history.filter(e => !ids.includes(e.commitId)
@@ -476,7 +450,6 @@ function createSessionManager({
           }
           rememberUndo(msg.commitId, engine.learn(text, msg.pinyin, prev), text);
           addHistory({ commitId: msg.commitId || null, chainId: session.chainId, word: text, pinyin: msg.pinyin });
-          session.boundaryAfter = false;
           send({ type: 'commit.ok', seq: msg.seq, ...(msg.commitId ? { commitId: msg.commitId } : {}) });
         } else if (msg.type === 'commit.undo') {
           // 上屏后窗口内删字：deletedChars 为从末尾累计删掉的字数，
@@ -498,10 +471,7 @@ function createSessionManager({
             const r = engine.rollbackLearn(entry.snapshot, msg.deletedChars);
             if (r.applied) applied = true;
           }
-          if (applied) { // 删掉的词不再作上下文，免得学到假关联
-            removeHistoryFor(ids);
-            if (msg.deletedChars === undefined) session.boundaryAfter = false;
-          }
+          if (applied) removeHistoryFor(ids); // 删掉的词不再作上下文，免得学到假关联
           send({ type: 'commit.undo.ok', seq: msg.seq, commitId: ids[0], applied });
         } else if (msg.type === 'word.add') {
           // 手工造词（01 §9）：普通（逐词）模式与网页工具入口；整句模式不造词、只用关联（v2 §8.1）
@@ -533,27 +503,15 @@ function createSessionManager({
           dropRegion('cleared');
         } else if (msg.type === 'context.reset') {
           // 只断链不清历史：停自动联动，手动 ContextRef 仍可引用
-          session.chainId = null; session.boundaryAfter = false;
+          session.chainId = null;
           touchActivity();
         } else if (msg.type === 'context.event') {
-          // Emacs 上报的光标/删除/标点事件（03 §7）：kind 见 01 §8
+          // 焦点/buffer 切换：断链（不清历史）。按字数推断的 comma/sentenceEnd/delete/
+          // moveLeftRight/moveUpDownMouse 已由区域镜像取代（v2 §10.2，01 §8.1），不留兼容
           touchActivity();
-          switch (msg.kind) {
-            case 'comma': // 逗号/顿号：前文降权为参考，不跨逗号记相邻关联
-              for (const e of session.history) if (e.chainId === session.chainId)
-                e.weight = Math.min(e.weight, 0.35);
-              session.boundaryAfter = true; break;
-            case 'sentenceEnd': clearHistory(); break;
-            case 'delete': invalidateTail(msg.deletedChars ?? msg.count ?? 1); break;
-            case 'moveLeftRight': // 左右移动：按距链尾字数推断仍可用的 commit
-              if (Number.isInteger(msg.distance) && msg.distance > 0) invalidateTail(msg.distance);
-              else if (Number.isInteger(msg.distance) && msg.distance < 0) referenceDowngrade();
-              break;
-            case 'moveUpDownMouse': referenceDowngrade(); break; // 只降权参考，不断链
-            case 'focusChanged': case 'bufferChanged':
-              session.chainId = null; session.boundaryAfter = false; break;
-            default: return sendError('bad_request', `未知 context.event kind: ${msg.kind}`, msg.seq);
-          }
+          if (msg.kind !== 'focusChanged' && msg.kind !== 'bufferChanged')
+            return sendError('bad_request', `未知 context.event kind: ${msg.kind}`, msg.seq);
+          session.chainId = null;
         } else if (['context.edit', 'context.place', 'context.trim', 'context.drop'].includes(msg.type)
                    && regionOn()) {
           handleRegionMessage(msg); // 未声明 contextRegion 的会话落到下面回 unknown_type

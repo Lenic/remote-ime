@@ -14,12 +14,14 @@
      (cl-letf (((symbol-function 'ime--send) (lambda (obj) (push obj ime-test--sent)))
                ((symbol-function 'ime-connect) #'ignore)
                ((symbol-function 'set-cursor-color) #'ignore))
-       (let ((ime--authed t) (ime--input-ascii nil))
+       (let ((ime--authed t) (ime--input-ascii nil) (ime--region-supported t))
          (ime--reset)
+         (ime--region-clear)
          (insert ,text)
          (ime-mode 1)
          (unwind-protect (progn ,@body)
-           (ime-mode -1))))))
+           (ime-mode -1)
+           (ime--region-clear))))))
 
 (defun ime-test-type (keys)
   "依次按下 KEYS 里的每个字符，走 ime-mode-map 里绑定的命令。"
@@ -1493,111 +1495,366 @@ C-x o 里 C-x 被屏蔽，o 进组合编码，不切窗口。"
       (should-not ime--session-password))))
 
 
-;;; 上下文联动（03 §7）
+
+;;; 区域镜像追踪（v2 §10.2、01 §8.1、03 §7）
 
 (defun ime-test-sent-of-type (type)
   (seq-filter (lambda (m) (equal (alist-get 'type m) type)) (reverse ime-test--sent)))
 
-(ert-deftest ime-test-query-carries-chain-and-surrounding ()
-  "链断时 query 带 chainId + surroundingBefore；链连续时只带 chainId。"
+(defun ime-test-region-text ()
+  (and ime--region (ime--region-text)))
+
+(defun ime-test-commit-word (text pinyin)
+  "模拟逐词上屏 TEXT：选好一个词后结束组合（走 `ime--finish'）。"
+  (setq ime--pending (list `((text . ,text) (pinyin . ,pinyin))))
+  (ime--finish))
+
+(defun ime-test-edits ()
+  (mapcar (lambda (m) (list (alist-get 'offset m) (alist-get 'deletedChars m) (alist-get 'text m)))
+          (ime-test-sent-of-type "context.edit")))
+
+(defun ime-test-drops ()
+  (mapcar (lambda (m) (alist-get 'reason m)) (ime-test-sent-of-type "context.drop")))
+
+(defun ime-test-hash-ok-p (msg)
+  "MSG 带的哈希等于当前区域文字的哈希。"
+  (equal (alist-get 'regionHash msg) (ime--region-hash-of (ime-test-region-text))))
+
+(ert-deftest ime-test-region-commit-opens-and-extends ()
+  "逐词上屏：不在区域内开新区域（regionOpen、偏移 0、文字本身的哈希）；
+接着在末尾上屏并入区域（插入偏移 + 插入后哈希，同一 chainId）。"
+  (ime-test-with-buffer "前文"
+    (ime-test-commit-word "你好" "nihao")
+    (let ((c (car (ime-test-sent-of-type "commit"))))
+      (should (eq (alist-get 'regionOpen c) t))
+      (should (= (alist-get 'regionOffset c) 0))
+      (should (equal (alist-get 'regionHash c) (ime--region-hash-of "你好")))
+      (should (equal (alist-get 'chainId c) (ime--region-chain))))
+    (should (equal (ime-test-region-text) "你好"))
+    (let ((chain (ime--region-chain)))
+      (setq ime-test--sent nil)
+      (ime-test-commit-word "世界" "shijie")
+      (let ((c (car (ime-test-sent-of-type "commit"))))
+        (should-not (alist-get 'regionOpen c))
+        (should (= (alist-get 'regionOffset c) 2))
+        (should (equal (alist-get 'chainId c) chain))
+        (should (ime-test-hash-ok-p c))))
+    (should (equal (ime-test-region-text) "你好世界"))
+    (should-not (ime-test-sent-of-type "context.edit"))
+    (should-not (ime-test-sent-of-type "context.reset"))
+    (should-not (ime-test-sent-of-type "context.event"))))
+
+(ert-deftest ime-test-region-commit-at-start-and-middle ()
+  "在区域开头上屏：start 拉回插入点（新词在区域内）；在词中间上屏照常落位。"
+  (ime-test-with-buffer ""
+    (ime-test-commit-word "你好" "nihao")
+    (goto-char (marker-position (plist-get ime--region :start)))
+    (setq ime-test--sent nil)
+    (ime-test-commit-word "我" "wo")
+    (should (equal (ime-test-region-text) "我你好"))
+    (should (= (alist-get 'regionOffset (car (ime-test-sent-of-type "commit"))) 0))
+    (forward-char 1)
+    (setq ime-test--sent nil)
+    (ime-test-commit-word "们" "men")
+    (should (equal (ime-test-region-text) "我你们好"))
+    (let ((c (car (ime-test-sent-of-type "commit"))))
+      (should (= (alist-get 'regionOffset c) 2))
+      (should (ime-test-hash-ok-p c)))))
+
+(ert-deftest ime-test-region-commit-elsewhere-opens-new ()
+  "在区域外上屏开新区域：新 chainId，旧区域本地清（服务端在 regionOpen 时丢弃），不发 drop。"
+  (ime-test-with-buffer "abc "
+    (ime-test-commit-word "你好" "nihao")
+    (let ((old (ime--region-chain)))
+      (goto-char (point-min))
+      (setq ime-test--sent nil)
+      (ime-test-commit-word "我们" "women")
+      (should-not (equal (ime--region-chain) old))
+      (should (eq (alist-get 'regionOpen (car (ime-test-sent-of-type "commit"))) t))
+      (should (equal (ime-test-region-text) "我们"))
+      (should-not (ime-test-drops)))))
+
+(ert-deftest ime-test-region-query-fields ()
+  "光标在区域内（含两端）带 chainId + regionOffset + regionHash、不带 surroundingBefore；
+不在区域内带 surroundingBefore、不带区域字段。"
   (ime-test-with-buffer "我们去大阪"
-    (setq ime--chain-end nil ime--chain-id nil)
+    (setq ime-test--sent nil)
     (ime-test-type "ni")
     (let ((q (ime-test-last-query)))
-      (should (alist-get 'chainId q))
-      (should (equal (alist-get 'surroundingBefore q) "我们去大阪")))))
+      (should-not (alist-get 'regionOffset q))
+      (should-not (alist-get 'chainId q))
+      (should (equal (alist-get 'surroundingBefore q) "我们去大阪")))
+    (ime--reset)
+    (ime-test-commit-word "你好" "nihao")
+    (setq ime-test--sent nil)
+    (ime-test-type "ni")
+    (let ((q (ime-test-last-query)))
+      (should (= (alist-get 'regionOffset q) 2))
+      (should (equal (alist-get 'chainId q) (ime--region-chain)))
+      (should (ime-test-hash-ok-p q))
+      (should-not (alist-get 'surroundingBefore q)))))
 
-(ert-deftest ime-test-comma-and-sentence-context-events ()
-  "逗号发 comma 降权事件；句号发 context.clear sentenceEnd 并换链。"
-  (ime-test-with-buffer "你好"
-    (ime--new-chain)
-    (let ((old ime--chain-id))
-      (ime-test-type ",")
-      (should (seq-some (lambda (m) (equal (alist-get 'kind m) "comma"))
-                        (ime-test-sent-of-type "context.event")))
-      (ime-test-type ".")
-      (should (seq-some (lambda (m) (equal (alist-get 'reason m) "sentenceEnd"))
-                        (ime-test-sent-of-type "context.clear")))
-      (should-not (equal ime--chain-id old)))))
+(ert-deftest ime-test-region-edits-inside-and-append ()
+  "区域内插入、删除报 context.edit（偏移、删字数、插入文字、修改后哈希）；
+紧贴末尾的插入并入区域；紧贴开头的插入与区域外的修改不报。"
+  (ime-test-with-buffer "前"
+    (ime-test-commit-word "你好" "nihao")
+    (setq ime-test--sent nil)
+    (insert "ab")                                                ; 紧贴末尾：并入
+    (save-excursion (goto-char (+ (point-min) 2)) (insert "x"))  ; 区域内（你|好）
+    (save-excursion (goto-char (+ (point-min) 2)) (delete-char 1))
+    (save-excursion (goto-char (+ (point-min) 1)) (insert "y"))  ; 紧贴开头：区域外
+    (save-excursion (goto-char (point-min)) (insert "z"))        ; 区域之前
+    (should (equal (ime-test-edits) '((2 0 "ab") (1 0 "x") (1 1 ""))))
+    (should (equal (ime-test-region-text) "你好ab"))
+    (should (equal (alist-get 'regionHash (car (last (ime-test-sent-of-type "context.edit"))))
+                   (ime--region-hash-of "你好ab")))
+    (should-not (ime-test-drops))))
 
-(ert-deftest ime-test-context-post-command-mouse-and-left ()
-  "上下/鼠标只参考；左移按距离推断。"
-  (ime-test-with-buffer "你好世界"
-    (setq ime--chain-end (copy-marker (point))
-          ime--ctx-last-buffer (current-buffer)
-          ime--ctx-last-window (selected-window)
-          ime--ctx-last-major major-mode
-          ime--ctx-last-point (point))
-    (backward-char 2)
-    (let ((this-command 'next-line)) (ime--context-post-command))
-    (should (seq-some (lambda (m) (equal (alist-get 'kind m) "moveUpDownMouse"))
-                      (ime-test-sent-of-type "context.event")))))
+(ert-deftest ime-test-region-replace-at-boundaries-keeps-markers ()
+  "区域开头、末尾处一次完成的替换：start/end 按修改前边界恢复，替换进来的文字仍在区域内。
+分两步（先删后插）时插入落在区域开头外侧：紧贴开头的纯插入在区域外（01 §8.1）。"
+  (ime-test-with-buffer "前"
+    (ime-test-commit-word "你好" "nihao")
+    (insert "x")
+    (setq ime-test--sent nil)
+    (let ((s (marker-position (plist-get ime--region :start))))
+      (save-excursion (goto-char s) (search-forward "你") (replace-match "他"))
+      (save-excursion (goto-char s) (search-forward "x") (replace-match "y")))
+    (should (equal (ime-test-region-text) "他好y"))
+    (should (equal (ime-test-edits) '((0 1 "他") (2 1 "y"))))
+    (setq ime-test--sent nil)
+    (let ((s (marker-position (plist-get ime--region :start))))
+      (save-excursion (goto-char s) (delete-char 1) (insert "她")))
+    (should (equal (ime-test-region-text) "好y"))
+    (should (equal (ime-test-edits) '((0 1 ""))))
+    (should-not (ime-test-drops))))
 
-(ert-deftest ime-test-buffer-change-breaks-chain-no-app-state ()
-  "切 buffer 只发 context.event 断链换新 chainId；Emacs 无 App 状态，
-不发 capabilities.update（03 §6，基底新决定优先于联动原版）。"
-  (ime-test-with-buffer "你好"
-    (ime--new-chain)
-    (let ((old ime--chain-id))
-      (setq ime--ctx-last-buffer (get-buffer-create " *ime-test-other*")
-            ime--ctx-last-window (selected-window)
-            ime--ctx-last-major major-mode)
-      (ime--context-post-command)
-      (should (seq-some (lambda (m) (equal (alist-get 'kind m) "bufferChanged"))
-                        (ime-test-sent-of-type "context.event")))
-      (should-not (ime-test-sent-of-type "capabilities.update"))
-      (should-not (equal ime--chain-id old))
-      (kill-buffer " *ime-test-other*"))))
+(ert-deftest ime-test-region-cross-boundary-empty-toolong-badtext ()
+  "跨区域任一端 → crossBoundary；删光 → empty（不复位 marker 续用）；
+单次插入超过 512 字 → tooLong；插入非 Unicode 字符 → badText。"
+  (ime-test-with-buffer "前"
+    (ime-test-commit-word "你好" "nihao")
+    (save-excursion (goto-char (point-min)) (delete-char 2))
+    (should (equal (ime-test-drops) '("crossBoundary")))
+    (should-not ime--region))
+  (ime-test-with-buffer "前"
+    (ime-test-commit-word "你好" "nihao")
+    (delete-char -2)
+    (should (equal (ime-test-drops) '("empty")))
+    (should-not ime--region))
+  (ime-test-with-buffer "前"
+    (ime-test-commit-word "你好" "nihao")
+    (insert (make-string 513 ?a))
+    (should (equal (ime-test-drops) '("tooLong"))))
+  (ime-test-with-buffer "前"
+    (ime-test-commit-word "你好" "nihao")
+    (insert #xD800)
+    (should (equal (ime-test-drops) '("badText")))
+    (should-not (ime-test-sent-of-type "context.edit"))))
 
-(ert-deftest ime-test-comp-first-key-breaks-chain ()
-  "整句组合第一键光标不在链尾：先断链换新 chainId 再发键，
-surroundingBefore 作参考；服务端不会把旧链尾当相邻 prev。"
-  (ime-test-with-buffer "我们去大阪"
-    (let ((ime-sentence-mode t))
-      (ime--new-chain)
-      (setq ime--chain-end nil)
-      (let ((old ime--chain-id))
-        (ime-test-type "k")
-        (should (ime-test-sent-of-type "context.reset"))
-        (should-not (equal ime--chain-id old))
-        (let ((key (car (ime-test-sent-of-type "composition.key"))))
-          (should (equal (alist-get 'chainId key) ime--chain-id))
-          (should (equal (alist-get 'surroundingBefore key) "我们去大阪")))))))
+(ert-deftest ime-test-region-replace-region-contents-crosses-start ()
+  "`replace-region-contents' 跨过区域开头（它会刻意保留 marker）：按修改前边界判 crossBoundary。"
+  (ime-test-with-buffer "前文"
+    (ime-test-commit-word "你好" "nihao")
+    (replace-region-contents (+ (point-min) 1) (+ (point-min) 3) (lambda () "XY"))
+    (should (equal (ime-test-drops) '("crossBoundary")))))
 
-(ert-deftest ime-test-learn-carries-chain-and-segments ()
-  "普通模式整批 commit 同时带 chainId 与 segments/autoCoin（两套语义叠加）。"
-  (ime-test-with-buffer "我"
-    (ime--new-chain)
-    (ime--learn (list '((text . "空") (pinyin . "kong"))
-                      '((text . "隙") (pinyin . "xi"))) t)
-    (let ((commit (car (ime-test-sent-of-type "commit"))))
-      (should (equal (alist-get 'chainId commit) ime--chain-id))
-      (should (= (length (alist-get 'segments commit)) 2))
-      (should (eq (alist-get 'autoCoin commit) t)))))
+(ert-deftest ime-test-region-property-change-not-reported ()
+  "只改文本属性（字符没变）：不报 context.edit，区域不动。"
+  (ime-test-with-buffer "前"
+    (ime-test-commit-word "你好" "nihao")
+    (setq ime-test--sent nil)
+    (put-text-property (point-min) (point-max) 'face 'bold)
+    (should-not (ime-test-sent-of-type "context.edit"))
+    (should (equal (ime-test-region-text) "你好"))))
 
-(ert-deftest ime-test-context-delete-only-counts-chain-tail ()
-  "删除推断只认碰到链尾的删除：退格删链尾按字数报；链尾之前别处
-（上面几行）、链尾之后的删除都不报；跨过链尾只算链尾那部分字数。"
-  (let ((ime--undo-records nil))
-    (ime-test-with-buffer "第一行旧文字\n"
-      (insert "我们去")
-      (setq ime--chain-end (copy-marker (point)))
-      (insert "abc")
+(ert-deftest ime-test-region-nested-change-in-hook-is-silent ()
+  "别的包在 after-change hook 里改区域文字：Emacs 不触发嵌套 hook，修改是静默的，
+只报外层那次；前端算的哈希随之与服务端镜像不同（下一条消息对不上即丢弃，fail-closed）。"
+  (ime-test-with-buffer "前"
+    (ime-test-commit-word "你好" "nihao")
+    (setq ime-test--sent nil)
+    (let ((fired nil))
+      (add-hook 'after-change-functions
+                (lambda (_b _e _l)
+                  (unless fired
+                    (setq fired t)
+                    (save-excursion (goto-char (1+ (marker-position (plist-get ime--region :start))))
+                                    (insert "Q"))))
+                t t)  ; 排在输入法的全局 hook 之后：输入法已报完外层修改
+      (insert "a"))
+    (should (equal (ime-test-edits) '((2 0 "a"))))
+    (should (equal (ime-test-region-text) "你Q好a"))
+    (should-not (equal (alist-get 'regionHash (car (ime-test-sent-of-type "context.edit")))
+                       (ime--region-hash-of (ime-test-region-text))))))
+
+(ert-deftest ime-test-region-unpaired-and-leftover-captures ()
+  "after 找不到配对的捕获 → 丢弃（crossBoundary）；before 没等到 after（quit 打断）
+的残留捕获由 post-command 清掉，只清不丢区域；别的 buffer 的修改不进栈。"
+  (ime-test-with-buffer "前"
+    (ime-test-commit-word "你好" "nihao")
+    (ime--region-before-change (point) (point))
+    (with-temp-buffer (insert "临时 buffer 的修改"))
+    (should (= (length (gethash (current-buffer) ime--region-captures)) 1))
+    (ime--region-post-command)
+    (should (= (hash-table-count ime--region-captures) 0))
+    (should ime--region)
+    (ime--region-after-change (point) (point) 0)
+    (should (equal (ime-test-drops) '("crossBoundary")))))
+
+(ert-deftest ime-test-region-punct-reported-as-edit ()
+  "输入法插入的标点走 context.edit，不再发 comma/sentenceEnd 事件或 context.clear。"
+  (ime-test-with-buffer "前"
+    (ime-test-commit-word "你好" "nihao")
+    (setq ime-test--sent nil)
+    (ime-test-type ",")
+    (ime-test-type ".")
+    (should (equal (ime-test-edits) '((2 0 "，") (3 0 "。"))))
+    (should-not (ime-test-sent-of-type "context.event"))
+    (should-not (ime-test-sent-of-type "context.clear"))))
+
+(ert-deftest ime-test-region-raw-code-after-commit ()
+  "选了词、剩下原样编码：词按上屏发 commit，原样编码随后作为普通修改报 context.edit。"
+  (ime-test-with-buffer "前"
+    (ime-test-commit-word "你好" "nihao")
+    (setq ime-test--sent nil)
+    (setq ime--pending (list '((text . "我") (pinyin . "wo"))))
+    (ime--finish "xq")
+    (should (equal (ime-test-region-text) "你好我xq"))
+    (should (= (alist-get 'regionOffset (car (ime-test-sent-of-type "commit"))) 2))
+    (should (equal (ime-test-edits) '((3 0 "xq"))))
+    (let ((sent (reverse ime-test--sent)))
+      (should (< (seq-position sent (car (ime-test-sent-of-type "commit")))
+                 (seq-position sent (car (ime-test-sent-of-type "context.edit"))))))))
+
+(ert-deftest ime-test-region-trim-to-previous-sentence ()
+  "命令结束时光标在区域内：开头裁到光标所在句的前一句开头，发 context.trim。"
+  (ime-test-with-buffer "前"
+    (ime-test-commit-word "今天" "jintian")
+    (insert "。")
+    (ime-test-commit-word "昨天" "zuotian")
+    (insert "。")
+    (ime-test-commit-word "我们" "women")
+    (setq ime-test--sent nil)
+    (ime--region-post-command)
+    (should (equal (ime-test-region-text) "昨天。我们"))
+    (let ((tr (car (ime-test-sent-of-type "context.trim"))))
+      (should (= (alist-get 'chars tr) 3))
+      (should (ime-test-hash-ok-p tr)))
+    (setq ime-test--sent nil)
+    (ime--region-post-command)
+    (should-not (ime-test-sent-of-type "context.trim"))))
+
+(ert-deftest ime-test-region-dropped-message ()
+  "regionDropped 只清 chainId 匹配的标记（不回 drop），清完摘掉全局 hook。"
+  (ime-test-with-buffer "前"
+    (ime-test-commit-word "你好" "nihao")
+    (should (memq #'ime--region-after-change (default-value 'after-change-functions)))
+    (ime--dispatch '((type . "context.regionDropped") (chainId . "other") (reason . "hashMismatch")))
+    (should ime--region)
+    (ime--dispatch `((type . "context.regionDropped") (chainId . ,(ime--region-chain)) (reason . "hashMismatch")))
+    (should-not ime--region)
+    (should-not (ime-test-drops))
+    (should-not (memq #'ime--region-after-change (default-value 'after-change-functions)))))
+
+(ert-deftest ime-test-region-lifecycle-mode-and-major-mode ()
+  "所属 buffer 关 ime-mode 或切 major mode → drop disabled；别的 buffer 关 ime-mode 不动区域。"
+  (ime-test-with-buffer "前"
+    (ime-test-commit-word "你好" "nihao")
+    (with-temp-buffer (ime-mode 1) (ime-mode -1))
+    (should ime--region)
+    (ime-mode -1)
+    (should (equal (ime-test-drops) '("disabled"))))
+  (ime-test-with-buffer "前"
+    (ime-test-commit-word "你好" "nihao")
+    (fundamental-mode)
+    (should (equal (ime-test-drops) '("disabled")))))
+
+(ert-deftest ime-test-region-lifecycle-clone-and-base ()
+  "在 clone 里开的区域：marker 绑 base，clone 里的修改照报；kill clone 时 base 开着 ime-mode
+就改记所属为 base、不 drop，没开就 drop disabled；kill base → bufferKilled。"
+  (ime-test-with-buffer "前"
+    (let ((base (current-buffer))
+          (clone (clone-indirect-buffer nil nil)))
+      (with-current-buffer clone
+        (ime-mode 1)
+        (goto-char (point-max))
+        (ime-test-commit-word "你好" "nihao")
+        (should (eq (marker-buffer (plist-get ime--region :start)) base))
+        (setq ime-test--sent nil)
+        (insert "a"))
+      (should (equal (ime-test-edits) '((2 0 "a"))))
+      (kill-buffer clone)
+      (should ime--region)
+      (should (eq (plist-get ime--region :owner) base))
+      (should-not (ime-test-drops))))
+  (ime-test-with-buffer "前"
+    (let ((clone (clone-indirect-buffer nil nil)))
+      (ime-mode -1)
+      (with-current-buffer clone
+        (ime-mode 1)
+        (goto-char (point-max))
+        (ime-test-commit-word "你好" "nihao"))
+      (kill-buffer clone)
+      (should (equal (ime-test-drops) '("disabled")))))
+  (let ((buf (generate-new-buffer " *ime-region-base*")))
+    (ime-test-with-buffer "前"
+      (with-current-buffer buf
+        (insert "前")
+        (ime-mode 1)
+        (ime-test-commit-word "我们" "women"))
       (setq ime-test--sent nil)
-      ;; 上面一行删 3 字：不是链尾
-      (save-excursion (goto-char (point-min)) (delete-char 3))
-      ;; 链尾之后删 1 字（向前删 a）
-      (save-excursion (goto-char ime--chain-end) (delete-char 1))
-      (should-not (ime-test-sent-of-type "context.event"))
-      ;; 跨过链尾：删「去bc」，链尾只占 1 字
-      (save-excursion (goto-char (1- ime--chain-end)) (delete-char 3))
-      (should (equal (mapcar (lambda (m) (alist-get 'deletedChars m))
-                             (ime-test-sent-of-type "context.event"))
-                     '(1)))
-      ;; 退格删链尾 1 字（们）
-      (setq ime-test--sent nil)
-      (goto-char ime--chain-end)
-      (delete-char -1)
-      (should (equal (mapcar (lambda (m) (alist-get 'deletedChars m))
-                             (ime-test-sent-of-type "context.event"))
-                     '(1))))))
+      (kill-buffer buf)
+      (should (equal (ime-test-drops) '("bufferKilled"))))))
+
+(ert-deftest ime-test-region-composition-fields-and-place ()
+  "整句模式：组合键带插入点区域状态；composition.commit 带插入前状态；
+上屏插入成功后发 context.place（组合 id、插入偏移、插入后哈希），插入本身不报 edit。"
+  (ime-test-with-comp "前"
+    (let ((ime-sentence-mode nil)) (ime-test-commit-word "你好" "nihao"))
+    (setq ime-test--sent nil)
+    (ime-test-type "wo")
+    (let ((k (car (ime-test-sent-of-type "composition.key"))))
+      (should (= (alist-get 'regionOffset k) 2))
+      (should (ime-test-hash-ok-p k)))
+    (ime-test-state '(rawCode . "wo") '(preview . [((text . "我"))]))
+    (ime--return)
+    (let ((c (car (ime-test-sent-of-type "composition.commit"))))
+      (should (= (alist-get 'regionOffset c) 2))
+      (should (ime-test-hash-ok-p c)))
+    (let ((id (car ime--comp-committing)))
+      (ime--comp-on-committed `((type . "composition.committed") (seq . ,ime--seq)
+                                (compositionId . ,id) (commitId . ,id) (text . "我")))
+      (should (equal (ime-test-region-text) "你好我"))
+      (let ((pl (car (ime-test-sent-of-type "context.place"))))
+        (should (equal (alist-get 'commitId pl) id))
+        (should (= (alist-get 'regionOffset pl) 2))
+        (should-not (alist-get 'regionOpen pl))
+        (should (ime-test-hash-ok-p pl))))
+    (should-not (ime-test-sent-of-type "context.edit"))))
+
+(ert-deftest ime-test-region-composition-insert-failed-no-place ()
+  "整句上屏插不进正文：只发 commit.undo insertFailed，不发 context.place。"
+  (ime-test-with-comp "前"
+    (ime-test-type "wo")
+    (ime-test-state '(rawCode . "wo") '(preview . [((text . "我"))]))
+    (ime--return)
+    (let ((id (car ime--comp-committing)) (inhibit-message t))
+      (setq buffer-read-only t)
+      (unwind-protect
+          (ime--comp-on-committed `((type . "composition.committed") (seq . ,ime--seq)
+                                    (compositionId . ,id) (commitId . ,id) (text . "我")))
+        (setq buffer-read-only nil)))
+    (should-not (ime-test-sent-of-type "context.place"))
+    (should (equal (alist-get 'reason (car (ime-test-sent-of-type "commit.undo"))) "insertFailed"))))
+
+(ert-deftest ime-test-region-not-negotiated ()
+  "服务端没协商到 contextRegion：上屏不开区域、不带区域字段，query 照旧带 surroundingBefore。"
+  (ime-test-with-buffer "前文"
+    (let ((ime--region-supported nil))
+      (ime-test-commit-word "你好" "nihao")
+      (should-not ime--region)
+      (should-not (alist-get 'regionOpen (car (ime-test-sent-of-type "commit"))))
+      (ime-test-type "ni")
+      (should (equal (alist-get 'surroundingBefore (ime-test-last-query)) "前文你好")))))
