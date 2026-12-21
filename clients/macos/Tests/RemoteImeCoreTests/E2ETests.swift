@@ -1,0 +1,97 @@
+// 连真的服务端（小样本数据）：tools/test/macos.test.ts 起服务端，再用环境变量把地址和密码交给 swift test。
+// 没有这两个环境变量时跳过。双拼键：我 wo、喜 xi、欢 hr、你 ni、好 hk（server/test/net/fixtures.ts）。
+
+import XCTest
+@testable import RemoteImeCore
+
+final class E2ETests: XCTestCase {
+    var client: ImeClient!
+    var owner: FakeOwner!
+    var transport: WebSocketTransport?
+
+    /// 转主线程的事件循环，直到条件成立（最多 seconds 秒）。
+    func wait(_ what: String, _ seconds: TimeInterval = 5, until cond: () -> Bool) {
+        let end = Date().addingTimeInterval(seconds)
+        while !cond() && Date() < end {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertTrue(cond(), "等不到：\(what)")
+    }
+
+    func press(_ keys: String) {
+        for k in keys.split(separator: " ") {
+            let names = k.count > 1 && (k.contains("-") || k.uppercased() == k) ? [String(k)] : k.map(String.init)
+            for n in names { _ = client.handle(key(n), owner: owner) }
+        }
+        wait("处理完 \(keys)") { client.idle }
+    }
+
+    func testAgainstRealServer() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["REMOTE_IME_TEST_URL"].flatMap(URL.init(string:)), let pw = env["REMOTE_IME_TEST_PASSWORD"] else {
+            throw XCTSkip("没有 REMOTE_IME_TEST_URL / REMOTE_IME_TEST_PASSWORD")
+        }
+        var options = ImeClient.Options()
+        options.reconnectDelays = [0.3]
+        client = ImeClient(transport: { [unowned self] in
+            let t = WebSocketTransport(url: url)
+            self.transport = t
+            return t
+        }, password: { pw }, options: options)
+        owner = FakeOwner()
+        client.reconnect()
+        wait("连上") { client.link == .online }
+
+        // 打字、上屏
+        press("w o x i h r")
+        XCTAssertEqual(owner.shown, "我喜欢")
+        // 应用里画的段带词间分隔符
+        XCTAssertEqual(owner.marked?.replacingOccurrences(of: "·", with: ""), "我喜欢")
+        press("RET")
+        XCTAssertEqual(owner.doc, "我喜欢")
+        XCTAssertFalse(client.hasSegment)
+
+        // 连按两次 C-g 取消整段
+        press("n i h k")
+        XCTAssertEqual(owner.shown, "你好")
+        press("C-g C-g")
+        XCTAssertFalse(client.hasSegment)
+        XCTAssertNil(owner.shown)
+        XCTAssertEqual(owner.doc, "我喜欢")
+
+        // 断线重连后接着编辑
+        press("n i")
+        XCTAssertEqual(owner.shown, "你")
+        transport?.dropForTesting()
+        wait("断开") { client.link == .offline }
+        XCTAssertTrue(client.hasSegment)
+        wait("重连", 5) { client.link == .online && client.idle }
+        press("h k")
+        XCTAssertEqual(owner.shown, "你好")
+        press("SPC")
+        XCTAssertEqual(owner.doc, "我喜欢你好")
+
+        // 断线时回车按显示的上屏
+        press("w o x")
+        XCTAssertEqual(owner.shown, "我x")
+        transport?.dropForTesting()
+        wait("断开") { client.link == .offline }
+        press("RET")
+        XCTAssertEqual(owner.doc, "我喜欢你好我x")
+        wait("重连") { client.link == .online && client.idle }
+
+        // 失去焦点：马上按显示的上屏，服务端那边也提交
+        press("n i h k")
+        client.commitComposition(owner: owner)
+        XCTAssertEqual(owner.doc, "我喜欢你好我x你好")
+        wait("提交完") { client.idle }
+        XCTAssertFalse(client.hasSegment)
+
+        // 英文段
+        press("`")
+        press("A b")
+        press("SPC SPC")
+        XCTAssertEqual(owner.doc, "我喜欢你好我x你好Ab")
+        client.stop()
+    }
+}

@@ -44,3 +44,32 @@ jobs:
         env:
           # 缺 Emacs 或 websocket 包时算失败，不跳过
           REMOTE_IME_EMACS_E2E: '1'
+
+  macos:
+    name: macOS 客户端
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: 启用 corepack
+        run: corepack enable
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 编译输入法
+        run: clients/macos/build.sh
+
+      # Swift 单元测试，加上连真的服务端（小样本数据）的端到端测试
+      - name: 测试
+        run: node --test tools/test/macos.test.ts
+        env:
+          # 缺 swift 时算失败，不跳过
+          REMOTE_IME_MACOS_E2E: '1'

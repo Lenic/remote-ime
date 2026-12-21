@@ -1,0 +1,155 @@
+import XCTest
+@testable import RemoteImeCore
+
+final class KeyNameTests: XCTestCase {
+    func name(_ i: KeyInput, _ meta: MetaKey = .option) -> String? {
+        KeyName.describe(i, meta: meta)?.name
+    }
+
+    func testPlainCharacters() {
+        XCTAssertEqual(name(KeyInput(keyCode: 45, characters: "n", mods: [])), "n")
+        XCTAssertEqual(KeyName.describe(KeyInput(keyCode: 45, characters: "n", mods: []), meta: .option)?.printable, "n")
+        // 大写字母：S- 加小写，名字写成大写字母本身
+        let a = KeyName.describe(KeyInput(keyCode: 0, characters: "A", mods: [.shift]), meta: .option)!
+        XCTAssertEqual(a.name, "A")
+        XCTAssertEqual(a.printable, "A")
+        XCTAssertTrue(a.matches("A"))
+        XCTAssertTrue(a.matches("S-a"))
+        // Shift 打出的符号就是符号本身
+        let bang = KeyName.describe(KeyInput(keyCode: 18, characters: "!", mods: [.shift]), meta: .option)!
+        XCTAssertEqual(bang.name, "!")
+        XCTAssertTrue(bang.matches("!"))
+        // 别的键盘布局给的字符照用
+        XCTAssertEqual(name(KeyInput(keyCode: 43, characters: "，", mods: [])), "，")
+    }
+
+    func testSpecialKeys() {
+        XCTAssertEqual(name(key("RET")), "RET")
+        XCTAssertEqual(name(KeyInput(keyCode: 76, characters: "\u{3}", mods: [])), "RET")
+        XCTAssertEqual(name(key("SPC")), "SPC")
+        XCTAssertEqual(KeyName.describe(key("SPC"), meta: .option)?.printable, " ")
+        XCTAssertEqual(name(key("DEL")), "DEL")
+        XCTAssertEqual(name(key("<escape>")), "<escape>")
+        XCTAssertEqual(name(key("<left>")), "<left>")
+        XCTAssertEqual(name(KeyInput(keyCode: 121, characters: "\u{F72D}", mods: [])), "<next>")
+        XCTAssertEqual(name(KeyInput(keyCode: 116, characters: "\u{F72C}", mods: [])), "<prior>")
+        XCTAssertEqual(name(KeyInput(keyCode: 117, characters: "\u{F728}", mods: [.shift])), "S-<delete>")
+        XCTAssertNil(KeyName.describe(key("<left>"), meta: .option)?.printable)
+    }
+
+    func testMetaIsOptionByKeyCode() {
+        // ⌥F 打出的是 ƒ，按键码认
+        XCTAssertEqual(name(KeyInput(keyCode: 3, characters: "ƒ", mods: [.option])), "M-f")
+        // ⌥N 是死键（˜），也按键码认
+        XCTAssertEqual(name(KeyInput(keyCode: 45, characters: "˜", mods: [.option])), "M-n")
+        XCTAssertEqual(name(KeyInput(keyCode: 45, characters: "", mods: [.option])), "M-n")
+        // ⌥⇧D
+        let d = KeyName.describe(KeyInput(keyCode: 2, characters: "Î", mods: [.option, .shift]), meta: .option)!
+        XCTAssertEqual(d.name, "M-S-d")
+        XCTAssertTrue(d.matches("M-S-d"))
+        XCTAssertTrue(d.matches("M-D"))
+        XCTAssertNil(d.printable)
+        // M- 是 ⌥ 时 ⌘ 写成 s-，不在键位表里
+        XCTAssertEqual(name(KeyInput(keyCode: 3, characters: "f", mods: [.command])), "s-f")
+    }
+
+    func testMetaIsCommand() {
+        XCTAssertEqual(name(KeyInput(keyCode: 3, characters: "f", mods: [.command]), .command), "M-f")
+        XCTAssertEqual(name(KeyInput(keyCode: 3, characters: "ƒ", mods: [.option]), .command), "A-f")
+    }
+
+    func testControl() {
+        XCTAssertEqual(name(KeyInput(keyCode: 5, characters: "\u{7}", mods: [.control])), "C-g")
+        XCTAssertEqual(name(KeyInput(keyCode: 0, characters: "\u{1}", mods: [.control])), "C-a")
+        XCTAssertTrue(KeyName.describe(KeyInput(keyCode: 0, characters: "\u{1}", mods: [.control]), meta: .option)!.matches("C-a"))
+        // 认不出的键：功能键、死键没有字符
+        XCTAssertNil(name(KeyInput(keyCode: 122, characters: "\u{F704}", mods: [])))
+        XCTAssertNil(name(KeyInput(keyCode: 45, characters: "", mods: [])))
+    }
+
+    func testParse() {
+        XCTAssertEqual(KeyName.parse("M-S-d").mods, ["M", "S"])
+        XCTAssertEqual(KeyName.parse("M-S-d").base, "d")
+        XCTAssertEqual(KeyName.parse("M-D").mods, ["M", "S"])
+        XCTAssertEqual(KeyName.parse("SPC").base, "SPC")
+        XCTAssertEqual(KeyName.parse("SPC").mods, [])
+        XCTAssertEqual(KeyName.parse("S-<delete>").base, "<delete>")
+        XCTAssertEqual(KeyName.parse("C-g").mods, ["C"])
+        XCTAssertEqual(KeyName.parse("<left>").base, "<left>")
+    }
+}
+
+final class DisplayTests: XCTestCase {
+    func testRunsAndCursor() {
+        let units = [
+            Unit(kind: "hanzi", text: "张", keys: "vh", lockId: 1, lockStart: true),
+            Unit(kind: "hanzi", text: "三", keys: "sj", lockId: 1),
+            Unit(kind: "hanzi", text: "丰", keys: "fg", lockId: 2, lockStart: true, sep: true),
+            Unit(kind: "hanzi", text: "好", keys: "hk", sep: true),
+            Unit(kind: "pending", text: "n"),
+        ]
+        let m = Display.marked(SegmentState(units: units, cursor: 2, text: "张三丰好n"), separator: "·")
+        XCTAssertEqual(m.text, "张三·丰·好n")
+        // 光标在“丰”前面，画在分隔符右边
+        XCTAssertEqual(m.cursor, 3)
+        XCTAssertEqual(m.runs.map { [$0.location, $0.length] }, [[0, 2], [2, 1], [3, 1], [4, 3]])
+        XCTAssertEqual(m.runs.map(\.locked), [true, false, true, false])
+    }
+
+    func testCursorAtEndAndUTF16() {
+        let units = [Unit(kind: "hanzi", text: "𠀀", keys: "aa"), Unit(kind: "en", text: "x")]
+        let m = Display.marked(SegmentState(units: units, cursor: 2, text: "𠀀x"), separator: "·")
+        XCTAssertEqual(m.cursor, 3)
+        XCTAssertEqual(m.runs.count, 1)
+        XCTAssertEqual(m.runs[0].length, 3)
+        XCTAssertEqual(Display.marked(SegmentState(), separator: "·").runs, [])
+    }
+}
+
+final class ProtocolTests: XCTestCase {
+    func testDecodeHelloOkWithPartialConfig() throws {
+        let json = #"{"type":"hello.ok","seq":1,"version":2,"server":{"name":"remote-ime","version":"0.2.0"},"config":{"perPage":7,"keymap":{"commit":["RET","C-m"]},"newThing":1}}"#
+        guard case let .helloOk(version, name, _, config) = try ServerMessage.decode(Data(json.utf8)) else {
+            return XCTFail("不是 hello.ok")
+        }
+        XCTAssertEqual(version, 2)
+        XCTAssertEqual(name, "remote-ime")
+        XCTAssertEqual(config.perPage, 7)
+        XCTAssertEqual(config.doubleCancelMs, 500)
+        XCTAssertEqual(config.keymap["commit"], ["RET", "C-m"])
+        XCTAssertEqual(config.keymap["left"], ["M-b", "<left>"])
+    }
+
+    func testDecodeSegState() throws {
+        let data = try JSONSerialization.data(withJSONObject: stateMsg(5, "s1", [hz("你", "ni", lock: 2)], candidates: ["你", "呢"]))
+        guard case let .segState(seq, segId, state) = try ServerMessage.decode(data) else { return XCTFail() }
+        XCTAssertEqual(seq, 5)
+        XCTAssertEqual(segId, "s1")
+        XCTAssertEqual(state.units[0].lockId, 2)
+        XCTAssertEqual(state.candidates?.items.map(\.text), ["你", "呢"])
+        XCTAssertEqual(try ServerMessage.decode(Data(#"{"type":"whatever","seq":3}"#.utf8)), .unknown(type: "whatever", seq: 3))
+        XCTAssertThrowsError(try ServerMessage.decode(Data("nope".utf8)))
+    }
+
+    func testEncodeResume() {
+        let state = SegmentState(units: [Unit(kind: "hanzi", text: "你", keys: "ni", lockId: 1, lockStart: true, edited: true, sep: true)],
+                                 cursor: 1, lang: .zh, text: "你")
+        let o = ClientMessage.segResume(segId: "s1", state: state, context: "说").object(seq: 9)
+        XCTAssertEqual(o["type"] as? String, "seg.resume")
+        XCTAssertEqual(o["seq"] as? Int, 9)
+        XCTAssertEqual(o["cursor"] as? Int, 1)
+        XCTAssertEqual(o["context"] as? String, "说")
+        let u = (o["units"] as? [[String: Any]])?.first
+        XCTAssertEqual(u?["keys"] as? String, "ni")
+        XCTAssertEqual(u?["lockId"] as? Int, 1)
+        XCTAssertEqual(u?["edited"] as? Bool, true)
+        XCTAssertNil(u?["sep"]) // 服务端不认的字段不发
+        let start = ClientMessage.segStart(segId: "s2", lang: nil, context: nil, lastCommit: nil, keys: "n").object(seq: 1)
+        XCTAssertNil(start["lang"])
+        XCTAssertNil(start["context"])
+        XCTAssertEqual(start["keys"] as? String, "n")
+        let hello = ClientMessage.hello(password: "pw", clientVersion: "0.2.0").object(seq: 1)
+        XCTAssertEqual(hello["version"] as? Int, 2)
+        XCTAssertEqual((hello["client"] as? [String: String])?["name"], "macos")
+    }
+}

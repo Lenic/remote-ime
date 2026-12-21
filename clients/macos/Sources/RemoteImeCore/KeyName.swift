@@ -1,0 +1,133 @@
+// 按键名：把 macOS 的按键（键码、字符、修饰键）写成键位表用的 Emacs kbd 写法（M-f、C-g、M-S-d、<left>、SPC），
+// 再按“修饰键 + 基本键”和键位表比较（和 Emacs 客户端一样，见 docs/architecture.md 1.1 第 3 条）。
+//
+// macOS 其他应用里 M- 对应的修饰键是配置项 macosMeta（command 或 option，docs/architecture.md 第 2、9 节）。
+// 另一个修饰键（不当 M- 的那个）写成 Emacs 的 s-（⌘）或 A-（⌥），不在键位表里，段里不起作用。
+// 带修饰键时基本键按键码认，不按字符认：⌥ 会把字母变成特殊字符或死键（⌥N 变成 ˜），⌃ 会变成控制字符。
+// 键码表是美式（ANSI）键盘的物理位置。
+
+import Foundation
+
+public struct KeyMods: OptionSet, Hashable, Sendable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    public static let shift = KeyMods(rawValue: 1)
+    public static let control = KeyMods(rawValue: 2)
+    public static let option = KeyMods(rawValue: 4)
+    public static let command = KeyMods(rawValue: 8)
+}
+
+public enum MetaKey: String, Sendable {
+    case command, option
+}
+
+/// 一次按键，从 NSEvent 取：键码、characters（带 Shift、按当前键盘布局）、修饰键。
+public struct KeyInput: Equatable, Sendable {
+    public var keyCode: UInt16
+    public var characters: String?
+    public var mods: KeyMods
+
+    public init(keyCode: UInt16, characters: String?, mods: KeyMods) {
+        self.keyCode = keyCode
+        self.characters = characters
+        self.mods = mods
+    }
+}
+
+/// 一个按键：修饰键（C M S s A）加基本键（a、1、SPC、<left> 这样）。printable 是输入到段里的字符。
+public struct KeyPress: Equatable, Sendable {
+    public var mods: Set<Character>
+    public var base: String
+    /// 不带 C- M- s- A- 时能直接输入的字符（字母带上大小写，空格是 " "）；没有就是 nil
+    public var printable: String?
+
+    public init(mods: Set<Character>, base: String, printable: String? = nil) {
+        self.mods = mods
+        self.base = base
+        self.printable = printable
+    }
+
+    /// Emacs 的写法，修饰键按 C M S s A 的顺序：M-S-d、C-g、<left>、a、A（大写字母直接写）。
+    public var name: String {
+        if let p = printable, mods.isSubset(of: ["S"]), p != " " { return p }
+        var s = ""
+        for m in "CMSsA" where mods.contains(m) { s += "\(m)-" }
+        return s + base
+    }
+
+    /// 和键位表里的一个键（Emacs 写法）是不是同一个键。
+    public func matches(_ kbd: String) -> Bool {
+        let k = KeyName.parse(kbd)
+        return k.mods == mods && k.base == base
+    }
+}
+
+public enum KeyName {
+    /// 不是字符的键：回车、Tab、空格、退格、方向键等。
+    public static let special: [UInt16: String] = [
+        36: "RET", 76: "RET", 48: "TAB", 49: "SPC", 51: "DEL", 117: "<delete>", 53: "<escape>",
+        123: "<left>", 124: "<right>", 125: "<down>", 126: "<up>",
+        116: "<prior>", 121: "<next>", 115: "<home>", 119: "<end>",
+    ]
+
+    /// 美式键盘上字符键的键码 → 不带 Shift 时的字符。
+    public static let ansi: [UInt16: String] = [
+        0: "a", 1: "s", 2: "d", 3: "f", 4: "h", 5: "g", 6: "z", 7: "x", 8: "c", 9: "v", 11: "b", 12: "q", 13: "w",
+        14: "e", 15: "r", 16: "y", 17: "t", 18: "1", 19: "2", 20: "3", 21: "4", 22: "6", 23: "5", 24: "=", 25: "9",
+        26: "7", 27: "-", 28: "8", 29: "0", 30: "]", 31: "o", 32: "u", 33: "[", 34: "i", 35: "p", 37: "l", 38: "j",
+        39: "'", 40: "k", 41: ";", 42: "\\", 43: ",", 44: "/", 45: "n", 46: "m", 47: ".", 50: "`",
+    ]
+
+    /// 按 macosMeta 把一次按键写成 KeyPress；认不出的键（死键没有字符、功能键）返回 nil。
+    public static func describe(_ input: KeyInput, meta: MetaKey) -> KeyPress? {
+        var mods = Set<Character>()
+        if input.mods.contains(.control) { mods.insert("C") }
+        let metaHeld = meta == .command ? input.mods.contains(.command) : input.mods.contains(.option)
+        if metaHeld { mods.insert("M") }
+        if meta == .option && input.mods.contains(.command) { mods.insert("s") }
+        if meta == .command && input.mods.contains(.option) { mods.insert("A") }
+        let shift = input.mods.contains(.shift)
+
+        if let base = special[input.keyCode] {
+            if shift { mods.insert("S") }
+            return KeyPress(mods: mods, base: base, printable: base == "SPC" && mods.isEmpty ? " " : nil)
+        }
+        if mods.isEmpty {
+            // 不带 ⌃ ⌘ ⌥（或只带 Shift）：用应用给的字符，大小写、键盘布局都对
+            guard let c = input.characters, c.count == 1, let ch = c.first, isPrintable(ch) else { return nil }
+            let s = String(ch)
+            let lower = s.lowercased()
+            // 大写字母记成 S- 加小写（和 Emacs 写法 M-S-d 一样比较）；Shift 打出的符号（! ? 等）就是这个字符本身
+            if s != lower { return KeyPress(mods: ["S"], base: lower, printable: s) }
+            return KeyPress(mods: [], base: s, printable: s)
+        }
+        // 带修饰键：按键码认
+        guard let base = ansi[input.keyCode] else { return nil }
+        if shift { mods.insert("S") }
+        return KeyPress(mods: mods, base: base)
+    }
+
+    /// 能输入的字符：不是控制字符，也不是方向键这类功能键的私用区字符（U+F700 起）。
+    static func isPrintable(_ ch: Character) -> Bool {
+        guard let u = ch.unicodeScalars.first else { return false }
+        if u.properties.generalCategory == .control { return false }
+        if (0xF700...0xF8FF).contains(u.value) { return false }
+        return true
+    }
+
+    /// 解析 Emacs 写法：M-S-d → (M S, d)；M-D 也是 (M S, d)；<left>、SPC 原样。
+    public static func parse(_ kbd: String) -> (mods: Set<Character>, base: String) {
+        var mods = Set<Character>()
+        var rest = Substring(kbd)
+        while rest.count > 2, let m = rest.first, "ACHMSs".contains(m), rest.dropFirst().first == "-" {
+            mods.insert(m)
+            rest = rest.dropFirst(2)
+        }
+        var base = String(rest)
+        if base.count == 1, base != base.lowercased() {
+            mods.insert("S")
+            base = base.lowercased()
+        }
+        return (mods, base)
+    }
+}

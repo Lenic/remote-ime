@@ -1,0 +1,102 @@
+// IMK 的输入控制器：系统给每个文本输入会话（一个文本框）建一个。它只做外壳的事：
+// 把按键交给共用的客户端状态机（ImeClient），把段画成 marked text，上屏，读光标前的文字。
+
+import Cocoa
+import InputMethodKit
+import RemoteImeCore
+
+@objc(RemoteImeController)
+final class RemoteImeController: IMKInputController, SegmentOwner {
+    private static let notFound = NSRange(location: NSNotFound, length: NSNotFound)
+
+    override func recognizedEvents(_ sender: Any!) -> Int {
+        Int(NSEvent.EventTypeMask.keyDown.rawValue)
+    }
+
+    override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
+        guard let event = event, event.type == .keyDown else { return false }
+        let f = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        var mods: KeyMods = []
+        if f.contains(.shift) { mods.insert(.shift) }
+        if f.contains(.control) { mods.insert(.control) }
+        if f.contains(.option) { mods.insert(.option) }
+        if f.contains(.command) { mods.insert(.command) }
+        let input = KeyInput(keyCode: event.keyCode, characters: event.characters, mods: mods)
+        return Ime.shared.client.handle(input, owner: self)
+    }
+
+    /// 系统要求结束这一段：点了别处、换了文本框或应用。按显示的文字上屏。
+    override func commitComposition(_ sender: Any!) {
+        Ime.shared.client.commitComposition(owner: self)
+    }
+
+    override func deactivateServer(_ sender: Any!) {
+        Ime.shared.client.commitComposition(owner: self)
+        super.deactivateServer(sender)
+    }
+
+    // MARK: - 输入法菜单
+
+    override func menu() -> NSMenu! {
+        let menu = NSMenu()
+        let status = NSMenuItem(title: Ime.shared.statusLine, action: nil, keyEquivalent: "")
+        status.isEnabled = false
+        menu.addItem(status)
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "设置服务端…", action: #selector(showSettings(_:)), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "重新连接", action: #selector(reconnect(_:)), keyEquivalent: ""))
+        return menu
+    }
+
+    @objc func showSettings(_ sender: Any?) {
+        // 菜单关掉以后再弹，免得和菜单的事件循环搅在一起
+        DispatchQueue.main.async { Ime.shared.showSettingsDialog() }
+    }
+
+    @objc func reconnect(_ sender: Any?) {
+        Ime.shared.client.reconnect()
+    }
+
+    // MARK: - SegmentOwner
+
+    private var textClient: (IMKTextInput & NSObjectProtocol)? { client() }
+
+    func contextBefore(max: Int) -> String? {
+        guard max > 0, let c = textClient else { return max > 0 ? nil : "" }
+        let sel = c.selectedRange()
+        guard sel.location != NSNotFound else { return nil }
+        let start = Swift.max(0, sel.location - max)
+        if sel.location == start { return "" }
+        let range = NSRange(location: start, length: sel.location - start)
+        // 有的应用只实现其中一个（第 0 步实测两种都试）
+        if let s = c.attributedSubstring(from: range)?.string { return s }
+        var actual = NSRange(location: NSNotFound, length: 0)
+        return c.string(from: range, actualRange: &actual)
+    }
+
+    func show(_ state: SegmentState, config: Config) {
+        guard let c = textClient else { return }
+        let m = Display.marked(state, separator: config.separator)
+        let s = NSMutableAttributedString(string: m.text)
+        for (i, r) in m.runs.enumerated() {
+            // 自己指定粗细（第 0 步画法 1：TextEdit、Safari、Chrome、Electron、Telegram 都分得清）
+            let style = r.locked ? NSUnderlineStyle.thick : NSUnderlineStyle.single
+            s.addAttributes([.underlineStyle: style.rawValue, .markedClauseSegment: i],
+                            range: NSRange(location: r.location, length: r.length))
+        }
+        c.setMarkedText(s, selectionRange: NSRange(location: m.cursor, length: 0), replacementRange: Self.notFound)
+    }
+
+    func clear() {
+        textClient?.setMarkedText("", selectionRange: NSRange(location: 0, length: 0), replacementRange: Self.notFound)
+    }
+
+    func insert(_ text: String) {
+        guard let c = textClient else { return }
+        if text.isEmpty {
+            clear()
+        } else {
+            c.insertText(text, replacementRange: Self.notFound)
+        }
+    }
+}
