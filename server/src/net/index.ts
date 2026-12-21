@@ -9,3 +9,4 @@ export {
 } from './server.ts';
 export { runQuery, type QueryContext } from './query.ts';
 export { lastChars, Session, type SessionDeps } from './session.ts';
+export { serveWeb, WEB_FILES, WEB_PREFIX } from './web.ts';

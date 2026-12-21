@@ -1,0 +1,161 @@
+// 候选条（docs/architecture.md 第 1 节、1.2 节）：浮动面板里放一个 WKWebView，页面是服务端提供的
+// server/web/bar.html，加载一次后常驻。外壳把 seg.state 里的候选（Display.barPayload）交给页面的
+// remoteIme.render，页面画完回报大小，外壳据此调面板大小、放到光标那一行下面。
+//
+// 面板一直留在屏幕上，收起时只把透明度设成 0（第 0 步：省掉每次重新显示窗口的耗时）；
+// 不接收鼠标、不抢焦点。页面加载失败（服务端没开）时，连上服务端后再加载一次。
+
+import Cocoa
+import WebKit
+
+public final class CandidatePanel: NSObject, WKNavigationDelegate {
+    /// 页面发来的消息（ready / size / shown），测试和调试用。
+    public var onMessage: ((String, [String: Any]) -> Void)?
+    /// 页面加载好了、可以画了。
+    public private(set) var ready = false
+    /// 正在显示（透明度不是 0）。
+    public private(set) var visible = false
+
+    private let panel: NSPanel
+    private let web: WKWebView
+    private var pageURL: URL?
+    private var loading = false
+    /// 还没加载好时要画的内容，加载好了马上画
+    private var pendingPayload: String?
+    /// 最近一次要画的是第几次（页面回报大小时带回来，过期的不管）
+    private var renderId = 0
+    private var wantVisible = false
+    private var lineRect = NSRect.zero
+
+    public override init() {
+        let config = WKWebViewConfiguration()
+        let ucc = WKUserContentController()
+        config.userContentController = ucc
+        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 10, height: 10),
+                        styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)))
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        panel.alphaValue = 0
+        web = WKWebView(frame: panel.contentView!.bounds, configuration: config)
+        web.autoresizingMask = [.width, .height]
+        web.setValue(false, forKey: "drawsBackground")
+        super.init()
+        ucc.add(WeakHandler(self), name: "remoteIme")
+        web.navigationDelegate = self
+        panel.contentView!.addSubview(web)
+        panel.orderFrontRegardless()
+    }
+
+    /// 加载候选条页面（地址变了，或者上次没加载成功时）。
+    public func load(_ url: URL) {
+        if url == pageURL && (ready || loading) { return }
+        pageURL = url
+        ready = false
+        loading = true
+        web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5))
+    }
+
+    /// 上次没加载成功就再加载一次（连上服务端时调）。
+    public func reloadIfNeeded() {
+        guard let url = pageURL, !ready, !loading else { return }
+        load(url)
+    }
+
+    /// 画候选条，放在 lineRect（屏幕坐标，光标那一行）下面；下面放不下就放上面。
+    public func show(payload: String, below lineRect: NSRect) {
+        self.lineRect = lineRect
+        wantVisible = true
+        if !panel.isVisible { panel.orderFrontRegardless() }
+        guard ready else {
+            pendingPayload = payload
+            return
+        }
+        render(payload)
+    }
+
+    public func hide() {
+        wantVisible = false
+        pendingPayload = nil
+        if visible {
+            panel.alphaValue = 0
+            visible = false
+        }
+    }
+
+    /// 测试用：在页面里跑一段 JS。
+    public func evaluate(_ js: String, completion: @escaping (Any?, Error?) -> Void) {
+        web.evaluateJavaScript(js, completionHandler: completion)
+    }
+
+    private func render(_ payload: String) {
+        renderId += 1
+        // payload 是 JSON，本身就是合法的 JS 表达式；id 换成这次的
+        web.evaluateJavaScript("remoteIme.render(Object.assign(\(payload), {id: \(renderId)}))", completionHandler: nil)
+    }
+
+    fileprivate func receive(_ body: Any) {
+        guard let m = body as? [String: Any], let type = m["type"] as? String else { return }
+        switch type {
+        case "ready":
+            ready = true
+            loading = false
+            if let p = pendingPayload, wantVisible {
+                pendingPayload = nil
+                render(p)
+            }
+        case "size":
+            guard (m["id"] as? Int) == renderId, wantVisible,
+                  let w = (m["w"] as? NSNumber)?.doubleValue, let h = (m["h"] as? NSNumber)?.doubleValue, w > 0, h > 0 else { break }
+            layout(size: NSSize(width: w, height: h))
+            if !visible {
+                panel.alphaValue = 1
+                visible = true
+            }
+        default:
+            break
+        }
+        onMessage?(type, m)
+    }
+
+    private func layout(size: NSSize) {
+        var origin = NSPoint(x: lineRect.minX, y: lineRect.minY - size.height - 2)
+        let screen = NSScreen.screens.first { $0.frame.contains(lineRect.origin) } ?? NSScreen.main
+        if let vf = screen?.visibleFrame {
+            if origin.y < vf.minY { origin.y = lineRect.maxY + 2 }
+            origin.x = min(max(origin.x, vf.minX), vf.maxX - size.width)
+        }
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+    }
+
+    // MARK: - WKNavigationDelegate
+
+    public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        loading = false
+    }
+
+    public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        loading = false
+    }
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // 网页进程崩了：下次连上服务端时重新加载
+        ready = false
+        loading = false
+        hide()
+    }
+}
+
+/// WKUserContentController 强引用消息处理者，用一个弱引用的转手免得循环引用。
+private final class WeakHandler: NSObject, WKScriptMessageHandler {
+    weak var target: CandidatePanel?
+    init(_ target: CandidatePanel) { self.target = target }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.receive(message.body)
+    }
+}

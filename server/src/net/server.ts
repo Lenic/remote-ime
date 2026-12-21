@@ -1,5 +1,5 @@
 // 连接层（docs/architecture.md 第 1、3、6.3、7 节）：一个 HTTP 服务器、一个端口，WebSocket 升级在同一个端口上
-// （候选条和设置页的网页以后也挂在这里）。RxJS 只用在这一层：
+// （网页在 /web/ 下，见 web.ts）。RxJS 只用在这一层：
 //
 //   每个连接收到的帧是一个流：第一帧必须是 hello（helloTimeoutMs 内），之后 concatMap 按顺序交给 Session
 //   空闲超时：客户端每 heartbeatMs 发一次 ping，超过 heartbeatMs × (heartbeatMisses + 1) 什么都没收到就断开
@@ -22,6 +22,7 @@ import {
   type HelloErrCode, type HelloMsg, type ServerMessage,
 } from './protocol.ts';
 import { Session } from './session.ts';
+import { serveWeb } from './web.ts';
 
 /** 服务端的名字和版本，随 hello.ok 下发。 */
 export const SERVER_NAME = 'remote-ime';
@@ -86,10 +87,17 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
   const helloTimeoutMs = opts.helloTimeoutMs ?? HELLO_TIMEOUT_MS;
   const { core, config } = opts;
 
-  const http: Server = createServer((_req, res) => {
-    // 网页（候选条、设置页）在第 3、4 步挂上来，现在只回一行字
-    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
-    res.end(`${SERVER_NAME} ${SERVER_VERSION}：WebSocket 协议版本 ${PROTOCOL_VERSION}\n`);
+  const http: Server = createServer((req, res) => {
+    // /web/ 下是网页（候选条；设置页在第 4 步），别的路径只回一行字
+    serveWeb(req, res).then((done) => {
+      if (done) return;
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end(`${SERVER_NAME} ${SERVER_VERSION}：WebSocket 协议版本 ${PROTOCOL_VERSION}\n`);
+    }, (err: unknown) => {
+      log(`网页出错：${err instanceof Error ? err.message : String(err)}`);
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
   });
   const wss = new WebSocketServer({ server: http, maxPayload: MAX_MESSAGE_BYTES });
   const live = new Set<{ ws: WebSocket; sub: Subscription; session: Session | null }>();

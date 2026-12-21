@@ -2,11 +2,14 @@
 
 import Cocoa
 import RemoteImeCore
+import RemoteImeUI
 
 final class Ime {
     static let shared = Ime()
 
     let client: ImeClient
+    /// 候选条：整个进程一个，跟着有段的那个文本框走
+    let panel = CandidatePanel()
 
     private init() {
         client = ImeClient(
@@ -19,7 +22,20 @@ final class Ime {
     }
 
     func start() {
+        client.onChange = { [weak self] in
+            // 连上服务端时，候选条页面上次没加载成功就再加载
+            guard let self = self, self.client.link == .online else { return }
+            self.panel.reloadIfNeeded()
+        }
+        loadPanel()
         client.reconnect()
+    }
+
+    /// 按现在的服务端地址加载候选条页面。
+    func loadPanel() {
+        if let ws = URL(string: Settings.serverURL), let page = Display.barPageURL(webSocket: ws) {
+            panel.load(page)
+        }
     }
 
     /// 输入法菜单第一行：连接状态和最近的提示。
@@ -62,6 +78,7 @@ final class Ime {
                 a.runModal()
             }
         }
+        loadPanel()
         client.reconnect()
     }
 }
