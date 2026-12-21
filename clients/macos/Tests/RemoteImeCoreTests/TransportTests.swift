@@ -1,5 +1,6 @@
 // 连不上时菜单第一行写的原因：说成人话、告诉人该查什么。
 
+import Darwin
 import Foundation
 import XCTest
 @testable import RemoteImeCore
@@ -23,7 +24,7 @@ final class TransportTests: XCTestCase {
     /// 真的去连一个没人听的端口：回调的原因是“服务端没在跑？”
     func testRefusedPortSaysServerIsNotRunning() {
         // 先占一个端口再关掉，拿到一个本机上肯定没人听的端口
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_addr.s_addr = inet_addr("127.0.0.1")
@@ -31,12 +32,12 @@ final class TransportTests: XCTestCase {
         var len = socklen_t(MemoryLayout<sockaddr_in>.size)
         withUnsafeMutablePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { p in
-                _ = bind(fd, p, len)
-                _ = getsockname(fd, p, &len)
+                _ = Darwin.bind(fd, p, len)
+                _ = Darwin.getsockname(fd, p, &len)
             }
         }
         let port = UInt16(bigEndian: addr.sin_port)
-        close(fd)
+        Darwin.close(fd)
 
         let t = WebSocketTransport(url: URL(string: "ws://127.0.0.1:\(port)")!)
         var why: String?
