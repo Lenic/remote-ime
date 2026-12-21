@@ -71,3 +71,31 @@ final class CandidatePanelTests: XCTestCase {
         XCTAssertNil(Display.barPayload(state, config: Config()))
     }
 }
+
+final class SegmentInPanelTests: XCTestCase {
+    /// 终端里段画在悬浮条里：没有候选时也画，锁定的字粗线、光标在分隔符右边。
+    func testSegmentRow() throws {
+        guard let ws = ProcessInfo.processInfo.environment["REMOTE_IME_TEST_URL"].flatMap(URL.init(string:)) else {
+            throw XCTSkip("没有 REMOTE_IME_TEST_URL")
+        }
+        _ = NSApplication.shared
+        let panel = CandidatePanel()
+        var sizes = 0
+        panel.onMessage = { type, _ in if type == "size" { sizes += 1 } }
+        panel.load(try XCTUnwrap(Display.barPageURL(webSocket: ws)))
+        let end = Date().addingTimeInterval(10)
+        while !panel.ready && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertTrue(panel.ready)
+        let state = SegmentState(units: [Unit(kind: "hanzi", text: "你", keys: "ni", lockId: 1, lockStart: true),
+                                         Unit(kind: "hanzi", text: "好", keys: "hk", sep: true)],
+                                 cursor: 1, lang: .zh, candidates: nil, text: "你好")
+        panel.show(payload: try XCTUnwrap(Display.barPayload(state, config: Config(), withSegment: true)),
+                   below: NSRect(x: 200, y: 400, width: 2, height: 18))
+        while sizes < 1 && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertTrue(panel.visible)
+        var html: String?
+        panel.evaluate("document.querySelector('.seg').innerHTML") { r, _ in html = r as? String }
+        while html == nil && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertEqual(html, #"<span class="lk">你</span><span class="ul sep">·</span><span class="caret"></span><span class="ul">好</span>"#)
+    }
+}

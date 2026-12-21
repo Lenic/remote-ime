@@ -97,6 +97,8 @@ public struct Config: Decodable, Equatable, Sendable {
     public var keyTimeoutMs = 1000
     public var undoWindowMs = 2000
     public var lastCommitTtlMs = 60_000
+    /// 段画在自己的悬浮条里的应用（bundle id），默认是终端
+    public var panelApps = Config.defaultPanelApps
     /// 段内操作 → 按键（Emacs 的 kbd 写法）
     public var keymap: [String: [String]] = Config.defaultKeymap
 
@@ -117,11 +119,16 @@ public struct Config: Decodable, Equatable, Sendable {
         "commit": ["RET"],
     ]
 
+    public static let defaultPanelApps = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "com.github.wez.wezterm",
+        "org.alacritty", "net.kovidgoyal.kitty", "dev.warp.Warp-Stable",
+    ]
+
     public init() {}
 
     enum CodingKeys: String, CodingKey {
         case autoSpace, barOrientation, englishKey, endPunct, doubleCancelMs, contextChars, macosMeta, perPage, separator
-        case heartbeatMs, heartbeatMisses, keyTimeoutMs, undoWindowMs, lastCommitTtlMs, keymap
+        case heartbeatMs, heartbeatMisses, keyTimeoutMs, undoWindowMs, lastCommitTtlMs, panelApps, keymap
     }
 
     public init(from decoder: Decoder) throws {
@@ -142,6 +149,7 @@ public struct Config: Decodable, Equatable, Sendable {
         keyTimeoutMs = v(.keyTimeoutMs, d.keyTimeoutMs)
         undoWindowMs = v(.undoWindowMs, d.undoWindowMs)
         lastCommitTtlMs = v(.lastCommitTtlMs, d.lastCommitTtlMs)
+        panelApps = v(.panelApps, d.panelApps)
         // 键位表按操作叠在默认值上（服务端下发的是完整的，这里只是兜底）
         keymap = Config.defaultKeymap.merging(v(.keymap, [String: [String]]())) { _, new in new }
     }

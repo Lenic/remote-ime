@@ -14,3 +14,11 @@ export interface Bar {
 
 export function escapeHtml(t: string): string;
 export function barHtml(bar: Bar, orientation?: 'horizontal' | 'vertical'): string;
+
+export interface SegmentView {
+  units: { text: string; locked?: boolean; sep?: boolean }[];
+  cursor: number;
+  separator?: string;
+}
+
+export function segmentHtml(seg: SegmentView): string;

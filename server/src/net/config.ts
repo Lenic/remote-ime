@@ -68,11 +68,19 @@ export interface Config {
   undoWindowMs: number;
   /** 读不到光标前文字时，上次提交的段在服务端内存里保留多久（毫秒） */
   lastCommitTtlMs: number;
+  /** macOS：段和候选都画在客户端自己的悬浮条里、应用里不放未确认文字的应用（bundle id），默认是终端 */
+  panelApps: string[];
   keymap: Required<Keymap>;
 }
 
 /** 改配置时给的局部配置：键位表也可以只给几个操作。 */
 export type ConfigPatch = Partial<Omit<Config, 'keymap'>> & { keymap?: Keymap };
+
+/** 默认的悬浮条应用：自带的终端名单（docs/architecture.md 第 9 节），设置页可以加进或移出。 */
+export const DEFAULT_PANEL_APPS: readonly string[] = [
+  'com.apple.Terminal', 'com.googlecode.iterm2', 'com.mitchellh.ghostty', 'com.github.wez.wezterm',
+  'org.alacritty', 'net.kovidgoyal.kitty', 'dev.warp.Warp-Stable',
+];
 
 export const DEFAULT_CONFIG: Readonly<Config> = {
   autoSpace: true,
@@ -89,6 +97,7 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
   keyTimeoutMs: 1000,
   undoWindowMs: 2000,
   lastCommitTtlMs: 60_000,
+  panelApps: [...DEFAULT_PANEL_APPS],
   keymap: structuredClone(DEFAULT_KEYMAP) as Required<Keymap>,
 };
 
@@ -112,6 +121,7 @@ const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   keyTimeoutMs: intIn(200, 10_000),
   undoWindowMs: intIn(0, 10_000),
   lastCommitTtlMs: intIn(0, 3_600_000),
+  panelApps: (v) => Array.isArray(v) && v.length <= 200 && v.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 256),
   keymap: (v) =>
     typeof v === 'object' && v !== null && !Array.isArray(v)
     && Object.entries(v).every(([op, keys]) => op in DEFAULT_KEYMAP && Array.isArray(keys) && keys.every((k) => typeof k === 'string' && k.length > 0)),

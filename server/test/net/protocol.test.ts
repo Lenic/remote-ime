@@ -133,6 +133,8 @@ describe('配置', () => {
     assert.equal(c.keyTimeoutMs, 1000);
     assert.equal(c.undoWindowMs, 2000);
     assert.equal(c.lastCommitTtlMs, 60_000);
+    assert.ok(c.panelApps.includes('com.mitchellh.ghostty'));
+    assert.ok(c.panelApps.includes('com.apple.Terminal'));
     assert.deepEqual(c.keymap.deleteWord, ['M-S-d']);
     assert.deepEqual(c.keymap.undoLock, ['C-g', '<escape>']);
   });
@@ -156,9 +158,12 @@ describe('配置', () => {
     assert.throws(() => cs.set({ nope: 1 } as never), /不认识的配置项/);
     assert.throws(() => checkConfig({ keymap: { fly: ['x'] } as never }), /keymap/);
     assert.throws(() => checkConfig({ separator: '··' }), /separator/);
+    assert.throws(() => checkConfig({ panelApps: ['ok', ''] }), /panelApps/);
+    cs.set({ panelApps: ['com.example.term'] }); // 设置页（第 4 步）改应用名单
+    assert.deepEqual(cs.get().panelApps, ['com.example.term']);
     cs.reset();
     assert.equal(store.setting('config'), undefined);
-    assert.equal(seen.length, 4);
+    assert.equal(seen.length, 5);
     sub.unsubscribe();
     store.close();
   });
