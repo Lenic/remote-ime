@@ -1,0 +1,96 @@
+;;; ime-e2e-test.el --- ime.el 连真的服务端（小样本数据）  -*- lexical-binding: t; -*-
+
+;; 由 tools/test/emacs-e2e.test.ts 启动：它先起一个用小样本数据的服务端，
+;; 再用环境变量 REMOTE_IME_TEST_URL、REMOTE_IME_TEST_PASSWORD 把地址和密码交给这里。
+;; 需要 websocket 包。按键走 Emacs 真的命令循环（`execute-kbd-macro'）。
+;;
+;; 小样本词库的双拼键：我 wo、喜 xi、欢 hr、你 ni、好 hk（见 server/test/learn/fixtures.ts）。
+
+;;; Code:
+
+(require 'ert)
+(require 'ime)
+
+(defun ime-e2e--wait (pred &optional seconds)
+  "等到 PRED 为真，最多 SECONDS 秒（默认 5）。"
+  (let ((deadline (+ (float-time) (or seconds 5))))
+    (while (and (not (funcall pred)) (< (float-time) deadline))
+      (accept-process-output nil 0.02))
+    (funcall pred)))
+
+(defun ime-e2e--idle-p ()
+  (and (eq ime--link 'online) (not ime--pending) (not ime--queue) (not ime--resuming)))
+
+(defun ime-e2e--press (keys)
+  "按 KEYS（kbd 写法），等所有回复回来。"
+  (execute-kbd-macro (kbd keys))
+  (should (ime-e2e--wait #'ime-e2e--idle-p)))
+
+(defun ime-e2e--shown ()
+  "段现在显示的文字（不带分隔符）。"
+  (alist-get 'text (plist-get ime--seg :state)))
+
+(defmacro ime-e2e--with (&rest body)
+  (declare (indent 0))
+  `(let ((ime-server-url (getenv "REMOTE_IME_TEST_URL"))
+         (ime-password (getenv "REMOTE_IME_TEST_PASSWORD"))
+         (ime-reconnect-delays '(0.1)))
+     (unless ime-server-url (ert-skip "没有 REMOTE_IME_TEST_URL"))
+     (let ((buf (generate-new-buffer "*ime-e2e*")))
+       (unwind-protect
+           (progn
+             (switch-to-buffer buf)
+             (ime-mode 1)
+             (should (ime-e2e--wait (lambda () (eq ime--link 'online))))
+             ,@body)
+         (ime-disconnect)
+         (setq ime--seg nil)
+         (kill-buffer buf)))))
+
+(ert-deftest ime-e2e-type-and-commit ()
+  (ime-e2e--with
+    (insert "说：")
+    (ime-e2e--press "w o x i h r")
+    (should (equal (ime-e2e--shown) "我喜欢"))
+    (should (equal (buffer-string) "说："))
+    (ime-e2e--press "RET")
+    (should-not ime--seg)
+    (should (equal (buffer-string) "说：我喜欢"))
+    (should (= (point) (point-max)))))
+
+(ert-deftest ime-e2e-double-c-g-cancels ()
+  (ime-e2e--with
+    (ime-e2e--press "n i h k")
+    (should (equal (ime-e2e--shown) "你好"))
+    (ime-e2e--press "C-g C-g")
+    (should-not ime--seg)
+    (should (equal (buffer-string) ""))))
+
+(ert-deftest ime-e2e-reconnect-resumes ()
+  (ime-e2e--with
+    (ime-e2e--press "n i")
+    (should (equal (ime-e2e--shown) "你"))
+    ;; 连接断掉：段留着，自动重连后用 seg.resume 接着编辑
+    (websocket-close ime--conn)
+    (should (ime-e2e--wait (lambda () (eq ime--link 'offline)) 2))
+    (should ime--seg)
+    (should (ime-e2e--wait #'ime-e2e--idle-p 5))
+    (ime-e2e--press "h k")
+    (should (equal (ime-e2e--shown) "你好"))
+    (ime-e2e--press "SPC")
+    (should (equal (buffer-string) "你好"))))
+
+(ert-deftest ime-e2e-offline-enter-commits-shown-text ()
+  (ime-e2e--with
+    (ime-e2e--press "w o x")
+    (should (equal (ime-e2e--shown) "我x"))
+    ;; 断开且不重连：Enter 按显示的文字上屏（需求 5.6）
+    (setq ime--want-connection nil)
+    (websocket-close ime--conn)
+    (should (ime-e2e--wait (lambda () (eq ime--link 'offline)) 2))
+    (execute-kbd-macro (kbd "a RET"))
+    (should-not ime--seg)
+    (should (equal (buffer-string) "我x"))))
+
+(provide 'ime-e2e-test)
+;;; ime-e2e-test.el ends here

@@ -1,0 +1,455 @@
+;;; ime-test.el --- ime.el 的单元测试（假连接，不需要服务端和 websocket 包）  -*- lexical-binding: t; -*-
+
+;; 跑法（仓库根目录）：
+;;   emacs -Q --batch -L clients/emacs -l clients/emacs/test/ime-test.el -f ert-run-tests-batch-and-exit
+;;
+;; 连接换成假的：记下客户端发的每条消息，测试里手动调回调来模拟服务端。
+;; 按键不走 Emacs 的命令循环，直接调 `ime--seg-input'、`ime-self-insert' 这些函数；
+;; 键位是否生效用 `key-binding' 查。
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'ime)
+
+;;;; 假连接和假时间
+
+(defvar ime-test--sent nil "客户端发出的消息（已解析），最新的在最后。")
+(defvar ime-test--conn nil "假连接：plist :on-open :on-message :on-close :closed。")
+(defvar ime-test--opens 0 "开过几次连接。")
+(defvar ime-test--time 1000.0)
+
+(defun ime-test--open (_url on-open on-message on-close)
+  (setq ime-test--opens (1+ ime-test--opens))
+  (setq ime-test--conn (list :on-open on-open :on-message on-message :on-close on-close)))
+
+(defun ime-test--send (_conn text)
+  (setq ime-test--sent (append ime-test--sent (list (ime--decode text)))))
+
+(defun ime-test--close (conn)
+  (plist-put conn :closed t))
+
+(defconst ime-test--config
+  '((autoSpace . t) (doubleCancelMs . 500) (contextChars . 5) (separator . "·")
+    (heartbeatMs . 5000) (heartbeatMisses . 2) (keyTimeoutMs . 1000) (englishKey . "`")
+    (keymap . ((right . ["M-f" "<right>"]) (left . ["M-b" "<left>"]) (start . ["C-a"]) (end . ["C-e"])
+               (candNext . ["C-f" "<down>"]) (candPrev . ["C-b" "<up>"])
+               (pageNext . ["M-n" "<next>"]) (pagePrev . ["M-p" "<prior>"])
+               (space . ["SPC"]) (deleteLeft . ["DEL"]) (deleteRight . ["C-d"]) (deleteWord . ["M-S-d"])
+               (undoLock . ["C-g" "<escape>"]) (commit . ["RET"]))))
+  "服务端下发的配置（hello.ok 里的样子；contextChars 故意设小）。")
+
+(defun ime-test--server (obj)
+  "服务端发来一条消息。"
+  (funcall (plist-get ime-test--conn :on-message) ime-test--conn
+           (json-serialize obj :null-object :null :false-object :false)))
+
+(defun ime-test--last () (car (last ime-test--sent)))
+
+(defun ime-test--last-seq () (alist-get 'seq (ime-test--last)))
+
+(defun ime-test--types () (mapcar (lambda (m) (alist-get 'type m)) ime-test--sent))
+
+(defmacro ime-test--with (&rest body)
+  "在干净的状态下、开着 ime-mode 的临时 buffer 里跑 BODY。"
+  (declare (indent 0))
+  `(let ((ime-transport (list :open #'ime-test--open :send #'ime-test--send :close #'ime-test--close))
+         (ime-now-function (lambda () ime-test--time))
+         (ime-password "pw")
+         (ime-test--sent nil) (ime-test--conn nil) (ime-test--opens 0) (ime-test--time 1000.0))
+     (setq ime--link 'offline ime--conn nil ime--want-connection nil ime--config nil
+           ime--seg nil ime--pending nil ime--queue nil ime--resuming nil ime--lang 'zh
+           ime--seq 0 ime--last-undo-lock nil ime--session-password nil ime--reconnect-attempt 0)
+     (ime--rebuild-seg-map)
+     (unwind-protect
+         (with-temp-buffer
+           (ime-mode 1)
+           ,@body)
+       (ime--cancel-reconnect)
+       (ime--drop-conn)
+       (setq ime--want-connection nil ime--seg nil ime--link 'offline))))
+
+(defun ime-test--login ()
+  "连接打开、服务端回 hello.ok。"
+  (funcall (plist-get ime-test--conn :on-open) ime-test--conn)
+  (ime-test--server `((type . "hello.ok") (seq . ,(ime-test--last-seq)) (version . 2)
+                      (server . ((name . "remote-ime") (version . "0.2.0")))
+                      (config . ,ime-test--config))))
+
+(defun ime-test--state (&rest fields)
+  "回在等的请求一份段状态。FIELDS 是 state 里的字段。"
+  (ime-test--server `((type . "seg.state") (seq . ,(ime-test--last-seq))
+                      (segId . ,(plist-get ime--seg :id))
+                      (state . ((units . ,(vconcat (or (alist-get 'units fields) [])))
+                                (cursor . ,(or (alist-get 'cursor fields) 0))
+                                (lang . "zh") (candidates . :null)
+                                (text . ,(or (alist-get 'text fields) "")))))))
+
+(defun ime-test--hz (text keys &rest more)
+  `((kind . "hanzi") (text . ,text) (keys . ,keys) ,@more))
+
+(defun ime-test--type (ch)
+  "没有段时打一个字符。"
+  (let ((last-command-event ch))
+    (cl-letf (((symbol-function 'this-command-keys-vector) (lambda () (vector ch))))
+      (ime-self-insert))))
+
+(defun ime-test--key (desc)
+  "段里按一个键，DESC 用 kbd 写法。"
+  (let ((v (key-parse desc)))
+    (ime--seg-input (ime--keys-event v))))
+
+;;;; 连接和登录
+
+(ert-deftest ime-test-hello ()
+  (ime-test--with
+    (should (= ime-test--opens 1))
+    (should (eq ime--link 'connecting))
+    (funcall (plist-get ime-test--conn :on-open) ime-test--conn)
+    (let ((hello (ime-test--last)))
+      (should (equal (alist-get 'type hello) "hello"))
+      (should (equal (alist-get 'version hello) 2))
+      (should (equal (alist-get 'name (alist-get 'client hello)) "emacs"))
+      (should (equal (alist-get 'password hello) "pw")))
+    (ime-test--server `((type . "hello.ok") (seq . 1) (version . 2) (config . ,ime-test--config)))
+    (should (eq ime--link 'online))
+    (should (timerp ime--heartbeat-timer))
+    (should (equal (ime--conf 'contextChars) 5))))
+
+(ert-deftest ime-test-bad-password-stops-reconnecting ()
+  (ime-test--with
+    (setq ime-password nil ime--session-password "wrong")
+    (ime-connect)
+    (funcall (plist-get ime-test--conn :on-open) ime-test--conn)
+    (ime-test--server '((type . "hello.err") (code . "bad_password") (message . "密码不对")))
+    (should (eq ime--link 'offline))
+    (should-not ime--want-connection)
+    (should-not ime--session-password)
+    (should-not (timerp ime--reconnect-timer))))
+
+(ert-deftest ime-test-heartbeat-misses-go-offline ()
+  (ime-test--with
+    (ime-test--login)
+    (ime--heartbeat)
+    (should (equal (alist-get 'type (ime-test--last)) "ping"))
+    (ime-test--server `((type . "pong") (seq . ,(ime-test--last-seq))))
+    (ime--heartbeat)
+    (ime--heartbeat)                    ; 第 1 次没回
+    (should (eq ime--link 'online))
+    (ime--heartbeat)                    ; 第 2 次没回：断开
+    (should (eq ime--link 'offline))
+    (should (timerp ime--reconnect-timer))))
+
+;;;; 段的输入和上屏
+
+(ert-deftest ime-test-letter-starts-segment-with-context ()
+  (ime-test--with
+    (ime-test--login)
+    (insert "abc我喜欢你")
+    (ime-test--type ?w)
+    (let ((start (ime-test--last)))
+      (should (equal (alist-get 'type start) "seg.start"))
+      (should (equal (alist-get 'keys start) "w"))
+      ;; contextChars 是 5：最多 5 个字
+      (should (equal (alist-get 'context start) "c我喜欢你"))
+      (should (equal (alist-get 'segId start) (plist-get ime--seg :id))))
+    (should ime--seg-here)))
+
+(ert-deftest ime-test-english-key-starts-english-segment ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?`)
+    (should (equal (alist-get 'lang (ime-test--last)) "en"))
+    (should-not (alist-get 'keys (ime-test--last)))))
+
+(ert-deftest ime-test-english-mode-and-offline-type-normally ()
+  (ime-test--with
+    (ime-test--login)
+    (setq ime--lang 'en)
+    (ime-test--type ?w)
+    (should-not ime--seg)
+    (should (equal (buffer-string) "w"))
+    (setq ime--lang 'zh)
+    (ime--go-offline nil)
+    (ime-test--type ?o)
+    (should-not ime--seg)
+    (should (equal (buffer-string) "wo"))))
+
+(ert-deftest ime-test-one-request-at-a-time ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--key "o")
+    (ime-test--key "x")
+    ;; seg.start 还没回：后面两个键排着
+    (should (equal (car (last (ime-test--types))) "seg.start"))
+    (ime-test--state '(units . [((kind . "pending") (text . "w"))]) '(cursor . 1))
+    (should (equal (alist-get 'key (ime-test--last)) "o"))
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (should (equal (alist-get 'key (ime-test--last)) "x"))
+    ;; 过期的回复（seq 不对）丢掉
+    (ime-test--server `((type . "seg.state") (seq . 1) (segId . ,(plist-get ime--seg :id))
+                        (state . ((units . []) (cursor . 0) (lang . "zh") (text . "")))))
+    (should (equal (alist-get 'text (plist-get ime--seg :state)) ""))))
+
+(ert-deftest ime-test-commit-inserts-text ()
+  (ime-test--with
+    (ime-test--login)
+    (insert "前文")
+    (save-excursion (insert "后文"))
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+    (ime-test--key "RET")
+    (should (equal (alist-get 'op (ime-test--last)) "commit"))
+    (ime-test--server `((type . "seg.committed") (seq . ,(ime-test--last-seq))
+                        (segId . ,(plist-get ime--seg :id)) (text . "我")))
+    (should-not ime--seg)
+    (should-not ime--seg-here)
+    (should (equal (buffer-string) "前文我后文"))
+    (should (= (point) 4))
+    (should-not (overlayp ime--overlay))))
+
+(ert-deftest ime-test-cancelled-ends-segment ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--server `((type . "seg.cancelled") (seq . ,(ime-test--last-seq)) (segId . ,(plist-get ime--seg :id))))
+    (should-not ime--seg)
+    (should (equal (buffer-string) ""))))
+
+;;;; 显示
+
+(ert-deftest ime-test-overlay-display ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?v)
+    (ime-test--state `(units . [,(ime-test--hz "张" "vh" '(lockId . 1) '(lockStart . t))
+                                ,(ime-test--hz "三" "sj" '(lockId . 1))
+                                ,(ime-test--hz "风" "fg" '(sep . t))
+                                ((kind . "pending") (text . "t"))])
+                     '(cursor . 2) '(text . "张三风t"))
+    (let ((s (overlay-get ime--overlay 'before-string)))
+      (should (equal (substring-no-properties s) "张三·风t"))
+      (should (eq (get-text-property 0 'face s) 'ime-segment-locked-face))
+      (should (eq (get-text-property 1 'face s) 'ime-segment-locked-face))
+      (should (eq (get-text-property 2 'face s) 'ime-separator-face))
+      (should (eq (get-text-property 3 'face s) 'ime-segment-face))
+      ;; 光标在“风”前面：画在分隔符右边，也就是“风”上
+      (should (equal (get-text-property 3 'cursor s) 1))
+      (should-not (get-text-property 2 'cursor s))
+      (should-not (get-text-property 4 'cursor s)))
+    (should (= (overlay-start ime--overlay) (point)))))
+
+(ert-deftest ime-test-cursor-at-end-has-no-cursor-property ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (let ((s (overlay-get ime--overlay 'before-string)))
+      (should-not (text-property-any 0 (length s) 'cursor 1 s)))))
+
+;;;; 段内按键
+
+(ert-deftest ime-test-keymap-ops ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (dolist (case '(("M-f" . "right") ("<right>" . "right") ("M-b" . "left") ("C-a" . "start")
+                    ("C-e" . "end") ("C-f" . "candNext") ("<up>" . "candPrev") ("M-n" . "pageNext")
+                    ("<prior>" . "pagePrev") ("SPC" . "space") ("DEL" . "deleteLeft")
+                    ("<backspace>" . "deleteLeft") ("C-d" . "deleteRight") ("M-S-d" . "deleteWord")
+                    ("M-D" . "deleteWord") ("<return>" . "commit") ("RET" . "commit")))
+      (ime-test--key (car case))
+      (should (equal (alist-get 'op (ime-test--last)) (cdr case)))
+      (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1)))
+    ;; 终端里的 Meta：ESC f
+    (ime--seg-input (ime--keys-event (vector ?\e ?f)))
+    (should (equal (alist-get 'op (ime-test--last)) "right"))))
+
+(ert-deftest ime-test-printable-keys-and-blocked-keys ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (ime-test--key "3")
+    (should (equal (alist-get 'key (ime-test--last)) "3"))
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (ime-test--key ",")
+    (should (equal (alist-get 'key (ime-test--last)) ","))
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (let ((n (length ime-test--sent)))
+      (ime-test--key "TAB")
+      (ime-test--key "C-x")
+      (ime-test--key "M-x")
+      (should (= (length ime-test--sent) n)))))
+
+(ert-deftest ime-test-double-c-g-cancels ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (ime-test--key "C-g")
+    (should (equal (alist-get 'op (ime-test--last)) "undoLock"))
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (setq ime-test--time (+ ime-test--time 0.3))
+    (ime-test--key "C-g")
+    (should (equal (alist-get 'op (ime-test--last)) "cancel"))
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    ;; 隔得久：两次都是 undoLock
+    (setq ime-test--time (+ ime-test--time 5))
+    (ime-test--key "<escape>")
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (setq ime-test--time (+ ime-test--time 0.8))
+    (ime-test--key "C-g")
+    (should (equal (alist-get 'op (ime-test--last)) "undoLock"))))
+
+(ert-deftest ime-test-seg-map-bindings ()
+  (ime-test--with
+    (ime-test--login)
+    (should-not (eq (key-binding (kbd "M-f")) 'ime-seg-key))
+    (ime-test--type ?w)
+    (dolist (k '("M-f" "C-g" "DEL" "RET" "a" "1" "SPC" "M-S-d" "M-D" "<backspace>" "<return>" "<left>" "<escape>"))
+      (should (eq (key-binding (key-parse k)) 'ime-seg-key)))
+    ;; 别的键落到默认绑定：不起作用
+    (should (eq (key-binding (kbd "C-x") t) 'ime-seg-other))))
+
+(ert-deftest ime-test-config-push-rebuilds-keymap ()
+  (ime-test--with
+    (ime-test--login)
+    (let ((config (copy-tree ime-test--config)))
+      (setf (alist-get 'commit (alist-get 'keymap config)) ["C-j"])
+      (ime-test--server `((type . "config") (config . ,config))))
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (should (eq (key-binding (kbd "C-j")) 'ime-seg-key))
+    (ime-test--key "C-j")
+    (should (equal (alist-get 'op (ime-test--last)) "commit"))))
+
+;;;; 断线
+
+(ert-deftest ime-test-offline-enter-commits-copy ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo") ((kind . "pending") (text . "x"))])
+                     '(cursor . 2) '(text . "我x"))
+    (funcall (plist-get ime-test--conn :on-close) ime-test--conn)
+    (should (eq ime--link 'offline))
+    (should ime--seg)
+    (let ((n (length ime-test--sent)))
+      (ime-test--key "a")
+      (ime-test--key "M-f")
+      (should (= (length ime-test--sent) n)))
+    (ime-test--key "RET")
+    (should-not ime--seg)
+    (should (equal (buffer-string) "我x"))))
+
+(ert-deftest ime-test-offline-single-c-g-drops ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+    (ime--go-offline nil)
+    (ime-test--key "C-g")
+    (should-not ime--seg)
+    (should (equal (buffer-string) ""))))
+
+(ert-deftest ime-test-key-timeout-goes-offline ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (should (timerp ime--key-timer))
+    (funcall (timer--function ime--key-timer))
+    (should (eq ime--link 'offline))
+    (should ime--seg)))
+
+(ert-deftest ime-test-reconnect-resumes-segment ()
+  (ime-test--with
+    (ime-test--login)
+    (insert "上文")
+    (ime-test--type ?v)
+    (ime-test--state `(units . [,(ime-test--hz "张" "vh" '(lockId . 1) '(lockStart . t) '(edited . t))
+                                ,(ime-test--hz "三" "sj")])
+                     '(cursor . 1) '(text . "张三"))
+    (funcall (plist-get ime-test--conn :on-close) ime-test--conn)
+    (should (timerp ime--reconnect-timer))
+    ;; 重连
+    (ime--cancel-reconnect)
+    (ime--open)
+    (should (= ime-test--opens 2))
+    (ime-test--login)
+    (let ((r (ime-test--last)))
+      (should (equal (alist-get 'type r) "seg.resume"))
+      (should (equal (alist-get 'segId r) (plist-get ime--seg :id)))
+      (should (equal (alist-get 'cursor r) 1))
+      (should (equal (alist-get 'context r) "上文"))
+      (let ((u0 (car (alist-get 'units r))))
+        (should (equal (alist-get 'keys u0) "vh"))
+        (should (equal (alist-get 'lockId u0) 1))
+        (should (eq (alist-get 'edited u0) t))
+        (should-not (assq 'lockStart u0))))
+    ;; 重建好之前按的键先排着
+    (ime-test--key "M-f")
+    (should (equal (alist-get 'type (ime-test--last)) "seg.resume"))
+    (ime-test--state `(units . [,(ime-test--hz "张" "vh" '(lockId . 1)) ,(ime-test--hz "三" "sj")]) '(cursor . 1))
+    (should (equal (alist-get 'op (ime-test--last)) "right"))))
+
+(ert-deftest ime-test-no-segment-error-resumes-once ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+    (ime-test--key "o")
+    (ime-test--server `((type . "error") (seq . ,(ime-test--last-seq)) (segId . ,(plist-get ime--seg :id))
+                        (code . "no_segment") (message . "没有这一段")))
+    (should (equal (alist-get 'type (ime-test--last)) "seg.resume"))
+    ;; 重建也失败：按显示的文字上屏
+    (ime-test--server `((type . "error") (seq . ,(ime-test--last-seq)) (segId . ,(plist-get ime--seg :id))
+                        (code . "bad_resume") (message . "副本不合法")))
+    (should-not ime--seg)
+    (should (equal (buffer-string) "我"))))
+
+(ert-deftest ime-test-turning-mode-off-cancels-on-server ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (ime-mode -1)
+    (should (equal (alist-get 'op (ime-test--last)) "cancel"))
+    (should-not ime--seg)))
+
+(ert-deftest ime-test-command-loop ()
+  "按键走 Emacs 真的命令循环：段内的键位生效，没列出的键（含 C-x 这类前缀键）不起作用。"
+  (ime-test--with
+    (switch-to-buffer (current-buffer))
+    (ime-test--login)
+    (execute-kbd-macro "w")
+    (should (equal (alist-get 'type (ime-test--last)) "seg.start"))
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (dolist (case '(("M-f" . "right") ("<backspace>" . "deleteLeft") ("M-D" . "deleteWord")
+                    ("C-g" . "undoLock") ("<return>" . "commit") ("C-x" . nil) ("M-x" . nil)
+                    ("TAB" . nil) ("<f5>" . nil)))
+      (let ((n (length ime-test--sent)))
+        (setq ime-test--time (+ ime-test--time 10))
+        (execute-kbd-macro (kbd (car case)))
+        (if (cdr case)
+            (progn
+              (should (equal (alist-get 'op (ime-test--last)) (cdr case)))
+              (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1)))
+          (should (= (length ime-test--sent) n)))))
+    ;; 连按两次 C-g 取消；段结束后键位回到原样
+    (setq ime-test--time (+ ime-test--time 10))
+    (execute-kbd-macro (kbd "C-g"))
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (execute-kbd-macro (kbd "C-g"))
+    (should (equal (alist-get 'op (ime-test--last)) "cancel"))
+    (ime-test--server `((type . "seg.cancelled") (seq . ,(ime-test--last-seq)) (segId . ,(plist-get ime--seg :id))))
+    (should-not ime--seg-here)
+    (should (eq (key-binding (kbd "M-f")) 'forward-word))
+    (execute-kbd-macro (kbd "SPC"))
+    (should (equal (buffer-string) " "))))
+
+(provide 'ime-test)
+;;; ime-test.el ends here
