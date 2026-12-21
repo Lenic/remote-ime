@@ -1,7 +1,7 @@
 ;;; ime.el --- remote-ime 的 Emacs 客户端（微软双拼整句）  -*- lexical-binding: t; -*-
 
 ;; Author: Lenic
-;; Version: 0.2.0
+;; Version: 0.3.0
 ;; Package-Requires: ((emacs "29.1") (websocket "1.15"))
 ;; Keywords: i18n, input method
 ;; URL: https://github.com/Lenic/remote-ime
@@ -19,13 +19,14 @@
 ;; 用法：
 ;;   (add-to-list 'load-path "/path/to/remote-ime/clients/emacs")
 ;;   (require 'ime)
-;;   (setq default-input-method "remote-ime")   ; 之后 C-\ 开关
+;;   (global-set-key (kbd "M-j") #'ime-switch)  ; 没开输入法的 buffer 里 M-j 打开它
+;;   (setq default-input-method "remote-ime")   ; 可选：C-\ 开关（Emacs 自带的 toggle-input-method）
 ;; 或者直接 M-x ime-mode。第一次连接时问密码（服务端启动时设的那个），只记在内存里；
 ;; 也可以设 `ime-password'。
 ;;
-;; 中英文：C-\ 切换（代替单按 Shift），光标在汉字后面自动中文、其余英文；
-;; M-j 把光标前的字母转成一段（建议绑到全局，没开输入法的 buffer 也能用）。
-;; 光标颜色：中文绿、英文蓝、断开红。
+;; 中英文都用 M-j（`ime-switch'，代替单按 Shift）：有段时切换段里接下来的输入；
+;; 没有段时，光标前有字母就把它们转成一段，没有就切换光标处的中英文。
+;; 光标在汉字后面自动中文、其余英文。光标颜色：中文绿、英文蓝、断开红。
 ;;
 ;; 上屏后 2 秒内退格会撤回这次学习；出了毛病用 M-x ime-reset 重来。
 
@@ -59,15 +60,6 @@
   "断线后重连的间隔（秒），用完后一直用最后一个。"
   :type '(repeat number))
 
-(defcustom ime-toggle-lang-key "C-\\"
-  "切换中英文的键（`kbd' 写法），代替单按 Shift。有段时按它切换段里接下来的输入（`toggleLang'）。
-ime-mode 打开的 buffer 里这个键不再开关输入法，关掉用 M-x ime-mode。"
-  :type 'string
-  :set (lambda (sym val)
-         (set-default sym val)
-         (when (fboundp 'ime--rebuild-mode-map) (ime--rebuild-mode-map))
-         (when (fboundp 'ime--rebuild-seg-map) (ime--rebuild-seg-map))))
-
 (defface ime-segment-face
   '((t (:underline t)))
   "段里没锁定的字：细下划线。")
@@ -83,7 +75,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   '((t (:inherit shadow)))
   "段里词与词之间的分隔符。")
 
-(defconst ime-version "0.2.0")
+(defconst ime-version "0.3.0")
 
 (defconst ime-protocol-version 2)
 
@@ -118,7 +110,13 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 
 (defvar ime--seg-counter 0)
 
+(defvar ime--zh-here nil
+  "M-j 在英文（蓝色）光标处切成中文时记下的位置 (BUFFER . POS)：光标还在这里时打字母开中文段，
+光标一离开就失效（`ime--post-command'），开了段也清掉。")
+
 (defvar ime-mode)
+
+(defvar ime-mode-map)
 
 (defvar ime--pending nil
   "在等回复的请求：(SEQ . 发出的时间)。为 nil 时可以发下一个。")
@@ -437,7 +435,9 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
                          :state `((units) (cursor . 0)
                                   (lang . ,(or (alist-get 'lang start) "zh"))
                                   (text . ""))))
-    (setq ime--seg-here t ime--last-undo-lock nil)
+    (setq ime--seg-here t ime--last-undo-lock nil ime--zh-here nil)
+    ;; 段里切中英的键跟着 ime-mode-map 里 `ime-switch' 的键走，用户改过键位也能马上生效
+    (ime--rebuild-seg-map)
     (ime--request (append `((type . "seg.start") (segId . ,id))
                           start
                           `((context . ,context))))
@@ -592,7 +592,9 @@ LEARNED-ID 是服务端已经学过的那段的 segId（seg.committed 时给）�
       (setq ime--shown-candidates nil)))))
 
 (defun ime--post-command ()
-  "每个命令之后：按键会清掉 echo area，有候选时画回来。"
+  "每个命令之后：按键会清掉 echo area，有候选时画回来；光标离开 M-j 切中文的地方就不再算中文。"
+  (when (and ime--zh-here (not (ime--zh-here-p)))
+    (setq ime--zh-here nil))
   (when (and ime--seg ime--shown-candidates)
     (ime--show-candidates)))
 
@@ -634,16 +636,24 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
   (when (and (characterp ev) (>= ev 32) (<= ev 126))
     (string ev)))
 
-(defun ime--toggle-key-p (ev)
-  (and ime-toggle-lang-key
-       (let ((v (ignore-errors (key-parse ime-toggle-lang-key))))
-         (and v (= (length v) 1)
-              (equal (ime--canonical-key ev) (ime--canonical-key (aref v 0)))))))
+(defun ime--switch-keys ()
+  "`ime-mode-map' 里绑到 `ime-switch' 的键（默认只有 M-j）。只认一个键的（终端里的 ESC x 也算一个），
+段里要拿最后一个事件来比较。"
+  (when (and (boundp 'ime-mode-map) (keymapp ime-mode-map))
+    (cl-remove-if-not
+     (lambda (k) (or (= (length k) 1)
+                     (and (= (length k) 2) (eql (aref k 0) ?\e) (characterp (aref k 1)))))
+     (where-is-internal #'ime-switch (list ime-mode-map)))))
+
+(defun ime--switch-key-p (ev)
+  (let ((key (ime--canonical-key ev)))
+    (cl-some (lambda (k) (equal key (ime--canonical-key (ime--keys-event k))))
+             (ime--switch-keys))))
 
 (defun ime--seg-input (ev)
   "段里按了 EV：按键位表转成操作，可打印字符原样输入，其余键不起作用（需求 5.2）。
-切换中英的键（代替单按 Shift）发 toggleLang。"
-  (let ((op (or (ime--op-of ev) (and (ime--toggle-key-p ev) "toggleLang"))))
+切换中英的键（`ime-switch' 的键，默认 M-j，代替单按 Shift）发 toggleLang。"
+  (let ((op (or (ime--op-of ev) (and (ime--switch-key-p ev) "toggleLang"))))
     (cond
      ;; 断线时（重连后正在重建段时不算，键先排着）
      ((not (eq ime--link 'online)) (ime--offline-seg-input op))
@@ -727,8 +737,9 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
                             #'ime-seg-key)))))))
     (dolist (k '([backspace] [return] [kp-enter] [escape]))
       (define-key map k #'ime-seg-key))
-    (when (and (boundp 'ime-toggle-lang-key) ime-toggle-lang-key)
-      (define-key map (key-parse ime-toggle-lang-key) #'ime-seg-key))
+    ;; 切换中英的键（默认 M-j 已经在上面的 Meta + 可打印字符里）
+    (dolist (k (ime--switch-keys))
+      (define-key map k #'ime-seg-key))
     map))
 
 (defvar ime--emulation-alist nil)
@@ -811,10 +822,10 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
 
 ;;;; 中英文状态（需求第 8 节“Emacs 里的中英文状态”、第 9 节）
 ;;
-;; 整个 Emacs 一个手动状态 `ime--lang'（中文 / 英文），用 `ime-toggle-lang-key'（默认 C-\）切换，
-;; 代替单按 Shift（Emacs 收不到单独按下的修饰键）。手动状态是中文时，还要看光标前：
+;; 整个 Emacs 一个手动状态 `ime--lang'（中文 / 英文）。手动状态是中文时，还要看光标前：
 ;; 光标在汉字后面才接着输入中文，其余地方是英文（这时用 M-j 把打好的字母转成中文）。
 ;; 光标颜色表示现在打字母会怎样：中文绿、英文蓝、断开红；没开 ime-mode 的 buffer 用主题的颜色。
+;; 切换用 M-j（`ime-switch'，代替单按 Shift，Emacs 收不到单独按下的修饰键），见下面“M-j”一节。
 
 (defcustom ime-chinese-context-function #'ime-chinese-context-p
   "手动状态是中文时，判断光标处该不该接着输入中文的函数，返回非 nil 表示中文。"
@@ -833,9 +844,12 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
       (let ((ch (char-before)))
         (and ch (string-match-p "\\cc" (string ch)))))))
 
+(defun ime--zh-here-p ()
+  (and ime--zh-here (eq (car ime--zh-here) (current-buffer)) (= (cdr ime--zh-here) (point))))
+
 (defun ime--chinese-p ()
   "现在在光标处打字母会不会开一段中文。"
-  (and (eq ime--lang 'zh) (funcall ime-chinese-context-function)))
+  (and (eq ime--lang 'zh) (or (ime--zh-here-p) (funcall ime-chinese-context-function))))
 
 (defun ime--theme-cursor-color ()
   (let ((color (face-background 'cursor nil t)))
@@ -863,14 +877,15 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
       (when (and (stringp color) (not (equal color (frame-parameter nil 'cursor-color))))
         (set-cursor-color color)))))
 
-(defun ime-toggle-lang ()
-  "切换中英文（代替单按 Shift）。有段时切换段里接下来的输入；断开时不起作用（需求第 9 节）。"
-  (interactive)
-  (cond
-   ((not (eq ime--link 'online)) (message "ime: 没连上服务端，只能输入英文"))
-   (t (setq ime--lang (if (eq ime--lang 'zh) 'en 'zh))
-      (message "ime: %s" (if (eq ime--lang 'zh) "中文" "英文"))
-      (ime--indicator))))
+(defun ime--flip-lang ()
+  "没有段、光标前也没有字母时按 M-j：把光标颜色反过来。
+绿（中文）→ 整个 Emacs 切成英文；蓝（英文）→ 切成中文，并且光标在这里时就算中文，
+不管光标前是不是汉字（不然行首、空格后面切了也还是蓝的）。"
+  (if (ime--chinese-p)
+      (setq ime--lang 'en ime--zh-here nil)
+    (setq ime--lang 'zh ime--zh-here (cons (current-buffer) (point))))
+  (message "ime: %s" (if (ime--chinese-p) "中文" "英文"))
+  (ime--indicator))
 
 ;;;; 没有段时：中文状态下的字母、反引号开启一段
 
@@ -890,7 +905,14 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
       (ime--start-seg `(keys . ,(string ch))))
      (t (ime--passthrough (this-command-keys-vector))))))
 
-;;;; M-j：把光标前的字母转成一段
+;;;; M-j：转换或切换中英（`ime-switch'）
+;;
+;; 一个键管“变成另一种语言”，代替单按 Shift：
+;;   这个 buffer 没开输入法  先打开；光标前有字母就转成一段，没有就只是打开
+;;   有段                    切换段里接下来的输入（toggleLang，段不断；由段内键位处理）
+;;   光标前有字母            把它们转成一段（英文状态下也一样，需求第 8 节）
+;;   光标前没有字母          把光标颜色反过来（`ime--flip-lang'）
+;;   断开、正在连接          不起作用，只提示（需求第 9 节“Shift 切换无效”）
 
 (defun ime--code-before-point ()
   "光标前要转换的编码：先跳过空白，再往前取连续的字母（和双拼的 ;），遇到空格、标点、汉字为止；
@@ -910,42 +932,46 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
             (list (point) end code)))))))
 
 ;;;###autoload
-(defun ime-convert-at-point ()
-  "把光标前的字母转成一段中文（需求第 8 节）。英文状态下也一样；
-这个 buffer 没开输入法时先打开。建议绑到全局：(global-set-key (kbd \"M-j\") #\\='ime-convert-at-point)"
+(defun ime-switch ()
+  "M-j：有段时切换段里的中英；没有段时把光标前的字母转成一段，没有字母就切换中英（代替单按 Shift）。
+这个 buffer 没开输入法时先打开。建议绑到全局：(global-set-key (kbd \"M-j\") #\\='ime-switch)"
   (interactive)
-  (unless ime-mode (ime-mode 1))
-  (cond
-   (ime--seg (message "ime: 还有没上屏的段"))
-   (buffer-read-only (message "ime: buffer 是只读的"))
-   ((not (ime--online-p))
-    (message "ime: %s" (if (eq ime--link 'connecting) "正在连接服务端，连上后再按一次" "没连上服务端")))
-   (t
-    (let ((found (ime--code-before-point)))
-      (if (not found)
-          (message "ime: 光标前没有要转换的字母")
-        (pcase-let ((`(,beg ,end ,code) found))
-          (delete-region beg end)
-          (ime--start-seg `(keys . ,code))))))))
+  (let ((opening (not ime-mode)))
+    (when opening (ime-mode 1))
+    (cond
+     ((not (ime--online-p))
+      (message "ime: %s" (if (eq ime--link 'connecting)
+                             "正在连接服务端，连上后再按一次"
+                           "没连上服务端，只能输入英文")))
+     ;; 段里按 M-j 由段内键位处理；走到这里是 M-x 调的，或者段在别的 buffer
+     (ime--seg
+      (if (eq (plist-get ime--seg :buffer) (current-buffer))
+          (ime--enqueue '(op "toggleLang"))
+        (message "ime: 另一个 buffer 里还有没上屏的段")))
+     (t
+      (let ((found (ime--code-before-point)))
+        (cond
+         ((and found buffer-read-only) (message "ime: buffer 是只读的"))
+         (found
+          (pcase-let ((`(,beg ,end ,code) found))
+            (delete-region beg end)
+            (ime--start-seg `(keys . ,code))))
+         (opening (message "ime: 已打开（%s）" (if (ime--chinese-p) "中文" "英文")))
+         (t (ime--flip-lang))))))))
 
-(defvar ime-mode-map nil "ime-mode 打开、没有段时的键位。")
+(define-obsolete-function-alias 'ime-convert-at-point #'ime-switch "0.3.0"
+  "M-j 原来只转换，现在也管切换中英。")
 
-(defun ime--build-mode-map ()
+(defvar ime-mode-map
   (let ((map (make-sparse-keymap)))
     (dolist (ch (number-sequence ?a ?z))
       (define-key map (vector ch) #'ime-self-insert))
     (define-key map "`" #'ime-self-insert)
-    (define-key map (kbd "M-j") #'ime-convert-at-point)
-    (when ime-toggle-lang-key
-      (define-key map (key-parse ime-toggle-lang-key) #'ime-toggle-lang))
-    map))
-
-(defun ime--rebuild-mode-map ()
-  (setq ime-mode-map (ime--build-mode-map))
-  (when-let* ((cell (assq 'ime-mode minor-mode-map-alist)))
-    (setcdr cell ime-mode-map)))
-
-(ime--rebuild-mode-map)
+    (define-key map (kbd "M-j") #'ime-switch)
+    map)
+  "ime-mode 打开、没有段时的键位。想把 M-j 换成别的键，改这里（段里切中英也跟着换）：
+  (define-key ime-mode-map (kbd \"M-j\") nil)
+  (define-key ime-mode-map (kbd \"C-;\") #\\='ime-switch)")
 
 (defun ime--any-buffer-on-p ()
   (cl-some (lambda (b) (buffer-local-value 'ime-mode b)) (buffer-list)))
@@ -960,6 +986,11 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
         (unless (ime--any-buffer-on-p-except (current-buffer))
           (setq ime--theme-cursor-color (ime--theme-cursor-color)))
         (add-hook 'post-command-hook #'ime--indicator)
+        ;; 不管是 M-j、M-x ime-mode 还是 C-\\ 打开的，都记成这个 buffer 的输入法，C-\\ 才关得掉
+        (unless (equal current-input-method "remote-ime")
+          (when current-input-method (deactivate-input-method))
+          (setq current-input-method "remote-ime" current-input-method-title "双")
+          (setq-local deactivate-current-input-method-function #'ime-deactivate))
         (unless (or ime--want-connection (eq ime--link 'online))
           (ime-connect)))
     (when (and ime--seg (eq (plist-get ime--seg :buffer) (current-buffer)))
@@ -973,7 +1004,8 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
 (defun ime--any-buffer-on-p-except (buf)
   (cl-some (lambda (b) (and (not (eq b buf)) (buffer-local-value 'ime-mode b))) (buffer-list)))
 
-;;;; 注册成 Emacs 输入法：(setq default-input-method "remote-ime") 后用 C-\ 开关
+;;;; 注册成 Emacs 输入法：(setq default-input-method "remote-ime") 后 C-\ 开关
+;; C-\ 就是 Emacs 自带的 toggle-input-method，这里不改它。M-j 打开的 buffer 也记成这个输入法，C-\ 能关。
 
 ;;;###autoload
 (defun ime-activate (&optional _name)

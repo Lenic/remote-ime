@@ -63,7 +63,7 @@
      (setq ime--link 'offline ime--conn nil ime--want-connection nil ime--config nil
            ime--seg nil ime--pending nil ime--queue nil ime--resuming nil ime--lang 'zh
            ime--seq 0 ime--last-undo-lock nil ime--session-password nil ime--reconnect-attempt 0
-           ime--undo-watch nil)
+           ime--undo-watch nil ime--zh-here nil)
      (ime--rebuild-seg-map)
      (unwind-protect
          (with-temp-buffer
@@ -586,30 +586,123 @@
       (should ime--seg)
       (should (equal (alist-get 'context (ime-test--last)) "我")))))
 
-(ert-deftest ime-test-toggle-lang ()
+(ert-deftest ime-test-switch-flips-lang ()
   (ime-test--with
-    (insert "我")
-    ;; 没连上时切换不起作用
-    (ime-toggle-lang)
-    (should (eq ime--lang 'zh))
-    (ime-test--login)
-    (ime-toggle-lang)
-    (should (eq ime--lang 'en))
-    (ime-test--type ?w)
-    (should-not ime--seg)
-    (should (equal (buffer-string) "我w"))
-    (ime-toggle-lang)
-    (should (eq ime--lang 'zh))
-    (should (eq (key-binding (kbd "C-\\")) 'ime-toggle-lang))))
+    (let ((ime-chinese-context-function #'ime-chinese-context-p))
+      (should (eq (key-binding (kbd "M-j")) 'ime-switch))
+      ;; C-\ 不再归 ime-mode 管，是 Emacs 自带的开关
+      (should-not (eq (key-binding (kbd "C-\\")) 'ime-switch))
+      (insert "我")
+      ;; 没连上时切换不起作用
+      (ime-switch)
+      (should (eq ime--lang 'zh))
+      (ime-test--login)
+      ;; 汉字后面是绿的：M-j 切成英文
+      (ime-switch)
+      (should (eq ime--lang 'en))
+      (ime-test--type ?w)
+      (should-not ime--seg)
+      (should (equal (buffer-string) "我w"))
+      ;; 光标前有字母时 M-j 转换，不切换
+      (ime-switch)
+      (should (eq ime--lang 'en))
+      (should (equal (alist-get 'keys (ime-test--last)) "w"))
+      (should (equal (buffer-string) "我")))))
 
-(ert-deftest ime-test-toggle-key-in-segment ()
+(ert-deftest ime-test-switch-chinese-here ()
+  "蓝色光标处（行首、空格后面）按 M-j 变绿，光标离开就恢复。"
+  (ime-test--with
+    (let ((ime-chinese-context-function #'ime-chinese-context-p))
+      (ime-test--login)
+      (insert "hi, ")
+      (should-not (ime--chinese-p))
+      (ime-switch)
+      (should (eq ime--lang 'zh))
+      (should (ime--chinese-p))
+      (should (equal (ime--indicator-color) ime-cursor-color-chinese))
+      ;; 再按一次：变回英文
+      (ime-switch)
+      (should (eq ime--lang 'en))
+      (should-not (ime--chinese-p))
+      (ime-switch)
+      (should (ime--chinese-p))
+      ;; 光标挪开就不再算中文（命令结束时清掉），挪回来也不算
+      (backward-char 1)
+      (ime--post-command)
+      (should-not ime--zh-here)
+      (forward-char 1)
+      (should-not (ime--chinese-p))
+      (should (eq ime--lang 'zh))
+      ;; 在这里打字母开中文段
+      (ime-switch)
+      (ime-test--type ?w)
+      (should ime--seg)
+      (should (equal (alist-get 'keys (ime-test--last)) "w"))
+      (should-not ime--zh-here))))
+
+(ert-deftest ime-test-switch-key-in-segment ()
   (ime-test--with
     (ime-test--login)
     (ime-test--type ?w)
     (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
-    (should (eq (key-binding (kbd "C-\\")) 'ime-seg-key))
-    (ime-test--key "C-\\")
-    (should (equal (alist-get 'op (ime-test--last)) "toggleLang"))))
+    (should (eq (key-binding (kbd "M-j")) 'ime-seg-key))
+    (ime-test--key "M-j")
+    (should (equal (alist-get 'op (ime-test--last)) "toggleLang"))
+    ;; 终端里 M-j 以 ESC j 发来
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (ime--seg-input (ime--keys-event (vector ?\e ?j)))
+    (should (equal (alist-get 'op (ime-test--last)) "toggleLang"))
+    ;; C-\ 在段里和别的快捷键一样不起作用
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (let ((n (length ime-test--sent)))
+      (ime-test--key "C-\\")
+      (should (= (length ime-test--sent) n)))
+    ;; 断线时段里按 M-j 不起作用，段留着
+    (ime--go-offline nil)
+    (ime-test--key "M-j")
+    (should ime--seg)))
+
+(ert-deftest ime-test-switch-key-rebound ()
+  "把 ime-switch 换到别的键：没有段时和段里都跟着换。"
+  (let* ((orig ime-mode-map)
+         (ime-mode-map (copy-keymap orig)))
+    (define-key ime-mode-map (kbd "M-j") nil)
+    (define-key ime-mode-map (kbd "C-;") #'ime-switch)
+    (setcdr (assq 'ime-mode minor-mode-map-alist) ime-mode-map)
+    (unwind-protect
+        (ime-test--with
+          (should (eq (key-binding (kbd "C-;")) 'ime-switch))
+          (ime-test--login)
+          (ime-test--type ?w)
+          (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+          (should (eq (key-binding (kbd "C-;")) 'ime-seg-key))
+          (ime-test--key "C-;")
+          (should (equal (alist-get 'op (ime-test--last)) "toggleLang"))
+          (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+          (let ((n (length ime-test--sent)))
+            (ime-test--key "M-j")
+            (should (= (length ime-test--sent) n))))
+      (setcdr (assq 'ime-mode minor-mode-map-alist) orig))))
+
+(ert-deftest ime-test-input-method-toggle ()
+  "M-j 打开的 buffer 也记成 remote-ime 输入法，C-\\（toggle-input-method）能关掉。"
+  (ime-test--with
+    (ime-test--login)
+    (ime-mode -1)
+    (should-not current-input-method)
+    (insert "hi ")
+    (ime-switch)
+    (should ime-mode)
+    (should (equal current-input-method "remote-ime"))
+    ;; 打开时光标前没有字母：只打开，不切换
+    (should (eq ime--lang 'zh))
+    (toggle-input-method)
+    (should-not ime-mode)
+    (should-not current-input-method)
+    (let ((default-input-method "remote-ime"))
+      (toggle-input-method))
+    (should ime-mode)
+    (should (equal current-input-method "remote-ime"))))
 
 (ert-deftest ime-test-indicator-color ()
   (ime-test--with
@@ -647,35 +740,40 @@
       (should-not (at "")))))
 
 (ert-deftest ime-test-convert-at-point ()
+  "光标前有字母时 M-j 把它们转成一段。"
   (ime-test--with
     (ime-test--login)
     (setq ime--lang 'en)                ; 英文状态下也一样
     (insert "我说 nihk ")
-    (ime-convert-at-point)
+    (ime-switch)
     (let ((start (ime-test--last)))
       (should (equal (alist-get 'type start) "seg.start"))
       (should (equal (alist-get 'keys start) "nihk"))
       (should (equal (alist-get 'context start) "我说 ")))
     (should (equal (buffer-string) "我说 "))
     (should ime--seg)
-    ;; 有段时再按不起作用
-    (let ((n (length ime-test--sent)))
-      (ime-convert-at-point)
-      (should (= (length ime-test--sent) n)))))
+    ;; 段在别的 buffer 时不起作用
+    (with-temp-buffer
+      (ime-mode 1)
+      (insert "wo")
+      (let ((n (length ime-test--sent)))
+        (ime-switch)
+        (should (= (length ime-test--sent) n))
+        (should (equal (buffer-string) "wo"))))))
 
 (ert-deftest ime-test-convert-turns-mode-on ()
   (ime-test--with
     (ime-test--login)
     (ime-mode -1)
     (insert "wo")
-    (ime-convert-at-point)
+    (ime-switch)
     (should ime-mode)
     (should (equal (alist-get 'keys (ime-test--last)) "wo"))))
 
 (ert-deftest ime-test-convert-offline-keeps-letters ()
   (ime-test--with
     (insert "wo")
-    (ime-convert-at-point)
+    (ime-switch)
     (should-not ime--seg)
     (should (equal (buffer-string) "wo"))))
 
