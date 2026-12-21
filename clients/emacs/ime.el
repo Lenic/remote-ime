@@ -27,7 +27,7 @@
 ;; M-j 把光标前的字母转成一段（建议绑到全局，没开输入法的 buffer 也能用）。
 ;; 光标颜色：中文绿、英文蓝、断开红。
 ;;
-;; 第 2 步分 4 个 PR 做（架构 1.1），撤回学习和收尾在第 4 个 PR。
+;; 上屏后 2 秒内退格会撤回这次学习；出了毛病用 M-x ime-reset 重来。
 
 ;;; Code:
 
@@ -172,7 +172,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 (defconst ime--default-config
   '((doubleCancelMs . 500) (contextChars . 50) (separator . "·")
     (heartbeatMs . 5000) (heartbeatMisses . 2) (keyTimeoutMs . 1000)
-    (englishKey . "`") (barOrientation . "horizontal")
+    (englishKey . "`") (barOrientation . "horizontal") (undoWindowMs . 2000)
     (keymap . ((right "M-f" "<right>") (left "M-b" "<left>") (start "C-a") (end "C-e")
                (candNext "C-f" "<down>") (candPrev "C-b" "<up>")
                (pageNext "M-n" "<next>") (pagePrev "M-p" "<prior>")
@@ -291,8 +291,15 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 ;;;; 收消息
 
 (defun ime--receive (text)
+  "收到一帧。处理时出错（客户端自己的毛病）不让它卡住：丢掉在等的请求和排着的键，提示一次。"
   (let ((m (condition-case nil (ime--decode text) (error nil))))
-    (when m (ime--dispatch m))))
+    (when m
+      (condition-case err
+          (ime--dispatch m)
+        (error
+         (setq ime--pending nil ime--queue nil ime--resuming nil)
+         (when (timerp ime--key-timer) (cancel-timer ime--key-timer))
+         (message "ime: 处理服务端消息时出错：%s（M-x ime-reset 可以重来）" (error-message-string err)))))))
 
 (defun ime--dispatch (m)
   (let ((type (alist-get 'type m)))
@@ -340,7 +347,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
              (setq ime--seg (plist-put ime--seg :state (alist-get 'state m)))
              (setq ime--seg (plist-put ime--seg :resumed nil))))
           ("seg.committed"
-           (when (equal seg-id cur) (ime--commit-text (alist-get 'text m))))
+           (when (equal seg-id cur) (ime--commit-text (alist-get 'text m) seg-id)))
           ("seg.cancelled"
            (when (equal seg-id cur) (ime--end-seg)))
           ("error"
@@ -436,16 +443,30 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
                           `((context . ,context))))
     (ime--refresh)))
 
-(defun ime--commit-text (text)
-  "把 TEXT 插到段的位置，结束这一段。光标原来在段那里就跟到上屏文字后面。"
+(defun ime--commit-text (text &optional learned-id)
+  "把 TEXT 插到段的位置，结束这一段。光标原来在段那里就跟到上屏文字后面。
+LEARNED-ID 是服务端已经学过的那段的 segId（seg.committed 时给）：插入后开始记上屏后的退格，
+插不进去（buffer 只读、已关掉）就告诉服务端整段撤回学习。"
   (let ((buf (plist-get ime--seg :buffer))
-        (marker (plist-get ime--seg :marker)))
+        (marker (plist-get ime--seg :marker))
+        (len (length (or text ""))))
     (ime--end-seg)
-    (when (and (buffer-live-p buf) (markerp marker) (not (string-empty-p (or text ""))))
-      (with-current-buffer buf
-        (if (= (point) marker)
-            (progn (goto-char marker) (insert text))
-          (save-excursion (goto-char marker) (insert text)))))
+    (when (> len 0)
+      (let ((inserted
+             (and (buffer-live-p buf) (markerp marker) (marker-buffer marker)
+                  (with-current-buffer buf
+                    (condition-case err
+                        (progn
+                          (if (= (point) marker)
+                              (progn (goto-char marker) (insert text))
+                            (save-excursion (goto-char marker) (insert text)))
+                          t)
+                      (error (message "ime: 文字没能插进去：%s" (error-message-string err))
+                             nil))))))
+        (when learned-id
+          (if inserted
+              (ime--start-undo-watch learned-id buf (+ marker 0) len)
+            (ime--send `((type . "commit.undo") (segId . ,learned-id) (deleted . ,len)))))))
     (when (markerp marker) (set-marker marker nil))))
 
 (defun ime--abandon-seg ()
@@ -576,6 +597,10 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
     (ime--show-candidates)))
 
 (add-hook 'post-command-hook #'ime--post-command)
+(add-hook 'post-command-hook #'ime--watch-undo)
+(add-hook 'kill-buffer-hook #'ime--seg-buffer-killed)
+(add-hook 'window-selection-change-functions #'ime--check-seg-buffer)
+(add-hook 'window-buffer-change-functions #'ime--check-seg-buffer)
 
 ;;;; 段内按键
 
@@ -714,6 +739,75 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
 
 (ime--rebuild-seg-map)
 (add-to-list 'emulation-mode-map-alists 'ime--emulation-alist)
+
+;;;; 上屏后退格撤回学习（架构第 3 节 commit.undo）
+;;
+;; 上屏后时间窗（undoWindowMs，默认 2 秒）内连按退格，每按一次重新计时，就告诉服务端从刚上屏那段末尾
+;; 一共删了几个字，服务端按“当时上屏的就是剩下那些字”重学。按了别的键、光标挪了、换了 buffer、
+;; 删到这段开头之前，就停止计数。只管最近一次上屏的那段。
+
+(defvar ime--undo-watch nil
+  "最近一次上屏的那段：plist :id :buffer :point（期望的光标）:size（期望的 buffer 大小）
+:length :deleted :at（上屏或上次退格的时间）。")
+
+(defun ime--start-undo-watch (id buf start len)
+  (with-current-buffer buf
+    (setq ime--undo-watch (list :id id :buffer buf :point (+ start len) :size (buffer-size)
+                                :length len :deleted 0 :at (ime--now)))))
+
+(defconst ime--backspace-events '(?\d backspace))
+
+(defun ime--watch-undo ()
+  "每个命令之后：刚才是不是从上屏那段末尾退格删了一个字。"
+  (let ((w ime--undo-watch))
+    (when (and w (not (memq this-command '(ime-seg-key ime-seg-other))))
+      (if (and (eq (current-buffer) (plist-get w :buffer))
+               (memq last-command-event ime--backspace-events)
+               (eq ime--link 'online)
+               (<= (- (ime--now) (plist-get w :at)) (/ (ime--conf 'undoWindowMs) 1000.0))
+               (< (plist-get w :deleted) (plist-get w :length))
+               (= (point) (1- (plist-get w :point)))
+               (= (buffer-size) (1- (plist-get w :size))))
+          (let ((deleted (1+ (plist-get w :deleted))))
+            (setq ime--undo-watch
+                  (plist-put (plist-put (plist-put (plist-put w :deleted deleted)
+                                                   :point (point))
+                                        :size (buffer-size))
+                             :at (ime--now)))
+            (ime--send `((type . "commit.undo") (segId . ,(plist-get w :id)) (deleted . ,deleted))))
+        (setq ime--undo-watch nil)))))
+
+;;;; 兜底：段所在的 buffer 关掉或不再显示、M-x ime-reset
+
+(defun ime--seg-buffer-killed ()
+  "段所在的 buffer 被关掉：段丢掉（在线时告诉服务端取消）。"
+  (when (and ime--seg (eq (plist-get ime--seg :buffer) (current-buffer)))
+    (ime--abandon-seg)))
+
+(defun ime--check-seg-buffer (&rest _)
+  "选中的窗口换成了别的 buffer：按现在显示的文字提交这一段（和别的输入法失去焦点时一样）。
+只是换到别的 frame 或别的程序（buffer 还在选中的窗口里）时不提交。"
+  (when (and ime--seg
+             (not (minibufferp (window-buffer (selected-window))))
+             (not (eq (window-buffer (selected-window)) (plist-get ime--seg :buffer))))
+    (ime--commit-current)))
+
+(defun ime--commit-current ()
+  "提交现在的段：在线时走服务端（学习），断线时按副本上屏。"
+  (if (ime--online-p)
+      (progn (setq ime--queue nil ime--last-undo-lock nil)
+             (if ime--pending
+                 (ime--enqueue '(op "commit"))
+               (ime--handle '(op "commit"))))
+    (ime--commit-text (alist-get 'text (plist-get ime--seg :state)))))
+
+(defun ime-reset ()
+  "出了毛病时重来：丢掉没上屏的段和排着的键，重新连接服务端。"
+  (interactive)
+  (ime--abandon-seg)
+  (setq ime--queue nil ime--pending nil ime--resuming nil ime--undo-watch nil)
+  (ime-connect)
+  (message "ime: 已重来"))
 
 ;;;; 中英文状态（需求第 8 节“Emacs 里的中英文状态”、第 9 节）
 ;;

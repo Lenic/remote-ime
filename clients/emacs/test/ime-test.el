@@ -62,7 +62,8 @@
          (ime-test--sent nil) (ime-test--conn nil) (ime-test--opens 0) (ime-test--time 1000.0))
      (setq ime--link 'offline ime--conn nil ime--want-connection nil ime--config nil
            ime--seg nil ime--pending nil ime--queue nil ime--resuming nil ime--lang 'zh
-           ime--seq 0 ime--last-undo-lock nil ime--session-password nil ime--reconnect-attempt 0)
+           ime--seq 0 ime--last-undo-lock nil ime--session-password nil ime--reconnect-attempt 0
+           ime--undo-watch nil)
      (ime--rebuild-seg-map)
      (unwind-protect
          (with-temp-buffer
@@ -677,6 +678,140 @@
     (ime-convert-at-point)
     (should-not ime--seg)
     (should (equal (buffer-string) "wo"))))
+
+;;;; 上屏后退格撤回学习、兜底
+
+(defun ime-test--commit (text)
+  "开一段并让服务端提交 TEXT。"
+  (ime-test--type ?w)
+  (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+  (ime-test--key "RET")
+  (ime-test--server `((type . "seg.committed") (seq . ,(ime-test--last-seq))
+                      (segId . ,(plist-get ime--seg :id)) (text . ,text))))
+
+(defun ime-test--backspace ()
+  "像真的按了退格一样：删一个字，再跑命令结束的钩子。"
+  (let ((last-command-event ?\d) (this-command 'delete-backward-char))
+    (delete-char -1)
+    (ime--watch-undo)))
+
+(ert-deftest ime-test-commit-undo ()
+  (ime-test--with
+    (ime-test--login)
+    (insert "前")
+    (ime-test--commit "我喜欢")
+    (let ((id (plist-get ime--undo-watch :id)))
+      (should id)
+      (ime-test--backspace)
+      (should (equal (ime-test--last) `((type . "commit.undo") (segId . ,id) (deleted . 1) (seq . ,(ime-test--last-seq)))))
+      (setq ime-test--time (+ ime-test--time 1.5))     ; 每按一次重新计时
+      (ime-test--backspace)
+      (should (equal (alist-get 'deleted (ime-test--last)) 2))
+      (ime-test--backspace)
+      (should (equal (alist-get 'deleted (ime-test--last)) 3))
+      ;; 删过这段的开头就停
+      (let ((n (length ime-test--sent)))
+        (ime-test--backspace)
+        (should (= (length ime-test--sent) n))
+        (should-not ime--undo-watch)))
+    (should (equal (buffer-string) ""))))
+
+(ert-deftest ime-test-commit-undo-stops ()
+  (ime-test--with
+    (ime-test--login)
+    ;; 超过时间窗
+    (ime-test--commit "我喜欢")
+    (setq ime-test--time (+ ime-test--time 2.5))
+    (let ((n (length ime-test--sent)))
+      (ime-test--backspace)
+      (should (= (length ime-test--sent) n)))
+    (should-not ime--undo-watch)
+    ;; 按了别的键
+    (ime-test--commit "你好")
+    (let ((last-command-event ?\C-f) (this-command 'forward-char)) (ime--watch-undo))
+    (should-not ime--undo-watch)
+    ;; 光标挪开再退格
+    (ime-test--commit "天气")
+    (goto-char (point-min))
+    (let ((n (length ime-test--sent)))
+      (let ((last-command-event ?\d) (this-command 'delete-backward-char)) (ime--watch-undo))
+      (should (= (length ime-test--sent) n)))))
+
+(ert-deftest ime-test-commit-into-read-only-buffer-undoes-learning ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (ime-test--key "RET")
+    (let ((id (plist-get ime--seg :id)))
+      (setq buffer-read-only t)
+      (ime-test--server `((type . "seg.committed") (seq . ,(ime-test--last-seq)) (segId . ,id) (text . "我")))
+      (should (equal (ime-test--last) `((type . "commit.undo") (segId . ,id) (deleted . 1) (seq . ,(ime-test--last-seq)))))
+      (should-not ime--seg)
+      (should-not ime--undo-watch))))
+
+(ert-deftest ime-test-offline-commit-does-not-watch-undo ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+    (ime--go-offline nil)
+    (ime-test--key "RET")
+    (should (equal (buffer-string) "我"))
+    (should-not ime--undo-watch)))
+
+(ert-deftest ime-test-error-in-handler-does-not-stick ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--key "o")
+    (should ime--queue)
+    (cl-letf (((symbol-function 'ime--on-reply) (lambda (_m) (error "坏了"))))
+      (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1)))
+    (should-not ime--pending)
+    (should-not ime--queue)
+    ;; 之后的键照常发
+    (ime-test--key "x")
+    (should (equal (alist-get 'key (ime-test--last)) "x"))))
+
+(ert-deftest ime-test-killing-segment-buffer-cancels ()
+  (ime-test--with
+    (ime-test--login)
+    (let ((buf (generate-new-buffer "*ime-kill*")))
+      (with-current-buffer buf
+        (ime-mode 1)
+        (ime-test--type ?w)
+        (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1)))
+      (kill-buffer buf)
+      (should-not ime--seg)
+      (should (equal (alist-get 'op (ime-test--last)) "cancel")))))
+
+(ert-deftest ime-test-leaving-segment-buffer-commits ()
+  (ime-test--with
+    (switch-to-buffer (current-buffer))
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+    ;; 还在这个 buffer：不提交
+    (ime--check-seg-buffer)
+    (should-not (equal (alist-get 'op (ime-test--last)) "commit"))
+    (let ((other (generate-new-buffer "*ime-other*")))
+      (unwind-protect
+          (progn
+            (set-window-buffer (selected-window) other)
+            (ime--check-seg-buffer)
+            (should (equal (alist-get 'op (ime-test--last)) "commit")))
+        (kill-buffer other)))))
+
+(ert-deftest ime-test-reset ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--key "o")
+    (ime-reset)
+    (should-not ime--seg)
+    (should-not ime--queue)
+    (should (= ime-test--opens 2))))
 
 (provide 'ime-test)
 ;;; ime-test.el ends here
