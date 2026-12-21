@@ -6,7 +6,7 @@
 //             还需要 websocket 包
 //
 // 本机没有 emacs 或 websocket 包时跳过对应的测试。CI 里装好了，并设 REMOTE_IME_EMACS_E2E=1：
-// 这时缺了算失败，不跳过。Emacs 用 -Q 启动再 (package-initialize)，用 package.el 或系统包装的 websocket 都能找到。
+// 这时缺了算失败，不跳过。Emacs 用 -Q 启动再 (package-initialize)，用 package.el 或系统包装（elpa-websocket）的 websocket 都能找到。
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -22,7 +22,11 @@ import { openTestCore, PASSWORD } from '../../server/test/net/fixtures.ts';
 const EMACS = process.env.EMACS ?? 'emacs';
 const required = process.env.REMOTE_IME_EMACS_E2E === '1';
 const clientDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'clients', 'emacs');
-const INIT = '(progn (require (quote package)) (package-initialize))';
+// -Q 不读 Debian/Ubuntu 的 site-start，系统包装的 elpa-* 不在 package-directory-list 里，自己加上
+const INIT = '(progn (require (quote package))'
+  + ' (dolist (d (list "/usr/share/emacs/site-lisp/elpa" "/usr/share/emacs/site-lisp/elpa-src"))'
+  + ' (when (file-directory-p d) (add-to-list (quote package-directory-list) d)))'
+  + ' (package-initialize))';
 
 const hasEmacs = !spawnSync(EMACS, ['--version']).error;
 const hasWebsocket = hasEmacs
