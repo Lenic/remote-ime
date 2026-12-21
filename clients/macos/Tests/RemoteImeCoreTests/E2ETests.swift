@@ -44,34 +44,36 @@ final class E2ETests: XCTestCase {
 
         // 打字、上屏
         press("w o x i h r")
-        XCTAssertEqual(owner.marked, "我喜欢")
+        XCTAssertEqual(owner.shown, "我喜欢")
+        // 应用里画的段带词间分隔符
+        XCTAssertEqual(owner.marked?.replacingOccurrences(of: "·", with: ""), "我喜欢")
         press("RET")
         XCTAssertEqual(owner.doc, "我喜欢")
         XCTAssertFalse(client.hasSegment)
 
         // 连按两次 C-g 取消整段
         press("n i h k")
-        XCTAssertEqual(owner.marked, "你好")
+        XCTAssertEqual(owner.shown, "你好")
         press("C-g C-g")
         XCTAssertFalse(client.hasSegment)
-        XCTAssertNil(owner.marked)
+        XCTAssertNil(owner.shown)
         XCTAssertEqual(owner.doc, "我喜欢")
 
         // 断线重连后接着编辑
         press("n i")
-        XCTAssertEqual(owner.marked, "你")
+        XCTAssertEqual(owner.shown, "你")
         transport?.dropForTesting()
         wait("断开") { client.link == .offline }
         XCTAssertTrue(client.hasSegment)
         wait("重连", 5) { client.link == .online && client.idle }
         press("h k")
-        XCTAssertEqual(owner.marked, "你好")
+        XCTAssertEqual(owner.shown, "你好")
         press("SPC")
         XCTAssertEqual(owner.doc, "我喜欢你好")
 
         // 断线时回车按显示的上屏
         press("w o x")
-        XCTAssertEqual(owner.marked, "我x")
+        XCTAssertEqual(owner.shown, "我x")
         transport?.dropForTesting()
         wait("断开") { client.link == .offline }
         press("RET")

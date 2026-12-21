@@ -78,21 +78,26 @@ final class FakeOwner: SegmentOwner {
     var context: String? = "说："
     /// 上屏的文字（应用里的文字）
     var doc = ""
-    /// 现在画着的段（marked text）
+    /// 现在画着的段（marked text，带词间分隔符）
     var marked: String?
+    /// 现在画着的段的文字（不带分隔符）
+    var shown: String?
     var events: [String] = []
 
     func contextBefore(max: Int) -> String? { context.map { String($0.suffix(max)) } }
     func show(_ state: SegmentState, config: Config) {
         marked = Display.marked(state, separator: config.separator).text
+        shown = state.text
         events.append("show \(marked!)")
     }
     func clear() {
         marked = nil
+        shown = nil
         events.append("clear")
     }
     func insert(_ text: String) {
         marked = nil
+        shown = nil
         doc += text
         events.append("insert \(text)")
     }
