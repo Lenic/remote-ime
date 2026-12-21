@@ -296,3 +296,39 @@ final class ImeClientTests: XCTestCase {
         XCTAssertEqual(t.last["type"] as? String, "ping")
     }
 }
+
+final class InterceptedKeyTests: XCTestCase {
+    func testCommandIsMetaWhenTapRuns() {
+        let clock = ManualScheduler()
+        var t: FakeTransport!
+        let client = ImeClient(transport: { t = FakeTransport(); return t }, password: { "pw" }, scheduler: clock)
+        let owner = FakeOwner()
+        client.reconnect()
+        t.open()
+        t.reply(["type": "hello.ok", "seq": t.lastSeq, "version": 2, "server": ["name": "x", "version": "1"], "config": [String: Any]()])
+        // 拦截没开（默认）：M- 是 ⌥
+        XCTAssertEqual(client.meta, .option)
+        // 没有段时截下的键不吃
+        XCTAssertFalse(client.handleIntercepted(KeyInput(keyCode: 3, characters: "f", mods: [.command])))
+
+        XCTAssertTrue(client.handle(key("n"), owner: owner))
+        t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
+        // 拦截开着：M- 按配置 macosMeta，默认 ⌘
+        client.metaOverride = nil
+        XCTAssertEqual(client.meta, .command)
+        XCTAssertTrue(client.handleIntercepted(KeyInput(keyCode: 11, characters: "b", mods: [.command])))
+        XCTAssertEqual(t.last["op"] as? String, "left")
+        t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
+        // ⌘ 是 M- 时 ⌥ 组合键段里不起作用，但还是吃掉
+        let sent = t.sent.count
+        XCTAssertTrue(client.handleIntercepted(KeyInput(keyCode: 11, characters: "∫", mods: [.option])))
+        XCTAssertEqual(t.sent.count, sent)
+        // ⌘⇧D 删词
+        XCTAssertTrue(client.handleIntercepted(KeyInput(keyCode: 2, characters: "d", mods: [.command, .shift])))
+        XCTAssertEqual(t.last["op"] as? String, "deleteWord")
+        t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
+        // 服务端配置改成 option：M- 是 ⌥
+        t.reply(["type": "config", "config": ["macosMeta": "option"]])
+        XCTAssertEqual(client.meta, .option)
+    }
+}

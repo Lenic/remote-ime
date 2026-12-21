@@ -1,0 +1,121 @@
+// 键盘拦截（docs/architecture.md 第 2 节、1.2 第 3 个 PR；第 0 步第二轮实测）：CGEventTap。
+// 有段时把带 ⌘ ⌥ ⌃ 的键先截下来交给段（KeyName.shouldIntercept），应用的菜单和终端拿不到；
+// 没有段时什么都不截，原样放行。这样 M- 才能用 ⌘（配置 macosMeta 默认 command）。
+//
+// 要两个权限：“输入监控”，以及 macOS 27.0–27.2 的 Device Control and Data Access
+// （27.3 起叫 System & App Protection Override，以前叫“辅助功能”）。拿不到时拦截不开，M- 自动改用 ⌥。
+// 拦截还开着时收回权限，整个系统的键盘鼠标可能卡住（有开发者报告），所以每秒查一次权限，没了就先拆掉拦截。
+
+import Cocoa
+import ApplicationServices
+import RemoteImeCore
+
+final class KeyTap {
+    enum Status: String {
+        case notStarted, running, noPermission, failed, stopped
+    }
+
+    private(set) var status: Status = .notStarted
+    /// 有没有段（有段时才截）
+    var hasSegment: () -> Bool = { false }
+    /// 截下的键交给段；返回 true 表示吃掉
+    var onKey: (KeyInput) -> Bool = { _ in false }
+    /// 拦截开了或停了
+    var onStatus: ((Status) -> Void)?
+
+    private var tap: CFMachPort?
+    private var source: CFRunLoopSource?
+    private var watchdog: Timer?
+
+    var running: Bool { status == .running }
+
+    /// 两个权限都有没有。
+    static var hasPermission: Bool {
+        CGPreflightListenEventAccess() && CGPreflightPostEventAccess() && AXIsProcessTrusted()
+    }
+
+    /// 向系统申请权限：系统会弹框，并把输入法加进“隐私与安全性”里对应的列表（列表名在 macOS 27 改了，不用自己找）。
+    static func requestPermission() {
+        if !CGPreflightListenEventAccess() { _ = CGRequestListenEventAccess() }
+        if !CGPreflightPostEventAccess() { _ = CGRequestPostEventAccess() }
+    }
+
+    /// 开始：有权限就开拦截；没有就每隔几秒看一次，给了权限就开。
+    func start() {
+        tryStart()
+        watchdog?.invalidate()
+        watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.check() }
+    }
+
+    private func check() {
+        if running {
+            // 权限被收回：马上拆掉拦截，免得键盘鼠标卡住
+            if !KeyTap.hasPermission { stop(.noPermission) }
+        } else {
+            tryStart() // 给了权限就开（不用重启输入法）
+        }
+    }
+
+    private func tryStart() {
+        guard !running else { return }
+        guard KeyTap.hasPermission else {
+            set(.noPermission)
+            return
+        }
+        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+        let callback: CGEventTapCallBack = { _, type, event, refcon in
+            guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
+            return Unmanaged<KeyTap>.fromOpaque(refcon).takeUnretainedValue().handle(type: type, event: event)
+        }
+        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                          eventsOfInterest: mask, callback: callback,
+                                          userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
+            set(.failed)
+            return
+        }
+        self.tap = tap
+        source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        set(.running)
+    }
+
+    /// 拆掉拦截（权限没了、输入法退出）。
+    func stop(_ why: Status = .stopped) {
+        if let tap = tap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
+        if let source = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+        tap = nil
+        source = nil
+        set(why)
+    }
+
+    private func set(_ s: Status) {
+        guard s != status else { return }
+        status = s
+        onStatus?(s)
+    }
+
+    /// 回调在主线程（拦截挂在主线程的事件循环上），段的处理是同步的，当场决定吃不吃。
+    private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap = tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            return Unmanaged.passUnretained(event)
+        }
+        guard type == .keyDown else { return Unmanaged.passUnretained(event) }
+        let f = event.flags
+        var mods: KeyMods = []
+        if f.contains(.maskShift) { mods.insert(.shift) }
+        if f.contains(.maskControl) { mods.insert(.control) }
+        if f.contains(.maskAlternate) { mods.insert(.option) }
+        if f.contains(.maskCommand) { mods.insert(.command) }
+        let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+        guard KeyName.shouldIntercept(keyCode: code, mods: mods, hasSegment: hasSegment()) else {
+            return Unmanaged.passUnretained(event)
+        }
+        let chars = NSEvent(cgEvent: event)?.characters
+        return onKey(KeyInput(keyCode: code, characters: chars, mods: mods)) ? nil : Unmanaged.passUnretained(event)
+    }
+}

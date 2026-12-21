@@ -10,6 +10,8 @@ final class Ime {
     let client: ImeClient
     /// 候选条：整个进程一个，跟着有段的那个文本框走
     let panel = CandidatePanel()
+    /// 键盘拦截：有段时截下 ⌘ ⌥ ⌃ 组合键，M- 才能用 ⌘
+    let keyTap = KeyTap()
 
     private init() {
         client = ImeClient(
@@ -27,6 +29,12 @@ final class Ime {
             guard let self = self, self.client.link == .online else { return }
             self.panel.reloadIfNeeded()
         }
+        keyTap.hasSegment = { [weak self] in self?.client.hasSegment ?? false }
+        keyTap.onKey = { [weak self] in self?.client.handleIntercepted($0) ?? false }
+        // 拦截开着时 M- 按配置 macosMeta（默认 ⌘）；没开时自动改用 ⌥
+        keyTap.onStatus = { [weak self] s in self?.client.metaOverride = s == .running ? nil : .option }
+        if !KeyTap.hasPermission { KeyTap.requestPermission() }
+        keyTap.start()
         loadPanel()
         client.reconnect()
     }
@@ -47,6 +55,17 @@ final class Ime {
         case .offline: link = "没连上 \(Settings.serverURL)"
         }
         return client.notice.isEmpty ? link : "\(link)：\(client.notice)"
+    }
+
+    /// 输入法菜单第二行：键盘拦截开没开、M- 是哪个键。
+    var keyTapLine: String {
+        let meta = client.meta == .command ? "⌘" : "⌥"
+        switch keyTap.status {
+        case .running: return "键盘拦截：开着，M- 是 \(meta)"
+        case .noPermission: return "键盘拦截：没有权限，M- 是 ⌥"
+        case .failed: return "键盘拦截：开不了，M- 是 ⌥"
+        case .notStarted, .stopped: return "键盘拦截：没开，M- 是 ⌥"
+        }
     }
 
     /// 设置服务端地址和密码的对话框。改了就重连。
