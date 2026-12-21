@@ -1,0 +1,14 @@
+---
+name: jichu
+version: "LTS"
+sort: by_weight
+...
+# 注释行
+张三	zhāng sān	1200
+三分	sān fēn	3000
+三分	sān fèn	5000
+分三	fēn sān
+绿色	lǜ sè	8000
+A股	A gǔ	400
+卡拉OK	kǎ lā o k	300
+张三丰	zhāng sān fēng	900

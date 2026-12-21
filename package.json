@@ -5,12 +5,13 @@
   "type": "module",
   "packageManager": "pnpm@12.29.0",
   "engines": {
-    "node": ">=22.18",
+    "node": "24.24.0",
     "pnpm": "12.29.0"
   },
   "scripts": {
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test"
+    "test": "pnpm -r test",
+    "data": "pnpm --filter @remote-ime/tools data"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
