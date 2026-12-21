@@ -20,13 +20,44 @@ import { parseArgs } from 'node:util';
 
 import { DEFAULT_HOST, DEFAULT_PORT } from '../../server/src/net/index.ts';
 import { promptHidden } from '../../server/src/prompt.ts';
-import { ImeClient } from './cli/client.ts';
+import { ImeClient, QUERY_HELP } from './cli/client.ts';
 import { expandKeys, parseKeys, printable } from './cli/keys.ts';
 import { defaultLogFile, LogFile } from './cli/logfile.ts';
-import { renderScreen } from './cli/render.ts';
+import { HELP, renderScreen } from './cli/render.ts';
 
 const USAGE = `用法：pnpm cli [--url ws://127.0.0.1:17321] [--no-context] [--app <bundle id>]...
               [--log-file <文件> | --no-log-file] [--keys "<按键>" [--query "<查询>"]...]`;
+
+/** pnpm cli --help 的全文：参数、按键、查询、日志。 */
+export function helpText(): string {
+  return [
+    'remote-ime 命令行模拟客户端：在终端里打字、选候选、提交，也是调试服务端的工具。',
+    '先在另一个终端里 pnpm server。密码在提示时输入，或者用环境变量 REMOTE_IME_PASSWORD 给。',
+    '',
+    USAGE,
+    '',
+    '参数：',
+    `  --url <地址>         服务端地址，默认 ws://${DEFAULT_HOST}:${DEFAULT_PORT}`,
+    '  --no-context         模拟读不到光标前文字：开段时不发光标前的文字，改发 lastCommit',
+    '  --app <bundle id>    模拟 macOS 的一个应用，可以给几次；每个应用一份文档，C-o 切换，按应用记中英',
+    '  --log-file <文件>    日志另写到这个文件（默认 ~/.config/remote-ime/logs/cli.log，满 5 MB 轮换，留 3 个旧的）',
+    '  --no-log-file        不写日志文件',
+    '  --keys "<按键>"      不进画面：按这串键，日志打到标准输出，执行 --query、打印文档后退出',
+    '  --query "<查询>"     和 --keys 一起用，按完键后执行，可以给几次',
+    '  -h, --help           显示这段说明',
+    '',
+    '--keys 的写法：按键名用空格分开，连着的字符逐个按（vhsjfg 是 6 个键）。',
+    '  SPC RET DEL TAB  C-a C-\\  M-f M-S-d  <left> <right> <up> <down> <prior> <next> <delete> <escape> S-<delete>',
+    '  <sleep:600> 停 600 毫秒（隔开两次 C-g）  <app> 切换到下一个模拟的应用',
+    '  例：pnpm cli --keys "vhsjfg M-b 2 RET" --query "word vhsjfg" --query learned',
+    '',
+    '按键（画面里最下面也有）：',
+    ...HELP.map((h) => `  ${h}`),
+    '  C-q 打开查询框，回车执行，C-g 或 Esc 关掉，↑ 取上一次的查询；C-l 重画',
+    '',
+    ...QUERY_HELP,
+  ].join('\n');
+}
 
 /** 切换模拟应用的键、打开查询框的键：在输入法之前处理（不是输入法的按键）。 */
 const SWITCH_APP_KEY = 'C-o';
@@ -71,7 +102,7 @@ async function main(): Promise<void> {
     },
   }) as { values: Values };
   if (values.help) {
-    console.log(USAGE);
+    console.log(helpText());
     process.exit(0);
   }
   const url = values.url;

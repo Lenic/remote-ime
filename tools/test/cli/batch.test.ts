@@ -54,3 +54,10 @@ test('--no-log-file 不写文件；密码错时报原因、退出码 1', async (
     (err: { code?: number; stderr?: string }) => err.code === 1 && /登录失败/.test(err.stderr ?? ''),
   );
 });
+
+test('--help 列出全部参数、--keys 的写法、按键和查询，不连服务端', async () => {
+  const { stdout } = await promisify(execFile)(process.execPath, [cli, '--help'], { timeout: 20_000 });
+  for (const s of ['--url', '--no-context', '--app', '--log-file', '--no-log-file', '--keys', '--query', '<sleep:600>', 'M-S-d', 'C-q', 'word <双拼编码|汉字>', 'learned']) {
+    assert.ok(stdout.includes(s), `说明里没有 ${s}`);
+  }
+});
