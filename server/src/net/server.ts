@@ -121,7 +121,9 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
       };
     }).pipe(share());
 
-    const fail = (code: HelloErrCode, message: string, closeCode: number, seq?: number) => {
+    const fail = (code: HelloErrCode, message: string, closeCode: number, seq?: number, logged = false) => {
+      // 登录失败都记一行（密码错在调用处已经记了），客户端连不上时看终端就知道原因
+      if (!logged) log(`${who}登录失败（${code}）：${message}`);
       send(ws, { type: 'hello.err', ...(seq !== undefined ? { seq } : {}), code, message });
       ws.close(closeCode, code);
     };
@@ -144,7 +146,7 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
       if (!checkPassword(core.store, hello.password)) {
         const locked = lockout.fail(source);
         log(`${who}密码错误${locked ? '，这个来源暂时锁定' : ''}`);
-        return fail(locked ? 'locked_out' : 'bad_password', locked ? '密码输错次数太多，请稍后再试' : '密码不对', CLOSE_CODES.helloFailed, hello.seq);
+        return fail(locked ? 'locked_out' : 'bad_password', locked ? '密码输错次数太多，请稍后再试' : '密码不对', CLOSE_CODES.helloFailed, hello.seq, true);
       }
       lockout.succeed(source);
       who = `连接 #${id}（${source}，${hello.client.name}${hello.client.version ? ' ' + hello.client.version : ''}）`;
@@ -195,6 +197,7 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
       conn.session?.close();
       live.delete(conn);
       if (conn.session) log(`${who}断开（${code}）`);
+      else log(`${who}没登录就断开（${code}）`);
     });
   });
 

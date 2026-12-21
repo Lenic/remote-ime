@@ -277,6 +277,11 @@ final class ImeClientTests: XCTestCase {
         XCTAssertEqual(client.link, .offline)
         XCTAssertTrue(transports.isEmpty)
         XCTAssertTrue(client.notice.contains("还没设密码"))
+        XCTAssertTrue(client.offlineReason.contains("还没设密码"))
+        // 断线时按 Shift 的提示不盖掉没连上的原因（真机上菜单第一行只剩“切换中英不起作用”，看不出是没设密码）
+        client.toggleLang()
+        XCTAssertTrue(client.notice.contains("切换中英不起作用"))
+        XCTAssertTrue(client.offlineReason.contains("还没设密码"))
 
         pw = "bad"
         client.reconnect()
@@ -284,6 +289,7 @@ final class ImeClientTests: XCTestCase {
         t.reply(["type": "hello.err", "code": "bad_password", "message": "密码不对"])
         XCTAssertEqual(client.link, .offline)
         XCTAssertTrue(client.notice.contains("密码不对"))
+        XCTAssertTrue(client.offlineReason.contains("密码不对"))
         clock.advance(30)
         XCTAssertEqual(transports.count, 1, "密码错不自动重连")
     }

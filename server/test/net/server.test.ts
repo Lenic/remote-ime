@@ -78,6 +78,13 @@ describe('WebSocket 服务器', () => {
       assert.equal(r.type === 'hello.err' && r.code, code);
       assert.equal((await s.closed).code, CLOSE_CODES.helloFailed);
     }
+    // 每种登录失败都在终端里记一行，客户端连不上时能看出原因；密码不出现在日志里
+    await until(() => ts.logs.filter((l) => l.includes('没登录就断开')).length >= 3);
+    const all = ts.logs.join('\n');
+    assert.match(all, /密码错误/);
+    assert.match(all, /登录失败（bad_version）/);
+    assert.match(all, /登录失败（bad_hello）/);
+    assert.ok(!all.includes(PASSWORD));
   });
 
   test('连上后不发 hello：超时断开', async () => {
