@@ -91,7 +91,10 @@ public final class WebSocketTransport: NSObject, Transport, URLSessionWebSocketD
     public func send(_ text: String) {
         task?.send(.string(text)) { [weak self] error in
             guard let error = error else { return }
-            DispatchQueue.main.async { self?.finish("发送失败：\(error.localizedDescription)") }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.finish("发送失败：\(WebSocketTransport.describe(error, url: self.url))")
+            }
         }
     }
 
@@ -108,6 +111,43 @@ public final class WebSocketTransport: NSObject, Transport, URLSessionWebSocketD
         task?.cancel(with: .goingAway, reason: nil)
     }
 
+    /// 连不上的原因，说成人话，告诉人该查什么（菜单第一行显示）。
+    public static func describe(_ error: Error, url: URL) -> String {
+        let host = url.host ?? "?"
+        let port = url.port.map(String.init) ?? (url.scheme == "wss" ? "443" : "80")
+        let ns = error as NSError
+        guard ns.domain == NSURLErrorDomain else {
+            if ns.domain == NSPOSIXErrorDomain && ns.code == Int(ECONNREFUSED) {
+                return "连不上 \(host):\(port)：服务端没在跑？先在终端里 pnpm server"
+            }
+            return ns.localizedDescription
+        }
+        switch ns.code {
+        case NSURLErrorCannotConnectToHost:
+            return "连不上 \(host):\(port)：服务端没在跑？先在终端里 pnpm server"
+        case NSURLErrorTimedOut:
+            return "连 \(host):\(port) 超时"
+        case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
+            return "找不到主机 \(host)"
+        case NSURLErrorNotConnectedToInternet:
+            return "没有网络"
+        case NSURLErrorNetworkConnectionLost:
+            return "连接断了"
+        case NSURLErrorAppTransportSecurityRequiresSecureConnection:
+            return "系统不让用不加密的 ws:// 连 \(host)（App Transport Security）：本机以外的地址要用 wss://"
+        case NSURLErrorBadServerResponse:
+            return "\(host):\(port) 上的不是 remote-ime 服务端（WebSocket 握手失败）"
+        case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateUntrusted,
+             NSURLErrorServerCertificateHasBadDate, NSURLErrorServerCertificateHasUnknownRoot,
+             NSURLErrorServerCertificateNotYetValid:
+            return "和 \(host) 的加密连接没建起来（证书不对？）"
+        case NSURLErrorCancelled:
+            return "连接取消了"
+        default:
+            return "\(ns.localizedDescription)（\(ns.code)）"
+        }
+    }
+
     private func receive() {
         task?.receive { [weak self] result in
             DispatchQueue.main.async {
@@ -120,7 +160,7 @@ public final class WebSocketTransport: NSObject, Transport, URLSessionWebSocketD
                     self.onText?(String(decoding: data, as: UTF8.self))
                     self.receive()
                 case let .failure(error):
-                    self.finish(error.localizedDescription)
+                    self.finish(WebSocketTransport.describe(error, url: self.url))
                 @unknown default:
                     self.receive()
                 }
@@ -149,6 +189,12 @@ public final class WebSocketTransport: NSObject, Transport, URLSessionWebSocketD
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        finish(error?.localizedDescription ?? "连接结束")
+        if let error = error {
+            finish(WebSocketTransport.describe(error, url: url))
+        } else if let http = task.response as? HTTPURLResponse, http.statusCode != 101 {
+            finish("服务端回了 HTTP \(http.statusCode)，不是 WebSocket：地址里的路径或端口对吗？")
+        } else {
+            finish("连接结束")
+        }
     }
 }

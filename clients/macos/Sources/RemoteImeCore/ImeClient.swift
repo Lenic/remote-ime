@@ -46,8 +46,11 @@ public final class ImeClient {
 
     // ---- 给外壳看的状态 ----
     public private(set) var link: Link = .offline
-    /// 最近一条提示（出错、断线等）
+    /// 最近一条提示（出错、断线、断线时切中英等）
     public private(set) var notice = ""
+    /// 为什么没连上（没设密码、密码不对、连不上服务端……）；连上或正在连时是空的。
+    /// 和 notice 分开：断线时按 Shift 之类的提示不会把真正的原因盖掉
+    public private(set) var offlineReason = ""
     public private(set) var config = Config()
     /// 前台应用（bundle id）；外壳在应用切换时调 focus(app:)
     public private(set) var currentApp: String?
@@ -204,12 +207,14 @@ public final class ImeClient {
         guard let pw = password(), !pw.isEmpty else {
             stopped = true
             link = .offline
-            notice = "还没设密码：在输入法菜单里选“设置服务端…”"
+            offlineReason = "还没设密码：在输入法菜单里选“设置服务端…”"
+            notice = offlineReason
             changed()
             return
         }
         link = .connecting
         notice = ""
+        offlineReason = ""
         changed()
         let t = makeTransport()
         transport = t
@@ -251,6 +256,7 @@ public final class ImeClient {
             let delay = delays[min(reconnectIndex, delays.count - 1)]
             reconnectIndex += 1
             notice = "\(why)，\(delay) 秒后重连"
+            offlineReason = notice
             reconnectTimer = scheduler.after(delay) { [weak self] in
                 self?.reconnectTimer = nil
                 self?.connect()
@@ -307,6 +313,7 @@ public final class ImeClient {
             self.config = config
             link = .online
             notice = ""
+            offlineReason = ""
             missed = 0
             pingOutstanding = false
             reconnectIndex = 0
@@ -324,7 +331,13 @@ public final class ImeClient {
             return
         case let .helloErr(code, message):
             stopped = true
-            notice = code == "bad_password" ? "密码不对：在输入法菜单里选“设置服务端…”" : "登录失败：\(message)"
+            switch code {
+            case "bad_password": notice = "密码不对：在输入法菜单里选“设置服务端…”"
+            case "locked_out": notice = "密码输错次数太多，服务端暂时不让登录，过一会儿再点“重新连接”"
+            case "bad_version": notice = "和服务端的协议版本不一样，客户端和服务端要用同一版代码：\(message)"
+            default: notice = "登录失败：\(message)"
+            }
+            offlineReason = notice
             let t = transport
             transport = nil
             t?.close()

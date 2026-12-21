@@ -1,0 +1,5 @@
+/* 输入法菜单里的标题和输入源的名字。没有这个文件时，有的 macOS 版本在菜单标题处直接显示“CFBundleName” */
+CFBundleName = "remote-ime";
+CFBundleDisplayName = "remote-ime";
+"com.github.lenic.inputmethod.RemoteIme" = "remote-ime";
+"com.github.lenic.inputmethod.RemoteIme.Hans" = "remote-ime";

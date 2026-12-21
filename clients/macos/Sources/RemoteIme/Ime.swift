@@ -20,6 +20,8 @@ final class Ime {
     private var statusItem: NSStatusItem?
     /// 菜单项的动作（菜单栏图标的菜单用）
     let actions = MenuActions()
+    /// “设置服务端…”的窗口（第一次打开时建）
+    private var settingsPanel: SettingsPanel?
     /// 鼠标点击的全局监听
     private var mouseMonitor: Any?
     /// 最近一个收到键或激活的输入控制器（提示放在它的光标旁）
@@ -100,7 +102,13 @@ final class Ime {
 
     func fill(_ menu: NSMenu, target: AnyObject?) {
         menu.removeAllItems()
-        for line in [statusLine, keyTapLine, "现在：\(Ime.label(client.shownLang, client.link))"] {
+        var lines = [statusLine]
+        // 连着时的提示、断开时按 Shift 之类的提示单独一行，不盖掉没连上的原因
+        if !client.notice.isEmpty && client.notice != client.offlineReason {
+            lines.append("提示：\(client.notice)")
+        }
+        lines += [keyTapLine, "现在：\(Ime.label(client.shownLang, client.link))"]
+        for line in lines {
             let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")
             item.isEnabled = false
             menu.addItem(item)
@@ -117,15 +125,15 @@ final class Ime {
         }
     }
 
-    /// 输入法菜单第一行：连接状态和最近的提示。
+    /// 输入法菜单第一行：连接状态；没连上时写原因。
     var statusLine: String {
-        let link: String
         switch client.link {
-        case .online: link = "已连接 \(Settings.serverURL)"
-        case .connecting: link = "正在连接 \(Settings.serverURL)"
-        case .offline: link = "没连上 \(Settings.serverURL)"
+        case .online: return "已连接 \(Settings.serverURL)"
+        case .connecting: return "正在连接 \(Settings.serverURL)"
+        case .offline:
+            let why = client.offlineReason
+            return why.isEmpty ? "没连上 \(Settings.serverURL)" : "没连上 \(Settings.serverURL)：\(why)"
         }
-        return client.notice.isEmpty ? link : "\(link)：\(client.notice)"
     }
 
     /// 输入法菜单第二行：键盘拦截开没开、M- 是哪个键。
@@ -139,34 +147,26 @@ final class Ime {
         }
     }
 
-    /// 设置服务端地址和密码的对话框。改了就重连。
+    /// 设置服务端地址和密码的窗口。保存了就重连。
     func showSettingsDialog() {
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.messageText = "remote-ime 服务端"
-        alert.informativeText = "地址默认是本机的 \(Settings.defaultURL)。密码是服务端第一次启动时设的那个，存在钥匙串里；不改密码就留空。"
-        let url = NSTextField(string: Settings.serverURL)
-        url.placeholderString = Settings.defaultURL
-        let pw = NSSecureTextField(string: "")
-        pw.placeholderString = Keychain.password(for: Settings.serverURL) == nil ? "密码" : "密码（已存，不改就留空）"
-        for f in [url, pw] { f.frame = NSRect(x: 0, y: 0, width: 300, height: 24) }
-        let stack = NSStackView(views: [url, pw])
-        stack.orientation = .vertical
-        stack.spacing = 8
-        stack.frame = NSRect(x: 0, y: 0, width: 300, height: 56)
-        alert.accessoryView = stack
-        alert.addButton(withTitle: "保存并连接")
-        alert.addButton(withTitle: "取消")
-        alert.window.initialFirstResponder = pw
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let newURL = url.stringValue.trimmingCharacters(in: .whitespaces)
-        Settings.serverURL = newURL.isEmpty ? Settings.defaultURL : newURL
-        if !pw.stringValue.isEmpty {
-            if !Keychain.setPassword(pw.stringValue, for: Settings.serverURL) {
-                let a = NSAlert()
-                a.messageText = "密码没能存进钥匙串"
-                a.runModal()
-            }
+        let panel = settingsPanel ?? {
+            let p = SettingsPanel(defaultURL: Settings.defaultURL)
+            p.onSave = { [weak self] url, password in self?.saveSettings(url: url, password: password) }
+            settingsPanel = p
+            return p
+        }()
+        let url = Settings.serverURL
+        let status = client.link == .online ? "已连接 \(url)。" : statusLine
+        panel.show(url: url, hasPassword: Keychain.password(for: url) != nil, status: status)
+    }
+
+    private func saveSettings(url: String, password: String?) {
+        Settings.serverURL = url
+        if let pw = password, !Keychain.setPassword(pw, for: Settings.serverURL) {
+            let a = NSAlert()
+            a.messageText = "密码没能存进钥匙串"
+            a.informativeText = "可以在终端里用 RemoteIme --set-password 再试一次（见 clients/macos/README.md 第 1 节）。"
+            a.runModal()
         }
         loadPanel()
         client.reconnect()
