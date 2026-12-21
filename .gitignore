@@ -6,3 +6,7 @@ node_modules/
 *.db
 *.db-*
 *.gram
+
+# macOS 客户端的编译产物
+clients/macos/.build/
+clients/macos/build/

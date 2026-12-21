@@ -1,0 +1,57 @@
+// 段在应用里怎么画（docs/architecture.md 第 3 节“段的显示样式”）：用系统的 marked text，
+// 没锁定的字细下划线，锁定的字粗下划线；词间分隔符（配置 separator，默认中点）画在 sep 的单元前面，
+// 光标和分隔符在同一位置时，光标画在分隔符右边（表示光标在下一个词的开头）。
+//
+// 这里只算文字、每一段用哪种下划线、光标在第几个 UTF-16 单位（NSRange 用的单位）；AppKit 的属性在外壳里加。
+
+import Foundation
+
+public struct MarkedText: Equatable, Sendable {
+    public struct Run: Equatable, Sendable {
+        /// UTF-16 单位
+        public var location: Int
+        public var length: Int
+        public var locked: Bool
+    }
+
+    public var text: String
+    /// 按顺序首尾相接，覆盖整段文字；相邻的同一个锁定词（或同是没锁定的字）并成一段
+    public var runs: [Run]
+    /// 光标位置（UTF-16 单位）
+    public var cursor: Int
+}
+
+public enum Display {
+    public static func marked(_ state: SegmentState, separator: String) -> MarkedText {
+        var text = ""
+        var runs: [MarkedText.Run] = []
+        var cursor: Int?
+        var pos = 0
+        // 每段的“样式键”：没锁定是 nil，锁定是 lockId；同一个键的相邻部分并在一起
+        var runKey: Int?? = .none
+
+        func append(_ s: String, key: Int?) {
+            let n = (s as NSString).length
+            guard n > 0 else { return }
+            if case .some(let k) = runKey, k == key, var last = runs.popLast() {
+                last.length += n
+                runs.append(last)
+            } else {
+                runs.append(.init(location: pos, length: n, locked: key != nil))
+                runKey = .some(key)
+            }
+            text += s
+            pos += n
+        }
+
+        for (i, u) in state.units.enumerated() {
+            if u.sep == true {
+                // 分隔符本身不属于哪个词，画细线
+                append(separator, key: nil)
+            }
+            if i == state.cursor { cursor = pos }
+            append(u.text, key: u.lockId)
+        }
+        return MarkedText(text: text, runs: runs, cursor: cursor ?? pos)
+    }
+}

@@ -1,0 +1,53 @@
+// macOS 客户端（clients/macos）的测试从这里跑，跟着 pnpm test 一起：
+//
+//   swift test  Swift 单元测试（假连接、手动拨的时钟），加上一个连真的服务端的端到端测试：
+//               这里起一个用小样本数据的服务端，用环境变量把地址和密码交给 swift test
+//
+// 只在 macOS 上跑；没有 swift 时跳过。CI 的 macOS 任务设 REMOTE_IME_MACOS_E2E=1：这时缺了算失败，不跳过。
+// 输入法装进系统以后在各个应用里的表现（截键、marked text、上屏）CI 测不了，要在真的 Mac 上试。
+
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { startServer } from '../../server/src/net/index.ts';
+import { openTestCore, PASSWORD } from '../../server/test/net/fixtures.ts';
+
+const required = process.env.REMOTE_IME_MACOS_E2E === '1';
+const pkgDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'clients', 'macos');
+const isMac = process.platform === 'darwin';
+const hasSwift = isMac && !spawnSync('swift', ['--version']).error;
+if (required && !hasSwift) throw new Error('找不到 swift（要在 macOS 上装 Xcode 或命令行工具）');
+
+/** 异步跑 swift（服务端在这个进程里，不能用 spawnSync 卡住它），返回退出码和全部输出。 */
+function runSwift(args: string[], env: Record<string, string>): Promise<{ code: number | null; output: string }> {
+  return new Promise((resolve) => {
+    const p = spawn('swift', args, { cwd: pkgDir, env: { ...process.env, ...env } });
+    let output = '';
+    p.stdout.on('data', (d) => (output += d));
+    p.stderr.on('data', (d) => (output += d));
+    p.on('close', (code) => resolve({ code, output }));
+  });
+}
+
+describe('macOS 客户端', { skip: hasSwift ? false : isMac ? '找不到 swift' : '不是 macOS' }, () => {
+  test('swift test：单元测试和连真的服务端的端到端测试', { timeout: 15 * 60_000 }, async () => {
+    const tc = openTestCore();
+    const server = await startServer({ core: tc.core, config: tc.config, port: 0, log: () => {} });
+    try {
+      const { code, output } = await runSwift(['test'], {
+        REMOTE_IME_TEST_URL: `ws://127.0.0.1:${server.port}`,
+        REMOTE_IME_TEST_PASSWORD: PASSWORD,
+      });
+      assert.equal(code, 0, output);
+      // 端到端测试真的跑了，没有因为缺环境变量跳过
+      assert.match(output, /E2ETests testAgainstRealServer\]' passed/, output);
+      assert.doesNotMatch(output, /E2ETests testAgainstRealServer\]' skipped/, output);
+    } finally {
+      await server.close();
+      tc.close();
+    }
+  });
+});

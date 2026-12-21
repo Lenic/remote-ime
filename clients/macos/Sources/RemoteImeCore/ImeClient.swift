@@ -1,0 +1,534 @@
+// macOS 客户端的状态机：照命令行模拟客户端（tools/src/cli/client.ts）和 Emacs 客户端的分工来
+// （docs/architecture.md 第 2、3、6 节），不碰 AppKit，方便写测试。
+//
+//   截键    handle() 当场回答“这个键我要不要”（输入法的回调不能等服务端）：有段时所有键都截下；
+//           没有段时只有中文状态下的小写字母、英文段开启键（反引号）开启一段，其余原样放行；
+//           没连上时一律放行（按键原样当英文输入）
+//   排队    截下的键排着，一次只有一个请求在路上：上一个回复回来之前后面的键先等着
+//   副本    最近一次收到的段状态；断线时回车按副本上屏，单按 C-g 丢掉，其他键不起作用，
+//           重连后 seg.resume 接着编辑；服务端说没有这一段时用副本重建一次，还不行就按显示的文字上屏
+//   计时    连按两次 C-g / Esc（doubleCancelMs）在客户端算，按截下那一刻的时间
+//   心跳    每 heartbeatMs 发 ping，连续 heartbeatMisses 次没回、或者按了键 keyTimeoutMs 还没回复，就判定断开
+//   失焦    系统要输入法结束这一段（点了别处、换了应用）：马上按显示的文字上屏，再让服务端提交这一段（学习），
+//           服务端回的上屏文字不再用
+
+import Foundation
+
+/// 段所在的地方：一个文本框（IMK 的一个 client）。外壳实现，测试里是假的。
+public protocol SegmentOwner: AnyObject {
+    /// 光标前最多 max 个字；读不到返回 nil，读到了但光标前没有字返回空串
+    func contextBefore(max: Int) -> String?
+    /// 画段（marked text）
+    func show(_ state: SegmentState, config: Config)
+    /// 清掉段，不上屏
+    func clear()
+    /// 上屏（同时清掉段）
+    func insert(_ text: String)
+}
+
+public enum Link: String, Equatable, Sendable {
+    case connecting, online, offline
+}
+
+public final class ImeClient {
+    public struct Options {
+        /// 客户端版本，hello 里带上
+        public var version = "0.2.0"
+        /// 断线后重连的间隔，之后一直用最后一个
+        public var reconnectDelays: [TimeInterval] = [0.5, 1, 2, 4, 8]
+        public init() {}
+    }
+
+    // ---- 给外壳看的状态 ----
+    public private(set) var link: Link = .offline
+    /// 最近一条提示（出错、断线等）
+    public private(set) var notice = ""
+    public private(set) var config = Config()
+    /// 没有段时的中英状态（第 4 个 PR 按应用记）
+    public var mode: Lang = .zh
+    /// M- 对应的修饰键；第 3 个 PR 之前没有键盘拦截，⌘ 组合键大多到不了输入法，所以先固定用 ⌥
+    public var metaOverride: MetaKey? = .option
+    /// 连接状态或提示变了
+    public var onChange: (() -> Void)?
+
+    private struct Seg {
+        var id: String
+        weak var owner: SegmentOwner?
+        var state: SegmentState
+        var context: String?
+        /// 已经用副本重建过一次（服务端又说没有这一段时就按显示的上屏）
+        var resumed = false
+        /// 开段的消息还没发出去
+        var started = false
+        var lang: Lang
+        var keys: String?
+    }
+
+    private enum Action {
+        /// 截下的键：属于哪一段、截下的时刻、在哪个文本框
+        case key(KeyPress, segId: String, at: TimeInterval, owner: SegmentOwner)
+        /// 失焦时已经按显示的上屏了，让服务端提交这一段（学习），回的文字不用
+        case detachedCommit(segId: String)
+    }
+
+    private struct Pending {
+        var seq: Int
+        var at: TimeInterval
+        /// 是不是按键（只有按键按 keyTimeoutMs 判断断开）
+        var key: Bool
+    }
+
+    private let makeTransport: () -> Transport
+    private let password: () -> String?
+    private let scheduler: Scheduler
+    private let options: Options
+
+    private var transport: Transport?
+    private var seg: Seg?
+    private var queue: [Action] = []
+    private var pending: Pending?
+    private var seq = 0
+    private var nextSegId = 1
+    private var lastUndoLockAt: TimeInterval = -.infinity
+    private var resuming = false
+    private var pingOutstanding = false
+    private var missed = 0
+    private var timers: [Cancellable] = []
+    private var reconnectTimer: Cancellable?
+    private var reconnectIndex = 0
+    /// 密码错、协议版本不对、没设密码：不再自动重连，等 reconnect()
+    private var stopped = true
+    /// 正在处理排队的键（drain 里再调 drain 时不重入）
+    private var draining = false
+
+    public init(transport: @escaping () -> Transport, password: @escaping () -> String?,
+                scheduler: Scheduler = MainScheduler(), options: Options = Options()) {
+        self.makeTransport = transport
+        self.password = password
+        self.scheduler = scheduler
+        self.options = options
+    }
+
+    /// 现在 M- 用哪个修饰键。
+    public var meta: MetaKey {
+        metaOverride ?? (config.macosMeta == "option" ? .option : .command)
+    }
+
+    /// 有没有段（给外壳决定要不要截组合键、要不要提交）。
+    public var hasSegment: Bool { seg != nil }
+
+    /// 当前段的状态（测试和调试用）。
+    public var segmentState: SegmentState? { seg?.state }
+
+    /// 排着的键都处理完了、没有在等的回复（测试用）。
+    public var idle: Bool { pending == nil && queue.isEmpty }
+
+    // MARK: - 连接
+
+    /// 开始连接（或者改了密码、地址后重来）：断开旧连接，马上重连。
+    public func reconnect() {
+        stopped = false
+        reconnectIndex = 0
+        reconnectTimer?.cancel()
+        reconnectTimer = nil
+        if let t = transport {
+            transport = nil
+            t.close()
+        }
+        clearTimers()
+        pending = nil
+        resuming = false
+        connect()
+    }
+
+    /// 停下：断开、不再重连（输入法退出时）。
+    public func stop() {
+        stopped = true
+        reconnectTimer?.cancel()
+        reconnectTimer = nil
+        clearTimers()
+        let t = transport
+        transport = nil
+        t?.close()
+        link = .offline
+        changed()
+    }
+
+    private func connect() {
+        guard !stopped else { return }
+        guard let pw = password(), !pw.isEmpty else {
+            stopped = true
+            link = .offline
+            notice = "还没设密码：在输入法菜单里选“设置服务端…”"
+            changed()
+            return
+        }
+        link = .connecting
+        notice = ""
+        changed()
+        let t = makeTransport()
+        transport = t
+        t.onOpen = { [weak self, weak t] in
+            guard let self = self, let t = t, t === self.transport else { return }
+            self.sendRaw(.hello(password: pw, clientVersion: self.options.version))
+        }
+        t.onText = { [weak self, weak t] text in
+            guard let self = self, let t = t, t === self.transport else { return }
+            guard let m = try? ServerMessage.decode(Data(text.utf8)) else { return }
+            self.receive(m)
+        }
+        t.onClose = { [weak self, weak t] why in
+            guard let self = self, let t = t, t === self.transport else { return }
+            self.goOffline(why)
+        }
+        t.connect()
+    }
+
+    private func clearTimers() {
+        for t in timers { t.cancel() }
+        timers = []
+    }
+
+    private func goOffline(_ why: String) {
+        let t = transport
+        transport = nil
+        t?.close()
+        clearTimers()
+        pending = nil
+        resuming = false
+        link = .offline
+        if stopped {
+            changed()
+        } else {
+            let delays = options.reconnectDelays
+            let delay = delays[min(reconnectIndex, delays.count - 1)]
+            reconnectIndex += 1
+            notice = "\(why)，\(delay) 秒后重连"
+            reconnectTimer = scheduler.after(delay) { [weak self] in
+                self?.reconnectTimer = nil
+                self?.connect()
+            }
+            changed()
+        }
+        // 断开前排着的键按断线的规则处理（回车按副本上屏、C-g 取消、其余不起作用），不悄悄丢掉
+        drain()
+    }
+
+    private func startTimers() {
+        clearTimers()
+        let hb = TimeInterval(config.heartbeatMs) / 1000
+        timers.append(scheduler.every(hb) { [weak self] in
+            guard let self = self else { return }
+            if self.pingOutstanding {
+                self.missed += 1
+                if self.missed >= self.config.heartbeatMisses {
+                    self.goOffline("连续 \(self.missed) 次心跳没有回复")
+                    return
+                }
+            }
+            self.pingOutstanding = true
+            self.sendRaw(.ping)
+        })
+        let kt = TimeInterval(config.keyTimeoutMs) / 1000
+        timers.append(scheduler.every(max(0.05, kt / 4)) { [weak self] in
+            guard let self = self, let p = self.pending, p.key else { return }
+            if self.scheduler.now() - p.at > kt {
+                self.goOffline("按键 \(self.config.keyTimeoutMs) 毫秒没有回复")
+            }
+        })
+    }
+
+    @discardableResult
+    private func sendRaw(_ m: ClientMessage) -> Int {
+        seq += 1
+        transport?.send(m.json(seq: seq))
+        return seq
+    }
+
+    private func request(_ m: ClientMessage, key: Bool) {
+        let s = sendRaw(m)
+        pending = Pending(seq: s, at: scheduler.now(), key: key)
+    }
+
+    private var online: Bool { link == .online && !resuming }
+
+    // MARK: - 收消息
+
+    private func receive(_ m: ServerMessage) {
+        switch m {
+        case let .helloOk(_, _, _, config):
+            self.config = config
+            link = .online
+            notice = ""
+            missed = 0
+            pingOutstanding = false
+            reconnectIndex = 0
+            startTimers()
+            changed()
+            // 重连：把副本发回去接着编辑；开段的消息还没发出去的段按正常开段（排着的键里）；
+            // 开段的回复没等到就断了的段（还没有任何单元）：服务端那边没有它，重新开
+            if let s = seg, s.started {
+                if s.state.units.isEmpty { sendStart(s) } else { resume() }
+            }
+            drain()
+            return
+        case let .helloErr(code, message):
+            stopped = true
+            notice = code == "bad_password" ? "密码不对：在输入法菜单里选“设置服务端…”" : "登录失败：\(message)"
+            let t = transport
+            transport = nil
+            t?.close()
+            clearTimers()
+            pending = nil
+            link = .offline
+            changed()
+            drain()
+            return
+        case .pong:
+            pingOutstanding = false
+            missed = 0
+            return
+        case let .config(c):
+            let restart = c.heartbeatMs != config.heartbeatMs || c.keyTimeoutMs != config.keyTimeoutMs
+            config = c
+            if restart && link == .online { startTimers() }
+            changed()
+            return
+        default:
+            break
+        }
+        guard let s = m.seq, let p = pending, s == p.seq else { return } // 过期的回复丢掉
+        pending = nil
+        resuming = false
+        switch m {
+        case let .segState(_, segId, state):
+            if seg?.id == segId {
+                seg!.state = state
+                seg!.resumed = false
+                seg!.owner?.show(state, config: config)
+            }
+        case let .segCommitted(_, segId, text):
+            if let cur = seg, cur.id == segId {
+                seg = nil
+                cur.owner?.insert(text)
+            }
+        case let .segCancelled(_, segId):
+            if let cur = seg, cur.id == segId {
+                seg = nil
+                cur.owner?.clear()
+            }
+        case let .error(_, segId, code, message):
+            onError(code: code, message: message, segId: segId)
+        default:
+            break
+        }
+        drain()
+    }
+
+    private func onError(code: String, message: String, segId: String?) {
+        let segErr = code == "no_segment" || code == "bad_resume"
+        guard let cur = seg, segId == cur.id, segErr else {
+            // 失焦时提交的那段服务端已经没有了：不用管
+            if segErr && segId != seg?.id { return }
+            notice = "服务端：\(message)"
+            changed()
+            return
+        }
+        if code == "no_segment" && !cur.resumed {
+            seg!.resumed = true
+            // 出错那个键之后排着的键是照旧的显示按的，丢掉
+            dropQueued(cur.id)
+            notice = "服务端没有这一段，用副本重建"
+            changed()
+            resume()
+            return
+        }
+        seg = nil
+        dropQueued(cur.id)
+        cur.owner?.insert(shownText(cur))
+        notice = "服务端没法接着编辑这一段（\(message)），已按显示的文字上屏"
+        changed()
+    }
+
+    /// 把副本整份发回去，让服务端重建这一段。
+    private func resume() {
+        guard let s = seg else { return }
+        resuming = true
+        request(.segResume(segId: s.id, state: s.state, context: s.context), key: true)
+    }
+
+    // MARK: - 按键
+
+    /// 外壳收到一个键：当场回答要不要（true 表示输入法截下，应用收不到）。
+    public func handle(_ input: KeyInput, owner: SegmentOwner) -> Bool {
+        guard let press = KeyName.describe(input, meta: meta) else {
+            return seg != nil // 认不出的键：有段时也截下（段里不起作用），没段时放行
+        }
+        return handle(press, owner: owner)
+    }
+
+    public func handle(_ press: KeyPress, owner: SegmentOwner) -> Bool {
+        if let cur = seg, cur.owner !== owner {
+            // 段在别的文本框里（系统没来得及让它结束）：先按显示的把那段提交掉
+            commitComposition(owner: cur.owner)
+        }
+        let now = scheduler.now()
+        if let cur = seg {
+            queue.append(.key(press, segId: cur.id, at: now, owner: owner))
+            drain()
+            return true
+        }
+        guard let start = startKind(press) else { return false }
+        openSegment(owner: owner, lang: start)
+        queue.append(.key(press, segId: seg!.id, at: now, owner: owner))
+        drain()
+        return true
+    }
+
+    /// 没有段时这个键会不会开一段，开的话是什么语言。
+    private func startKind(_ press: KeyPress) -> Lang?? {
+        guard online, press.mods.isEmpty, let ch = press.printable else { return nil }
+        if ch == config.englishKey { return .some(.en) }
+        if mode == .zh, ch.count == 1, let c = ch.unicodeScalars.first, ("a"..."z").contains(c) { return .some(nil) }
+        return nil
+    }
+
+    /// 在本地开一段（开段的消息排在键里发），这样后面的键马上就算“有段”，不会漏给应用。
+    private func openSegment(owner: SegmentOwner, lang: Lang?) {
+        let id = "s\(nextSegId)"
+        nextSegId += 1
+        let context = owner.contextBefore(max: config.contextChars)
+        seg = Seg(id: id, owner: owner, state: SegmentState(lang: lang ?? .zh), context: context, lang: lang ?? .zh, keys: nil)
+        lastUndoLockAt = -.infinity
+    }
+
+    /// 系统要求结束这一段（失去焦点、换了文本框）：马上按显示的文字上屏；在线时再让服务端提交（学习），回的文字不用。
+    public func commitComposition(owner: SegmentOwner?) {
+        guard let cur = seg, owner == nil || cur.owner === owner else { return }
+        let text = shownText(cur)
+        seg = nil
+        dropQueued(cur.id)
+        cur.owner?.insert(text)
+        if cur.started && link == .online {
+            queue.append(.detachedCommit(segId: cur.id))
+            drain()
+        }
+    }
+
+    private func drain() {
+        guard !draining else { return }
+        draining = true
+        defer { draining = false }
+        while pending == nil, !queue.isEmpty {
+            let a = queue.removeFirst()
+            switch a {
+            case let .key(press, segId, at, owner):
+                handleQueued(press, segId: segId, at: at, owner: owner)
+            case let .detachedCommit(segId):
+                if online { request(.segOp(segId: segId, op: "commit", index: nil), key: false) }
+            }
+        }
+    }
+
+    private func handleQueued(_ press: KeyPress, segId: String, at: TimeInterval, owner: SegmentOwner) {
+        guard let cur = seg, cur.id == segId else {
+            // 截下时有段，现在那段已经提交或取消了（比如回车后马上打的字）：按没有段处理
+            guard seg == nil else { return }
+            if let lang = startKind(press) {
+                openSegment(owner: owner, lang: lang)
+                let id = seg!.id
+                // 同一段里后面排着的键跟着进新开的这一段
+                queue = queue.map { a in
+                    if case let .key(p, old, t, o) = a, old == segId { return .key(p, segId: id, at: t, owner: o) }
+                    return a
+                }
+                handleQueued(press, segId: id, at: at, owner: owner)
+            } else if let ch = press.printable, press.mods.isSubset(of: ["S"]) {
+                owner.insert(ch) // 本来该给应用的字，补打进去
+            }
+            return
+        }
+        if !cur.started {
+            // 开段：这个键就是第一个键
+            guard online else {
+                // 开段前断了：这个键原样打进去，段丢掉
+                seg = nil
+                if let ch = press.printable { owner.insert(ch) }
+                return
+            }
+            seg!.started = true
+            seg!.keys = cur.lang == .en ? nil : press.printable
+            sendStart(seg!)
+            return
+        }
+        if online { segKey(press, segId: segId, at: at) } else { offlineSegKey(press) }
+    }
+
+    private func sendStart(_ s: Seg) {
+        request(.segStart(segId: s.id, lang: s.lang == .en ? .en : nil, context: s.context, lastCommit: nil, keys: s.keys), key: true)
+    }
+
+    /// 丢掉排着的这一段的键。
+    private func dropQueued(_ segId: String) {
+        queue.removeAll { if case let .key(_, id, _, _) = $0 { return id == segId } else { return false } }
+    }
+
+    /// 段还没收到服务端的状态时，显示的就是打的字母（断线、失焦时按它上屏）。
+    private func shownText(_ s: Seg) -> String {
+        if !s.state.units.isEmpty { return s.state.text }
+        var text = s.keys ?? ""
+        for case let .key(p, id, _, _) in queue where id == s.id {
+            if let ch = p.printable, p.mods.isSubset(of: ["S"]) { text += ch }
+        }
+        return text
+    }
+
+    private func opOf(_ press: KeyPress) -> String? {
+        // 按键位表的顺序无所谓：一个键只对一个操作
+        for (op, keys) in config.keymap where keys.contains(where: { press.matches($0) }) { return op }
+        return nil
+    }
+
+    private func segKey(_ press: KeyPress, segId: String, at: TimeInterval) {
+        let op = opOf(press)
+        if op == "undoLock" {
+            if at - lastUndoLockAt <= TimeInterval(config.doubleCancelMs) / 1000 {
+                lastUndoLockAt = -.infinity
+                request(.segOp(segId: segId, op: "cancel", index: nil), key: true)
+            } else {
+                lastUndoLockAt = at
+                request(.segOp(segId: segId, op: "undoLock", index: nil), key: true)
+            }
+            return
+        }
+        lastUndoLockAt = -.infinity
+        if let op = op {
+            request(.segOp(segId: segId, op: op, index: nil), key: true)
+        } else if let ch = press.printable, press.mods.isSubset(of: ["S"]) {
+            request(.segKey(segId: segId, key: ch), key: true)
+        }
+        // 其他键（Tab、别的快捷键）在段里不起作用
+    }
+
+    /// 断线时有段：回车按副本原样上屏，单按一次 C-g（或 Esc）丢掉，其他键不起作用（需求 5.6）。
+    private func offlineSegKey(_ press: KeyPress) {
+        guard let cur = seg else { return }
+        switch opOf(press) {
+        case "commit":
+            let text = shownText(cur)
+            seg = nil
+            dropQueued(cur.id)
+            cur.owner?.insert(text)
+        case "undoLock":
+            seg = nil
+            dropQueued(cur.id)
+            cur.owner?.clear()
+        default:
+            break
+        }
+    }
+
+    private func changed() {
+        onChange?()
+    }
+}

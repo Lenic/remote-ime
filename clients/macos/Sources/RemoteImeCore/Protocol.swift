@@ -1,0 +1,309 @@
+// 客户端和服务端之间的协议（docs/architecture.md 第 3、3.1 节；类型以 server/src/net/protocol.ts 为准）：
+// WebSocket，一帧一条 JSON 消息，协议主版本 2。客户端发的每条消息带 type 和递增的 seq，回复原样带回 seq；
+// 服务端主动推的 config 不带 seq。收到不认识的字段就忽略（Codable 本来就这样）。
+
+import Foundation
+
+public let protocolVersion = 2
+
+public enum Lang: String, Codable, Equatable, Sendable {
+    case zh, en
+}
+
+/// 段里的一个单元（server/src/segment/segment.ts 的 Unit）。光标是“在第几个单元前面”。
+public struct Unit: Codable, Equatable, Sendable {
+    /// hanzi 汉字、raw 不合法的两键、pending 未完成的键、en 英文字符、punct 全角标点
+    public var kind: String
+    public var text: String
+    /// 音节的两个双拼键
+    public var keys: String?
+    /// 同一个数的字是一个锁定词，越大越晚
+    public var lockId: Int?
+    public var lockStart: Bool?
+    public var edited: Bool?
+    /// 前面画词间分隔符
+    public var sep: Bool?
+
+    public init(kind: String, text: String, keys: String? = nil, lockId: Int? = nil, lockStart: Bool? = nil,
+                edited: Bool? = nil, sep: Bool? = nil) {
+        self.kind = kind
+        self.text = text
+        self.keys = keys
+        self.lockId = lockId
+        self.lockStart = lockStart
+        self.edited = edited
+        self.sep = sep
+    }
+
+    public var locked: Bool { lockId != nil }
+}
+
+public struct CandidateItem: Codable, Equatable, Sendable {
+    public var text: String
+    public var kind: String?
+
+    public init(text: String, kind: String? = nil) {
+        self.text = text
+        self.kind = kind
+    }
+}
+
+/// 候选条：当前页的候选、第几页（从 0 开始）、一共几页、高亮第几个（从 0 开始）。
+public struct CandidateBar: Codable, Equatable, Sendable {
+    public var items: [CandidateItem]
+    public var page: Int
+    public var pages: Int
+    public var highlight: Int
+
+    public init(items: [CandidateItem], page: Int = 0, pages: Int = 1, highlight: Int = 0) {
+        self.items = items
+        self.page = page
+        self.pages = pages
+        self.highlight = highlight
+    }
+}
+
+/// 段的完整状态，每个段操作都回一份。candidates 为 nil 时不显示候选条；text 是断线时按它上屏的整段文字。
+public struct SegmentState: Codable, Equatable, Sendable {
+    public var units: [Unit]
+    public var cursor: Int
+    public var lang: Lang
+    public var candidates: CandidateBar?
+    public var text: String
+
+    public init(units: [Unit] = [], cursor: Int = 0, lang: Lang = .zh, candidates: CandidateBar? = nil, text: String = "") {
+        self.units = units
+        self.cursor = cursor
+        self.lang = lang
+        self.candidates = candidates
+        self.text = text
+    }
+}
+
+/// 服务端下发的配置（server/src/net/config.ts）。缺的项用默认值，免得服务端加了项、旧客户端解不开。
+public struct Config: Decodable, Equatable, Sendable {
+    public var autoSpace = true
+    public var barOrientation = "horizontal"
+    public var englishKey = "`"
+    public var endPunct = ["。", "？", "！", "……"]
+    public var doubleCancelMs = 500
+    public var contextChars = 50
+    /// macOS 其他应用里 M- 对应的键：command 或 option
+    public var macosMeta = "command"
+    public var perPage = 5
+    public var separator = "·"
+    public var heartbeatMs = 5000
+    public var heartbeatMisses = 2
+    public var keyTimeoutMs = 1000
+    public var undoWindowMs = 2000
+    public var lastCommitTtlMs = 60_000
+    /// 段内操作 → 按键（Emacs 的 kbd 写法）
+    public var keymap: [String: [String]] = Config.defaultKeymap
+
+    public static let defaultKeymap: [String: [String]] = [
+        "right": ["M-f", "<right>"],
+        "left": ["M-b", "<left>"],
+        "start": ["C-a"],
+        "end": ["C-e"],
+        "candNext": ["C-f", "<down>"],
+        "candPrev": ["C-b", "<up>"],
+        "pageNext": ["M-n", "<next>"],
+        "pagePrev": ["M-p", "<prior>"],
+        "space": ["SPC"],
+        "deleteLeft": ["DEL"],
+        "deleteRight": ["C-d"],
+        "deleteWord": ["M-S-d"],
+        "undoLock": ["C-g", "<escape>"],
+        "commit": ["RET"],
+    ]
+
+    public init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case autoSpace, barOrientation, englishKey, endPunct, doubleCancelMs, contextChars, macosMeta, perPage, separator
+        case heartbeatMs, heartbeatMisses, keyTimeoutMs, undoWindowMs, lastCommitTtlMs, keymap
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func v<T: Decodable>(_ k: CodingKeys, _ d: T) -> T { ((try? c.decodeIfPresent(T.self, forKey: k)) ?? nil) ?? d }
+        let d = Config()
+        autoSpace = v(.autoSpace, d.autoSpace)
+        barOrientation = v(.barOrientation, d.barOrientation)
+        englishKey = v(.englishKey, d.englishKey)
+        endPunct = v(.endPunct, d.endPunct)
+        doubleCancelMs = v(.doubleCancelMs, d.doubleCancelMs)
+        contextChars = v(.contextChars, d.contextChars)
+        macosMeta = v(.macosMeta, d.macosMeta)
+        perPage = v(.perPage, d.perPage)
+        separator = v(.separator, d.separator)
+        heartbeatMs = v(.heartbeatMs, d.heartbeatMs)
+        heartbeatMisses = v(.heartbeatMisses, d.heartbeatMisses)
+        keyTimeoutMs = v(.keyTimeoutMs, d.keyTimeoutMs)
+        undoWindowMs = v(.undoWindowMs, d.undoWindowMs)
+        lastCommitTtlMs = v(.lastCommitTtlMs, d.lastCommitTtlMs)
+        // 键位表按操作叠在默认值上（服务端下发的是完整的，这里只是兜底）
+        keymap = Config.defaultKeymap.merging(v(.keymap, [String: [String]]())) { _, new in new }
+    }
+}
+
+// MARK: - 服务端 → 客户端
+
+public enum ServerMessage: Equatable {
+    case helloOk(version: Int, serverName: String, serverVersion: String, config: Config)
+    case helloErr(code: String, message: String)
+    case segState(seq: Int, segId: String, state: SegmentState)
+    case segCommitted(seq: Int, segId: String, text: String)
+    case segCancelled(seq: Int, segId: String)
+    case appLang(seq: Int?, app: String, lang: Lang)
+    case config(Config)
+    case pong(seq: Int)
+    case ack(seq: Int)
+    case queryResult(seq: Int)
+    case error(seq: Int?, segId: String?, code: String, message: String)
+    /// 不认识的消息类型：忽略
+    case unknown(type: String, seq: Int?)
+
+    /// 回复带的 seq（服务端主动推的 config 没有）。
+    public var seq: Int? {
+        switch self {
+        case .helloOk, .helloErr, .config: return nil
+        case let .segState(seq, _, _), let .segCommitted(seq, _, _), let .segCancelled(seq, _): return seq
+        case let .pong(seq), let .ack(seq), let .queryResult(seq): return seq
+        case let .appLang(seq, _, _), let .error(seq, _, _, _), let .unknown(_, seq): return seq
+        }
+    }
+
+    private struct Head: Decodable { var type: String; var seq: Int? }
+    private struct HelloOk: Decodable {
+        struct Server: Decodable { var name: String; var version: String }
+        var version: Int; var server: Server; var config: Config
+    }
+    private struct HelloErr: Decodable { var code: String; var message: String }
+    private struct SegStateBody: Decodable { var segId: String; var state: SegmentState }
+    private struct SegCommittedBody: Decodable { var segId: String; var text: String }
+    private struct SegIdBody: Decodable { var segId: String }
+    private struct AppLangBody: Decodable { var app: String; var lang: Lang }
+    private struct ConfigBody: Decodable { var config: Config }
+    private struct ErrorBody: Decodable { var segId: String?; var code: String; var message: String }
+
+    /// 解析一帧。不是合法 JSON、缺字段时抛错（调用方丢掉这一帧）。
+    public static func decode(_ data: Data) throws -> ServerMessage {
+        let dec = JSONDecoder()
+        let head = try dec.decode(Head.self, from: data)
+        let seq = head.seq ?? 0
+        switch head.type {
+        case "hello.ok":
+            let m = try dec.decode(HelloOk.self, from: data)
+            return .helloOk(version: m.version, serverName: m.server.name, serverVersion: m.server.version, config: m.config)
+        case "hello.err":
+            let m = try dec.decode(HelloErr.self, from: data)
+            return .helloErr(code: m.code, message: m.message)
+        case "seg.state":
+            let m = try dec.decode(SegStateBody.self, from: data)
+            return .segState(seq: seq, segId: m.segId, state: m.state)
+        case "seg.committed":
+            let m = try dec.decode(SegCommittedBody.self, from: data)
+            return .segCommitted(seq: seq, segId: m.segId, text: m.text)
+        case "seg.cancelled":
+            return .segCancelled(seq: seq, segId: try dec.decode(SegIdBody.self, from: data).segId)
+        case "app.lang":
+            let m = try dec.decode(AppLangBody.self, from: data)
+            return .appLang(seq: head.seq, app: m.app, lang: m.lang)
+        case "config":
+            return .config(try dec.decode(ConfigBody.self, from: data).config)
+        case "pong":
+            return .pong(seq: seq)
+        case "ack":
+            return .ack(seq: seq)
+        case "query.result":
+            return .queryResult(seq: seq)
+        case "error":
+            let m = try dec.decode(ErrorBody.self, from: data)
+            return .error(seq: head.seq, segId: m.segId, code: m.code, message: m.message)
+        default:
+            return .unknown(type: head.type, seq: head.seq)
+        }
+    }
+}
+
+// MARK: - 客户端 → 服务端
+
+public enum ClientMessage: Equatable {
+    case hello(password: String, clientVersion: String)
+    case segStart(segId: String, lang: Lang?, context: String?, lastCommit: Int?, keys: String?)
+    case segKey(segId: String, key: String)
+    case segOp(segId: String, op: String, index: Int?)
+    case segResume(segId: String, state: SegmentState, context: String?)
+    case commitUndo(segId: String, deleted: Int)
+    case appFocus(app: String)
+    case appLang(app: String, lang: Lang)
+    case ping
+
+    public var type: String {
+        switch self {
+        case .hello: return "hello"
+        case .segStart: return "seg.start"
+        case .segKey: return "seg.key"
+        case .segOp: return "seg.op"
+        case .segResume: return "seg.resume"
+        case .commitUndo: return "commit.undo"
+        case .appFocus: return "app.focus"
+        case .appLang: return "app.lang"
+        case .ping: return "ping"
+        }
+    }
+
+    /// 消息的 JSON 对象（带上 seq）。
+    public func object(seq: Int) -> [String: Any] {
+        var o: [String: Any] = ["type": type, "seq": seq]
+        switch self {
+        case let .hello(password, clientVersion):
+            o["version"] = protocolVersion
+            o["client"] = ["name": "macos", "version": clientVersion]
+            o["password"] = password
+        case let .segStart(segId, lang, context, lastCommit, keys):
+            o["segId"] = segId
+            if let lang = lang { o["lang"] = lang.rawValue }
+            if let context = context { o["context"] = context }
+            if let lastCommit = lastCommit { o["lastCommit"] = lastCommit }
+            if let keys = keys { o["keys"] = keys }
+        case let .segKey(segId, key):
+            o["segId"] = segId
+            o["key"] = key
+        case let .segOp(segId, op, index):
+            o["segId"] = segId
+            o["op"] = op
+            if let index = index { o["index"] = index }
+        case let .segResume(segId, state, context):
+            o["segId"] = segId
+            o["lang"] = state.lang.rawValue
+            o["cursor"] = state.cursor
+            if let context = context { o["context"] = context }
+            o["units"] = state.units.map { u -> [String: Any] in
+                var d: [String: Any] = ["kind": u.kind, "text": u.text]
+                if let keys = u.keys { d["keys"] = keys }
+                if let lockId = u.lockId { d["lockId"] = lockId }
+                if u.edited == true { d["edited"] = true }
+                return d
+            }
+        case let .commitUndo(segId, deleted):
+            o["segId"] = segId
+            o["deleted"] = deleted
+        case let .appFocus(app):
+            o["app"] = app
+        case let .appLang(app, lang):
+            o["app"] = app
+            o["lang"] = lang.rawValue
+        case .ping:
+            break
+        }
+        return o
+    }
+
+    /// 一帧的文字。
+    public func json(seq: Int) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: object(seq: seq), options: [.sortedKeys])) ?? Data("{}".utf8)
+        return String(decoding: data, as: UTF8.self)
+    }
+}
