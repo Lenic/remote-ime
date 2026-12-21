@@ -1,0 +1,76 @@
+// 把终端送来的字节解析成按键名，写法和键位表一样（Emacs 的 kbd 写法）：
+//
+//   a A 1 ，        可打印的字符原样
+//   SPC RET DEL TAB 空格、回车、退格、Tab
+//   C-a … C-z       Ctrl 加字母；C-\ 是 Ctrl 加反斜杠
+//   M-f M-S-d       Meta（终端里是 ESC 前缀：macOS 终端要打开“把 Option 当 Meta 用”）；大写字母记成 M-S-小写
+//   <left> <right> <up> <down> <prior> <next> <home> <end> <delete> <escape>
+//
+// 终端里单按 Esc 和 Meta 组合都以 ESC 开头：一次送来只有一个 ESC 就当 <escape>。
+
+const CSI: Record<string, string> = {
+  A: '<up>', B: '<down>', C: '<right>', D: '<left>', H: '<home>', F: '<end>',
+  '1~': '<home>', '4~': '<end>', '7~': '<home>', '8~': '<end>', '3~': '<delete>', '5~': '<prior>', '6~': '<next>',
+};
+
+/** 一个字符（不带 ESC 前缀）对应的按键名。 */
+function plainName(ch: string): string | null {
+  const c = ch.codePointAt(0)!;
+  if (ch === '\r' || ch === '\n') return 'RET';
+  if (ch === '\t') return 'TAB';
+  if (ch === '\x7f' || ch === '\b') return 'DEL';
+  if (ch === ' ') return 'SPC';
+  if (c === 0) return 'C-SPC';
+  if (c === 0x1c) return 'C-\\';
+  if (c === 0x1d) return 'C-]';
+  if (c === 0x1f) return 'C-_';
+  if (c >= 1 && c <= 26) return `C-${String.fromCharCode(c + 96)}`;
+  if (c < 0x20) return null;
+  return ch;
+}
+
+export function parseKeys(input: string): string[] {
+  const chars = Array.from(input);
+  const out: string[] = [];
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!;
+    if (ch !== '\x1b') {
+      const n = plainName(ch);
+      if (n) out.push(n);
+      continue;
+    }
+    const next = chars[i + 1];
+    if (next === undefined) {
+      out.push('<escape>');
+      continue;
+    }
+    if (next === '[' || next === 'O') {
+      // 控制序列：读到结尾字节（@ 到 ~）
+      let j = i + 2;
+      let body = '';
+      while (j < chars.length && !/[@-~]/.test(chars[j]!)) body += chars[j++];
+      if (j >= chars.length) break;
+      body += chars[j];
+      const name = CSI[body.replace(/^1;\d/, '')];
+      if (name) out.push(name);
+      i = j;
+      continue;
+    }
+    if (next === '\x1b') {
+      out.push('<escape>');
+      continue;
+    }
+    i++;
+    const n = plainName(next);
+    if (!n) continue;
+    if (/^[A-Z]$/.test(n)) out.push(`M-S-${n.toLowerCase()}`);
+    else out.push(`M-${n}`);
+  }
+  return out;
+}
+
+/** 按键名是不是一个可打印的字符（直接输入到段里或文档里）。 */
+export function printable(name: string): string | null {
+  if (name === 'SPC') return ' ';
+  return Array.from(name).length === 1 ? name : null;
+}

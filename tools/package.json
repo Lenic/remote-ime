@@ -3,11 +3,13 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "remote-ime 工具：万象数据下载、系统词库构建、评测脚本",
+  "description": "remote-ime 工具：万象数据下载、系统词库构建、评测脚本、命令行模拟客户端、WebSocket 延迟测试",
   "scripts": {
     "typecheck": "tsc -p .",
     "test": "node --test \"test/**/*.test.ts\"",
     "data": "node src/data.ts",
-    "eval": "node src/eval.ts"
+    "eval": "node src/eval.ts",
+    "cli": "node src/cli.ts",
+    "bench": "node src/bench.ts"
   }
 }

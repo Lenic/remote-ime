@@ -1,0 +1,220 @@
+// 连接层（docs/architecture.md 第 1、3、6.3、7 节）：一个 HTTP 服务器、一个端口，WebSocket 升级在同一个端口上
+// （候选条和设置页的网页以后也挂在这里）。RxJS 只用在这一层：
+//
+//   每个连接收到的帧是一个流：第一帧必须是 hello（helloTimeoutMs 内），之后 concatMap 按顺序交给 Session
+//   空闲超时：客户端每 heartbeatMs 发一次 ping，超过 heartbeatMs × (heartbeatMisses + 1) 什么都没收到就断开
+//   配置推送：ConfigStore 改了以后推给所有已登录的连接
+//
+// 段状态机、引擎和学习是同步的，消息一到就算完回复，所以同一个连接上的回复和请求顺序一致。
+// 日志只记连接、登录、断开，不记任何按键和上屏文字。
+
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+import { concatMap, Observable, of, share, skip, Subscription, take, timeout } from 'rxjs';
+import { WebSocketServer, type RawData, type WebSocket } from 'ws';
+
+import type { Core } from '../core.ts';
+import { checkPassword, Lockout } from './auth.ts';
+import type { Config, ConfigStore } from './config.ts';
+import {
+  MAX_MESSAGE_BYTES, parseClientMessage, PROTOCOL_VERSION, ProtocolError,
+  type HelloErrCode, type HelloMsg, type ServerMessage,
+} from './protocol.ts';
+import { Session } from './session.ts';
+
+/** 服务端的名字和版本，随 hello.ok 下发。 */
+export const SERVER_NAME = 'remote-ime';
+export const SERVER_VERSION = '0.2.0';
+
+/** 默认端口：WebSocket 和网页共用，沿用 v1 的默认值（docs/architecture.md 第 9 节）。 */
+export const DEFAULT_PORT = 17321;
+
+/** 默认监听地址：只在本机（docs/architecture.md 第 7、9 节）。 */
+export const DEFAULT_HOST = '127.0.0.1';
+
+/** 连上后多久内要发 hello。 */
+export const HELLO_TIMEOUT_MS = 5000;
+
+/** WebSocket 关闭码（4000 起是应用自己定的）。 */
+export const CLOSE_CODES = {
+  helloFailed: 4001,
+  helloTimeout: 4002,
+  idle: 4003,
+  shutdown: 1001,
+} as const;
+
+export interface ServerOptions {
+  core: Core;
+  config: ConfigStore;
+  host?: string;
+  /** 0 表示随便挑一个空闲端口（测试用） */
+  port?: number;
+  helloTimeoutMs?: number;
+  lockout?: Lockout;
+  /** 日志，默认打到 stderr；只会收到连接、登录、断开这类事件 */
+  log?: (line: string) => void;
+  /** 毫秒时间，测试用 */
+  now?: () => number;
+}
+
+export interface ImeServer {
+  readonly host: string;
+  readonly port: number;
+  /** 已登录的连接数 */
+  readonly connections: number;
+  /** 断开所有连接、停止监听 */
+  close(): Promise<void>;
+}
+
+/** 只在本机的地址。别的地址要 TLS（第 4 步），现在不让监听。 */
+export function isLoopback(host: string): boolean {
+  return host === 'localhost' || host === '::1' || /^127\.\d+\.\d+\.\d+$/.test(host);
+}
+
+const send = (ws: WebSocket, m: ServerMessage) => {
+  if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m));
+};
+
+export async function startServer(opts: ServerOptions): Promise<ImeServer> {
+  const host = opts.host ?? DEFAULT_HOST;
+  if (!isLoopback(host)) {
+    throw new Error(`现在只能监听本机地址（127.0.0.1、::1、localhost）：监听 ${host} 要先有 TLS，放在第 4 步`);
+  }
+  const log = opts.log ?? ((line) => console.error(`[remote-ime] ${line}`));
+  const lockout = opts.lockout ?? new Lockout();
+  const helloTimeoutMs = opts.helloTimeoutMs ?? HELLO_TIMEOUT_MS;
+  const { core, config } = opts;
+
+  const http: Server = createServer((_req, res) => {
+    // 网页（候选条、设置页）在第 3、4 步挂上来，现在只回一行字
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end(`${SERVER_NAME} ${SERVER_VERSION}：WebSocket 协议版本 ${PROTOCOL_VERSION}\n`);
+  });
+  const wss = new WebSocketServer({ server: http, maxPayload: MAX_MESSAGE_BYTES });
+  const live = new Set<{ ws: WebSocket; sub: Subscription; session: Session | null }>();
+  let nextId = 1;
+
+  wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
+    const id = nextId++;
+    const source = req.socket.remoteAddress ?? '?';
+    const conn = { ws, sub: new Subscription(), session: null as Session | null };
+    live.add(conn);
+    let who = `连接 #${id}（${source}）`;
+
+    const frames$ = new Observable<RawData | null>((sub) => {
+      const onMessage = (data: RawData, isBinary: boolean) => sub.next(isBinary ? null : data);
+      const onClose = () => sub.complete();
+      ws.on('message', onMessage);
+      ws.on('close', onClose);
+      return () => {
+        ws.off('message', onMessage);
+        ws.off('close', onClose);
+      };
+    }).pipe(share());
+
+    const fail = (code: HelloErrCode, message: string, closeCode: number, seq?: number) => {
+      send(ws, { type: 'hello.err', ...(seq !== undefined ? { seq } : {}), code, message });
+      ws.close(closeCode, code);
+    };
+
+    const login = (data: RawData | null) => {
+      if (lockout.isLocked(source)) return fail('locked_out', '密码输错次数太多，请稍后再试', CLOSE_CODES.helloFailed);
+      let hello: HelloMsg;
+      try {
+        if (data === null) throw new ProtocolError('bad_message', '只收文字帧');
+        const m = parseClientMessage(data.toString());
+        if (m.type !== 'hello') throw new ProtocolError('bad_message', '第一条消息应是 hello', m.seq);
+        hello = m;
+      } catch (err) {
+        const seq = err instanceof ProtocolError ? err.seq : undefined;
+        return fail('bad_hello', err instanceof Error ? err.message : String(err), CLOSE_CODES.helloFailed, seq);
+      }
+      if (hello.version !== PROTOCOL_VERSION) {
+        return fail('bad_version', `协议版本不对：服务端是 ${PROTOCOL_VERSION}，客户端是 ${hello.version}`, CLOSE_CODES.helloFailed, hello.seq);
+      }
+      if (!checkPassword(core.store, hello.password)) {
+        const locked = lockout.fail(source);
+        log(`${who}密码错误${locked ? '，这个来源暂时锁定' : ''}`);
+        return fail(locked ? 'locked_out' : 'bad_password', locked ? '密码输错次数太多，请稍后再试' : '密码不对', CLOSE_CODES.helloFailed, hello.seq);
+      }
+      lockout.succeed(source);
+      who = `连接 #${id}（${source}，${hello.client.name}${hello.client.version ? ' ' + hello.client.version : ''}）`;
+      log(`${who}已登录`);
+      const session = new Session({ core, config: () => config.get(), ...(opts.now ? { now: opts.now } : {}) });
+      conn.session = session;
+      send(ws, { type: 'hello.ok', seq: hello.seq, version: PROTOCOL_VERSION, server: { name: SERVER_NAME, version: SERVER_VERSION }, config: config.get() });
+
+      // 之后的帧按顺序交给会话
+      conn.sub.add(
+        frames$.pipe(
+          concatMap((d) => {
+            if (d === null) return of(new ProtocolError('bad_message', '只收文字帧').toMessage());
+            try {
+              return of(session.handle(parseClientMessage(d.toString())));
+            } catch (err) {
+              if (err instanceof ProtocolError) return of(err.toMessage());
+              throw err;
+            }
+          }),
+        ).subscribe((reply) => send(ws, reply)),
+      );
+      // 空闲超时：心跳停了就断开（客户端那边按自己的规则判定断开、自动重连）
+      const idleMs = (c: Config) => c.heartbeatMs * (c.heartbeatMisses + 1);
+      conn.sub.add(
+        frames$.pipe(timeout({ each: idleMs(config.get()) })).subscribe({
+          error: () => {
+            log(`${who}超过 ${idleMs(config.get()) / 1000} 秒没有消息，断开`);
+            ws.close(CLOSE_CODES.idle, 'idle');
+          },
+        }),
+      );
+      // 配置推送：第一份已经随 hello.ok 发过，只推之后的改动
+      conn.sub.add(config.changes.pipe(skip(1)).subscribe((c) => send(ws, { type: 'config', config: c })));
+    };
+
+    // 第一帧：hello，限时
+    conn.sub.add(
+      frames$.pipe(take(1), timeout({ first: helloTimeoutMs })).subscribe({
+        next: login,
+        error: () => fail('timeout', `${helloTimeoutMs / 1000} 秒内没有收到 hello`, CLOSE_CODES.helloTimeout),
+      }),
+    );
+
+    ws.on('error', (err) => log(`${who}出错：${err.message}`));
+    ws.on('close', (code) => {
+      conn.sub.unsubscribe();
+      conn.session?.close();
+      live.delete(conn);
+      if (conn.session) log(`${who}断开（${code}）`);
+    });
+  });
+
+  await new Promise<void>((ok, fail) => {
+    http.once('error', fail);
+    http.listen(opts.port ?? DEFAULT_PORT, host, () => {
+      http.off('error', fail);
+      ok();
+    });
+  });
+  const addr = http.address() as AddressInfo;
+
+  return {
+    host,
+    port: addr.port,
+    get connections() {
+      return [...live].filter((c) => c.session).length;
+    },
+    close: () =>
+      new Promise<void>((ok) => {
+        for (const c of live) c.ws.close(CLOSE_CODES.shutdown, 'shutdown');
+        wss.close();
+        http.close(() => ok());
+        // 还没关掉的连接一秒后强制断开，免得关服务端时卡住
+        setTimeout(() => {
+          for (const c of live) c.ws.terminate();
+          http.closeAllConnections();
+        }, 1000).unref();
+      }),
+  };
+}

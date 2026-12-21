@@ -13,32 +13,17 @@
 import { join, resolve } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { Worker } from 'node:worker_threads';
 
 import { openEngine, paginate, type Candidate, type Engine, type SentenceDecoder } from '../../server/src/engine/index.ts';
 import { UserLexicon, UserStore } from '../../server/src/learn/index.ts';
 import { defaultDataDir } from './data-dir.ts';
-import type { EvalSet, Item } from './eval/annotate.ts';
+import { loadEvalSet, type Item } from './eval/annotate.ts';
 import { CORPUS_FILE, EVAL_DIR } from './eval/corpus.ts';
 import { levenshtein, normalize, pct, round, stats, type Stats } from './eval/score.ts';
 import { fetchFiles } from './fetch.ts';
 
 const USAGE = `用法：pnpm eval [--data-dir <目录>] [--gram fd|buffer] [--cache-bytes <字节>] [--beam <n>]
                  [--whole-word] [--context] [--skip-edit] [--json <文件>]`;
-
-/**
- * 注音要把整张词表读进内存（一百七十多万条），放在主线程里会让之后量的延迟带上垃圾回收的抖动，
- * 所以放进一个工作线程，做完连同它的内存一起丢掉。
- */
-function loadEvalSet(dataDir: string): Promise<EvalSet> {
-  return new Promise((ok, fail) => {
-    const w = new Worker(new URL('./eval/annotate.ts', import.meta.url), { workerData: { dataDir } });
-    w.once('message', (m: EvalSet) => {
-      w.terminate().then(() => ok(m), fail);
-    });
-    w.once('error', fail);
-  });
-}
 
 const rssMB = () => Math.round(process.memoryUsage().rss / 1048576);
 

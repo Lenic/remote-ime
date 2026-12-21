@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 
 import { encodeSyllable, SYSDICT_FILE } from '../../../server/src/engine/index.ts';
 import { CORPUS_FILE, EVAL_DIR, evalSentences } from './corpus.ts';
@@ -48,4 +48,18 @@ export function buildEvalSet(dataDir: string): EvalSet {
 
 if (!isMainThread && parentPort) {
   parentPort.postMessage(buildEvalSet((workerData as { dataDir: string }).dataDir));
+}
+
+/**
+ * 在工作线程里建评测集（eval.ts、bench.ts 用）：注音要把整张词表读进内存（一百七十多万条），
+ * 放在主线程里会让之后量的延迟带上垃圾回收的抖动，所以放进一个工作线程，做完连同它的内存一起丢掉。
+ */
+export function loadEvalSet(dataDir: string): Promise<EvalSet> {
+  return new Promise((ok, fail) => {
+    const w = new Worker(new URL('./annotate.ts', import.meta.url), { workerData: { dataDir } });
+    w.once('message', (m: EvalSet) => {
+      w.terminate().then(() => ok(m), fail);
+    });
+    w.once('error', fail);
+  });
 }

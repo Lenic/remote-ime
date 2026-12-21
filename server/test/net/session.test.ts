@@ -1,0 +1,181 @@
+// 一个连接鉴权之后的会话（server/src/net/session.ts）：seg.* 转成段状态机的调用、提交时学习、
+// 上屏后退格撤回学习、光标前上下文、每个应用的中英状态。不经过网络。
+
+import assert from 'node:assert/strict';
+import { after, describe, test } from 'node:test';
+
+import { lastChars, Session, type ClientMessage, type ServerMessage } from '../../src/net/index.ts';
+import type { SegmentState } from '../../src/segment/index.ts';
+import { openTestCore } from './fixtures.ts';
+
+const tc = openTestCore();
+after(() => tc.close());
+
+function make(now = () => 0) {
+  return new Session({ core: tc.core, config: () => tc.config.get(), now });
+}
+
+/** 发一串消息，seq 自动加。 */
+function driver(s: Session) {
+  let seq = 0;
+  return (m: Record<string, unknown>): ServerMessage => s.handle({ seq: ++seq, ...m } as unknown as ClientMessage);
+}
+
+const stateOf = (r: ServerMessage): SegmentState => {
+  if (r.type !== 'seg.state') throw new Error(`期望 seg.state，实际是 ${JSON.stringify(r)}`);
+  return r.state;
+};
+
+function typeKeys(send: ReturnType<typeof driver>, segId: string, keys: string): ServerMessage {
+  let r!: ServerMessage;
+  for (const key of keys) r = send({ type: 'seg.key', segId, key });
+  return r;
+}
+
+describe('会话', () => {
+  test('开段、打字、移光标出候选、选候选、提交：每条请求回一条消息，seq 原样带回', () => {
+    const send = driver(make());
+    let r = send({ type: 'seg.start', segId: 'a', context: '' });
+    assert.deepEqual(r, { type: 'seg.state', seq: 1, segId: 'a', state: { units: [], cursor: 0, lang: 'zh', candidates: null, text: '' } });
+    r = typeKeys(send, 'a', 'woxihr');
+    assert.equal(stateOf(r).text, '我喜欢');
+    assert.equal(r.type === 'seg.state' && r.seq, 7);
+    r = send({ type: 'seg.op', segId: 'a', op: 'start' });
+    assert.equal(stateOf(r).candidates?.items[0]?.text, '我');
+    r = send({ type: 'seg.op', segId: 'a', op: 'pick', index: 1 });
+    assert.equal(stateOf(r).units[0]?.lockId, 1);
+    r = send({ type: 'seg.op', segId: 'a', op: 'commit' });
+    assert.deepEqual(r, { type: 'seg.committed', seq: 10, segId: 'a', text: '我喜欢' });
+    // 提交后这一段就没了
+    r = send({ type: 'seg.key', segId: 'a', key: 'w' });
+    assert.equal(r.type, 'error');
+    assert.equal(r.type === 'error' && r.code, 'no_segment');
+  });
+
+  test('seg.start 可以带初始编码（M-j）和起始语言；取消后段就没了', () => {
+    const s = make();
+    const send = driver(s);
+    assert.equal(stateOf(send({ type: 'seg.start', segId: 'm', keys: 'nihk' })).text, '你好');
+    assert.equal(stateOf(send({ type: 'seg.start', segId: 'e', lang: 'en' })).lang, 'en');
+    assert.equal(s.openSegments, 2);
+    assert.deepEqual(send({ type: 'seg.op', segId: 'm', op: 'cancel' }), { type: 'seg.cancelled', seq: 3, segId: 'm' });
+    assert.equal(s.openSegments, 1);
+    // 同一个 segId 再开就换成新的一段
+    send({ type: 'seg.start', segId: 'e', keys: 'wo' });
+    assert.equal(stateOf(send({ type: 'seg.op', segId: 'e', op: 'end' })).text, '我');
+    assert.equal(s.openSegments, 1);
+  });
+
+  test('提交时学习；上屏后退格撤回学习只认最近一次提交的那段', () => {
+    const send = driver(make());
+    const count = () => tc.core.store.word('xi huan', '喜欢')?.count ?? 0;
+    const before = count();
+    send({ type: 'seg.start', segId: 'u1', context: '' });
+    typeKeys(send, 'u1', 'woxihr');
+    send({ type: 'seg.op', segId: 'u1', op: 'commit' });
+    assert.equal(count(), before + 1);
+    // segId 对不上的撤回不动
+    assert.deepEqual(send({ type: 'commit.undo', segId: 'zz', deleted: 2 }), { type: 'ack', seq: 9 });
+    assert.equal(count(), before + 1);
+    // 删掉“欢”：喜欢没上屏完整，撤回
+    send({ type: 'commit.undo', segId: 'u1', deleted: 1 });
+    assert.equal(count(), before);
+    // 又删一个字、按从上屏算起的总数重算
+    send({ type: 'commit.undo', segId: 'u1', deleted: 2 });
+    assert.equal(count(), before);
+  });
+
+  test('光标前上下文：客户端给的只取最后 contextChars 个字', () => {
+    assert.equal(lastChars('一二三四五', 3), '三四五');
+    assert.equal(lastChars('ab', 5), 'ab');
+    assert.equal(lastChars('ab', 0), '');
+    tc.config.set({ contextChars: 2 });
+    try {
+      const send = driver(make());
+      // 上下文只影响打分，这里看不出取了几个字；直接确认能开段、不报错
+      assert.equal(stateOf(send({ type: 'seg.start', segId: 'c', context: '很长的一段光标前文字', keys: 'wo' })).text, '我');
+    } finally {
+      tc.config.reset();
+    }
+  });
+
+  test('读不到光标前文字时用这个应用上次提交的那段：过了保留时间就不用', () => {
+    let t = 0;
+    const s = make(() => t);
+    const send = driver(s);
+    send({ type: 'seg.start', segId: 'p', context: '' });
+    typeKeys(send, 'p', 'nihk');
+    send({ type: 'seg.op', segId: 'p', op: 'commit' });
+    const ctx = (lastCommit?: number) => (s as unknown as { contextFor(m: unknown, c: unknown): string }).contextFor({ lastCommit }, tc.config.get());
+    assert.equal(ctx(2), '你好');
+    assert.equal(ctx(1), '你');
+    assert.equal(ctx(undefined), '');
+    assert.equal(ctx(0), '');
+    t = 60_001;
+    assert.equal(ctx(2), '');
+    // 换了应用就是另一份
+    t = 0;
+    send({ type: 'app.focus', app: 'other' });
+    assert.equal(ctx(2), '');
+  });
+
+  test('进入应用时的中英状态：第一次是英文，之后记住上次；设成默认中文或英文时照设置', () => {
+    const send = driver(make());
+    assert.deepEqual(send({ type: 'app.focus', app: 'com.example.Chat' }), { type: 'app.lang', seq: 1, app: 'com.example.Chat', lang: 'en' });
+    assert.deepEqual(send({ type: 'app.lang', app: 'com.example.Chat', lang: 'zh' }), { type: 'ack', seq: 2 });
+    assert.equal(send({ type: 'app.focus', app: 'com.example.Chat' }).type === 'app.lang' && (send({ type: 'app.focus', app: 'com.example.Chat' }) as { lang: string }).lang, 'zh');
+    tc.core.store.putApp({ id: 'com.example.Term', mode: 'en', last: 'zh' });
+    assert.equal((send({ type: 'app.focus', app: 'com.example.Term' }) as { lang: string }).lang, 'en');
+    tc.core.store.putApp({ id: 'com.example.Term', mode: 'zh', last: 'en' });
+    assert.equal((send({ type: 'app.focus', app: 'com.example.Term' }) as { lang: string }).lang, 'zh');
+    // 客户端报状态不改设置
+    send({ type: 'app.lang', app: 'com.example.Term', lang: 'en' });
+    assert.equal(tc.core.store.app('com.example.Term')?.mode, 'zh');
+  });
+
+  test('seg.resume 用副本重建一段，锁定的词保留；副本不合法回 bad_resume', () => {
+    const send = driver(make());
+    send({ type: 'seg.start', segId: 'r', context: '' });
+    typeKeys(send, 'r', 'woxihr');
+    send({ type: 'seg.op', segId: 'r', op: 'start' });
+    const locked = stateOf(send({ type: 'seg.op', segId: 'r', op: 'pick', index: 1 }));
+
+    const send2 = driver(make()); // 像是重连后的新连接
+    assert.equal(send2({ type: 'seg.key', segId: 'r', key: 'w' }).type === 'error', true);
+    const r = stateOf(send2({ type: 'seg.resume', segId: 'r', lang: locked.lang, cursor: locked.cursor, units: locked.units }));
+    assert.deepEqual(r.units.map((u) => [u.text, u.lockId]), locked.units.map((u) => [u.text, u.lockId]));
+    assert.equal(r.cursor, locked.cursor);
+    // 接着编辑：C-g 解除锁定
+    assert.equal(stateOf(send2({ type: 'seg.op', segId: 'r', op: 'undoLock' })).units[0]?.lockId, undefined);
+
+    const bad = send2({ type: 'seg.resume', segId: 'x', lang: 'zh', cursor: 9, units: [{ kind: 'hanzi', text: '我', keys: 'wo' }] });
+    assert.equal(bad.type === 'error' && bad.code, 'bad_resume');
+    const bad2 = send2({ type: 'seg.resume', segId: 'x', lang: 'zh', cursor: 0, units: [{ kind: 'hanzi', text: '我' }] });
+    assert.equal(bad2.type === 'error' && bad2.code, 'bad_resume');
+  });
+
+  test('同时开着的段最多 8 个；pick 序号超出这一页不起作用；已登录后再发 hello 回错误', () => {
+    const send = driver(make());
+    for (let i = 0; i < 8; i++) assert.equal(send({ type: 'seg.start', segId: `s${i}` }).type, 'seg.state');
+    const r = send({ type: 'seg.start', segId: 's8' });
+    assert.equal(r.type === 'error' && r.code, 'too_many_segments');
+    // 已有的 segId 可以重开
+    assert.equal(send({ type: 'seg.start', segId: 's0', keys: 'wo' }).type, 'seg.state');
+    send({ type: 'seg.op', segId: 's0', op: 'left' });
+    assert.equal(send({ type: 'seg.op', segId: 's0', op: 'pick', index: 9 }).type, 'seg.state');
+    const h = send({ type: 'hello', version: 2, client: { name: 'x' }, password: 'p' });
+    assert.equal(h.type === 'error' && h.code, 'bad_message');
+  });
+
+  test('改了每页候选数，新开的段用新配置', () => {
+    tc.config.set({ perPage: 7 });
+    try {
+      const send = driver(make());
+      send({ type: 'seg.start', segId: 'k', keys: 'xi' });
+      const bar = stateOf(send({ type: 'seg.op', segId: 'k', op: 'left' })).candidates;
+      assert.ok(bar && bar.items.length > 0 && bar.items.length <= 7);
+    } finally {
+      tc.config.reset();
+    }
+  });
+});
