@@ -2,11 +2,19 @@
 // 其余配置都在服务端，随 hello.ok 下发。
 
 import Foundation
+import RemoteImeCore
 import Security
 
 enum Settings {
     static let defaultURL = "ws://127.0.0.1:17321"
     private static let urlKey = "serverURL"
+
+    /// 锁定的字在应用里怎么标（brackets、segment、thick），真机上对照用：
+    ///   defaults write com.github.lenic.inputmethod.RemoteIme lockStyle segment
+    /// 改了下一次画段时就用新的，不用重启输入法。
+    static var lockStyle: LockStyle {
+        UserDefaults.standard.string(forKey: "lockStyle").flatMap(LockStyle.init(rawValue:)) ?? .default
+    }
 
     /// 服务端地址，默认本机。
     static var serverURL: String {

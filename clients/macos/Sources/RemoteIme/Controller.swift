@@ -113,13 +113,19 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
             }
             return
         }
-        let m = Display.marked(state, separator: config.separator)
+        let m = Display.marked(state, separator: config.separator, style: Settings.lockStyle)
         let s = NSMutableAttributedString(string: m.text)
         for (i, r) in m.runs.enumerated() {
-            // 自己指定粗细（第 0 步画法 1：TextEdit、Safari、Chrome、Electron、Telegram 都分得清）
-            let style = r.locked ? NSUnderlineStyle.thick : NSUnderlineStyle.single
-            s.addAttributes([.underlineStyle: style.rawValue, .markedClauseSegment: i],
-                            range: NSRange(location: r.location, length: r.length))
+            // 自己指定下划线（第 0 步画法 1）；粗线会让很多应用藏起光标，默认只用细线，锁定的词用〔〕标（Display.swift）
+            let style: NSUnderlineStyle
+            switch r.underline {
+            case .none: style = []
+            case .thin: style = .single
+            case .thick: style = .thick
+            }
+            var attrs: [NSAttributedString.Key: Any] = [.underlineStyle: style.rawValue]
+            if m.clauses { attrs[.markedClauseSegment] = i }
+            s.addAttributes(attrs, range: NSRange(location: r.location, length: r.length))
         }
         c.setMarkedText(s, selectionRange: NSRange(location: m.cursor, length: 0), replacementRange: Self.notFound)
         // 候选条：光标离开段尾时服务端给候选，放在光标处那个字的那一行下面

@@ -88,12 +88,62 @@ final class DisplayTests: XCTestCase {
             Unit(kind: "hanzi", text: "好", keys: "hk", sep: true),
             Unit(kind: "pending", text: "n"),
         ]
-        let m = Display.marked(SegmentState(units: units, cursor: 2, text: "张三丰好n"), separator: "·")
+        let m = Display.marked(SegmentState(units: units, cursor: 2, text: "张三丰好n"), separator: "·", style: .thick)
         XCTAssertEqual(m.text, "张三·丰·好n")
         // 光标在“丰”前面，画在分隔符右边
         XCTAssertEqual(m.cursor, 3)
         XCTAssertEqual(m.runs.map { [$0.location, $0.length] }, [[0, 2], [2, 1], [3, 1], [4, 3]])
         XCTAssertEqual(m.runs.map(\.locked), [true, false, true, false])
+        XCTAssertEqual(m.runs.map(\.underline), [.thick, .thin, .thick, .thin])
+        XCTAssertTrue(m.clauses)
+    }
+
+    let lockedUnits = [
+        Unit(kind: "hanzi", text: "张", keys: "vh", lockId: 1, lockStart: true),
+        Unit(kind: "hanzi", text: "三", keys: "sj", lockId: 1),
+        Unit(kind: "hanzi", text: "丰", keys: "fg", lockId: 2, lockStart: true, sep: true),
+        Unit(kind: "hanzi", text: "好", keys: "hk", sep: true),
+        Unit(kind: "pending", text: "n"),
+    ]
+
+    /// 默认画法：整段一条细线、不分节（段里有粗线或分了节，应用就不画光标），锁定的词用〔〕括起来。
+    func testBracketsIsDefault() {
+        XCTAssertEqual(LockStyle.default, .brackets)
+        func m(_ cursor: Int) -> MarkedText {
+            Display.marked(SegmentState(units: lockedUnits, cursor: cursor, text: "张三丰好n"), separator: "·")
+        }
+        XCTAssertEqual(m(2).text, "〔张三〕〔丰〕好n", "挨着括号的分隔符不画")
+        XCTAssertEqual(m(2).runs, [.init(location: 0, length: 9, locked: true, underline: .thin)])
+        XCTAssertFalse(m(2).clauses)
+        XCTAssertEqual(m(0).cursor, 0, "光标在锁定词前面：画在〔左边")
+        XCTAssertEqual(m(1).cursor, 2, "锁定词中间")
+        XCTAssertEqual(m(2).cursor, 4, "两个锁定词之间：〕右边、〔左边")
+        XCTAssertEqual(m(3).cursor, 7, "锁定词后面：〕右边")
+        XCTAssertEqual(m(5).cursor, 9, "段尾")
+        // 没有锁定时和原来一样，只是整段细线
+        let plain = [Unit(kind: "hanzi", text: "我", keys: "wo"), Unit(kind: "hanzi", text: "喜", keys: "xi", sep: true)]
+        let p = Display.marked(SegmentState(units: plain, cursor: 1, text: "我喜"), separator: "·")
+        XCTAssertEqual(p.text, "我·喜")
+        XCTAssertEqual(p.cursor, 2)
+        XCTAssertEqual(p.runs, [.init(location: 0, length: 3, locked: false, underline: .thin)])
+        // 锁定词在段尾
+        let tail = [Unit(kind: "hanzi", text: "我", keys: "wo"), Unit(kind: "hanzi", text: "喜", keys: "xi", lockId: 1, lockStart: true, sep: true)]
+        let t = Display.marked(SegmentState(units: tail, cursor: 2, text: "我喜"), separator: "·")
+        XCTAssertEqual(t.text, "我〔喜〕")
+        XCTAssertEqual(t.cursor, 4)
+    }
+
+    /// 另一种：整段前后加〔〕，没锁定的不画线，锁定的细线。
+    func testSegmentStyle() {
+        let m = Display.marked(SegmentState(units: lockedUnits, cursor: 2, text: "张三丰好n"), separator: "·", style: .segment)
+        XCTAssertEqual(m.text, "〔张三·丰·好n〕")
+        XCTAssertEqual(m.cursor, 4)
+        XCTAssertEqual(m.runs.map { [$0.location, $0.length] }, [[0, 1], [1, 2], [3, 1], [4, 1], [5, 4]])
+        XCTAssertEqual(m.runs.map(\.underline), [.none, .thin, .none, .thin, .none])
+        XCTAssertFalse(m.clauses)
+        let end = Display.marked(SegmentState(units: lockedUnits, cursor: 5, text: "张三丰好n"), separator: "·", style: .segment)
+        XCTAssertEqual(end.cursor, 8, "段尾：结尾的〕左边")
+        XCTAssertEqual(Display.marked(SegmentState(), separator: "·", style: .segment).text, "")
     }
 
     func testCursorAtEndAndUTF16() {
