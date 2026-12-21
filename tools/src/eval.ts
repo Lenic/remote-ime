@@ -1,0 +1,249 @@
+// 引擎评测：311 句整句准确率、每键延迟、段中间编辑的延迟（docs/step0-report.md 的通过标准）。
+//
+//   pnpm eval                          评测（数据目录默认 ~/.config/remote-ime/，先跑过 pnpm data）
+//   pnpm eval --data-dir <目录>        换数据目录
+//   pnpm eval --gram buffer            语法模型整份读入（默认 fd：按需读、32 MB 页缓存）
+//   pnpm eval --beam 3 --whole-word    改解码参数做对照实验
+//   pnpm eval --context                每句用上一句当光标前文字（模拟连续输入）
+//   pnpm eval --skip-edit              只量准确率和段尾打字，不量段中间编辑
+//   pnpm eval --json <文件>            把完整结果（含转错的句子）写成 JSON
+//
+// 评测语料第一次跑时下载到数据目录的 eval/ 下并校验 SHA-256。
+
+import { join, resolve } from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import { parseArgs } from 'node:util';
+import { Worker } from 'node:worker_threads';
+
+import { openEngine, paginate, type Candidate, type Engine, type SentenceDecoder } from '../../server/src/engine/index.ts';
+import { defaultDataDir } from './data-dir.ts';
+import type { EvalSet, Item } from './eval/annotate.ts';
+import { CORPUS_FILE, EVAL_DIR } from './eval/corpus.ts';
+import { levenshtein, normalize, pct, round, stats, type Stats } from './eval/score.ts';
+import { fetchFiles } from './fetch.ts';
+
+const USAGE = `用法：pnpm eval [--data-dir <目录>] [--gram fd|buffer] [--cache-bytes <字节>] [--beam <n>]
+                 [--whole-word] [--context] [--skip-edit] [--json <文件>]`;
+
+/**
+ * 注音要把整张词表读进内存（一百七十多万条），放在主线程里会让之后量的延迟带上垃圾回收的抖动，
+ * 所以放进一个工作线程，做完连同它的内存一起丢掉。
+ */
+function loadEvalSet(dataDir: string): Promise<EvalSet> {
+  return new Promise((ok, fail) => {
+    const w = new Worker(new URL('./eval/annotate.ts', import.meta.url), { workerData: { dataDir } });
+    w.once('message', (m: EvalSet) => {
+      w.terminate().then(() => ok(m), fail);
+    });
+    w.once('error', fail);
+  });
+}
+
+const rssMB = () => Math.round(process.memoryUsage().rss / 1048576);
+
+/** 一个键一个键地打进去，量整句准确率和每键延迟。 */
+function accuracy(engine: Engine, items: readonly Item[], useContext: boolean) {
+  let exact = 0;
+  let edits = 0;
+  let goldLen = 0;
+  const keyMs: number[] = [];
+  const pairMs: number[] = [];
+  const wrong: { gold: string; got: string }[] = [];
+  let prevGold = '';
+  for (const item of items) {
+    const dec = engine.createDecoder();
+    if (useContext) dec.setContext(prevGold);
+    for (const pair of item.pairs) {
+      // 第一个键：只显示字母，段的解码结果不变（仍要回一份状态）
+      let t = performance.now();
+      dec.decode();
+      keyMs.push(performance.now() - t);
+      t = performance.now();
+      dec.push(pair);
+      dec.decode();
+      const ms = performance.now() - t;
+      keyMs.push(ms);
+      pairMs.push(ms);
+    }
+    const got = dec.decode().text;
+    const g = normalize(item.gold);
+    const p = normalize(got);
+    if (g === p) exact++;
+    else wrong.push({ gold: item.gold, got });
+    edits += levenshtein(p, g);
+    goldLen += Array.from(g).length;
+    prevGold = item.gold;
+  }
+  return {
+    exact,
+    sentenceAccuracy: round((100 * exact) / items.length),
+    charAccuracy: round(100 * (1 - edits / goldLen)),
+    perKeyMs: stats(keyMs),
+    perPairKeyMs: stats(pairMs),
+    wrong,
+  };
+}
+
+/** 段中间编辑：光标左移出候选条、选候选锁定后重算、删字、插键；顺带看第一页候选能不能改对整句。 */
+function editBench(engine: Engine, items: readonly Item[]) {
+  const candMs: number[] = [];
+  const lockMs: number[] = [];
+  const deleteMs: number[] = [];
+  const insertMs: number[] = [];
+  let worst = { ms: 0, syllables: 0, cursor: 0 };
+  let fixable = 0;
+  let notFixable = 0;
+  const fixLocks: number[] = [];
+  const build = (pairs: readonly string[]): SentenceDecoder => {
+    const d = engine.createDecoder();
+    for (const p of pairs) d.push(p);
+    d.decode();
+    return d;
+  };
+  for (const item of items) {
+    const n = item.pairs.length;
+    if (n < 4) continue;
+    const d = build(item.pairs);
+    for (let cursor = n - 1; cursor >= 0; cursor--) {
+      const t = performance.now();
+      paginate(d.candidates(cursor));
+      const ms = performance.now() - t;
+      candMs.push(ms);
+      if (ms > worst.ms) worst = { ms: round(ms), syllables: n, cursor };
+    }
+    const mid = Math.floor(n / 2);
+    const c = d.candidates(mid);
+    const pick = c[1] ?? c[0];
+    if (pick) {
+      let t = performance.now();
+      d.lock({ start: pick.start, end: pick.end, text: pick.text });
+      d.decode();
+      lockMs.push(performance.now() - t);
+      // 锁定之后继续在段尾打字也要快
+      t = performance.now();
+      d.push(item.pairs[n - 1]!);
+      d.decode();
+      lockMs.push(performance.now() - t);
+    }
+    const d2 = build(item.pairs);
+    let t = performance.now();
+    d2.remove(mid);
+    d2.decode();
+    deleteMs.push(performance.now() - t);
+    t = performance.now();
+    d2.insert(mid, item.pairs[mid]!);
+    d2.decode();
+    insertMs.push(performance.now() - t);
+
+    // 改错：从左往右找第一个错字，第一页候选里有和原句吻合的就选它（锁定），重复
+    const gold = Array.from(normalize(item.gold));
+    const d3 = build(item.pairs);
+    let locks = 0;
+    let ok = true;
+    for (let guard = 0; guard < n; guard++) {
+      const got = Array.from(normalize(d3.decode().text));
+      const first = got.findIndex((ch, i) => ch !== gold[i]);
+      if (first < 0) break;
+      const page1: Candidate[] = paginate(d3.candidates(first))[0] ?? [];
+      const right = page1.find((x) => normalize(x.text) === gold.slice(x.start, x.end).join(''));
+      if (!right) {
+        ok = false;
+        break;
+      }
+      d3.lock({ start: right.start, end: right.end, text: right.text });
+      locks++;
+    }
+    if (!ok) notFixable++;
+    else if (locks > 0) {
+      fixable++;
+      fixLocks.push(locks);
+    }
+  }
+  return {
+    candidatesOnCursorMoveMs: stats(candMs),
+    worstCandidateCase: worst,
+    redecodeAfterLockMs: stats(lockMs),
+    redecodeAfterDeleteMs: stats(deleteMs),
+    redecodeAfterInsertMs: stats(insertMs),
+    fixWithFirstPage: { fixable, notFixable, locksMedian: pct(fixLocks, 50), locksMax: Math.max(0, ...fixLocks) },
+  };
+}
+
+async function main(): Promise<void> {
+  const { values } = parseArgs({
+    options: {
+      'data-dir': { type: 'string' },
+      gram: { type: 'string', default: 'fd' },
+      'cache-bytes': { type: 'string' },
+      beam: { type: 'string' },
+      'whole-word': { type: 'boolean', default: false },
+      context: { type: 'boolean', default: false },
+      'skip-edit': { type: 'boolean', default: false },
+      json: { type: 'string' },
+      help: { type: 'boolean', short: 'h' },
+    },
+  });
+  if (values.help) {
+    console.log(USAGE);
+    return;
+  }
+  if (values.gram !== 'fd' && values.gram !== 'buffer') {
+    console.error(USAGE);
+    process.exitCode = 2;
+    return;
+  }
+  const dataDir = resolve(values['data-dir'] ?? defaultDataDir());
+  await fetchFiles([CORPUS_FILE], join(dataDir, EVAL_DIR));
+  const { items, sentences, unencodable } = await loadEvalSet(dataDir);
+
+  const rssBefore = rssMB();
+  let t = performance.now();
+  const engine = openEngine(dataDir, {
+    gram: { load: values.gram, ...(values['cache-bytes'] ? { cacheBytes: Number(values['cache-bytes']) } : {}) },
+    decoder: { wholeWordEdge: values['whole-word'], ...(values.beam ? { beam: Number(values.beam) } : {}) },
+  });
+  const loadMs = performance.now() - t;
+  const rssLoaded = rssMB();
+
+  t = performance.now();
+  const acc = accuracy(engine, items, values.context);
+  const accMs = performance.now() - t;
+  const rssAfterTyping = rssMB();
+  const edit = values['skip-edit'] ? null : editBench(engine, items);
+  const rssAfterEdit = rssMB();
+  engine.close();
+
+  const config = { gram: values.gram, cacheBytes: values['cache-bytes'] ?? null, beam: values.beam ?? null, wholeWord: values['whole-word'], context: values.context };
+  const result = {
+    node: process.version,
+    config,
+    sentences,
+    unencodable,
+    evaluated: items.length,
+    ...acc,
+    edit,
+    loadMs: Math.round(loadMs),
+    typingTotalMs: Math.round(accMs),
+    rssMB: { beforeLoad: rssBefore, afterLoad: rssLoaded, afterTyping: rssAfterTyping, afterEdit: rssAfterEdit },
+  };
+
+  console.log(`评测句 ${sentences} 句，注音失败 ${unencodable} 句，评测 ${items.length} 句（${JSON.stringify(config)}）`);
+  console.log(`整句准确率 ${acc.sentenceAccuracy}%（${acc.exact} 句全对），逐字 ${acc.charAccuracy}%`);
+  const ms = (s: Stats) => `中位 ${s.median}，95% 分位 ${s.p95}，最大 ${s.max}`;
+  console.log(`段尾打字，每个音节第二个键（毫秒）：${ms(acc.perPairKeyMs)}`);
+  if (edit) {
+    console.log(`光标左移出候选条（毫秒）：${ms(edit.candidatesOnCursorMoveMs)}；最坏 ${edit.worstCandidateCase.syllables} 个音节、光标在第 ${edit.worstCandidateCase.cursor} 个前`);
+    console.log(`段中间锁定后重算（毫秒）：${ms(edit.redecodeAfterLockMs)}`);
+    console.log(`段中间删字后重算（毫秒）：${ms(edit.redecodeAfterDeleteMs)}`);
+    console.log(`段中间插键后重算（毫秒）：${ms(edit.redecodeAfterInsertMs)}`);
+    const f = edit.fixWithFirstPage;
+    console.log(`转错的句子里，靠第一页候选能改对 ${f.fixable} 句（选 ${f.locksMedian} 次，最多 ${f.locksMax} 次），改不对 ${f.notFixable} 句`);
+  }
+  console.log(`加载 ${result.loadMs} 毫秒；常驻内存 ${rssLoaded} MB（打完 ${rssAfterTyping} MB，量完编辑 ${rssAfterEdit} MB）`);
+  if (values.json) {
+    await writeFile(values.json, JSON.stringify(result, null, 1) + '\n');
+    console.log(`完整结果：${values.json}`);
+  }
+}
+
+await main();

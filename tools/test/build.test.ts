@@ -94,6 +94,10 @@ test('meta 记下表结构版本、来源和条数', () => {
   assert.equal(meta.en_table, 'en');
   assert.equal(meta.word_count, '16');
   assert.equal(meta.english_count, '7');
+  // 最长的词有几个音节：和 word 表里的一致
+  const row = db.prepare("SELECT max(length(pinyin) - length(replace(pinyin, ' ', ''))) + 1 AS m FROM word").get() as { m: number };
+  assert.equal(meta.max_syllables, String(row.m));
+  assert.ok(row.m >= 3);
 });
 
 test('查询走 word_pinyin 索引', () => {
