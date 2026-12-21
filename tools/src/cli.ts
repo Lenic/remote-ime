@@ -8,10 +8,13 @@
 //   pnpm cli --keys "vhsjfg M-b 1 RET" [--query "word vhsjfg"]
 //                                    不进画面：按这串键（按键名用空格分开，连着的小写字母逐个按），
 //                                    日志打到标准输出，最后执行查询、打印文档后退出（复现问题用）
+//   pnpm cli --log-file <文件>       日志另写到这个文件；默认 ~/.config/remote-ime/logs/cli.log，满 5 MB 轮换，留 3 个旧的
+//   pnpm cli --no-log-file           不写日志文件
 //
 // 密码也可以用环境变量 REMOTE_IME_PASSWORD 给。按 C-c 退出，退出时把打好的文字打印出来。
-// 日志只在终端里显示，不写文件。按键见画面最下面的说明；逻辑在 cli/client.ts，画面在 cli/render.ts。
+// 日志在画面里显示，同时写进日志文件（logfile.ts）。按键见画面最下面的说明；逻辑在 cli/client.ts，画面在 cli/render.ts。
 
+import { resolve } from 'node:path';
 import { stdin, stdout } from 'node:process';
 import { parseArgs } from 'node:util';
 
@@ -19,10 +22,11 @@ import { DEFAULT_HOST, DEFAULT_PORT } from '../../server/src/net/index.ts';
 import { promptHidden } from '../../server/src/prompt.ts';
 import { ImeClient } from './cli/client.ts';
 import { expandKeys, parseKeys, printable } from './cli/keys.ts';
+import { defaultLogFile, LogFile } from './cli/logfile.ts';
 import { renderScreen } from './cli/render.ts';
 
 const USAGE = `用法：pnpm cli [--url ws://127.0.0.1:17321] [--no-context] [--app <bundle id>]...
-              [--keys "<按键>" [--query "<查询>"]...]`;
+              [--log-file <文件> | --no-log-file] [--keys "<按键>" [--query "<查询>"]...]`;
 
 /** 切换模拟应用的键、打开查询框的键：在输入法之前处理（不是输入法的按键）。 */
 const SWITCH_APP_KEY = 'C-o';
@@ -34,7 +38,23 @@ interface Values {
   app: string[];
   keys?: string;
   query: string[];
+  'log-file'?: string;
+  'no-log-file': boolean;
   help: boolean;
+}
+
+/** 按参数开日志文件，并写一行这次从哪里开始；--no-log-file 时没有。 */
+function openLogFile(values: Values, url: string, onError: (m: string) => void): LogFile | null {
+  if (values['no-log-file']) return null;
+  let file: LogFile;
+  try {
+    file = new LogFile(resolve(values['log-file'] ?? defaultLogFile()), { onError });
+  } catch (err) {
+    onError(`日志文件开不了，不写：${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+  file.write(`==== pnpm cli 开始（进程 ${process.pid}）${url}${values.keys !== undefined ? ` --keys ${JSON.stringify(values.keys)}` : ''}`);
+  return file;
 }
 
 async function main(): Promise<void> {
@@ -45,6 +65,8 @@ async function main(): Promise<void> {
       app: { type: 'string', multiple: true, default: [] },
       keys: { type: 'string' },
       query: { type: 'string', multiple: true, default: [] },
+      'log-file': { type: 'string' },
+      'no-log-file': { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
   }) as { values: Values };
@@ -87,11 +109,19 @@ function interactive(url: string, password: string, values: Values): void {
     });
   };
 
-  const client = new ImeClient({
+  // 日志文件写不进去时在日志区报一次（client 建好之后才有日志区，先记下来）
+  let fileError = '';
+  let ready = false;
+  const file = openLogFile(values, url, (m) => {
+    if (ready) client.log(m);
+    else fileError = m;
+  });
+  const client: ImeClient = new ImeClient({
     url,
     password,
     noContext: values['no-context'],
     apps: values.app,
+    onLog: (line) => file?.write(line),
     onChange: draw,
     onFatal: (message) => {
       restore();
@@ -126,6 +156,9 @@ function interactive(url: string, password: string, values: Values): void {
     draw();
   };
 
+  ready = true;
+  client.log(file ? `日志另写到 ${file.path}` : '不写日志文件');
+  if (fileError) client.log(fileError);
   stdout.write('\x1b[?1049h'); // 换到备用屏幕，退出时恢复
   stdin.setRawMode(true);
   stdin.setEncoding('utf8');
@@ -161,12 +194,17 @@ function interactive(url: string, password: string, values: Values): void {
 /** --keys：不进画面，按完键、查完、打印文档就退出。<sleep:毫秒> 停一下，<app> 切换应用。 */
 async function runBatch(url: string, password: string, values: Values): Promise<void> {
   let fatal = '';
+  const file = openLogFile(values, url, (m) => console.error(m));
+  if (file) console.error(`日志另写到 ${file.path}`);
   const client = new ImeClient({
     url,
     password,
     noContext: values['no-context'],
     apps: values.app,
-    onLog: (line) => console.log(line),
+    onLog: (line) => {
+      console.log(line);
+      file?.write(line);
+    },
     onFatal: (m) => (fatal = m),
   });
   const wait = async (cond: () => boolean, what: string, ms = 5000) => {
@@ -193,6 +231,7 @@ async function runBatch(url: string, password: string, values: Values): Promise<
       await wait(() => client.idle, `查完 ${q}`);
     }
     console.log(`文档：${JSON.stringify(client.doc)}`);
+    file?.write(`文档：${JSON.stringify(client.doc)}`);
   } finally {
     client.stop();
   }

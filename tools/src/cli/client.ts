@@ -9,7 +9,7 @@
 //           服务端说没有这一段时用副本重建一次，还不行就按显示的文字上屏
 //   心跳    每 heartbeatMs 发 ping，连续 heartbeatMisses 次没回、或者按了键 keyTimeoutMs 还没回复，就判定断开
 //   应用    给了应用列表（--app）时模拟 macOS：连上和切换应用时发 app.focus，按回复定中英；切换中英时发 app.lang
-//   日志    每个操作一行（按了什么 → 段、候选、上屏、延迟），排版在 log.ts；只给界面显示，不写文件
+//   日志    每个操作一行（按了什么 → 段、候选、上屏、延迟），排版在 log.ts；界面和日志文件（logfile.ts）从 onLog 拿
 //   查询    query()：客户端这边的（段、候选、锁定、上下文、配置、连接、应用）直接答，服务端的发 query 消息
 //
 // 按键名用 Emacs 的写法（见 keys.ts）。终端里没法单按 Shift，切换中英文用 C-\（Emacs 的 toggle-input-method）。
@@ -277,7 +277,8 @@ export class ImeClient {
     this.pending = { seq, at: this.now(), key, label };
   }
 
-  private log(line: string): void {
+  /** 写一条日志（界面、日志文件都从这里拿）。 */
+  log(line: string): void {
     this.logs.push(line);
     if (this.logs.length > MAX_LOGS) this.logs.splice(0, this.logs.length - MAX_LOGS);
     this.opts.onLog?.(line);

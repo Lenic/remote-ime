@@ -1,5 +1,5 @@
 // 命令行模拟客户端的日志和查询结果的排版：每个操作一行，只写最关心的（段、光标、锁定、候选、上屏、延迟），
-// 查询结果几行。日志只在终端里显示，不写文件（不在本机记上屏文字）。
+// 查询结果几行。日志在画面里显示，也写进日志文件（logfile.ts）。
 
 import type { CandidateBar, SegmentState, Unit } from '../../../server/src/segment/index.ts';
 
