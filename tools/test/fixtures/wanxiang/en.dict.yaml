@@ -1,0 +1,14 @@
+# Rime dictionary
+---
+name: wanxiang_english
+version: "LTS"
+sort: by_weight
+...
+GitHub	GitHub	500
+github	github	20
+git	git	900
+Claude Code	Claude Code	50
+Windows	Windows	800
+windows	windows	300
+windows	windows	100
+noweight	noweight

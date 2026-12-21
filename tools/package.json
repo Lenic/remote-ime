@@ -6,6 +6,7 @@
   "description": "remote-ime 工具：万象数据下载、系统词库构建、评测脚本",
   "scripts": {
     "typecheck": "tsc -p .",
-    "test": "node --test \"test/**/*.test.ts\""
+    "test": "node --test \"test/**/*.test.ts\"",
+    "data": "node src/data.ts"
   }
 }
