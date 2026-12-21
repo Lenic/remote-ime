@@ -18,6 +18,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
+          # packageManager 指向 pnpm 时 setup-node 会自动开 pnpm 缓存，那时 pnpm 还没装上会直接失败
+          package-manager-cache: false
 
       # pnpm 版本固定在 package.json 的 packageManager 字段，由 corepack 取
       - name: 启用 corepack
