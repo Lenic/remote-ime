@@ -89,6 +89,47 @@ final class ImeClientTests: XCTestCase {
         XCTAssertFalse(press("n"), "英文状态下字母给应用")
     }
 
+    /// 中文状态下没有段时按标点：开一段，标点作为第一个键发给服务端换成全角（真机上原来直接出半角）。
+    func testPunctuationStartsASegment() {
+        connect()
+        let comma = KeyInput(keyCode: 43, characters: ",", mods: [])
+        XCTAssertTrue(client.handle(comma, owner: owner), "逗号截下")
+        XCTAssertEqual(t.last["type"] as? String, "seg.start")
+        XCTAssertNil(t.last["keys"], "开段时不带字母")
+        t.reply(stateMsg(t.lastSeq, "s1", []))
+        XCTAssertEqual(t.last["type"] as? String, "seg.key")
+        XCTAssertEqual(t.last["key"] as? String, ",")
+        t.reply(stateMsg(t.lastSeq, "s1", [["kind": "punct", "text": "，"]]))
+        XCTAssertEqual(owner.marked, "，", "逗号留在段里")
+        XCTAssertTrue(press("n"), "接着打字在同一段里")
+        XCTAssertEqual(t.last["type"] as? String, "seg.key")
+        t.reply(stateMsg(t.lastSeq, "s1", [["kind": "punct", "text": "，"], ["kind": "pending", "text": "n"]]))
+        press("RET")
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s1", "text": "，n"])
+
+        // Shift 打出的结束标点：服务端当场连段一起上屏
+        let bang = KeyInput(keyCode: 18, characters: "!", mods: [.shift])
+        XCTAssertTrue(client.handle(bang, owner: owner))
+        t.reply(stateMsg(t.lastSeq, "s2", []))
+        XCTAssertEqual(t.last["key"] as? String, "!")
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s2", "text": "！"])
+        XCTAssertTrue(owner.doc.hasSuffix("！"))
+        XCTAssertFalse(client.hasSegment)
+
+        // 数字后面的点原样给应用（3.14）
+        owner.context = "3"
+        XCTAssertFalse(client.handle(KeyInput(keyCode: 47, characters: ".", mods: []), owner: owner))
+        owner.context = "好"
+        XCTAssertTrue(client.handle(KeyInput(keyCode: 47, characters: ".", mods: []), owner: owner))
+        t.reply(stateMsg(t.lastSeq, "s3", []))
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s3", "text": "。"])
+
+        // 反斜杠不是标点；英文状态下标点都给应用
+        XCTAssertFalse(client.handle(KeyInput(keyCode: 42, characters: "\\", mods: []), owner: owner))
+        client.mode = .en
+        XCTAssertFalse(client.handle(comma, owner: owner))
+    }
+
     func testKeymapOps() {
         connect()
         press("n")

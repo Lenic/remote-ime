@@ -2,7 +2,7 @@
 // （docs/architecture.md 第 2、3、6 节），不碰 AppKit，方便写测试。
 //
 //   截键    handle() 当场回答“这个键我要不要”（输入法的回调不能等服务端）：有段时所有键都截下；
-//           没有段时只有中文状态下的小写字母、英文段开启键（反引号）开启一段，其余原样放行；
+//           没有段时只有中文状态下的小写字母和标点、英文段开启键（反引号）开启一段，其余原样放行；
 //           没连上时一律放行（按键原样当英文输入）
 //   排队    截下的键排着，一次只有一个请求在路上：上一个回复回来之前后面的键先等着
 //   副本    最近一次收到的段状态；断线时回车按副本上屏，单按 C-g 丢掉，其他键不起作用，
@@ -138,6 +138,8 @@ public final class ImeClient {
     private var seq = 0
     private var nextSegId = 1
     private var lastUndoLockAt: TimeInterval = -.infinity
+    /// 上一个放给应用的键是数字（读不到光标前文字时，判断数字后面的 . , : 要不要原样输入）
+    private var lastPassedDigit = false
     private var resuming = false
     private var pingOutstanding = false
     private var missed = 0
@@ -454,7 +456,7 @@ public final class ImeClient {
             drain()
             return true
         }
-        guard let start = startKind(press) else {
+        guard let start = startKind(press), !literalAfterDigit(press, owner: owner) else {
             passedThrough(press, at: now)
             return false
         }
@@ -470,12 +472,33 @@ public final class ImeClient {
         return handle(input, owner: owner)
     }
 
+    /// 中文状态下会变成全角标点的半角键（和服务端 server/src/segment/punct.ts 的表一致；反斜杠、反引号不在里面）。
+    public static let punctKeys: Set<String> = [
+        "'", "\"", "_", "^", "]", "[", "@", "?", ">", "=", "<", ";", ":", "/", ".", "-", ",", "+", "*", ")",
+        "(", "&", "%", "$", "#", "!", "~", "}", "|", "{",
+    ]
+
     /// 没有段时这个键会不会开一段，开的话是什么语言。
+    /// 中文状态下的标点也开一段（需求第 7 节：中文状态下标点出全角）：服务端把它换成全角，
+    /// 结束标点（。？！……）当场连段一起上屏；逗号、引号等留在段里，接着打字就在同一段里（段尽量长）。
     private func startKind(_ press: KeyPress) -> Lang?? {
-        guard online, press.mods.isEmpty, let ch = press.printable else { return nil }
-        if ch == config.englishKey { return .some(.en) }
-        if mode == .zh, ch.count == 1, let c = ch.unicodeScalars.first, ("a"..."z").contains(c) { return .some(nil) }
+        guard online, let ch = press.printable else { return nil }
+        if press.mods.isEmpty && ch == config.englishKey { return .some(.en) }
+        guard mode == .zh else { return nil }
+        if press.mods.isEmpty, ch.count == 1, let c = ch.unicodeScalars.first, ("a"..."z").contains(c) { return .some(nil) }
+        // 标点：Shift 打出的（! ? : " 等）也算
+        if press.mods.isSubset(of: ["S"]), ImeClient.punctKeys.contains(ch) { return .some(nil) }
         return nil
+    }
+
+    /// 数字后面的 . , : 原样输入（3.14、1,000、10:30），和段里的规则一样（服务端 literalAfterDigit）。
+    /// 光标前读不到时，看上一个放给应用的键是不是数字。
+    private func literalAfterDigit(_ press: KeyPress, owner: SegmentOwner) -> Bool {
+        guard let ch = press.printable, [".", ",", ":"].contains(ch) else { return false }
+        if let before = owner.contextBefore(max: 1) {
+            return before.last.map { $0.isASCII && $0.isNumber } ?? false
+        }
+        return lastPassedDigit
     }
 
     /// 在本地开一段（开段的消息排在键里发），这样后面的键马上就算“有段”，不会漏给应用。
@@ -537,6 +560,7 @@ public final class ImeClient {
     /// 段上屏了：记下上次提交的那段（读不到光标前文字时当上下文）；服务端学过的（segId 不是 nil）可以撤回学习。
     private func committed(_ text: String, segId: String?) {
         let n = text.count
+        lastPassedDigit = text.last.map { $0.isASCII && $0.isNumber } ?? false
         lastCommit = n > 0 ? (n, n) : nil
         undo = segId.map { (segId: $0, length: n, deleted: 0, at: scheduler.now()) }
     }
@@ -550,6 +574,7 @@ public final class ImeClient {
     /// 没有段时放给应用的键：照它挪光标、删字的效果更新上次提交的那段，退格还用来撤回学习。
     private func passedThrough(_ press: KeyPress, at now: TimeInterval) {
         let plain = press.mods.isEmpty
+        lastPassedDigit = plain && press.printable.map { $0.count == 1 && $0.first!.isASCII && $0.first!.isNumber } ?? false
         if plain && press.base == "DEL" {
             if let l = lastCommit {
                 // 光标正好在那段末尾时这段跟着缩短；删在中间就不再用
@@ -618,7 +643,7 @@ public final class ImeClient {
         guard let cur = seg, cur.id == segId else {
             // 截下时有段，现在那段已经提交或取消了（比如回车后马上打的字）：按没有段处理
             guard seg == nil else { return }
-            if let lang = startKind(press) {
+            if let lang = startKind(press), !literalAfterDigit(press, owner: owner) {
                 openSegment(owner: owner, lang: lang)
                 let id = seg!.id
                 // 同一段里后面排着的键跟着进新开的这一段
@@ -642,8 +667,14 @@ public final class ImeClient {
                 return
             }
             seg!.started = true
-            seg!.keys = cur.lang == .en ? nil : press.printable
+            let first = press.printable
+            let isLetter = first.map { $0.count == 1 && $0.unicodeScalars.allSatisfy { ("a"..."z").contains($0) } } ?? false
+            seg!.keys = cur.lang == .zh && isLetter ? first : nil
             sendStart(seg!)
+            // 标点开的段：开段时不带字母，标点本身等开段的回复回来后作为第一个键发（排在最前面）
+            if cur.lang == .zh && !isLetter {
+                queue.insert(.key(press, segId: segId, at: at, owner: owner), at: 0)
+            }
             return
         }
         if online { segKey(press, segId: segId, at: at) } else { offlineSegKey(press) }
