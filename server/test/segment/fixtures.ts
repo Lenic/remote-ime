@@ -1,0 +1,117 @@
+// 段状态机测试用的小数据：一个小系统词库（复用引擎测试的写库函数）、一个能“删词”的词库外壳，
+// 和几个读状态的小工具。真数据的评测见 tools 的 `pnpm eval`。
+
+import { join } from 'node:path';
+import { after } from 'node:test';
+
+import { SentenceDecoder } from '../../src/engine/decoder.ts';
+import type { PairTable } from '../../src/engine/shuangpin.ts';
+import { SysDict, type Entry, type Lexicon } from '../../src/engine/sysdict.ts';
+import { Segment, type DeletedWord, type SegmentDeps, type SegmentOptions, type SegmentResult, type SegmentStart, type SegmentState } from '../../src/segment/index.ts';
+import { TableGrammar, tempDir, writeSysDict } from '../engine/fixtures.ts';
+
+/**
+ * [全拼, 词, 词频]。双拼键：我 wo、喜/西/系/洗/戏/细 xi、欢/换 hr、你 ni、好 hk、
+ * 张/章 vh、三 sj、风/丰 fg、天 tm、气/起 qi、行 x;、啊 oa。
+ */
+export const WORDS: [string, string, number][] = [
+  ['wo', '我', 1000],
+  ['xi', '喜', 500], ['xi', '西', 400], ['xi', '系', 300], ['xi', '洗', 200], ['xi', '戏', 100], ['xi', '细', 90],
+  ['huan', '欢', 300], ['huan', '换', 200],
+  ['xi huan', '喜欢', 5000], ['xi huan', '西环', 10],
+  ['wo xi', '我系', 1],
+  ['ni', '你', 1000], ['hao', '好', 1000], ['ni hao', '你好', 3000],
+  ['zhang', '张', 100], ['zhang', '章', 50], ['san', '三', 100], ['feng', '风', 500], ['feng', '丰', 10],
+  ['zhang san', '张三', 1000], ['zhang san feng', '张三风', 5000], ['san feng', '三峰', 100],
+  ['tian', '天', 100], ['qi', '气', 100], ['qi', '起', 90], ['tian qi', '天气', 2000],
+  ['xing', '行', 100],
+  ['a', '啊', 100],
+];
+
+const { dir, cleanup } = tempDir();
+const dbPath = join(dir, 'sysdict.db');
+writeSysDict(dbPath, { words: WORDS, maxSyllables: 3 });
+export const dict = new SysDict(dbPath);
+after(() => {
+  dict.close();
+  cleanup();
+});
+
+/** 在系统词库外面加一层隐藏表，模拟第 5 个 PR 的 M-S-d。 */
+export class HidingLexicon implements Lexicon {
+  readonly hidden = new Set<string>();
+  private readonly inner: Lexicon;
+  constructor(inner: Lexicon) {
+    this.inner = inner;
+  }
+  get maxSyllables(): number {
+    return this.inner.maxSyllables;
+  }
+  get pairs(): PairTable {
+    return this.inner.pairs;
+  }
+  lookup(pairs: readonly string[], limit: number): readonly Entry[] {
+    return this.inner.lookup(pairs, limit + this.hidden.size).filter((e) => !this.hidden.has(e.text)).slice(0, limit);
+  }
+}
+
+export interface Harness {
+  seg: Segment;
+  deps: SegmentDeps;
+  lexicon: HidingLexicon;
+  deleted: DeletedWord[];
+}
+
+export function make(start: SegmentStart = {}, opts: Partial<SegmentOptions> = {}, table: Record<string, number> = {}): Harness {
+  const lexicon = new HidingLexicon(dict);
+  const grammar = new TableGrammar(table);
+  const deleted: DeletedWord[] = [];
+  const deps: SegmentDeps = {
+    createDecoder: () => new SentenceDecoder(lexicon, grammar),
+    deleteWord: (w) => {
+      deleted.push(w);
+      lexicon.hidden.add(w.text);
+    },
+  };
+  return { seg: new Segment(deps, start, opts), deps, lexicon, deleted };
+}
+
+/** 依次输入一串字符，返回最后一次的结果。 */
+export function type(seg: Segment, s: string): SegmentResult {
+  let r: SegmentResult = { type: 'state', state: seg.state() };
+  for (const ch of s) r = seg.key(ch);
+  return r;
+}
+
+export function stateOf(r: SegmentResult): SegmentState {
+  if (r.type !== 'state') throw new Error(`期望状态，实际是 ${r.type}`);
+  return r.state;
+}
+
+/**
+ * 把段画成一行字：分隔符画成 ·，光标画成 |，锁定的字前后加 [ ]（同一个锁定词一对括号）。
+ * 例如“我·[喜欢]|”。
+ */
+export function show(s: SegmentState): string {
+  let out = '';
+  s.units.forEach((u, i) => {
+    const prevLock = s.units[i - 1]?.lockId;
+    if (prevLock !== undefined && prevLock !== u.lockId) out += ']';
+    if (u.sep) out += '·';
+    if (i === s.cursor) out += '|';
+    if (u.lockId !== undefined && u.lockId !== prevLock) out += '[';
+    out += u.text;
+  });
+  if (s.units.at(-1)?.lockId !== undefined) out += ']';
+  if (s.cursor === s.units.length) out += '|';
+  return out;
+}
+
+export function view(seg: Segment): string {
+  return show(seg.state());
+}
+
+export function cands(seg: Segment): string[] | null {
+  const c = seg.state().candidates;
+  return c ? c.items.map((i) => i.text) : null;
+}

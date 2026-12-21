@@ -1,0 +1,728 @@
+// 段状态机：一段未确认的文字（docs/requirements.md 第 5–8 节，docs/architecture.md 4.3、4.4）。
+//
+// 一段是一串“项”，光标停在两项之间：
+//
+//   音节   两个双拼键，显示成一个汉字（不合法的两键原样显示字母）；可以被锁定成某个字
+//   未完成 只敲了一个键，显示这个字母
+//   英文   一个原样的字符（英文状态下的字母、空格、符号，中文状态下的大写字母和数字）
+//   标点   中文状态下的全角标点
+//
+// 连续的音节是一个“中文串”，每个中文串由一个引擎的解码器整句解码；串的左侧上下文是
+// 段左侧的上下文加上段里它前面的文字（只留汉字）。标点和英文把段切成几串，不参与解码。
+//
+// 锁定记在音节上：fixed 是固定成的字，lockId 是哪一次选择锁的（越大越晚）。
+// 同一个 lockId 的连续几个字在引擎里是一个锁定段，也就是一个词；
+// 锁定词的分组、首字标记和 C-g 撤销都在这里管，引擎只知道哪些音节固定成什么字。
+//
+// 全部是普通的同步函数，不用 RxJS；连接层（第 6 个 PR）把协议消息转成这里的 key / op。
+
+import type { Candidate, SentenceDecoder } from '../engine/decoder.ts';
+import { paginate, DEFAULT_PER_PAGE } from '../engine/pages.ts';
+import { DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isPunctKey } from './punct.ts';
+
+export type Lang = 'zh' | 'en';
+
+export type UnitKind = 'hanzi' | 'raw' | 'pending' | 'en' | 'punct';
+
+/** 段里的一个单元，一项对一个单元。光标用“在第几个单元前面”表示。 */
+export interface Unit {
+  kind: UnitKind;
+  /** 显示的文字：汉字一个字；raw 是不合法两键的两个字母；pending 是一个字母；en 一个字符；punct 一个全角标点 */
+  text: string;
+  /** hanzi / raw：这个音节的两个双拼键 */
+  keys?: string;
+  /** 锁定的字：哪一次选择锁的，越大越晚；同一个 lockId 的字是一个锁定词 */
+  lockId?: number;
+  /** 锁定词的首字（锁定标记画在这里） */
+  lockStart?: true;
+  /** 锁定的字和锁定前显示的不一样，也就是你改过的字（第 5 个 PR 学新词用） */
+  edited?: true;
+  /** 在这个单元前面画词间分隔符 */
+  sep?: true;
+}
+
+export interface CandidateBar {
+  /** 当前页的候选 */
+  items: { text: string; kind: Candidate['kind'] }[];
+  /** 第几页，从 0 开始 */
+  page: number;
+  pages: number;
+  /** 当前页里高亮的是第几个，从 0 开始 */
+  highlight: number;
+}
+
+export interface SegmentState {
+  units: Unit[];
+  cursor: number;
+  lang: Lang;
+  /** 光标在段尾、或光标右边不是能出候选的汉字时为 null（候选条不显示） */
+  candidates: CandidateBar | null;
+  /** 现在显示的整段文字，断线时客户端按它上屏（需求 5.6） */
+  text: string;
+}
+
+export type SegmentResult =
+  | { type: 'state'; state: SegmentState }
+  /** text 是上屏的文字（已加中英间空格、去掉末尾空格）；units 是提交时的段，第 5 个 PR 据此学习 */
+  | { type: 'committed'; text: string; units: Unit[] }
+  | { type: 'cancelled' };
+
+/** 段内操作，对应需求 5.2 的按键（docs/architecture.md 第 3 节 seg.op）。 */
+export type SegmentOp =
+  | { op: 'right' } | { op: 'left' } | { op: 'start' } | { op: 'end' }
+  | { op: 'candNext' } | { op: 'candPrev' } | { op: 'pageNext' } | { op: 'pagePrev' }
+  | { op: 'space' }
+  /** 选当前页第 index 个候选，从 1 开始（数字键） */
+  | { op: 'pick'; index: number }
+  | { op: 'deleteLeft' } | { op: 'deleteRight' } | { op: 'deleteWord' }
+  | { op: 'undoLock' } | { op: 'cancel' } | { op: 'commit' } | { op: 'toggleLang' };
+
+export type SegmentOpName = SegmentOp['op'];
+
+export interface SegmentOptions {
+  /** 每页候选数，5 到 9，默认 5 */
+  perPage: number;
+  /** 提交时英文和中文之间自动加 ASCII 空格，默认开 */
+  autoSpace: boolean;
+  /** 会提交整段的中文结束标点，默认 。？！…… */
+  endPunct: readonly string[];
+}
+
+export const DEFAULT_SEGMENT_OPTIONS: Readonly<SegmentOptions> = {
+  perPage: DEFAULT_PER_PAGE,
+  autoSpace: true,
+  endPunct: DEFAULT_END_PUNCT,
+};
+
+/** 要从词库删除的词（M-S-d）。 */
+export interface DeletedWord {
+  text: string;
+  /** 每个字的两个双拼键 */
+  pairs: string[];
+}
+
+export interface SegmentDeps {
+  /** 每个中文串一个解码器 */
+  createDecoder(): SentenceDecoder;
+  /**
+   * M-S-d：把词从词库删除（第 5 个 PR 接上用户词库和隐藏表）。
+   * 返回后词库里应该已经没有这个词，段里的解码器随即丢掉查词缓存重算。
+   */
+  deleteWord?(word: DeletedWord): void;
+}
+
+export interface SegmentStart {
+  /** 起始语言，默认中文；反引号开启的英文段传 'en' */
+  lang?: Lang;
+  /** 段左侧的上下文：光标前文字，读不到时是上次提交的那段 */
+  context?: string;
+  /** 初始编码（Emacs 的 M-j）：按中文双拼键处理 */
+  keys?: string;
+}
+
+/** 断线重连时客户端发回的副本（docs/architecture.md 第 2 节 seg.resume）。 */
+export interface SegmentResume {
+  lang: Lang;
+  cursor: number;
+  context?: string;
+  units: Pick<Unit, 'kind' | 'text' | 'keys' | 'lockId' | 'edited'>[];
+}
+
+// ---------- 内部的项 ----------
+
+interface Syl {
+  kind: 'syl';
+  pair: string;
+  fixed?: string;
+  lockId?: number;
+  edited?: boolean;
+}
+interface Pending { kind: 'pending'; key: string }
+interface En { kind: 'en'; ch: string }
+interface Punct { kind: 'punct'; ch: string }
+type Item = Syl | Pending | En | Punct;
+
+/** 一次选择锁定：撤销时用来恢复选之前的样子。 */
+interface LockRecord {
+  id: number;
+  /** 这次选择改动的音节原来的锁定状态 */
+  displaced: Map<Syl, { fixed?: string; lockId?: number; edited?: boolean }>;
+  /** 选之前光标右边的项；null 表示光标在段尾，undefined 表示不知道（重连重建的段），撤销时光标不动 */
+  cursorItem?: Item | null;
+}
+
+interface Run {
+  /** 项的下标 [start, end) */
+  start: number;
+  end: number;
+  decoder: SentenceDecoder;
+}
+
+/** 解码后的排版：每一项显示什么、在哪个串的第几个音节、是不是词首。 */
+interface Layout {
+  version: number;
+  runs: Run[];
+  text: string[];
+  raw: boolean[];
+  wordStart: boolean[];
+  /** 项 → [串的序号, 串里第几个音节]；不是音节为 undefined */
+  where: ([number, number] | undefined)[];
+  /** 项所在的词（解码结果里的词）在项下标上的范围 */
+  word: ([number, number] | undefined)[];
+}
+
+const HAN = /\p{Script=Han}/u;
+const ALNUM = /^[A-Za-z0-9]$/;
+
+export class SegmentClosedError extends Error {
+  constructor() {
+    super('段已经提交或取消');
+  }
+}
+
+export class Segment {
+  private readonly deps: SegmentDeps;
+  private readonly opts: SegmentOptions;
+  private items: Item[] = [];
+  private cursor = 0;
+  private lang: Lang;
+  private readonly context: string;
+  private records: LockRecord[] = [];
+  private nextLockId = 1;
+  private decoders: SentenceDecoder[] = [];
+  private version = 0;
+  private layoutCache: Layout | null = null;
+  private candCache: { version: number; cursor: number; pages: Candidate[][] } | null = null;
+  private page = 0;
+  private highlight = 0;
+  private closed = false;
+
+  constructor(deps: SegmentDeps, start: SegmentStart = {}, opts: Partial<SegmentOptions> = {}) {
+    this.deps = deps;
+    this.opts = { ...DEFAULT_SEGMENT_OPTIONS, ...opts };
+    paginate([], this.opts.perPage); // 检查每页个数
+    this.context = start.context ?? '';
+    this.lang = 'zh';
+    for (const ch of start.keys ?? '') {
+      if (/^[a-z]$/.test(ch)) this.typeShuangpin(ch);
+    }
+    this.lang = start.lang ?? 'zh';
+  }
+
+  /** 用客户端发回的副本重建一段（重连后接着编辑）。锁定的先后按 lockId 排。 */
+  static resume(deps: SegmentDeps, r: SegmentResume, opts: Partial<SegmentOptions> = {}): Segment {
+    const seg = new Segment(deps, { lang: r.lang, context: r.context ?? '' }, opts);
+    const ids = new Set<number>();
+    for (const u of r.units) {
+      switch (u.kind) {
+        case 'hanzi':
+        case 'raw': {
+          if (!u.keys || u.keys.length !== 2) throw new RangeError(`音节单元的 keys 应是两个键：${JSON.stringify(u)}`);
+          const syl: Syl = { kind: 'syl', pair: u.keys };
+          if (u.lockId !== undefined) {
+            if (u.kind !== 'hanzi' || Array.from(u.text).length !== 1) throw new RangeError(`锁定的单元应是一个汉字：${JSON.stringify(u)}`);
+            syl.fixed = u.text;
+            syl.lockId = u.lockId;
+            if (u.edited) syl.edited = true;
+            ids.add(u.lockId);
+          }
+          seg.items.push(syl);
+          break;
+        }
+        case 'pending':
+          if (u.text.length !== 1) throw new RangeError(`未完成的键应是一个字母：${JSON.stringify(u)}`);
+          seg.items.push({ kind: 'pending', key: u.text });
+          break;
+        case 'en':
+          seg.items.push({ kind: 'en', ch: u.text });
+          break;
+        case 'punct':
+          seg.items.push({ kind: 'punct', ch: u.text });
+          break;
+        default:
+          throw new RangeError(`不认识的单元：${JSON.stringify(u)}`);
+      }
+    }
+    if (!Number.isInteger(r.cursor) || r.cursor < 0 || r.cursor > seg.items.length) throw new RangeError(`光标 ${r.cursor} 超出 0..${seg.items.length}`);
+    seg.cursor = r.cursor;
+    for (const id of [...ids].sort((a, b) => a - b)) seg.records.push({ id, displaced: new Map() });
+    seg.nextLockId = Math.max(0, ...ids) + 1;
+    seg.changed();
+    return seg;
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
+  // ---------- 对外接口 ----------
+
+  state(): SegmentState {
+    this.checkOpen();
+    const units = this.units();
+    return {
+      units,
+      cursor: this.cursor,
+      lang: this.lang,
+      candidates: this.candidateBar(),
+      text: units.map((u) => u.text).join(''),
+    };
+  }
+
+  /** 在光标处输入一个字符：字母、数字、标点、空格。 */
+  key(ch: string): SegmentResult {
+    this.checkOpen();
+    if (Array.from(ch).length !== 1) throw new RangeError(`一次只输入一个字符：${JSON.stringify(ch)}`);
+    if (ch === ' ') return this.space();
+    if (/^[\p{Cc}]$/u.test(ch)) return this.result(); // Tab、回车等控制字符不起作用（回车是 commit 操作）
+    if (this.lang === 'en') {
+      this.insert({ kind: 'en', ch });
+      return this.result();
+    }
+    if (/^[a-z]$/.test(ch) || (ch === ';' && this.items[this.cursor - 1]?.kind === 'pending')) {
+      this.typeShuangpin(ch);
+      return this.result();
+    }
+    if (/^[0-9]$/.test(ch)) {
+      if (this.candidateBar()) return this.pick(Number(ch));
+      this.insert({ kind: 'en', ch });
+      return this.result();
+    }
+    if (isPunctKey(ch) && !this.literalAfterDigit(ch)) return this.punct(ch);
+    // 大写字母（按住 Shift）、反引号和其他符号原样输入，不切换中英文
+    this.insert({ kind: 'en', ch });
+    return this.result();
+  }
+
+  op(o: SegmentOp): SegmentResult {
+    this.checkOpen();
+    switch (o.op) {
+      case 'right':
+        return this.moveTo(this.cursor + 1);
+      case 'left':
+        return this.moveTo(this.cursor - 1);
+      case 'start':
+        return this.moveTo(0);
+      case 'end':
+        return this.moveTo(this.items.length);
+      case 'candNext':
+        return this.moveHighlight(1);
+      case 'candPrev':
+        return this.moveHighlight(-1);
+      case 'pageNext':
+        return this.turnPage(1);
+      case 'pagePrev':
+        return this.turnPage(-1);
+      case 'space':
+        return this.space();
+      case 'pick':
+        return this.pick(o.index);
+      case 'deleteLeft':
+        return this.deleteAt(this.cursor - 1);
+      case 'deleteRight':
+        return this.deleteAt(this.cursor);
+      case 'deleteWord':
+        return this.deleteWord();
+      case 'undoLock':
+        return this.undoLock();
+      case 'cancel':
+        this.closed = true;
+        return { type: 'cancelled' };
+      case 'commit':
+        return this.commit();
+      case 'toggleLang':
+        this.lang = this.lang === 'zh' ? 'en' : 'zh';
+        return this.result();
+      default:
+        throw new RangeError(`不认识的段内操作：${JSON.stringify(o)}`);
+    }
+  }
+
+  // ---------- 编辑 ----------
+
+  private checkOpen(): void {
+    if (this.closed) throw new SegmentClosedError();
+  }
+
+  private changed(): void {
+    this.version++;
+    this.page = 0;
+    this.highlight = 0;
+  }
+
+  private result(): SegmentResult {
+    return { type: 'state', state: this.state() };
+  }
+
+  private insert(item: Item): void {
+    this.items.splice(this.cursor, 0, item);
+    this.cursor++;
+    this.changed();
+  }
+
+  /** 双拼键：光标左边是未完成的键就和它合成一个音节，否则成为新的未完成键。 */
+  private typeShuangpin(ch: string): void {
+    const prev = this.items[this.cursor - 1];
+    if (prev?.kind === 'pending') {
+      this.items[this.cursor - 1] = { kind: 'syl', pair: prev.key + ch };
+      this.changed();
+    } else {
+      this.insert({ kind: 'pending', key: ch });
+    }
+  }
+
+  /** 数字后面的 . , : 按字面输入（3.14、1,000、12:30），不出全角，也不提交（设计选择）。 */
+  private literalAfterDigit(ch: string): boolean {
+    const prev = this.items[this.cursor - 1];
+    return (ch === '.' || ch === ',' || ch === ':') && prev?.kind === 'en' && /^[0-9]$/.test(prev.ch);
+  }
+
+  private punct(ch: string): SegmentResult {
+    const before = this.items.slice(0, this.cursor).flatMap((it) => (it.kind === 'punct' ? [it.ch] : []));
+    const p = fullWidth(ch, before)!;
+    this.insert({ kind: 'punct', ch: p });
+    // 结束标点：光标在段尾、引号括号都已闭合时，连同这个标点提交整段（需求第 7 节，架构 4.4）
+    if (this.opts.endPunct.includes(p) && this.cursor === this.items.length) {
+      const all = this.items.flatMap((it) => (it.kind === 'punct' ? [it.ch] : []));
+      if (!hasUnclosed(all)) return this.commit();
+    }
+    return this.result();
+  }
+
+  private moveTo(pos: number): SegmentResult {
+    const p = Math.max(0, Math.min(this.items.length, pos));
+    if (p !== this.cursor) {
+      this.cursor = p;
+      this.page = 0;
+      this.highlight = 0;
+    }
+    return this.result();
+  }
+
+  private deleteAt(pos: number): SegmentResult {
+    if (pos < 0 || pos >= this.items.length) return this.result();
+    this.items.splice(pos, 1);
+    if (pos < this.cursor) this.cursor--;
+    this.changed();
+    if (this.items.length === 0) {
+      // 删空了：段结束，没有东西上屏（设计选择）
+      this.closed = true;
+      return { type: 'cancelled' };
+    }
+    return this.result();
+  }
+
+  private space(): SegmentResult {
+    if (this.candidateBar()) return this.pick(this.highlight + 1);
+    if (this.lang === 'zh') {
+      if (this.cursor === this.items.length) return this.commit();
+      return this.moveTo(this.cursor + 1); // 光标右边是标点或英文：跳过它（设计选择）
+    }
+    const last = this.items[this.cursor - 1];
+    if (this.cursor === this.items.length && last?.kind === 'en' && last.ch === ' ') return this.commit();
+    this.insert({ kind: 'en', ch: ' ' });
+    return this.result();
+  }
+
+  // ---------- 解码和排版 ----------
+
+  private layout(): Layout {
+    if (this.layoutCache?.version === this.version) return this.layoutCache;
+    const n = this.items.length;
+    const text: string[] = new Array(n).fill('');
+    const raw: boolean[] = new Array(n).fill(false);
+    const wordStart: boolean[] = new Array(n).fill(false);
+    const where: ([number, number] | undefined)[] = new Array(n).fill(undefined);
+    const word: ([number, number] | undefined)[] = new Array(n).fill(undefined);
+    const runs: Run[] = [];
+    let before = this.context;
+    for (let i = 0; i < n; ) {
+      const it = this.items[i]!;
+      if (it.kind !== 'syl') {
+        text[i] = it.kind === 'pending' ? it.key : it.ch;
+        before += text[i];
+        i++;
+        continue;
+      }
+      let j = i;
+      while (j < n && this.items[j]!.kind === 'syl') j++;
+      const r = runs.length;
+      const decoder = (this.decoders[r] ??= this.deps.createDecoder());
+      this.syncDecoder(decoder, this.items.slice(i, j) as Syl[], before);
+      const dec = decoder.decode();
+      for (const w of dec.words) {
+        for (let k = w.start; k < w.end; k++) {
+          const idx = i + k;
+          where[idx] = [r, k];
+          word[idx] = [i + w.start, i + w.end];
+          raw[idx] = !!w.raw;
+          text[idx] = w.raw ? w.text : Array.from(w.text)[k - w.start]!;
+          wordStart[idx] = k === w.start;
+        }
+      }
+      runs.push({ start: i, end: j, decoder });
+      for (let k = i; k < j; k++) before += text[k];
+      i = j;
+    }
+    this.decoders.length = runs.length;
+    this.layoutCache = { version: this.version, runs, text, raw, wordStart, where, word };
+    return this.layoutCache;
+  }
+
+  /** 让解码器的编码、锁定和上下文和这一串一致；尽量只做增量改动，保住解码器里的缓存。 */
+  private syncDecoder(dec: SentenceDecoder, syls: readonly Syl[], context: string): void {
+    dec.setContext(context);
+    const want = syls.map((s) => s.pair);
+    const have = dec.pairs;
+    let p = 0;
+    while (p < want.length && p < have.length && want[p] === have[p]) p++;
+    let s = 0;
+    while (s < want.length - p && s < have.length - p && want[want.length - 1 - s] === have[have.length - 1 - s]) s++;
+    if (p === have.length) {
+      for (let k = p; k < want.length; k++) dec.push(want[k]!);
+    } else {
+      for (let k = have.length - s - 1; k >= p; k--) dec.remove(k);
+      for (let k = p; k < want.length - s; k++) dec.insert(k, want[k]!);
+    }
+    // 锁定段：同一个 lockId 的连续几个固定字是一段
+    const spans: { start: number; end: number; text: string }[] = [];
+    for (let k = 0; k < syls.length; ) {
+      const id = syls[k]!.lockId;
+      if (syls[k]!.fixed === undefined || id === undefined) {
+        k++;
+        continue;
+      }
+      let e = k;
+      let t = '';
+      while (e < syls.length && syls[e]!.lockId === id && syls[e]!.fixed !== undefined) t += syls[e++]!.fixed;
+      spans.push({ start: k, end: e, text: t });
+      k = e;
+    }
+    const key = (x: { start: number; end: number; text: string }) => `${x.start}:${x.end}:${x.text}`;
+    const wantKeys = new Set(spans.map(key));
+    for (const l of [...dec.locks]) if (!wantKeys.has(key(l))) dec.unlock(l.start);
+    const haveKeys = new Set(dec.locks.map(key));
+    for (const l of spans) if (!haveKeys.has(key(l))) dec.lock(l);
+  }
+
+  private units(): Unit[] {
+    const L = this.layout();
+    const firstOfLock = new Set<number>();
+    const out: Unit[] = [];
+    this.items.forEach((it, i) => {
+      if (it.kind !== 'syl') {
+        out.push({ kind: it.kind, text: L.text[i]! });
+        return;
+      }
+      const u: Unit = { kind: L.raw[i] ? 'raw' : 'hanzi', text: L.text[i]!, keys: it.pair };
+      if (it.fixed !== undefined && it.lockId !== undefined) {
+        u.lockId = it.lockId;
+        if (!firstOfLock.has(it.lockId)) {
+          firstOfLock.add(it.lockId);
+          u.lockStart = true;
+        }
+        if (it.edited) u.edited = true;
+      }
+      if (L.wordStart[i] && this.items[i - 1]?.kind === 'syl') u.sep = true;
+      out.push(u);
+    });
+    return out;
+  }
+
+  // ---------- 候选条（需求第 6 节，架构 4.3） ----------
+
+  /** 光标右边那一项是能出候选的汉字时，当前的候选分页；否则 null。 */
+  private candidatePages(): Candidate[][] | null {
+    if (this.cursor >= this.items.length) return null; // 段尾不出候选条
+    const c = this.candCache;
+    if (c && c.version === this.version && c.cursor === this.cursor) return c.pages.length ? c.pages : null;
+    const L = this.layout();
+    const w = L.where[this.cursor];
+    let pages: Candidate[][] = [];
+    if (w) pages = paginate(L.runs[w[0]]!.decoder.candidates(w[1]), this.opts.perPage);
+    this.candCache = { version: this.version, cursor: this.cursor, pages };
+    return pages.length ? pages : null;
+  }
+
+  private candidateBar(): CandidateBar | null {
+    const pages = this.candidatePages();
+    if (!pages) return null;
+    const page = pages[this.page]!;
+    return {
+      items: page.map((c) => ({ text: c.text, kind: c.kind })),
+      page: this.page,
+      pages: pages.length,
+      highlight: this.highlight,
+    };
+  }
+
+  /** C-f / C-b：在候选之间移动高亮，走到页边就翻到下一页 / 上一页的头 / 尾（设计选择）。 */
+  private moveHighlight(d: 1 | -1): SegmentResult {
+    const pages = this.candidatePages();
+    if (!pages) return this.result();
+    const h = this.highlight + d;
+    if (h >= 0 && h < pages[this.page]!.length) this.highlight = h;
+    else if (d > 0 && this.page + 1 < pages.length) {
+      this.page++;
+      this.highlight = 0;
+    } else if (d < 0 && this.page > 0) {
+      this.page--;
+      this.highlight = pages[this.page]!.length - 1;
+    }
+    return this.result();
+  }
+
+  /** M-n / M-p：翻页，高亮回到页首；到头就不动。 */
+  private turnPage(d: 1 | -1): SegmentResult {
+    const pages = this.candidatePages();
+    if (!pages) return this.result();
+    const p = this.page + d;
+    if (p >= 0 && p < pages.length) {
+      this.page = p;
+      this.highlight = 0;
+    }
+    return this.result();
+  }
+
+  /** 选当前页第 index 个候选（从 1 开始）：插入、锁定、光标到词尾（需求 5.3，架构 4.3）。 */
+  private pick(index: number): SegmentResult {
+    const pages = this.candidatePages();
+    const cand = pages?.[this.page]?.[index - 1];
+    if (!cand) return this.result(); // 候选条没显示或没有这一个：不起作用
+    const L = this.layout();
+    const run = L.runs[L.where[this.cursor]![0]]!;
+    const p = run.start + cand.start;
+    const e = run.start + cand.end;
+    const chars = Array.from(cand.text);
+    const id = this.nextLockId++;
+    const rec: LockRecord = { id, displaced: new Map(), cursorItem: this.items[this.cursor] ?? null };
+    const touch = (i: number) => {
+      const s = this.items[i] as Syl;
+      if (!rec.displaced.has(s)) rec.displaced.set(s, { fixed: s.fixed, lockId: s.lockId, edited: s.edited });
+      return s;
+    };
+    const wd = L.word[p];
+    if (chars.length === 1 && wd && wd[0] < p && !L.raw[p]) {
+      // 在一个词中间选单字：只换这个字，词的边界不变，整个词作为一个锁定词固定
+      for (let i = wd[0]; i < wd[1]; i++) {
+        const s = touch(i);
+        const ch = i === p ? chars[0]! : L.text[i]!;
+        s.edited = wasEdited(s, L.text[i]!, ch);
+        s.fixed = ch;
+        s.lockId = id;
+      }
+      this.cursor = p + 1;
+    } else {
+      // 原来光标所在的锁定词：左边部分保留（成为单独的锁定词），候选右边剩下的字解除锁定
+      const old = (this.items[p] as Syl).lockId;
+      if (old !== undefined) {
+        for (let i = e; i < run.end && (this.items[i] as Syl).lockId === old; i++) {
+          const s = touch(i);
+          delete s.fixed;
+          delete s.lockId;
+          delete s.edited;
+        }
+      }
+      for (let i = p; i < e; i++) {
+        const s = touch(i);
+        const ch = chars[i - p]!;
+        s.edited = wasEdited(s, L.text[i]!, ch);
+        s.fixed = ch;
+        s.lockId = id;
+      }
+      this.cursor = e;
+    }
+    this.records.push(rec);
+    this.changed();
+    return this.result();
+  }
+
+  // ---------- 撤销锁定（需求 5.4） ----------
+
+  /** C-g：撤销最近一次还在的锁定，那个词和光标恢复到选之前的样子。没有锁定时不起作用。 */
+  private undoLock(): SegmentResult {
+    while (this.records.length) {
+      const rec = this.records.pop()!;
+      const alive = this.items.some((it) => it.kind === 'syl' && it.lockId === rec.id);
+      if (!alive) continue;
+      for (const it of this.items) {
+        if (it.kind !== 'syl' || it.lockId !== rec.id) continue;
+        const prev = rec.displaced.get(it);
+        delete it.fixed;
+        delete it.lockId;
+        delete it.edited;
+        if (prev) Object.assign(it, defined(prev));
+      }
+      for (const [s, prev] of rec.displaced) {
+        if (s.lockId === undefined && this.items.includes(s)) Object.assign(s, defined(prev));
+      }
+      if (rec.cursorItem === null) this.cursor = this.items.length;
+      else if (rec.cursorItem) {
+        const i = this.items.indexOf(rec.cursorItem);
+        if (i >= 0) this.cursor = i;
+      }
+      this.changed();
+      break;
+    }
+    return this.result();
+  }
+
+  // ---------- 删词（M-S-d，架构 4.3） ----------
+
+  /**
+   * 删光标所在的词（以分隔符为界；光标在段尾时是左边那个词）：从词库删除、解锁、按删除后的词库重新解码。
+   * 单字不从词库删，不起作用。
+   */
+  private deleteWord(): SegmentResult {
+    const L = this.layout();
+    const at = this.cursor < this.items.length ? this.cursor : this.cursor - 1;
+    const wd = L.word[at];
+    if (!wd || L.raw[at] || wd[1] - wd[0] < 2) return this.result();
+    const syls = this.items.slice(wd[0], wd[1]) as Syl[];
+    const text = L.text.slice(wd[0], wd[1]).join('');
+    this.deps.deleteWord?.({ text, pairs: syls.map((s) => s.pair) });
+    for (const s of syls) {
+      delete s.fixed;
+      delete s.lockId;
+      delete s.edited;
+    }
+    for (const d of this.decoders) d.refreshLexicon();
+    this.changed();
+    return this.result();
+  }
+
+  // ---------- 提交（需求 5.3、第 8 节，架构 4.4） ----------
+
+  private commit(): SegmentResult {
+    const units = this.units();
+    this.closed = true;
+    return { type: 'committed', text: this.commitText(units), units };
+  }
+
+  private commitText(units: readonly Unit[]): string {
+    let out = '';
+    let prev: Unit | undefined;
+    for (const u of units) {
+      if (this.opts.autoSpace && prev && needsSpace(prev, u)) out += ' ';
+      out += u.text;
+      prev = u;
+    }
+    return out.replace(/ +$/, '');
+  }
+}
+
+/** 锁定成 ch 的字算不算改过：锁定前显示的不是它，或者它本来就是改过之后锁定的同一个字。 */
+function wasEdited(s: Syl, shown: string, ch: string): boolean {
+  return shown !== ch || (!!s.edited && s.fixed === ch);
+}
+
+function defined<T extends object>(o: T): Partial<T> {
+  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
+
+/** 英文字母或数字和汉字挨着时，中间加一个 ASCII 空格。 */
+function needsSpace(a: Unit, b: Unit): boolean {
+  const isHan = (u: Unit) => u.kind === 'hanzi' && HAN.test(u.text);
+  const isAlnum = (u: Unit) => u.kind === 'en' && ALNUM.test(u.text);
+  return (isHan(a) && isAlnum(b)) || (isAlnum(a) && isHan(b));
+}
