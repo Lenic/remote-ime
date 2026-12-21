@@ -6,7 +6,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 状态 | 新版从头重写中：第 0 步原型、第 1 步服务端核心已完成；第 2 步 Emacs 客户端的代码已做完，等真机试用 |
+| 状态 | 新版从头重写中：第 0 步原型、第 1 步服务端核心已完成；第 2 步 Emacs 客户端的代码已做完，等真机试用；第 3 步 macOS 客户端做到第 1 个 PR |
 | 本文职责 | 总览、目录结构、开发命令、许可证和数据署名 |
 | 细节去向 | 需求、架构、实测报告见 [docs/](docs/README.md)；协作约定见 [CONTRIBUTING.md](CONTRIBUTING.md) |
 
@@ -22,6 +22,7 @@
 | 2026-12-21 | 第 3 节加“试用：服务端和命令行模拟客户端”和“经过 WebSocket 的延迟”（第 6 个 PR） |
 | 2026-12-21 | 状态改为第 2 步；第 3 节加“Emacs 客户端”；`pnpm test` 也跑 Emacs 客户端的测试 |
 | 2026-12-21 | 3.3 命令行模拟客户端补齐成全功能客户端：文档光标、模拟应用、日志和日志文件、查询、`--keys` 不进画面跑一串键 |
+| 2026-12-21 | 状态加上第 3 步；第 3 节加“macOS 客户端”；`pnpm test` 在 macOS 上也跑 macOS 客户端的测试 |
 
 ## 目录
 
@@ -124,6 +125,10 @@ pnpm bench    # 起一个服务端，把评测的 311 句一个键一个键地�
 ### 3.5 Emacs 客户端
 
 装法和用法见 [clients/emacs/README.md](clients/emacs/README.md)：把 `clients/emacs` 加进 `load-path`、`(require 'ime)`，先 `pnpm server`，再在 Emacs 里用 M-j 或 C-\ 打开。`pnpm test` 会顺带跑 Emacs 客户端的测试（本机有 Emacs 时；连真服务端的那个还要 websocket 包）。
+
+### 3.6 macOS 客户端
+
+编译安装和用法见 [clients/macos/README.md](clients/macos/README.md)：要 Xcode 或命令行工具，`clients/macos/build.sh` 编译、`install.sh` 装进 `~/Library/Input Methods`，先 `pnpm server`，再在输入法菜单里选 remote-ime、设好密码。在 macOS 上 `pnpm test` 会顺带跑它的 Swift 单元测试和连真服务端的端到端测试；CI 有一个单独的 macOS 任务。
 
 ## 4. 许可证和数据署名
 
