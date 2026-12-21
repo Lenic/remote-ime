@@ -23,11 +23,10 @@ final class CandidatePanelTests: XCTestCase {
         _ = NSApplication.shared
         let page = try XCTUnwrap(Display.barPageURL(webSocket: ws))
         let panel = CandidatePanel()
+        // 等的是页面回报大小（画完、量好）；shown 靠 requestAnimationFrame，CI 的机器上没有显示器时不一定来
         var sizes: [[String: Any]] = []
-        var shown = 0
         panel.onMessage = { type, m in
             if type == "size" { sizes.append(m) }
-            if type == "shown" { shown += 1 }
         }
         panel.load(page)
         wait("页面加载好") { panel.ready }
@@ -38,7 +37,7 @@ final class CandidatePanelTests: XCTestCase {
                                  text: "")
         let payload = try XCTUnwrap(Display.barPayload(state, config: Config()))
         panel.show(payload: payload, below: NSRect(x: 200, y: 400, width: 2, height: 18))
-        wait("画完") { shown >= 1 }
+        wait("画完") { sizes.count >= 1 }
         XCTAssertTrue(panel.visible)
         let w = (sizes.last?["w"] as? NSNumber)?.doubleValue ?? 0
         let h = (sizes.last?["h"] as? NSNumber)?.doubleValue ?? 0
@@ -59,7 +58,7 @@ final class CandidatePanelTests: XCTestCase {
         var config = Config()
         config.barOrientation = "vertical"
         panel.show(payload: try XCTUnwrap(Display.barPayload(state, config: config)), below: NSRect(x: 200, y: 400, width: 2, height: 18))
-        wait("竖排画完") { shown >= 2 }
+        wait("竖排画完") { sizes.count >= 2 }
         var vertical: Bool?
         panel.evaluate("document.querySelector('.bar').classList.contains('vertical')") { r, _ in vertical = r as? Bool }
         wait("取方向") { vertical != nil }
