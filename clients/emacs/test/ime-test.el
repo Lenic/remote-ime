@@ -57,6 +57,8 @@
   `(let ((ime-transport (list :open #'ime-test--open :send #'ime-test--send :close #'ime-test--close))
          (ime-now-function (lambda () ime-test--time))
          (ime-password "pw")
+         ;; 默认按“光标处是中文”测，中英自动判断单独测
+         (ime-chinese-context-function (lambda () t))
          (ime-test--sent nil) (ime-test--conn nil) (ime-test--opens 0) (ime-test--time 1000.0))
      (setq ime--link 'offline ime--conn nil ime--want-connection nil ime--config nil
            ime--seg nil ime--pending nil ime--queue nil ime--resuming nil ime--lang 'zh
@@ -554,6 +556,127 @@
                         (segId . ,(plist-get ime--seg :id)) (text . "我喜欢")))
     (should-not (current-message))
     (should-not ime--shown-candidates))))
+
+;;;; 中英文状态、光标颜色、M-j
+
+(ert-deftest ime-test-chinese-context ()
+  (with-temp-buffer
+    (cl-flet ((at (text) (erase-buffer) (insert text) (ime-chinese-context-p)))
+      (should (at "我"))
+      (should (at "你好，"))                 ; 中文标点后面也接中文
+      (should (at "我有3"))                  ; 跳过数字
+      (should-not (at "abc"))
+      (should-not (at "我 "))                ; 空格后面是英文
+      (should-not (at "我\n"))               ; 行首是英文
+      (should-not (at "我\n  "))             ; 缩进以内也是英文
+      (should-not (at "")))))
+
+(ert-deftest ime-test-auto-chinese-after-hanzi ()
+  (ime-test--with
+    (let ((ime-chinese-context-function #'ime-chinese-context-p))
+      (ime-test--login)
+      (insert "hello ")
+      (ime-test--type ?w)
+      (should-not ime--seg)
+      (should (equal (buffer-string) "hello w"))
+      (erase-buffer)
+      (insert "我")
+      (ime-test--type ?w)
+      (should ime--seg)
+      (should (equal (alist-get 'context (ime-test--last)) "我")))))
+
+(ert-deftest ime-test-toggle-lang ()
+  (ime-test--with
+    (insert "我")
+    ;; 没连上时切换不起作用
+    (ime-toggle-lang)
+    (should (eq ime--lang 'zh))
+    (ime-test--login)
+    (ime-toggle-lang)
+    (should (eq ime--lang 'en))
+    (ime-test--type ?w)
+    (should-not ime--seg)
+    (should (equal (buffer-string) "我w"))
+    (ime-toggle-lang)
+    (should (eq ime--lang 'zh))
+    (should (eq (key-binding (kbd "C-\\")) 'ime-toggle-lang))))
+
+(ert-deftest ime-test-toggle-key-in-segment ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (should (eq (key-binding (kbd "C-\\")) 'ime-seg-key))
+    (ime-test--key "C-\\")
+    (should (equal (alist-get 'op (ime-test--last)) "toggleLang"))))
+
+(ert-deftest ime-test-indicator-color ()
+  (ime-test--with
+    (let ((ime-chinese-context-function #'ime-chinese-context-p))
+      (should (equal (ime--indicator-color) ime-cursor-color-disconnected))
+      (ime-test--login)
+      (should (equal (ime--indicator-color) ime-cursor-color-english))
+      (insert "我")
+      (should (equal (ime--indicator-color) ime-cursor-color-chinese))
+      (setq ime--lang 'en)
+      (should (equal (ime--indicator-color) ime-cursor-color-english))
+      ;; 有段时按段的语言
+      (setq ime--lang 'zh)
+      (ime-test--type ?`)
+      (ime-test--server `((type . "seg.state") (seq . ,(ime-test--last-seq)) (segId . ,(plist-get ime--seg :id))
+                          (state . ((units . []) (cursor . 0) (lang . "en") (candidates . :null) (text . "")))))
+      (should (equal (ime--indicator-color) ime-cursor-color-english))
+      (ime--go-offline nil)
+      (should (equal (ime--indicator-color) ime-cursor-color-disconnected))
+      (ime-mode -1)
+      (should-not (member (ime--indicator-color)
+                          (list ime-cursor-color-chinese ime-cursor-color-english ime-cursor-color-disconnected))))))
+
+(ert-deftest ime-test-code-before-point ()
+  (with-temp-buffer
+    (cl-flet ((at (text) (erase-buffer) (insert text) (ime--code-before-point)))
+      (should (equal (at "我说 nihk") '(4 8 "nihk")))
+      (should (equal (at "我说 nihk  ") '(4 10 "nihk")))   ; 先跳过光标前的空白，空白一起换掉
+      (should (equal (at "abc,woxihr") '(5 11 "woxihr")))
+      (should (equal (at "我xk;") '(2 5 "xk;")))          ; 分号是音节的第二个键
+      (should (equal (at ";;wo") '(3 5 "wo")))            ; 开头的分号不算
+      (should-not (at "我说"))
+      (should-not (at "Hello"))                          ; 带大写的是英文单词
+      (should-not (at "我 iPhone"))
+      (should-not (at "")))))
+
+(ert-deftest ime-test-convert-at-point ()
+  (ime-test--with
+    (ime-test--login)
+    (setq ime--lang 'en)                ; 英文状态下也一样
+    (insert "我说 nihk ")
+    (ime-convert-at-point)
+    (let ((start (ime-test--last)))
+      (should (equal (alist-get 'type start) "seg.start"))
+      (should (equal (alist-get 'keys start) "nihk"))
+      (should (equal (alist-get 'context start) "我说 ")))
+    (should (equal (buffer-string) "我说 "))
+    (should ime--seg)
+    ;; 有段时再按不起作用
+    (let ((n (length ime-test--sent)))
+      (ime-convert-at-point)
+      (should (= (length ime-test--sent) n)))))
+
+(ert-deftest ime-test-convert-turns-mode-on ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-mode -1)
+    (insert "wo")
+    (ime-convert-at-point)
+    (should ime-mode)
+    (should (equal (alist-get 'keys (ime-test--last)) "wo"))))
+
+(ert-deftest ime-test-convert-offline-keeps-letters ()
+  (ime-test--with
+    (insert "wo")
+    (ime-convert-at-point)
+    (should-not ime--seg)
+    (should (equal (buffer-string) "wo"))))
 
 (provide 'ime-test)
 ;;; ime-test.el ends here

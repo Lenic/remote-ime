@@ -35,7 +35,9 @@
   (declare (indent 0))
   `(let ((ime-server-url (getenv "REMOTE_IME_TEST_URL"))
          (ime-password (getenv "REMOTE_IME_TEST_PASSWORD"))
-         (ime-reconnect-delays '(0.1)))
+         (ime-reconnect-delays '(0.1))
+         ;; 默认按“光标处是中文”测；中英自动判断单独测
+         (ime-chinese-context-function (lambda () t)))
      (unless ime-server-url (ert-skip "没有 REMOTE_IME_TEST_URL"))
      (let ((buf (generate-new-buffer "*ime-e2e*")))
        (unwind-protect
@@ -109,6 +111,29 @@
     (should-not ime--shown-candidates)
     (ime-e2e--press "RET")
     (should (equal (buffer-string) "我喜换"))))
+
+(ert-deftest ime-e2e-auto-chinese-and-m-j ()
+  (ime-e2e--with
+    (let ((ime-chinese-context-function #'ime-chinese-context-p)
+          (ime--lang 'zh))
+      ;; 行首是英文：字母直接进 buffer；M-j 把它们转成一段
+      (execute-kbd-macro (kbd "n i h k"))
+      (should-not ime--seg)
+      (should (equal (buffer-string) "nihk"))
+      (ime-e2e--press "M-j")
+      (should (equal (ime-e2e--shown) "你好"))
+      (should (equal (buffer-string) ""))
+      (ime-e2e--press "SPC")
+      (should (equal (buffer-string) "你好"))
+      ;; 汉字后面接着是中文
+      (ime-e2e--press "w o")
+      (should (equal (ime-e2e--shown) "我"))
+      (ime-e2e--press "RET")
+      (should (equal (buffer-string) "你好我"))
+      ;; C-\ 切到英文：汉字后面也直接输入字母
+      (execute-kbd-macro (kbd "C-\\ o k C-\\"))
+      (should (equal (buffer-string) "你好我ok"))
+      (should (eq ime--lang 'zh)))))
 
 (provide 'ime-e2e-test)
 ;;; ime-e2e-test.el ends here
