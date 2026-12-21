@@ -111,8 +111,21 @@ export interface PingMsg {
   seq: number;
 }
 
+/** 调试查询的种类（命令行模拟客户端用），内容见 query.ts。 */
+export const QUERY_KINDS = ['word', 'learned', 'stats', 'app', 'segs'] as const;
+export type QueryKind = (typeof QUERY_KINDS)[number];
+
+/** 调试查询（命令行模拟客户端用）：只读，见 query.ts。 */
+export interface QueryMsg {
+  type: 'query';
+  seq: number;
+  what: QueryKind;
+  /** 查询的参数，如 word 的双拼编码或汉字 */
+  arg?: string;
+}
+
 export type ClientMessage =
-  | HelloMsg | SegStartMsg | SegKeyMsg | SegOpMsg | SegResumeMsg | CommitUndoMsg | AppFocusMsg | AppLangInMsg | PingMsg;
+  | HelloMsg | SegStartMsg | SegKeyMsg | SegOpMsg | SegResumeMsg | CommitUndoMsg | AppFocusMsg | AppLangInMsg | PingMsg | QueryMsg;
 
 export type ClientMessageType = ClientMessage['type'];
 
@@ -201,8 +214,16 @@ export interface ErrorMsg {
   message: string;
 }
 
+/** query 的回复：result 是一个 JSON 值，内容见 query.ts。 */
+export interface QueryResultMsg {
+  type: 'query.result';
+  seq: number;
+  what: QueryKind;
+  result: unknown;
+}
+
 export type ServerMessage =
-  | HelloOkMsg | HelloErrMsg | SegStateMsg | SegCommittedMsg | SegCancelledMsg | AppLangOutMsg | ConfigMsg | PongMsg | AckMsg | ErrorMsg;
+  | HelloOkMsg | HelloErrMsg | SegStateMsg | SegCommittedMsg | SegCancelledMsg | AppLangOutMsg | ConfigMsg | PongMsg | AckMsg | QueryResultMsg | ErrorMsg;
 
 // ---------- 检查收到的消息 ----------
 
@@ -306,6 +327,10 @@ export function parseClientMessage(raw: string): ClientMessage {
       if (!isLang(v.lang)) bad("lang 应是 'zh' 或 'en'");
       break;
     case 'ping':
+      break;
+    case 'query':
+      if (typeof v.what !== 'string' || !(QUERY_KINDS as readonly string[]).includes(v.what)) bad(`不认识的查询 ${JSON.stringify(v.what)}`);
+      if (v.arg !== undefined && (typeof v.arg !== 'string' || v.arg.length > 256)) bad('arg 应是 256 个字符以内的字符串');
       break;
     default:
       throw new ProtocolError('unknown_type', `不认识的消息类型 ${JSON.stringify(v.type)}`, seq, segId);

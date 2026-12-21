@@ -7,4 +7,5 @@ export {
   CLOSE_CODES, DEFAULT_HOST, DEFAULT_PORT, HELLO_TIMEOUT_MS, isLoopback, SERVER_NAME, SERVER_VERSION, startServer,
   type ImeServer, type ServerOptions,
 } from './server.ts';
+export { runQuery, type QueryContext } from './query.ts';
 export { lastChars, Session, type SessionDeps } from './session.ts';

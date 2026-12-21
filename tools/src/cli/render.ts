@@ -4,6 +4,7 @@
 //   词间画分隔符（配置 separator，默认中点），光标和分隔符在同一位置时光标画在分隔符右边
 //   光标在段尾时不出中文候选条；高亮的候选反色
 //   状态颜色和 Emacs 的光标颜色一样：中文绿、英文蓝、断开红
+//   文档下面是日志（每个操作一行，查询结果也在这里），再下面是候选条和按键说明
 
 import type { SegmentState } from '../../../server/src/segment/index.ts';
 import type { ImeClient } from './client.ts';
@@ -80,11 +81,31 @@ export function candidateLines(state: SegmentState, vertical: boolean): string[]
 }
 
 export const HELP = [
-  '中文状态下打字母开始一段；` 开英文段；M-j 把左边的字母转成一段；C-\\ 切换中英；C-c 退出',
-  '段内：M-f/M-b 移一个字  C-a/C-e 段首/段尾  C-f/C-b 移高亮  M-n/M-p 翻页  空格或 1-5 选',
-  '回车提交  退格/C-d 删字  M-S-d 删词  C-g 撤销锁定（0.5 秒内连按两次取消整段）',
-  'M- 要终端把 Option 当 Meta；也可以用方向键、PageUp/PageDown 代替',
+  '中文打字母开段  ` 英文段  M-j 转光标前的字母  C-\\ 切换中英  C-o 切换应用  C-q 查询  C-c 退出',
+  '没有段时是文档的键：←→ C-b/C-f  C-a/C-e Home/End  退格 C-d Delete  回车换行',
+  '段内：M-f/M-b ←→ 移字  C-a/C-e 段首段尾  C-f/C-b ↑↓ 高亮  M-n/M-p PgDn/PgUp 翻页',
+  '      空格或数字选  回车提交  退格/C-d 删字  M-S-d 或 Shift+Delete 删词  C-g/Esc 撤销锁定',
+  '      连按两次 C-g 取消整段；断线时只有回车（按显示的上屏）和 C-g（取消）；M- 要 Option 当 Meta',
 ];
+
+/** 按显示宽度截断一行（日志一条一行，长了截掉，免得把画面挤乱）。 */
+export function clip(s: string, width: number): string {
+  if (textWidth(s) <= width) return s;
+  const out: string[] = [];
+  let w = 0;
+  for (const ch of Array.from(s)) {
+    const cw = charWidth(ch);
+    if (w + cw > width - 1) break; // 留一列给 …
+    out.push(ch);
+    w += cw;
+  }
+  return `${out.join('')}…`;
+}
+
+/** 日志区占几行：屏幕高的三分之一，3 到 12 行。 */
+export function logRows(rows: number): number {
+  return Math.min(12, Math.max(3, Math.floor(rows / 3)));
+}
 
 /** 把逻辑行按终端宽度折行，返回画出来的行和光标所在的行列（从 0 开始）。 */
 function layout(lines: Cell[][], width: number, cursor: { line: number; cell: number } | null) {
@@ -132,31 +153,46 @@ const paint = (row: Cell[]) => {
 };
 
 /** 整屏的字符串：清屏、画、把光标放到段里光标的位置（没有段时放在文档末尾）。 */
-export function renderScreen(c: ImeClient, url: string, cols: number, rows: number): string {
+export function renderScreen(c: ImeClient, url: string, cols: number, rows: number, prompt: string | null = null): string {
   const width = Math.max(20, cols);
   const out: string[] = [];
   const lang = c.seg ? c.seg.state.lang : c.mode;
   const color = c.link === 'offline' ? style.red : lang === 'zh' ? style.green : style.blue;
   const link = c.link === 'online' ? '已连接' : c.link === 'connecting' ? '连接中' : '已断开';
+  const app = c.appsOn ? `  ${style.bold}应用 ${c.app.id}${RESET}${style.dim}（${c.appIndex + 1}/${c.apps.length}）${RESET}` : '';
   const rtt = c.lastRtt !== null ? `  上次按键往返 ${c.lastRtt.toFixed(1)} 毫秒` : '';
-  out.push(`${style.bold}remote-ime 命令行模拟客户端${RESET}  ${color}[${lang === 'zh' ? '中' : '英'}] ${link}${RESET} ${style.dim}${url}${rtt}${RESET}`);
-  out.push(c.notice ? `${style.dim}${c.notice}${RESET}` : '');
+  out.push(`${style.bold}remote-ime 命令行模拟客户端${RESET}  ${color}[${lang === 'zh' ? '中' : '英'}] ${link}${RESET} ${style.dim}${url}${rtt}${RESET}${app}`);
+  out.push(c.notice ? `${style.dim}${clip(c.notice, width)}${RESET}` : '');
   out.push(`${style.dim}${'─'.repeat(width)}${RESET}`);
 
-  // 文档 + 段：文档按换行切成逻辑行，段接在最后一行后面
-  const docLines: Cell[][] = c.doc.split('\n').map((l) => Array.from(l).map((ch) => ({ ch, sgr: '' })));
-  const last = docLines[docLines.length - 1]!;
-  let cursor = { line: docLines.length - 1, cell: last.length };
-  if (c.seg) {
-    const seg = segmentCells(c.seg.state, c.config.separator);
-    cursor = { line: docLines.length - 1, cell: last.length + seg.cursorCell };
-    last.push(...seg.cells);
-  }
+  // 文档 + 段：段插在文档光标处，文档按换行切成逻辑行
+  const chars = c.app.chars;
+  const before = chars.slice(0, c.docCursor).map((ch) => ({ ch, sgr: '' }));
+  const after = chars.slice(c.docCursor).map((ch) => ({ ch, sgr: '' }));
+  const seg = c.seg ? segmentCells(c.seg.state, c.config.separator) : { cells: [], cursorCell: 0 };
+  const all: Cell[] = [...before, ...seg.cells, ...after];
+  const cursorAt = before.length + seg.cursorCell;
+  const docLines: Cell[][] = [[]];
+  let cursor = { line: 0, cell: 0 };
+  all.forEach((cell, i) => {
+    if (i === cursorAt) cursor = { line: docLines.length - 1, cell: docLines[docLines.length - 1]!.length };
+    if (cell.ch === '\n' && cell.sgr === '') docLines.push([]);
+    else docLines[docLines.length - 1]!.push(cell);
+  });
+  if (cursorAt >= all.length) cursor = { line: docLines.length - 1, cell: docLines[docLines.length - 1]!.length };
   const bar = c.seg ? candidateLines(c.seg.state, c.config.barOrientation === 'vertical') : [];
-  const footer = [`${style.dim}${'─'.repeat(width)}${RESET}`, ...(bar.length ? bar : [`${style.dim}（没有候选）${RESET}`]), `${style.dim}${'─'.repeat(width)}${RESET}`, ...HELP.map((h) => `${style.dim}${h}${RESET}`)];
+  // 日志区：最近几条；在输入查询时最后一行是输入框
+  const nLog = logRows(rows);
+  const logs = c.logs.slice(-(prompt === null ? nLog : nLog - 1)).map((l) => clip(l, width));
+  while (logs.length < (prompt === null ? nLog : nLog - 1)) logs.unshift('');
+  const logArea = [`${style.dim}${'─'.repeat(width)} 日志${RESET}`, ...logs.map((l) => `${style.dim}${l}${RESET}`)];
+  if (prompt !== null) logArea.push(`${style.bold}查询> ${RESET}${prompt}`);
+  const footer = [...logArea, `${style.dim}${'─'.repeat(width)}${RESET}`, ...(bar.length ? bar : [`${style.dim}（没有候选）${RESET}`]), `${style.dim}${'─'.repeat(width)}${RESET}`, ...HELP.map((h) => `${style.dim}${clip(h, width)}${RESET}`)];
   const body = Math.max(3, rows - out.length - footer.length);
   const { rows: docRows, cur } = layout(docLines, width, cursor);
-  const skip = Math.max(0, docRows.length - body);
+  // 文档长了只画最后几行，但光标所在的行一定要画出来
+  let skip = Math.max(0, docRows.length - body);
+  if (cur && cur.row < skip) skip = cur.row;
   const shown = docRows.slice(skip);
   const top = out.length;
   out.push(...shown.map(paint));
@@ -164,6 +200,10 @@ export function renderScreen(c: ImeClient, url: string, cols: number, rows: numb
   out.push(...footer);
 
   let s = `${ESC}H${ESC}2J` + out.join('\r\n');
-  if (cur) s += `${ESC}${top + cur.row - skip + 1};${cur.col + 1}H`;
+  if (prompt !== null) {
+    // 输入查询时光标放在输入框里
+    const row = top + body + logArea.length;
+    s += `${ESC}${row};${textWidth('查询> ') + textWidth(prompt) + 1}H`;
+  } else if (cur) s += `${ESC}${top + cur.row - skip + 1};${cur.col + 1}H`;
   return s;
 }

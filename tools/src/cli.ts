@@ -1,39 +1,123 @@
-// 命令行模拟客户端（pnpm cli）：连上服务端，在终端里打字、选候选、提交，不需要 Emacs 或 macOS 客户端。
+// 命令行模拟客户端（pnpm cli）：连上服务端，在终端里打字、选候选、提交，不需要 Emacs 或 macOS 客户端；
+// 也是调试服务端的工具：每个操作在日志区写一行，C-q 查询段、候选、词库等。
 //
 //   pnpm cli                         连 ws://127.0.0.1:17321，提示输入密码
 //   pnpm cli --url ws://主机:端口    换地址
 //   pnpm cli --no-context            模拟读不到光标前文字：开段时改发 lastCommit，让服务端用上次提交的那段
+//   pnpm cli --app A --app B         模拟 macOS 的几个应用：每个应用一份文档，C-o 切换，发 app.focus / app.lang
+//   pnpm cli --keys "vhsjfg M-b 1 RET" [--query "word vhsjfg"]
+//                                    不进画面：按这串键（按键名用空格分开，连着的小写字母逐个按），
+//                                    日志打到标准输出，最后执行查询、打印文档后退出（复现问题用）
+//   pnpm cli --log-file <文件>       日志另写到这个文件；默认 ~/.config/remote-ime/logs/cli.log，满 5 MB 轮换，留 3 个旧的
+//   pnpm cli --no-log-file           不写日志文件
 //
 // 密码也可以用环境变量 REMOTE_IME_PASSWORD 给。按 C-c 退出，退出时把打好的文字打印出来。
-// 按键见画面最下面的说明；逻辑在 cli/client.ts，画面在 cli/render.ts。
+// 日志在画面里显示，同时写进日志文件（logfile.ts）。按键见画面最下面的说明；逻辑在 cli/client.ts，画面在 cli/render.ts。
 
+import { resolve } from 'node:path';
 import { stdin, stdout } from 'node:process';
 import { parseArgs } from 'node:util';
 
 import { DEFAULT_HOST, DEFAULT_PORT } from '../../server/src/net/index.ts';
 import { promptHidden } from '../../server/src/prompt.ts';
-import { ImeClient } from './cli/client.ts';
-import { parseKeys } from './cli/keys.ts';
-import { renderScreen } from './cli/render.ts';
+import { ImeClient, QUERY_HELP } from './cli/client.ts';
+import { expandKeys, parseKeys, printable } from './cli/keys.ts';
+import { defaultLogFile, LogFile } from './cli/logfile.ts';
+import { HELP, renderScreen } from './cli/render.ts';
 
-const USAGE = '用法：pnpm cli [--url ws://127.0.0.1:17321] [--no-context]';
+const USAGE = `用法：pnpm cli [--url ws://127.0.0.1:17321] [--no-context] [--app <bundle id>]...
+              [--log-file <文件> | --no-log-file] [--keys "<按键>" [--query "<查询>"]...]`;
+
+/** pnpm cli --help 的全文：参数、按键、查询、日志。 */
+export function helpText(): string {
+  return [
+    'remote-ime 命令行模拟客户端：在终端里打字、选候选、提交，也是调试服务端的工具。',
+    '先在另一个终端里 pnpm server。密码在提示时输入，或者用环境变量 REMOTE_IME_PASSWORD 给。',
+    '',
+    USAGE,
+    '',
+    '参数：',
+    `  --url <地址>         服务端地址，默认 ws://${DEFAULT_HOST}:${DEFAULT_PORT}`,
+    '  --no-context         模拟读不到光标前文字：开段时不发光标前的文字，改发 lastCommit',
+    '  --app <bundle id>    模拟 macOS 的一个应用，可以给几次；每个应用一份文档，C-o 切换，按应用记中英',
+    '  --log-file <文件>    日志另写到这个文件（默认 ~/.config/remote-ime/logs/cli.log，满 5 MB 轮换，留 3 个旧的）',
+    '  --no-log-file        不写日志文件',
+    '  --keys "<按键>"      不进画面：按这串键，日志打到标准输出，执行 --query、打印文档后退出',
+    '  --query "<查询>"     和 --keys 一起用，按完键后执行，可以给几次',
+    '  -h, --help           显示这段说明',
+    '',
+    '--keys 的写法：按键名用空格分开，连着的字符逐个按（vhsjfg 是 6 个键）。',
+    '  SPC RET DEL TAB  C-a C-\\  M-f M-S-d  <left> <right> <up> <down> <prior> <next> <delete> <escape> S-<delete>',
+    '  <sleep:600> 停 600 毫秒（隔开两次 C-g）  <app> 切换到下一个模拟的应用',
+    '  例：pnpm cli --keys "vhsjfg M-b 2 RET" --query "word vhsjfg" --query learned',
+    '',
+    '按键（画面里最下面也有）：',
+    ...HELP.map((h) => `  ${h}`),
+    '  C-q 打开查询框，回车执行，C-g 或 Esc 关掉，↑ 取上一次的查询；C-l 重画',
+    '',
+    ...QUERY_HELP,
+  ].join('\n');
+}
+
+/** 切换模拟应用的键、打开查询框的键：在输入法之前处理（不是输入法的按键）。 */
+const SWITCH_APP_KEY = 'C-o';
+const QUERY_KEY = 'C-q';
+
+interface Values {
+  url: string;
+  'no-context': boolean;
+  app: string[];
+  keys?: string;
+  query: string[];
+  'log-file'?: string;
+  'no-log-file': boolean;
+  help: boolean;
+}
+
+/** 按参数开日志文件，并写一行这次从哪里开始；--no-log-file 时没有。 */
+function openLogFile(values: Values, url: string, onError: (m: string) => void): LogFile | null {
+  if (values['no-log-file']) return null;
+  let file: LogFile;
+  try {
+    file = new LogFile(resolve(values['log-file'] ?? defaultLogFile()), { onError });
+  } catch (err) {
+    onError(`日志文件开不了，不写：${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+  file.write(`==== pnpm cli 开始（进程 ${process.pid}）${url}${values.keys !== undefined ? ` --keys ${JSON.stringify(values.keys)}` : ''}`);
+  return file;
+}
 
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
       url: { type: 'string', default: `ws://${DEFAULT_HOST}:${DEFAULT_PORT}` },
       'no-context': { type: 'boolean', default: false },
+      app: { type: 'string', multiple: true, default: [] },
+      keys: { type: 'string' },
+      query: { type: 'string', multiple: true, default: [] },
+      'log-file': { type: 'string' },
+      'no-log-file': { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
-  });
+  }) as { values: Values };
   if (values.help) {
-    console.log(USAGE);
-    return;
+    console.log(helpText());
+    process.exit(0);
   }
-  if (!stdin.isTTY || !stdout.isTTY) throw new Error('命令行模拟客户端要在终端里跑');
   const url = values.url;
+  const batch = values.keys !== undefined;
+  if (!batch && (!stdin.isTTY || !stdout.isTTY)) throw new Error('命令行模拟客户端要在终端里跑；不在终端里用 --keys');
   const password = process.env.REMOTE_IME_PASSWORD || (await promptHidden(`${url} 的密码：`));
+  if (batch) {
+    await runBatch(url, password, values);
+    process.exit(0);
+  }
+  interactive(url, password, values);
+}
 
+/** 画面模式：备用屏幕，原始按键。 */
+function interactive(url: string, password: string, values: Values): void {
   let restored = false;
   const restore = () => {
     if (restored) return;
@@ -42,20 +126,33 @@ async function main(): Promise<void> {
     stdout.write('\x1b[?1049l'); // 回到原来的屏幕
   };
 
+  /** 查询框：null 是没打开；打开时是已经输入的文字 */
+  let prompt: string | null = null;
+  let lastQuery = '';
+
   let scheduled = false;
   const draw = () => {
     if (scheduled || restored) return;
     scheduled = true;
     queueMicrotask(() => {
       scheduled = false;
-      if (!restored) stdout.write(renderScreen(client, url, stdout.columns ?? 80, stdout.rows ?? 24));
+      if (!restored) stdout.write(renderScreen(client, url, stdout.columns ?? 80, stdout.rows ?? 24, prompt));
     });
   };
 
-  const client = new ImeClient({
+  // 日志文件写不进去时在日志区报一次（client 建好之后才有日志区，先记下来）
+  let fileError = '';
+  let ready = false;
+  const file = openLogFile(values, url, (m) => {
+    if (ready) client.log(m);
+    else fileError = m;
+  });
+  const client: ImeClient = new ImeClient({
     url,
     password,
     noContext: values['no-context'],
+    apps: values.app,
+    onLog: (line) => file?.write(line),
     onChange: draw,
     onFatal: (message) => {
       restore();
@@ -71,14 +168,49 @@ async function main(): Promise<void> {
     process.exit(0);
   };
 
+  /** 查询框里的按键：打字、退格、回车执行、C-g / Esc 关掉、↑ 取上一次的查询。 */
+  const promptKey = (name: string) => {
+    if (name === 'RET') {
+      const q = prompt!;
+      prompt = null;
+      if (q.trim()) {
+        lastQuery = q;
+        client.query(q);
+      }
+    } else if (name === 'C-g' || name === '<escape>') prompt = null;
+    else if (name === 'DEL') prompt = Array.from(prompt!).slice(0, -1).join('');
+    else if (name === '<up>') prompt = lastQuery;
+    else {
+      const ch = printable(name);
+      if (ch) prompt += ch;
+    }
+    draw();
+  };
+
+  ready = true;
+  client.log(file ? `日志另写到 ${file.path}` : '不写日志文件');
+  if (fileError) client.log(fileError);
   stdout.write('\x1b[?1049h'); // 换到备用屏幕，退出时恢复
   stdin.setRawMode(true);
   stdin.setEncoding('utf8');
   stdin.on('data', (s: string) => {
     for (const name of parseKeys(s)) {
       if (name === 'C-c') return quit();
+      if (prompt !== null) {
+        promptKey(name);
+        continue;
+      }
       if (name === 'C-l') {
         draw();
+        continue;
+      }
+      if (name === QUERY_KEY) {
+        prompt = '';
+        draw();
+        continue;
+      }
+      if (name === SWITCH_APP_KEY) {
+        client.switchApp();
         continue;
       }
       client.key(name);
@@ -88,6 +220,52 @@ async function main(): Promise<void> {
   process.on('SIGTERM', quit);
   client.connect();
   draw();
+}
+
+/** --keys：不进画面，按完键、查完、打印文档就退出。<sleep:毫秒> 停一下，<app> 切换应用。 */
+async function runBatch(url: string, password: string, values: Values): Promise<void> {
+  let fatal = '';
+  const file = openLogFile(values, url, (m) => console.error(m));
+  if (file) console.error(`日志另写到 ${file.path}`);
+  const client = new ImeClient({
+    url,
+    password,
+    noContext: values['no-context'],
+    apps: values.app,
+    onLog: (line) => {
+      console.log(line);
+      file?.write(line);
+    },
+    onFatal: (m) => (fatal = m),
+  });
+  const wait = async (cond: () => boolean, what: string, ms = 5000) => {
+    const end = Date.now() + ms;
+    while (!cond()) {
+      if (fatal) throw new Error(`登录失败：${fatal}`);
+      if (Date.now() > end) throw new Error(`等了 ${ms / 1000} 秒还没${what}`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+  client.connect();
+  try {
+    await wait(() => client.link === 'online', '连上服务端');
+    await wait(() => client.idle, '处理完');
+    for (const key of expandKeys(values.keys ?? '')) {
+      const sleep = /^<sleep:(\d+)>$/.exec(key);
+      if (sleep) await new Promise((r) => setTimeout(r, Number(sleep[1])));
+      else if (key === '<app>') client.switchApp();
+      else client.key(key);
+      await wait(() => client.idle, `处理完 ${key}`);
+    }
+    for (const q of values.query) {
+      client.query(q);
+      await wait(() => client.idle, `查完 ${q}`);
+    }
+    console.log(`文档：${JSON.stringify(client.doc)}`);
+    file?.write(`文档：${JSON.stringify(client.doc)}`);
+  } finally {
+    client.stop();
+  }
 }
 
 try {

@@ -12,7 +12,7 @@ export {
   backupFile, backupNow, dailyBackup, DEFAULT_BACKUP_KEEP_DAYS, EXPORT_FORMAT, EXPORT_VERSION, exportUserData,
   hasBackup, importUserData, localDate, parseExport, pruneBackups, type ExportFile,
 } from './backup.ts';
-export { analyze, Learner, MAX_NEW_WORD_CHARS, MIN_NEW_WORD_CHARS, type Analysis, type LearnerOptions, type LearnReceipt, type LearnWord } from './learner.ts';
+export { analyze, Learner, MAX_NEW_WORD_CHARS, MIN_NEW_WORD_CHARS, type Analysis, type LearnerOptions, type LearnChange, type LearnReceipt, type LearnWord } from './learner.ts';
 export {
   BONUS_HALF_LIFE_DAYS, learnedBonus, MADE_WORD_FREQ, unixNow, USER_PAIR_BONUS, USER_WORD_BONUS, UserLexicon, type UserLexiconOptions,
 } from './lexicon.ts';

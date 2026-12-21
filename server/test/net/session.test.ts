@@ -178,4 +178,41 @@ describe('会话', () => {
       tc.config.reset();
     }
   });
+  test('query：只读查词库、上次学了什么、条数、应用、开着的段', () => {
+    const s = make();
+    const send = driver(s);
+    const q = (what: string, arg?: string) => {
+      const r = send({ type: 'query', what, ...(arg !== undefined ? { arg } : {}) });
+      if (r.type !== 'query.result') throw new Error(`期望 query.result，实际是 ${JSON.stringify(r)}`);
+      return r.result as Record<string, unknown> & unknown[];
+    };
+    assert.equal(q('learned'), null);
+    const before = q('stats');
+    send({ type: 'seg.start', segId: 'a', context: '' });
+    typeKeys(send, 'a', 'nihkwo');
+    const segs = q('segs') as unknown as { segId: string; state: SegmentState }[];
+    assert.deepEqual(segs.map((x) => [x.segId, x.state.text]), [['a', '你好我']]);
+    send({ type: 'seg.op', segId: 'a', op: 'commit' });
+    // 双拼编码：读音、最后的候选（叠了用户词库）、系统词库、学到的词
+    const w = q('word', 'nihk');
+    assert.deepEqual(w.readings, ['ni hao']);
+    assert.equal((w.lexicon as { text: string }[])[0]!.text, '你好');
+    assert.ok((w.sys as { text: string }[]).some((e) => e.text === '你好'));
+    assert.ok((w.user as { text: string; count: number }[]).some((u) => u.text === '你好' && u.count >= 1));
+    assert.equal(q('word', 'nih').note, '不是完整的双拼音节');
+    // 汉字：学到的这个词
+    assert.ok((q('word', '你好').user as { pinyin: string }[]).some((u) => u.pinyin === 'ni hao'));
+    const learned = q('learned');
+    assert.equal(learned.segId, 'a');
+    assert.ok((learned.changes as { kind: string }[]).length > 0);
+    const after = q('stats');
+    assert.ok((after.version as number) > (before.version as number));
+    // 应用
+    send({ type: 'app.focus', app: 'com.example.q' });
+    assert.deepEqual(q('app', 'com.example.q'), { current: 'com.example.q', row: { id: 'com.example.q', mode: 'last', last: null } });
+    assert.ok((q('app').rows as { id: string }[]).some((r) => r.id === 'com.example.q'));
+    // 没给参数的 word 是 bad_message
+    const bad = send({ type: 'query', what: 'word' });
+    assert.equal(bad.type === 'error' && bad.code, 'bad_message');
+  });
 });
