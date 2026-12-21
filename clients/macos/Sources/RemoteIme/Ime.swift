@@ -12,6 +12,16 @@ final class Ime {
     let panel = CandidatePanel()
     /// 键盘拦截：有段时截下 ⌘ ⌥ ⌃ 组合键，M- 才能用 ⌘
     let keyTap = KeyTap()
+    /// 认单按 Shift
+    var shiftTap = ShiftTap()
+    /// 光标旁的中英提示
+    let hint = HintPanel()
+    /// 菜单栏图标：中、英，断开时红色带 ×
+    private var statusItem: NSStatusItem?
+    /// 菜单项的动作（菜单栏图标的菜单用）
+    let actions = MenuActions()
+    /// 最近一个收到键或激活的输入控制器（提示放在它的光标旁）
+    weak var activeController: RemoteImeController?
 
     private init() {
         client = ImeClient(
@@ -25,10 +35,21 @@ final class Ime {
 
     func start() {
         client.onChange = { [weak self] in
+            guard let self = self else { return }
+            self.updateStatusItem()
             // 连上服务端时，候选条页面上次没加载成功就再加载
-            guard let self = self, self.client.link == .online else { return }
-            self.panel.reloadIfNeeded()
+            if self.client.link == .online { self.panel.reloadIfNeeded() }
         }
+        client.onHint = { [weak self] lang, link in
+            guard let self = self else { return }
+            self.hint.show(Ime.label(lang, link), near: self.activeController?.caretRect ?? .zero)
+            self.updateStatusItem()
+        }
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.menu = NSMenu()
+        item.menu?.delegate = actions
+        statusItem = item
+        updateStatusItem()
         keyTap.hasSegment = { [weak self] in self?.client.hasSegment ?? false }
         keyTap.onKey = { [weak self] in self?.client.handleIntercepted($0) ?? false }
         // 拦截开着时 M- 按配置 macosMeta（默认 ⌘）；没开时自动改用 ⌥
@@ -43,6 +64,50 @@ final class Ime {
     func loadPanel() {
         if let ws = URL(string: Settings.serverURL), let page = Display.barPageURL(webSocket: ws) {
             panel.load(page)
+        }
+    }
+
+    /// 中英状态的字：中、英；没连上时加“断开”。
+    static func label(_ lang: Lang, _ link: Link) -> String {
+        let l = lang == .zh ? "中" : "英"
+        return link == .online ? l : "\(l) 断开"
+    }
+
+    /// 菜单栏图标跟着现在打字母会是什么走（有段时是段的语言）；没连上时红色带 ×。
+    func updateStatusItem() {
+        guard let button = statusItem?.button else { return }
+        let l = client.shownLang == .zh ? "中" : "英"
+        if client.link == .online {
+            button.attributedTitle = NSAttributedString(string: l)
+        } else {
+            button.attributedTitle = NSAttributedString(string: l + "×", attributes: [.foregroundColor: NSColor.systemRed])
+        }
+        button.toolTip = "remote-ime：\(statusLine)"
+    }
+
+    /// 输入法菜单和菜单栏图标的菜单。target 是 nil 时动作交给输入控制器（IMK 的菜单）。
+    func buildMenu(target: AnyObject?) -> NSMenu {
+        let menu = NSMenu()
+        fill(menu, target: target)
+        return menu
+    }
+
+    func fill(_ menu: NSMenu, target: AnyObject?) {
+        menu.removeAllItems()
+        for line in [statusLine, keyTapLine, "现在：\(Ime.label(client.shownLang, client.link))"] {
+            let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        var items = [NSMenuItem(title: "设置服务端…", action: #selector(MenuActions.showSettings(_:)), keyEquivalent: ""),
+                     NSMenuItem(title: "重新连接", action: #selector(MenuActions.reconnect(_:)), keyEquivalent: "")]
+        if !keyTap.running {
+            items.append(NSMenuItem(title: "申请键盘拦截权限…", action: #selector(MenuActions.requestKeyTap(_:)), keyEquivalent: ""))
+        }
+        for item in items {
+            item.target = target
+            menu.addItem(item)
         }
     }
 
@@ -99,5 +164,30 @@ final class Ime {
         }
         loadPanel()
         client.reconnect()
+    }
+}
+
+/// 菜单项的动作。名字和输入控制器上的一样（IMK 的菜单把动作发给输入控制器，它再转到这里）。
+final class MenuActions: NSObject, NSMenuDelegate {
+    @objc func showSettings(_ sender: Any?) {
+        // 菜单关掉以后再弹，免得和菜单的事件循环搅在一起
+        DispatchQueue.main.async { Ime.shared.showSettingsDialog() }
+    }
+
+    @objc func requestKeyTap(_ sender: Any?) {
+        KeyTap.requestPermission()
+        // 系统已经问过一次就不再弹框：直接打开“隐私与安全性”，在“输入监控”等列表里打开 remote-ime
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc func reconnect(_ sender: Any?) {
+        Ime.shared.client.reconnect()
+    }
+
+    /// 菜单栏图标的菜单每次打开前重新填（状态是最新的）。
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        Ime.shared.fill(menu, target: self)
     }
 }
