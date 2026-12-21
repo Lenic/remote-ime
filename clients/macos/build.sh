@@ -12,6 +12,14 @@ cp Info.plist "$APP/Contents/Info.plist"
 cp Resources/icon.png "$APP/Contents/Resources/icon.png"
 # 输入法菜单的标题、输入源的名字（InfoPlist.strings）
 cp -R Resources/*.lproj "$APP/Contents/Resources/"
-# 没有开发者证书，用临时签名；每次重新编译签名都会变（第 3 个 PR 的键盘拦截权限要重新给）
-codesign --force --sign - "$APP"
+# 签名：钥匙串里有叫 remote-ime 的代码签名证书（README 1.3 节，自己建的自签名证书就行）就用它，
+# 这样重新编译后签名的“身份”不变，键盘拦截的权限不用每次删掉重加；没有就用临时签名（每次编译都会变）。
+IDENTITY="${REMOTE_IME_SIGN_IDENTITY:-remote-ime}"
+if security find-identity -p codesigning 2>/dev/null | grep -q "\"$IDENTITY\"" &&
+   codesign --force --sign "$IDENTITY" "$APP" 2>/dev/null; then
+  echo "签名：证书 $IDENTITY（重新编译后权限不用重加）"
+else
+  codesign --force --sign - "$APP"
+  echo "签名：临时签名。重新编译后要到“输入监控”等列表里把旧的 remote-ime 删掉（-）再加（+），只关了再开不算数"
+fi
 echo "已编译：$APP"

@@ -29,6 +29,7 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
             return false
         }
         guard event.type == .keyDown else { return false }
+        Ime.shared.keyTap.imeSawKey()
         Ime.shared.shiftTap.keyDown()
         var mods: KeyMods = []
         if f.contains(.shift) { mods.insert(.shift) }

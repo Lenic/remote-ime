@@ -61,7 +61,11 @@ final class Ime {
         keyTap.hasSegment = { [weak self] in self?.client.hasSegment ?? false }
         keyTap.onKey = { [weak self] in self?.client.handleIntercepted($0) ?? false }
         // 拦截开着时 M- 按配置 macosMeta（默认 ⌘）；没开时自动改用 ⌥
-        keyTap.onStatus = { [weak self] s in self?.client.metaOverride = s == .running ? nil : .option }
+        keyTap.onStatus = { [weak self] s in
+            guard let self = self else { return }
+            self.client.metaOverride = s == .running ? nil : .option
+            self.updateStatusItem()
+        }
         if !KeyTap.hasPermission { KeyTap.requestPermission() }
         keyTap.start()
         loadPanel()
@@ -116,7 +120,7 @@ final class Ime {
         menu.addItem(.separator())
         var items = [NSMenuItem(title: "设置服务端…", action: #selector(MenuActions.showSettings(_:)), keyEquivalent: ""),
                      NSMenuItem(title: "重新连接", action: #selector(MenuActions.reconnect(_:)), keyEquivalent: "")]
-        if !keyTap.running {
+        if !keyTap.working {
             items.append(NSMenuItem(title: "申请键盘拦截权限…", action: #selector(MenuActions.requestKeyTap(_:)), keyEquivalent: ""))
         }
         for item in items {
@@ -143,6 +147,7 @@ final class Ime {
         case .running: return "键盘拦截：开着，M- 是 \(meta)"
         case .noPermission: return "键盘拦截：没有权限，M- 是 ⌥"
         case .failed: return "键盘拦截：开不了，M- 是 ⌥"
+        case .deaf: return "键盘拦截：收不到按键，M- 是 ⌥（重新编译后要把权限里的 remote-ime 删掉重加）"
         case .notStarted, .stopped: return "键盘拦截：没开，M- 是 ⌥"
         }
     }

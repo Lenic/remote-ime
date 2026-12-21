@@ -5,6 +5,8 @@
 // 要两个权限：“输入监控”，以及 macOS 27.0–27.2 的 Device Control and Data Access
 // （27.3 起叫 System & App Protection Override，以前叫“辅助功能”）。拿不到时拦截不开，M- 自动改用 ⌥。
 // 拦截还开着时收回权限，整个系统的键盘鼠标可能卡住（有开发者报告），所以每秒查一次权限，没了就先拆掉拦截。
+// 重新编译后签名变了，系统可能照样说有权限、拦截也建得起来，按键却到不了拦截（真机上遇到过）：
+// 输入法收到键时看拦截刚才见没见过（TapHealth），连着几次没见过就算“聋”，M- 退回 ⌥，菜单写明要删掉权限重加。
 
 import Cocoa
 import ApplicationServices
@@ -13,6 +15,8 @@ import RemoteImeCore
 final class KeyTap {
     enum Status: String {
         case notStarted, running, noPermission, failed, stopped
+        /// 拦截建起来了，但收不到按键（多半是重新编译后旧的权限对新程序不算数）
+        case deaf
     }
 
     private(set) var status: Status = .notStarted
@@ -26,8 +30,12 @@ final class KeyTap {
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var watchdog: Timer?
+    private var health = TapHealth()
 
-    var running: Bool { status == .running }
+    /// 拦截建起来了（不管收不收得到键）
+    var running: Bool { tap != nil }
+    /// 拦截在正常工作：M- 可以用 ⌘
+    var working: Bool { status == .running }
 
     /// 两个权限都有没有。
     static var hasPermission: Bool {
@@ -74,6 +82,7 @@ final class KeyTap {
             return
         }
         self.tap = tap
+        health.reset()
         source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
@@ -89,6 +98,7 @@ final class KeyTap {
         if let source = source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         tap = nil
         source = nil
+        health.reset()
         set(why)
     }
 
@@ -98,6 +108,12 @@ final class KeyTap {
         onStatus?(s)
     }
 
+    /// 输入法收到一个按键（IMK 的 handle）：拦截开着却连着几次没见过键，就算聋。
+    func imeSawKey() {
+        guard running else { return }
+        if health.imeSaw(at: ProcessInfo.processInfo.systemUptime) { set(health.deaf ? .deaf : .running) }
+    }
+
     /// 回调在主线程（拦截挂在主线程的事件循环上），段的处理是同步的，当场决定吃不吃。
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
@@ -105,6 +121,7 @@ final class KeyTap {
             return Unmanaged.passUnretained(event)
         }
         guard type == .keyDown else { return Unmanaged.passUnretained(event) }
+        if health.tapSaw(at: ProcessInfo.processInfo.systemUptime) { set(.running) }
         let f = event.flags
         var mods: KeyMods = []
         if f.contains(.maskShift) { mods.insert(.shift) }
