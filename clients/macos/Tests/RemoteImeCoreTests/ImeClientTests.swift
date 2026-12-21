@@ -282,13 +282,14 @@ final class ImeClientTests: XCTestCase {
         connect()
         press("n"); t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
         press("i"); t.reply(stateMsg(t.lastSeq, "s1", [hz("你", "ni")]))
-        // 回车还在路上就接着打：h 开新的一段，逗号原样补给应用
+        // 回车还在路上就接着打：h 开新的一段，数字原样补给应用
+        // （中文状态下标点会开段，见 testPunctuationStartsASegment，所以这里用数字）
         press("RET")
-        XCTAssertTrue(press(","))
+        XCTAssertTrue(press("1"))
         XCTAssertTrue(press("h"))
         XCTAssertTrue(press("k"))
         t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s1", "text": "你"])
-        XCTAssertEqual(owner.doc, "你,")
+        XCTAssertEqual(owner.doc, "你1")
         XCTAssertEqual(t.last["type"] as? String, "seg.start")
         XCTAssertEqual(t.last["segId"] as? String, "s2")
         XCTAssertEqual(t.last["keys"] as? String, "h")
