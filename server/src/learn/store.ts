@@ -5,6 +5,8 @@
 //   word    词、读音、次数、最近一次的时间、是不是自造词
 //   pair    前词、后词、次数、最近一次的时间
 //   hidden  M-S-d 删掉的系统词（读音 + 词）
+//   setting 服务端设置：密码的 scrypt 哈希、配置（第 6 个 PR 加，直接写库，不走批量写回）
+//   app     每个应用进入时的中英设置和上次的状态（第 6 个 PR 加，直接写库）
 //
 // 数据不多（几千到几万行），打开时整份读进内存，查词只查内存；改动先改内存、记下哪些行脏了，
 // flush() 在一个事务里写回。什么时候 flush 由 persist.ts 用 RxJS 安排（批量写库），关闭时也会写。
@@ -15,7 +17,19 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 /** user.db 的表结构版本。 */
-export const USERDB_SCHEMA_VERSION = 1;
+export const USERDB_SCHEMA_VERSION = 2;
+
+/** 每个应用进入时的中英设置：记住上次（默认）、默认中文、默认英文（docs/architecture.md 6.1）。 */
+export type AppMode = 'last' | 'zh' | 'en';
+
+/** app 表里的一行。 */
+export interface AppRow {
+  /** 应用标识：macOS 是 bundle id */
+  id: string;
+  mode: AppMode;
+  /** 上次的中英状态，没记过是 null */
+  last: 'zh' | 'en' | null;
+}
 
 /** 用户词表里的一行：学到的词频，或者自造词。 */
 export interface UserWord {
@@ -89,10 +103,15 @@ export class UserStore {
           prev TEXT NOT NULL, next TEXT NOT NULL, count INTEGER NOT NULL, last INTEGER NOT NULL,
           PRIMARY KEY (prev, next)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS hidden (pinyin TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (pinyin, text)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS app (id TEXT PRIMARY KEY, mode TEXT NOT NULL, last TEXT) WITHOUT ROWID;
       `);
       const v = this.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string } | undefined;
       if (!v) this.db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', ?)").run(String(USERDB_SCHEMA_VERSION));
-      else if (v.value !== String(USERDB_SCHEMA_VERSION)) {
+      else if (v.value === '1') {
+        // 第 5 个 PR 建的库：只多了 setting 和 app 两张表，上面已经建好
+        this.db.prepare("UPDATE meta SET value = ? WHERE key = 'schema_version'").run(String(USERDB_SCHEMA_VERSION));
+      } else if (v.value !== String(USERDB_SCHEMA_VERSION)) {
         throw new Error(`用户数据 ${path} 的表结构版本是 ${v.value}，这个版本的服务端只认 ${USERDB_SCHEMA_VERSION}`);
       }
       this.load();
@@ -280,6 +299,37 @@ export class UserStore {
     this.madeMax = 0;
     this.load();
     this.touched();
+  }
+
+  // ---------- 设置和每个应用（直接写库） ----------
+
+  /** setting 表里的一项，没有是 undefined。 */
+  setting(key: string): string | undefined {
+    const r = this.db.prepare('SELECT value FROM setting WHERE key = ?').get(key) as { value: string } | undefined;
+    return r?.value;
+  }
+
+  /** 写一项设置；value 是 undefined 时删掉。 */
+  setSetting(key: string, value: string | undefined): void {
+    if (value === undefined) this.db.prepare('DELETE FROM setting WHERE key = ?').run(key);
+    else this.db.prepare('INSERT OR REPLACE INTO setting (key, value) VALUES (?, ?)').run(key, value);
+  }
+
+  /** 一个应用的设置；没记过是 undefined。 */
+  app(id: string): AppRow | undefined {
+    const r = this.db.prepare('SELECT id, mode, last FROM app WHERE id = ?').get(id) as { id: string; mode: string; last: string | null } | undefined;
+    if (!r) return undefined;
+    const mode: AppMode = r.mode === 'zh' || r.mode === 'en' ? r.mode : 'last';
+    return { id: r.id, mode, last: r.last === 'zh' || r.last === 'en' ? r.last : null };
+  }
+
+  /** 记过的全部应用，按标识排（设置页用）。 */
+  apps(): AppRow[] {
+    return (this.db.prepare('SELECT id FROM app ORDER BY id').all() as { id: string }[]).map((r) => this.app(r.id)!);
+  }
+
+  putApp(row: AppRow): void {
+    this.db.prepare('INSERT OR REPLACE INTO app (id, mode, last) VALUES (?, ?, ?)').run(row.id, row.mode, row.last);
   }
 
   // ---------- 写回 ----------

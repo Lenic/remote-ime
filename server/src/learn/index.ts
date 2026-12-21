@@ -17,4 +17,4 @@ export {
   BONUS_HALF_LIFE_DAYS, learnedBonus, MADE_WORD_FREQ, unixNow, USER_PAIR_BONUS, USER_WORD_BONUS, UserLexicon, type UserLexiconOptions,
 } from './lexicon.ts';
 export { DEFAULT_BACKUP_CHECK_MS, DEFAULT_FLUSH_DELAY_MS, startPersistence, storeChanges, type PersistOptions } from './persist.ts';
-export { USERDB_SCHEMA_VERSION, UserStore, type HiddenWord, type UserData, type UserPair, type UserWord } from './store.ts';
+export { USERDB_SCHEMA_VERSION, UserStore, type AppMode, type AppRow, type HiddenWord, type UserData, type UserPair, type UserWord } from './store.ts';

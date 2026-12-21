@@ -94,7 +94,7 @@ describe('架构第 8 节 user.db', () => {
       const db = new DatabaseSync(path, { readOnly: true });
       const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((t) => t.name);
       db.close();
-      assert.deepEqual(tables, ['hidden', 'meta', 'pair', 'word']);
+      assert.deepEqual(tables, ['app', 'hidden', 'meta', 'pair', 'setting', 'word']);
       const texts = allText(path);
       assert.ok(!texts.some((t) => t.includes('secret') || t.includes('，') || t.includes('喜欢天气') || t.includes(text)));
     });
@@ -108,7 +108,58 @@ describe('架构第 8 节 user.db', () => {
       db.prepare("UPDATE meta SET value = '99' WHERE key = 'schema_version'").run();
       db.close();
       assert.throws(() => new UserStore(path), /表结构版本是 99/);
-      assert.equal(USERDB_SCHEMA_VERSION, 1);
+      assert.equal(USERDB_SCHEMA_VERSION, 2);
+    });
+  });
+
+  test('第 5 个 PR 建的版本 1 的库：打开时补上 setting 和 app 两张表，数据不动', () => {
+    withDir((dir) => {
+      const path = join(dir, 'user.db');
+      const db = new DatabaseSync(path);
+      db.exec(`
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+        CREATE TABLE word (pinyin TEXT NOT NULL, text TEXT NOT NULL, count INTEGER NOT NULL, last INTEGER NOT NULL, made INTEGER NOT NULL, PRIMARY KEY (pinyin, text)) WITHOUT ROWID;
+        CREATE TABLE pair (prev TEXT NOT NULL, next TEXT NOT NULL, count INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY (prev, next)) WITHOUT ROWID;
+        CREATE TABLE hidden (pinyin TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (pinyin, text)) WITHOUT ROWID;
+        INSERT INTO meta VALUES ('schema_version', '1');
+        INSERT INTO word VALUES ('xi huan', '喜欢', 3, 100, 0);
+      `);
+      db.close();
+      const store = new UserStore(path);
+      assert.equal(store.word('xi huan', '喜欢')?.count, 3);
+      store.setSetting('k', 'v');
+      store.putApp({ id: 'com.apple.TextEdit', mode: 'last', last: 'zh' });
+      store.close();
+      const again = new UserStore(path);
+      assert.equal(again.setting('k'), 'v');
+      assert.deepEqual(again.app('com.apple.TextEdit'), { id: 'com.apple.TextEdit', mode: 'last', last: 'zh' });
+      again.close();
+      const check = new DatabaseSync(path);
+      assert.equal((check.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value, '2');
+      check.close();
+    });
+  });
+
+  test('设置和每个应用的记录直接写库；导入替换数据时不动它们', () => {
+    withDir((dir) => {
+      const path = join(dir, 'user.db');
+      const store = new UserStore(path);
+      assert.equal(store.setting('password_hash'), undefined);
+      store.setSetting('password_hash', 'abc');
+      store.setSetting('config', '{}');
+      store.setSetting('config', undefined);
+      store.putApp({ id: 'b', mode: 'zh', last: null });
+      store.putApp({ id: 'a', mode: 'last', last: 'en' });
+      store.replaceAll({ words: [], pairs: [], hidden: [] });
+      assert.deepEqual(store.apps().map((a) => a.id), ['a', 'b']);
+      assert.equal(store.dirty, false);
+      store.close();
+      const again = new UserStore(path);
+      assert.equal(again.setting('password_hash'), 'abc');
+      assert.equal(again.setting('config'), undefined);
+      assert.deepEqual(again.app('b'), { id: 'b', mode: 'zh', last: null });
+      assert.equal(again.app('c'), undefined);
+      again.close();
     });
   });
 

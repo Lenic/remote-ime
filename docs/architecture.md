@@ -18,6 +18,7 @@
 | 2026-12-21 | 第 3 个 PR（引擎）：第 4 节开头加代码位置和评测命令；4.2 补不合法两键原样显示、锁定只管“哪些位置固定成什么字”、整句不用“一个词盖住整串”的边；4.3 补光标在段首时候选用段左侧上下文打分（均为设计选择）；第 8 节 meta 加 `max_syllables` |
 | 2026-12-21 | 第 4 个 PR（段状态机）：第 2 节加 2.1，写明代码位置、段的组成和实现时补的设计选择；引擎加 `refreshLexicon()`，M-S-d 删词后重算 |
 | 2026-12-21 | 第 5 个 PR（学习和 user.db）：第 5 节加 5.1，写明代码位置、怎么接进引擎和实现时补的设计选择；第 8 节加 user.db 的表；引擎的词库接口加搭配加分，整段正好是一个自造词时整句直接用它 |
+| 2026-12-21 | 第 6 个 PR（协议、连接和命令行模拟客户端）：第 3 节加 3.1，定下消息的字段、连接层的做法和实现时补的设计选择；第 8 节 user.db 加 `setting`、`app` 两张表（表结构版本 2）；第 9 节写明配置项在协议里的名字 |
 
 新版是一个 TypeScript 服务端加若干瘦客户端：所有输入逻辑和未确认段的状态都在服务端，客户端只负责截键、显示和上屏，第 0 步原型已经实测过万象的准确率、每键延迟和内存，结论已并入本文。
 
@@ -144,6 +145,53 @@
 段的显示样式：没锁定的字用细下划线，锁定的字用粗下划线。macOS 普通应用里自己指定下划线粗细（第 0 步实测，TextEdit、Safari、Chrome、Electron、Telegram 都分得清）；终端里粗细分不出、段内光标也常看不到，所以终端的段画在悬浮条里，下划线和光标都由我们自己画（已定）。不用虚线，因为 macOS 上输入法看不到对方应用能不能画出来。macOS 其他应用大多只认下划线，所以 Emacs 也用同样的样式，两边保持一致。Emacs 能做的更多，但不另加粗字、颜色等效果，看起来要和其他应用一样；Emacs 里怎么画出粗下划线，到 Emacs 客户端那一步定。横向空间不够时不专门处理，段和普通文字一样换行或被截断（和现在的 Emacs 实现一样）。
 
 不搬过来的旧消息：`query` / `candidates` 这套逐词查询、上下文链 `context` / `chainId`、区域镜像 `context.edit` 等（不做精确光标跟踪）、`capabilities.update`。旧版的 `commit.undo`（上屏后 2 秒内删字就撤回学习）保留（你已确认），按新协议重写，避免误学习。做法：计时在客户端（远程时网络延迟不影响）；只看退格键，上屏后在时间窗内连按几次退格，就表示从刚上屏那段的末尾删掉了几个字；客户端把这个字数告诉服务端，服务端把这次的学习改成“当时上屏的就是剩下那些字”的效果（撤掉这次学的全部，再按剩下的字重学）。计时从上屏开始，每按一次退格重新计时，两次间隔不超过时间窗就继续算。按了别的键、光标位置变了、所在程序失去焦点（包括从一个全屏应用切到另一个），就停止计数。只管最近一次上屏的那段，退格删过它的开头就停。
+
+### 3.1 协议和连接（第 6 个 PR）
+
+代码在 `server/src/net/`（2026-12-21）：`protocol.ts` 消息的类型和检查，`session.ts` 一个连接登录之后的会话（普通的同步函数，把 `seg.*` 转成段状态机的调用），`server.ts` WebSocket 服务器（RxJS 只用在这里），`auth.ts` 密码，`config.ts` 配置。`pnpm server` 启动服务端（`server/src/main.ts`），`pnpm cli` 是命令行模拟客户端（`tools/src/cli.ts`），`pnpm bench` 量经过 WebSocket 的每键延迟（`tools/src/bench.ts`），用法见 README 第 3.3、3.4 节。测试在 `server/test/net/` 和 `tools/test/cli/`。
+
+消息的字段（定稿）：每条客户端消息都带 `type` 和 `seq`，下表只列别的字段。每条请求回一条消息；服务端主动推的只有 `config`。
+
+| 消息 | 方向 | 字段 | 回复 |
+| --- | --- | --- | --- |
+| `hello` | → | `version`（2）、`client: { name, version? }`、`password` | `hello.ok`：`version`、`server: { name, version }`、`config`（全部配置，含键位表）；或 `hello.err`：`code`（`bad_password` / `bad_version` / `locked_out` / `timeout` / `bad_hello`）、`message`，随后断开 |
+| `seg.start` | → | `segId`、`lang?`、`context?`、`lastCommit?`、`keys?` | `seg.state` |
+| `seg.key` | → | `segId`、`key`（一个字符） | `seg.state`、`seg.committed` 或 `seg.cancelled` |
+| `seg.op` | → | `segId`、`op`、`index?`（`pick` 的页内序号，从 1 开始） | 同上 |
+| `seg.resume` | → | `segId`、`lang`、`cursor`、`context?`、`units`（副本里的单元，带 `keys`、`lockId`、`edited`） | `seg.state` |
+| `commit.undo` | → | `segId`（刚提交的那段）、`deleted`（从上屏算起一共删了几个字） | `ack` |
+| `app.focus` | → | `app`（bundle id） | `app.lang`：`app`、`lang` |
+| `app.lang` | → | `app`、`lang` | `ack` |
+| `ping` | → | 无 | `pong` |
+| `seg.state` | ← | `segId`、`state`：`units`、`cursor`、`lang`、`candidates`（`items`、`page`、`pages`、`highlight`，不显示时为 null）、`text`（整段显示的文字，断线时上屏用） | |
+| `seg.committed` | ← | `segId`、`text` | |
+| `seg.cancelled` | ← | `segId` | |
+| `config` | ← | `config`（不带 `seq`） | |
+| `error` | ← | `code`（`bad_message` / `unknown_type` / `no_segment` / `bad_resume` / `too_many_segments` / `internal`）、`message`、`seq?`、`segId?`；连接不断 | |
+
+单元（`units` 的每一项）：`kind`（`hanzi` 汉字、`raw` 不合法的两键、`pending` 未完成的键、`en` 英文字符、`punct` 全角标点）、`text`、`keys?`（音节的两个双拼键）、`lockId?`（同一个数的字是一个锁定词，越大越晚）、`lockStart?`、`edited?`、`sep?`（前面画分隔符）。
+
+连接层的做法：
+
+- **登录**：连上后 5 秒内第一条必须是 `hello`；协议版本不对、密码错就回 `hello.err` 并断开（关闭码 4001），超时是 4002。
+- **按顺序处理**：一个连接收到的帧是一个流，`concatMap` 按顺序交给会话；段状态机和引擎是同步的，所以回复顺序和请求一致，客户端可以不等回复连着发。
+- **心跳**：客户端每 `heartbeatMs`（5 秒）发 `ping`，按第 6.3 节自己判定断开；服务端这边超过 `heartbeatMs × (heartbeatMisses + 1)`（15 秒）什么都没收到就断开（关闭码 4003），段跟着连接丢掉，客户端重连后用 `seg.resume` 接着编辑。
+- **配置推送**：配置存在 user.db 里，`ConfigStore.set()` 改了以后推给所有已登录的连接；设置页（第 4 步）出来之前只能在代码里改。新开的段用新配置，开着的段不变。
+- **日志**：只记启动、连接、登录、密码错、断开，不记按键、光标前文字、密码和上屏文字。
+
+实现时补的设计选择（都可以推翻）：
+
+1. **WebSocket 服务端用 `ws` 8**（v1 也用它，纯 JS、没有别的依赖）；命令行模拟客户端和延迟测试用 Node 自带的 WebSocket，不加依赖。
+2. **现在只监听本机地址**（127.0.0.1、::1、localhost）：别的地址要 TLS（第 7 节），TLS 放在第 4 步，在那之前服务端拒绝启动。同一个端口上的 HTTP 现在只回一行字，候选条和设置页的网页以后挂上来。
+3. **设密码**：第一次 `pnpm server` 时在终端里输两遍；不在终端里时用环境变量 `REMOTE_IME_PASSWORD`；`pnpm server --set-password` 改密码。至少 4 个字符，哈希存在 user.db 的 `setting` 表。
+4. **输错锁定**：同一个来源 1 分钟内错 5 次，锁 1 分钟，锁着时密码对了也不让进。
+5. **读不到光标前文字时**：`seg.start` 不带 `context`，改带 `lastCommit`：上次提交的那段里还有前几个字在光标前（客户端自己数，退格时减，点鼠标、按别的键就不发）。服务端按这个数取这个连接（macOS 按应用）上次提交的那段的开头几个字，过了 `lastCommitTtlMs`（1 分钟）就不用。上次提交的文字只在内存里，断开就没了。
+6. **一个连接可以同时开几段**（每段一个 `segId`，最多 8 段）；用已有的 `segId` 再 `seg.start` 就换成新的一段。
+7. **撤回学习**：`commit.undo` 带刚提交那段的 `segId` 和一共删了几个字；服务端只管这个连接最近一次提交的那段，`segId` 对不上就不动。
+8. **每个应用的中英状态**现在就做了（`app.focus`、`app.lang`，macOS 客户端在第 3 步用）：存在 user.db 的 `app` 表，没记过的应用第一次进入是英文；客户端报的状态只改“上次的状态”，不改这个应用的设置。
+9. **键位表放在配置里**，用 Emacs 的 kbd 写法（`M-f`、`C-g`、`<left>`、`M-S-d`）；数字键选候选、连按两次 C-g 取消、单按 Shift 切换中英是固定的，不在表里。配置只存和默认值不同的项，以后改默认值，没改过的人自动跟着变。
+10. **命令行模拟客户端放在 `tools/`**，不算正式客户端：按键一个一个发（上一个回复回来再发下一个）；终端里没法单按 Shift，切换中英用 C-\（Emacs 的 toggle-input-method）；终端分不出下划线粗细，锁定的字用加粗加下划线；Meta 要终端把 Option 当 Meta，也可以用方向键和 PageUp/PageDown。
+11. **延迟测试** `pnpm bench` 里服务端和客户端在同一个进程，走本机的 TCP；先打一遍热身，第二遍才记数。
 
 ## 4. 引擎
 
@@ -323,13 +371,15 @@
 | `english(text, lower, freq)` | 英文词，保留大小写；按 `(lower, freq DESC)` 建索引，做不分大小写的前缀查询 |
 | `meta(key, value)` | 表结构版本、万象提交号、来源和授权、语法模型和 LICENSE 的相对路径、条数、最长的词有几个音节（`max_syllables`，第 3 个 PR 加，旧库没有时引擎现算）、建库时间 |
 
-- **user.db 的表**（2026-12-21，第 5 个 PR）：读音和系统词库一样是空格分隔的无调全拼；以后的步骤再加每个应用的中英状态、配置和密码哈希。
+- **user.db 的表**（2026-12-21，第 5 个 PR；第 6 个 PR 加 `setting`、`app`，表结构版本 2，打开版本 1 的库时自动补上）：读音和系统词库一样是空格分隔的无调全拼。
 
 | 表 | 内容 |
 | --- | --- |
 | `word(pinyin, text, count, last, made)` | 学到的词：次数、最近一次的时间（Unix 秒）；`made` 为 1 是自造词 |
 | `pair(prev, next, count, last)` | 词间搭配：前词后面紧跟后词出现过几次 |
 | `hidden(pinyin, text)` | M-S-d 删掉的系统词 |
+| `setting(key, value)` | 服务端设置：`password_hash`（`盐:scrypt 哈希`，和 v1 同一格式）、`config`（和默认值不同的配置项，JSON）；直接写库 |
+| `app(id, mode, last)` | 每个应用进入时的设置（`last` 记住上次、`zh`、`en`）和上次的中英状态；直接写库 |
 | `meta(key, value)` | 表结构版本 |
 
 - **索引用全拼不用双拼两键**（设计选择）：词库不绑定双拼方案，双拼两键到音节的换算留在引擎里。原型按两键索引，两种做法只在微软双拼里一键对两音的地方不同（lo 既是 luo 也是 lo），引擎查词时把两个读音都查上再按词去重；其余 173 万条和原型逐条一致。
@@ -360,6 +410,8 @@
 | 心跳间隔、判定断开的次数 | 每 5 秒，连续 2 次没回；按键 1 秒没回复也算断开 | 新增，你已确认 |
 | 上屏后按退格撤回学习的时间窗（客户端计时） | 2 秒 | 你定保留，默认值沿用旧版 |
 | 读不到光标前文字时，上次提交的段在内存保留多久 | 1 分钟 | 你定的 |
+
+配置项在协议里（`hello.ok` 和 `config` 消息的 `config`）的名字（2026-12-21，第 6 个 PR）：`autoSpace`、`barOrientation`、`englishKey`、`endPunct`、`doubleCancelMs`、`contextChars`、`macosMeta`、`perPage`、`separator`、`heartbeatMs`、`heartbeatMisses`、`keyTimeoutMs`、`undoWindowMs`、`lastCommitTtlMs`、`keymap`；服务端地址、密码、TLS、端口、备份天数不下发。默认值和上表一样，定义在 `server/src/net/config.ts`。
 
 第 0 步之后新增的配置（2026-12-21）：语法模型读法，默认按需读、32 MB 页缓存，可改成整份读入；“段画在悬浮条里”的应用名单，默认是自带的终端名单（Terminal.app、iTerm2、Ghostty、WezTerm、Alacritty、kitty、Warp 等），设置页可以加进或移出任何应用；打分参数写成有名字的常量，只在配置文件里，不在设置页公开。
 

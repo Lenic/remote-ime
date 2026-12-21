@@ -12,7 +12,10 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "data": "pnpm --filter @remote-ime/tools data",
-    "eval": "pnpm --filter @remote-ime/tools eval"
+    "eval": "pnpm --filter @remote-ime/tools eval",
+    "server": "pnpm --filter @remote-ime/server start",
+    "cli": "pnpm --filter @remote-ime/tools cli",
+    "bench": "pnpm --filter @remote-ime/tools bench"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",

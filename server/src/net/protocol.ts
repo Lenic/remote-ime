@@ -1,0 +1,330 @@
+// 客户端和服务端之间的协议（docs/architecture.md 第 3 节）：WebSocket，一帧一条 JSON 消息，协议主版本 2。
+//
+// 通用约定：
+//   - 客户端发的每条消息带 type 和递增的 seq，服务端的回复原样带回 seq；服务端主动推的 config 不带 seq
+//   - 只加字段、不改已有字段的含义；收到不认识的字段就忽略
+//   - 单条消息上限 64 KB，超过就断开连接
+//
+// 本文件只有类型和消息的检查，全是普通的同步函数，客户端（命令行模拟客户端、以后的外壳）也照它来。
+
+import type { Lang, SegmentOpName, SegmentResume, SegmentState } from '../segment/index.ts';
+import type { Config } from './config.ts';
+
+/** 协议主版本：和 v1 不兼容，记为 2。 */
+export const PROTOCOL_VERSION = 2;
+
+/** 单条消息上限（字节），超过就断开连接。 */
+export const MAX_MESSAGE_BYTES = 64 * 1024;
+
+/** 一个连接上同时开着的段最多几个（每个段一个 segId）。 */
+export const MAX_SEGMENTS = 8;
+
+/** 开段时光标前文字最多取多少个字；配置里的 contextChars 不能超过它。 */
+export const MAX_CONTEXT_CHARS = 200;
+
+// ---------- 客户端 → 服务端 ----------
+
+/** 第一条消息：协议版本、客户端是什么、密码。5 秒内没发或密码错就断开。 */
+export interface HelloMsg {
+  type: 'hello';
+  seq: number;
+  version: number;
+  /** 客户端名字和版本，只用来打日志：如 { name: 'emacs', version: '0.2.0' } */
+  client: { name: string; version?: string };
+  password: string;
+}
+
+/**
+ * 开始一段。光标前文字有两种给法：
+ *   context     客户端读得到光标前的文字时直接给（服务端只取最后 contextChars 个字）
+ *   lastCommit  读不到时，告诉服务端上一次提交的那段里还有前几个字在光标前（客户端自己数光标偏移，
+ *               退格时同时缩短）；服务端用这个连接（macOS 按应用）上次提交的那段的前这么多个字
+ * 两个都不给就没有上下文。context 是空串表示读到了、光标前什么都没有。
+ */
+export interface SegStartMsg {
+  type: 'seg.start';
+  seq: number;
+  segId: string;
+  /** 起始语言，默认中文；反引号开启的英文段是 'en' */
+  lang?: Lang;
+  context?: string;
+  lastCommit?: number;
+  /** 初始编码（Emacs 的 M-j）：光标左边第一段英文字母，按双拼键处理 */
+  keys?: string;
+}
+
+/** 在光标处输入一个字符：字母、数字、标点、空格。 */
+export interface SegKeyMsg {
+  type: 'seg.key';
+  seq: number;
+  segId: string;
+  key: string;
+}
+
+/** 段内操作；pick 带页内序号，从 1 开始。 */
+export interface SegOpMsg {
+  type: 'seg.op';
+  seq: number;
+  segId: string;
+  op: SegmentOpName;
+  index?: number;
+}
+
+/** 重连后把客户端副本发回，服务端重建这一段（锁定词靠 lockId 恢复）。 */
+export interface SegResumeMsg extends SegmentResume {
+  type: 'seg.resume';
+  seq: number;
+  segId: string;
+}
+
+/**
+ * 上屏后按退格撤回学习：从刚提交的那段（segId）末尾一共删了 deleted 个字。
+ * 计时在客户端：只看退格键，上屏后时间窗内连按，每按一次重新计时；按了别的键就停止计数。
+ * 每次发的是从上屏算起一共删的字数，服务端按最新的数重算。
+ */
+export interface CommitUndoMsg {
+  type: 'commit.undo';
+  seq: number;
+  segId: string;
+  deleted: number;
+}
+
+/** macOS：前台应用换了，服务端回这个应用进入时的中英状态。 */
+export interface AppFocusMsg {
+  type: 'app.focus';
+  seq: number;
+  /** 应用标识：macOS 是 bundle id */
+  app: string;
+}
+
+/** 客户端告诉服务端这个应用现在的中英状态（切换时发），服务端记下给“记住上次状态”用。 */
+export interface AppLangInMsg {
+  type: 'app.lang';
+  seq: number;
+  app: string;
+  lang: Lang;
+}
+
+/** 心跳：客户端每 heartbeatMs 发一次，服务端回 pong。 */
+export interface PingMsg {
+  type: 'ping';
+  seq: number;
+}
+
+export type ClientMessage =
+  | HelloMsg | SegStartMsg | SegKeyMsg | SegOpMsg | SegResumeMsg | CommitUndoMsg | AppFocusMsg | AppLangInMsg | PingMsg;
+
+export type ClientMessageType = ClientMessage['type'];
+
+// ---------- 服务端 → 客户端 ----------
+
+export interface HelloOkMsg {
+  type: 'hello.ok';
+  seq: number;
+  version: number;
+  server: { name: string; version: string };
+  /** 全部配置，含默认键位表 */
+  config: Config;
+}
+
+export type HelloErrCode = 'bad_password' | 'bad_version' | 'locked_out' | 'timeout' | 'bad_hello';
+
+export interface HelloErrMsg {
+  type: 'hello.err';
+  seq?: number;
+  code: HelloErrCode;
+  message: string;
+}
+
+/** 每个段操作都回一份完整状态。 */
+export interface SegStateMsg {
+  type: 'seg.state';
+  seq: number;
+  segId: string;
+  state: SegmentState;
+}
+
+/** 段已提交：要上屏的最终文字（已加好中英间空格、去掉末尾空格）。 */
+export interface SegCommittedMsg {
+  type: 'seg.committed';
+  seq: number;
+  segId: string;
+  text: string;
+}
+
+export interface SegCancelledMsg {
+  type: 'seg.cancelled';
+  seq: number;
+  segId: string;
+}
+
+export interface AppLangOutMsg {
+  type: 'app.lang';
+  seq: number;
+  app: string;
+  lang: Lang;
+}
+
+/** 设置改了，推给所有连接。 */
+export interface ConfigMsg {
+  type: 'config';
+  config: Config;
+}
+
+export interface PongMsg {
+  type: 'pong';
+  seq: number;
+}
+
+/** 没有别的回复内容的请求（commit.undo、客户端发来的 app.lang）回这个。 */
+export interface AckMsg {
+  type: 'ack';
+  seq: number;
+}
+
+/**
+ * 出错。连接不断开，客户端按 code 处理：
+ *   bad_message  消息不是合法的 JSON 对象，或缺字段、字段类型不对
+ *   unknown_type 不认识的消息类型
+ *   no_segment   segId 对应的段不存在（服务端重启过、已提交或取消）：有副本就用 seg.resume 重建
+ *   bad_resume   seg.resume 的副本不合法
+ *   too_many_segments  同时开着的段太多
+ *   internal     服务端内部出错
+ */
+export type ErrorCode = 'bad_message' | 'unknown_type' | 'no_segment' | 'bad_resume' | 'too_many_segments' | 'internal';
+
+export interface ErrorMsg {
+  type: 'error';
+  seq?: number;
+  segId?: string;
+  code: ErrorCode;
+  message: string;
+}
+
+export type ServerMessage =
+  | HelloOkMsg | HelloErrMsg | SegStateMsg | SegCommittedMsg | SegCancelledMsg | AppLangOutMsg | ConfigMsg | PongMsg | AckMsg | ErrorMsg;
+
+// ---------- 检查收到的消息 ----------
+
+export const SEGMENT_OPS: ReadonlySet<SegmentOpName> = new Set<SegmentOpName>([
+  'right', 'left', 'start', 'end', 'candNext', 'candPrev', 'pageNext', 'pagePrev', 'space', 'pick',
+  'deleteLeft', 'deleteRight', 'deleteWord', 'undoLock', 'cancel', 'commit', 'toggleLang',
+]);
+
+const UNIT_KINDS = new Set(['hanzi', 'raw', 'pending', 'en', 'punct']);
+
+export class ProtocolError extends Error {
+  readonly code: ErrorCode;
+  readonly seq: number | undefined;
+  readonly segId: string | undefined;
+  constructor(code: ErrorCode, message: string, seq?: number, segId?: string) {
+    super(message);
+    this.code = code;
+    this.seq = seq;
+    this.segId = segId;
+  }
+
+  toMessage(): ErrorMsg {
+    return {
+      type: 'error',
+      ...(this.seq !== undefined ? { seq: this.seq } : {}),
+      ...(this.segId !== undefined ? { segId: this.segId } : {}),
+      code: this.code,
+      message: this.message,
+    };
+  }
+}
+
+type Obj = Record<string, unknown>;
+
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isLang = (v: unknown): v is Lang => v === 'zh' || v === 'en';
+const isNat = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+
+/**
+ * 把收到的一帧文字解析成客户端消息；不合法时抛 ProtocolError（带上能认出的 seq）。
+ * 只检查服务端要用的字段，不认识的字段原样留着、不管。
+ */
+export function parseClientMessage(raw: string): ClientMessage {
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    throw new ProtocolError('bad_message', '消息不是合法的 JSON');
+  }
+  if (!isObj(v)) throw new ProtocolError('bad_message', '消息应是一个 JSON 对象');
+  const seq = isNat(v.seq) ? v.seq : undefined;
+  const segId = typeof v.segId === 'string' ? v.segId : undefined;
+  const bad = (what: string): never => {
+    throw new ProtocolError('bad_message', `${String(v.type)}：${what}`, seq, segId);
+  };
+  if (typeof v.type !== 'string') bad('缺少 type');
+  if (seq === undefined) bad('seq 应是非负整数');
+  const needSegId = () => {
+    if (!segId || segId.length > 64) bad('segId 应是 1 到 64 个字符的字符串');
+  };
+  switch (v.type) {
+    case 'hello':
+      if (!isNat(v.version)) bad('version 应是整数');
+      if (!isObj(v.client) || typeof v.client.name !== 'string') bad('client.name 应是字符串');
+      if (typeof v.password !== 'string') bad('password 应是字符串');
+      break;
+    case 'seg.start':
+      needSegId();
+      if (v.lang !== undefined && !isLang(v.lang)) bad("lang 应是 'zh' 或 'en'");
+      if (v.context !== undefined && typeof v.context !== 'string') bad('context 应是字符串');
+      if (v.lastCommit !== undefined && !isNat(v.lastCommit)) bad('lastCommit 应是非负整数');
+      if (v.keys !== undefined && (typeof v.keys !== 'string' || !/^[a-z;]*$/.test(v.keys))) bad('keys 应是小写字母');
+      break;
+    case 'seg.key':
+      needSegId();
+      if (typeof v.key !== 'string' || Array.from(v.key).length !== 1) bad('key 应是一个字符');
+      break;
+    case 'seg.op':
+      needSegId();
+      if (typeof v.op !== 'string' || !SEGMENT_OPS.has(v.op as SegmentOpName)) bad(`不认识的操作 ${JSON.stringify(v.op)}`);
+      if (v.op === 'pick' && !(isNat(v.index) && v.index >= 1)) bad('pick 的 index 应是从 1 开始的整数');
+      break;
+    case 'seg.resume':
+      needSegId();
+      if (!isLang(v.lang)) bad("lang 应是 'zh' 或 'en'");
+      if (!isNat(v.cursor)) bad('cursor 应是非负整数');
+      if (v.context !== undefined && typeof v.context !== 'string') bad('context 应是字符串');
+      if (!Array.isArray(v.units) || !v.units.every((u) => isObj(u) && typeof u.kind === 'string' && UNIT_KINDS.has(u.kind) && typeof u.text === 'string')) {
+        bad('units 应是单元列表');
+      }
+      break;
+    case 'commit.undo':
+      needSegId();
+      if (!isNat(v.deleted)) bad('deleted 应是非负整数');
+      break;
+    case 'app.focus':
+      if (typeof v.app !== 'string' || !v.app || v.app.length > 256) bad('app 应是 1 到 256 个字符的字符串');
+      break;
+    case 'app.lang':
+      if (typeof v.app !== 'string' || !v.app || v.app.length > 256) bad('app 应是 1 到 256 个字符的字符串');
+      if (!isLang(v.lang)) bad("lang 应是 'zh' 或 'en'");
+      break;
+    case 'ping':
+      break;
+    default:
+      throw new ProtocolError('unknown_type', `不认识的消息类型 ${JSON.stringify(v.type)}`, seq, segId);
+  }
+  return v as unknown as ClientMessage;
+}
+
+/** 只取 SegmentResume 用到的字段（seg.resume 里别的字段不传进段状态机）。 */
+export function resumeOf(m: SegResumeMsg): SegmentResume {
+  return {
+    lang: m.lang,
+    cursor: m.cursor,
+    ...(m.context !== undefined ? { context: m.context } : {}),
+    units: m.units.map((u) => ({
+      kind: u.kind,
+      text: u.text,
+      ...(u.keys !== undefined ? { keys: u.keys } : {}),
+      ...(u.lockId !== undefined ? { lockId: u.lockId } : {}),
+      ...(u.edited ? { edited: true as const } : {}),
+    })),
+  };
+}

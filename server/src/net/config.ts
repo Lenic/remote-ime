@@ -1,0 +1,217 @@
+// 配置（docs/architecture.md 第 9 节）：服务端地址和密码存在各客户端本地，其余都存在服务端，
+// 随 hello.ok 下发，改了以后推给所有连接。设置页（第 4 步）来改；现在只有代码里的 ConfigStore.set()。
+//
+// user.db 的 setting 表里只存和默认值不同的项（键 'config'，一个 JSON 对象），
+// 所以以后改默认值，没改过的人自动跟着变。
+
+import { BehaviorSubject, type Observable } from 'rxjs';
+
+import { DEFAULT_PER_PAGE, MAX_PER_PAGE, MIN_PER_PAGE } from '../engine/pages.ts';
+import type { UserStore } from '../learn/store.ts';
+import { DEFAULT_END_PUNCT } from '../segment/punct.ts';
+import type { SegmentOptions } from '../segment/segment.ts';
+import { MAX_CONTEXT_CHARS } from './protocol.ts';
+
+/**
+ * 键位表：段内操作 → 按键，Emacs 的 kbd 写法（`M-f`、`C-g`、`<left>`、`M-S-d`）。
+ * 一个操作可以有几个键；M- 在 macOS 普通应用里按配置 macosMeta 对应 ⌘ 或 ⌥。
+ * 数字键选候选、连按两次取消（cancel）、单按 Shift 切换中英（toggleLang）是固定的，不在表里配：
+ * 数字键原样用 seg.key 发，服务端在出候选条时当选择；连按两次 undoLock 的键在 doubleCancelMs 内就发 cancel。
+ */
+export type Keymap = Partial<Record<'right' | 'left' | 'start' | 'end' | 'candNext' | 'candPrev' | 'pageNext' | 'pagePrev'
+  | 'space' | 'deleteLeft' | 'deleteRight' | 'deleteWord' | 'undoLock' | 'commit', string[]>>;
+
+/** 默认键位表，按需求 5.2；不带修饰键的 ← → ↑ ↓ PageUp PageDown 是备用键（架构第 2 节）。 */
+export const DEFAULT_KEYMAP: Readonly<Required<Keymap>> = {
+  right: ['M-f', '<right>'],
+  left: ['M-b', '<left>'],
+  start: ['C-a'],
+  end: ['C-e'],
+  candNext: ['C-f', '<down>'],
+  candPrev: ['C-b', '<up>'],
+  pageNext: ['M-n', '<next>'],
+  pagePrev: ['M-p', '<prior>'],
+  space: ['SPC'],
+  deleteLeft: ['DEL'],
+  deleteRight: ['C-d'],
+  deleteWord: ['M-S-d'],
+  undoLock: ['C-g', '<escape>'],
+  commit: ['RET'],
+};
+
+export interface Config {
+  /** 提交时英文和中文之间自动加空格 */
+  autoSpace: boolean;
+  /** 候选条方向 */
+  barOrientation: 'horizontal' | 'vertical';
+  /** 开启英文段的键 */
+  englishKey: string;
+  /** 会提交整段的中文结束标点 */
+  endPunct: string[];
+  /** 连按两次 C-g / Esc 取消整段的间隔（毫秒，客户端计时） */
+  doubleCancelMs: number;
+  /** 开始一段时发送的光标前文字长度（字） */
+  contextChars: number;
+  /** macOS 其他应用里 M- 对应的键 */
+  macosMeta: 'command' | 'option';
+  /** 每页候选数，5 到 9 */
+  perPage: number;
+  /** 段内词间分隔符 */
+  separator: string;
+  /** 客户端发心跳的间隔（毫秒） */
+  heartbeatMs: number;
+  /** 连续几次心跳没回就判定断开 */
+  heartbeatMisses: number;
+  /** 按了键多久没回复就判定断开（毫秒） */
+  keyTimeoutMs: number;
+  /** 上屏后按退格撤回学习的时间窗（毫秒，客户端计时） */
+  undoWindowMs: number;
+  /** 读不到光标前文字时，上次提交的段在服务端内存里保留多久（毫秒） */
+  lastCommitTtlMs: number;
+  keymap: Required<Keymap>;
+}
+
+/** 改配置时给的局部配置：键位表也可以只给几个操作。 */
+export type ConfigPatch = Partial<Omit<Config, 'keymap'>> & { keymap?: Keymap };
+
+export const DEFAULT_CONFIG: Readonly<Config> = {
+  autoSpace: true,
+  barOrientation: 'horizontal',
+  englishKey: '`',
+  endPunct: [...DEFAULT_END_PUNCT],
+  doubleCancelMs: 500,
+  contextChars: 50,
+  macosMeta: 'command',
+  perPage: DEFAULT_PER_PAGE,
+  separator: '·',
+  heartbeatMs: 5000,
+  heartbeatMisses: 2,
+  keyTimeoutMs: 1000,
+  undoWindowMs: 2000,
+  lastCommitTtlMs: 60_000,
+  keymap: structuredClone(DEFAULT_KEYMAP) as Required<Keymap>,
+};
+
+const SETTING_KEY = 'config';
+
+const intIn = (lo: number, hi: number) => (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
+const oneChar = (v: unknown) => typeof v === 'string' && Array.from(v).length === 1;
+
+const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
+  autoSpace: (v) => typeof v === 'boolean',
+  barOrientation: (v) => v === 'horizontal' || v === 'vertical',
+  englishKey: oneChar,
+  endPunct: (v) => Array.isArray(v) && v.every((p) => typeof p === 'string' && p.length > 0 && p.length <= 4),
+  doubleCancelMs: intIn(100, 2000),
+  contextChars: intIn(0, MAX_CONTEXT_CHARS),
+  macosMeta: (v) => v === 'command' || v === 'option',
+  perPage: intIn(MIN_PER_PAGE, MAX_PER_PAGE),
+  separator: oneChar,
+  heartbeatMs: intIn(1000, 60_000),
+  heartbeatMisses: intIn(1, 10),
+  keyTimeoutMs: intIn(200, 10_000),
+  undoWindowMs: intIn(0, 10_000),
+  lastCommitTtlMs: intIn(0, 3_600_000),
+  keymap: (v) =>
+    typeof v === 'object' && v !== null && !Array.isArray(v)
+    && Object.entries(v).every(([op, keys]) => op in DEFAULT_KEYMAP && Array.isArray(keys) && keys.every((k) => typeof k === 'string' && k.length > 0)),
+};
+
+/** 检查一份局部配置；不合法的项抛 RangeError。不认识的项也算错，免得拼错了没发现。 */
+export function checkConfig(patch: ConfigPatch): void {
+  for (const [k, v] of Object.entries(patch)) {
+    const check = CHECKS[k as keyof Config];
+    if (!check) throw new RangeError(`不认识的配置项 ${k}`);
+    if (!check(v)) throw new RangeError(`配置项 ${k} 的值不合法：${JSON.stringify(v)}`);
+  }
+}
+
+/** 局部配置叠在默认值上；键位表按操作叠（只改了一个操作的键，别的操作仍是默认）。 */
+export function mergeConfig(patch: ConfigPatch): Config {
+  return {
+    ...structuredClone(DEFAULT_CONFIG),
+    ...structuredClone(patch),
+    keymap: { ...structuredClone(DEFAULT_KEYMAP), ...structuredClone(patch.keymap ?? {}) } as Required<Keymap>,
+  } as Config;
+}
+
+/** 段状态机用到的那几项。 */
+export function segmentOptions(c: Config): SegmentOptions {
+  return { perPage: c.perPage, autoSpace: c.autoSpace, endPunct: c.endPunct };
+}
+
+/** 配置存在 user.db 的 setting 表里；改了以后 changes 发出新配置。 */
+export class ConfigStore {
+  private readonly store: UserStore;
+  private patch: ConfigPatch;
+  private readonly subject: BehaviorSubject<Config>;
+
+  constructor(store: UserStore) {
+    this.store = store;
+    this.patch = {};
+    const raw = store.setting(SETTING_KEY);
+    if (raw !== undefined) {
+      try {
+        const p = JSON.parse(raw) as ConfigPatch;
+        // 存着的配置里有不合法或不认识的项（比如以后去掉的配置）时只丢掉那一项
+        for (const [k, v] of Object.entries(p)) {
+          try {
+            checkConfig({ [k]: v });
+            (this.patch as Record<string, unknown>)[k] = v;
+          } catch {
+            console.error(`[remote-ime] 配置项 ${k} 不合法，已忽略`);
+          }
+        }
+      } catch {
+        console.error('[remote-ime] user.db 里的配置不是合法的 JSON，已改用默认配置');
+      }
+    }
+    this.subject = new BehaviorSubject(mergeConfig(this.patch));
+  }
+
+  /** 现在的完整配置。 */
+  get(): Config {
+    return this.subject.value;
+  }
+
+  /** 现在的配置和之后的每次改动。 */
+  get changes(): Observable<Config> {
+    return this.subject.asObservable();
+  }
+
+  /** 改几项配置：检查、写进 user.db，再推给订阅者。值等于默认值的项从存着的配置里去掉。 */
+  set(patch: ConfigPatch): Config {
+    checkConfig(patch);
+    const next: ConfigPatch = { ...this.patch, ...structuredClone(patch) };
+    if (patch.keymap) {
+      // 键位表按操作叠，和默认一样的操作不存
+      const km: Keymap = { ...this.patch.keymap, ...structuredClone(patch.keymap) };
+      for (const op of Object.keys(km) as (keyof Keymap)[]) {
+        if (JSON.stringify(km[op]) === JSON.stringify(DEFAULT_KEYMAP[op])) delete km[op];
+      }
+      if (Object.keys(km).length) next.keymap = km;
+      else delete next.keymap;
+    }
+    for (const k of Object.keys(next) as (keyof Config)[]) {
+      if (k !== 'keymap' && JSON.stringify(next[k]) === JSON.stringify(DEFAULT_CONFIG[k])) delete next[k];
+    }
+    this.store.setSetting(SETTING_KEY, Object.keys(next).length ? JSON.stringify(next) : undefined);
+    this.patch = next;
+    const config = mergeConfig(next);
+    this.subject.next(config);
+    return config;
+  }
+
+  /** 全部改回默认值。 */
+  reset(): Config {
+    this.store.setSetting(SETTING_KEY, undefined);
+    this.patch = {};
+    const config = mergeConfig({});
+    this.subject.next(config);
+    return config;
+  }
+
+  close(): void {
+    this.subject.complete();
+  }
+}

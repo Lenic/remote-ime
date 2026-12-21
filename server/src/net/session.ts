@@ -1,0 +1,184 @@
+// 一个连接鉴权之后的会话（docs/architecture.md 第 2、3、6 节）：把 seg.* 等消息转成段状态机的调用，
+// 每条请求回一条消息。全是普通的同步函数，不碰网络，方便直接写测试、量延迟；网络和计时在 server.ts。
+//
+// 会话里放的东西：
+//   segs        这个连接上开着的段（segId → Segment），提交或取消就去掉；断开时全部丢掉，客户端重连后 seg.resume
+//   app         macOS 的前台应用（app.focus），没有就是 ''
+//   lastCommits 每个应用上次提交的那段文字和时间，只在内存里、过 lastCommitTtlMs 就不用（读不到光标前文字时当上下文）
+//   lastLearn   最近一次提交的学习回执，给上屏后退格撤回学习用
+//
+// 不记上屏文字：上面两样只在内存里，连接断开就没了，也不写日志。
+
+import type { Core } from '../core.ts';
+import type { LearnReceipt } from '../learn/learner.ts';
+import { Segment, SegmentClosedError, type Lang, type SegmentResult } from '../segment/index.ts';
+import { segmentOptions, type Config } from './config.ts';
+import {
+  MAX_SEGMENTS, ProtocolError, resumeOf,
+  type ClientMessage, type SegStartMsg, type ServerMessage,
+} from './protocol.ts';
+
+export interface SessionDeps {
+  core: Core;
+  /** 现在的配置（设置改了以后新开的段用新配置） */
+  config: () => Config;
+  /** 毫秒时间，测试用 */
+  now?: () => number;
+}
+
+/** 取字符串的最后 n 个字（按码点）。 */
+export function lastChars(s: string, n: number): string {
+  if (n <= 0) return '';
+  const chars = Array.from(s);
+  return chars.length <= n ? s : chars.slice(-n).join('');
+}
+
+export class Session {
+  private readonly deps: SessionDeps;
+  private readonly now: () => number;
+  private readonly segs = new Map<string, Segment>();
+  private app = '';
+  private readonly lastCommits = new Map<string, { text: string; at: number }>();
+  private lastLearn: { segId: string; receipt: LearnReceipt } | null = null;
+
+  constructor(deps: SessionDeps) {
+    this.deps = deps;
+    this.now = deps.now ?? Date.now;
+  }
+
+  /** 开着的段有几个。 */
+  get openSegments(): number {
+    return this.segs.size;
+  }
+
+  /** 处理一条鉴权之后的消息，回一条消息；出错时回 error（连接不断）。 */
+  handle(msg: ClientMessage): ServerMessage {
+    try {
+      return this.dispatch(msg);
+    } catch (err) {
+      if (err instanceof ProtocolError) return err.toMessage();
+      const segId = 'segId' in msg ? msg.segId : undefined;
+      if (err instanceof SegmentClosedError) {
+        if (segId !== undefined) this.segs.delete(segId);
+        return new ProtocolError('no_segment', '这一段已经结束', msg.seq, segId).toMessage();
+      }
+      if (err instanceof RangeError) return new ProtocolError('bad_message', err.message, msg.seq, segId).toMessage();
+      console.error('[remote-ime] 处理消息出错：', err instanceof Error ? err.stack : err);
+      return new ProtocolError('internal', '服务端内部出错', msg.seq, segId).toMessage();
+    }
+  }
+
+  /** 连接断开：丢掉所有段。 */
+  close(): void {
+    this.segs.clear();
+    this.lastLearn = null;
+    this.lastCommits.clear();
+  }
+
+  private dispatch(msg: ClientMessage): ServerMessage {
+    const { core } = this.deps;
+    switch (msg.type) {
+      case 'hello':
+        throw new ProtocolError('bad_message', '已经登录过了', msg.seq);
+      case 'ping':
+        return { type: 'pong', seq: msg.seq };
+      case 'seg.start':
+        return this.start(msg);
+      case 'seg.resume': {
+        this.checkRoom(msg.segId, msg.seq);
+        const config = this.deps.config();
+        let seg: Segment;
+        try {
+          seg = Segment.resume(core.segmentDeps, resumeOf(msg), segmentOptions(config));
+        } catch (err) {
+          if (err instanceof RangeError) throw new ProtocolError('bad_resume', err.message, msg.seq, msg.segId);
+          throw err;
+        }
+        this.segs.set(msg.segId, seg);
+        return { type: 'seg.state', seq: msg.seq, segId: msg.segId, state: seg.state() };
+      }
+      case 'seg.key':
+        return this.result(msg.seq, msg.segId, this.seg(msg.seq, msg.segId).key(msg.key));
+      case 'seg.op': {
+        const seg = this.seg(msg.seq, msg.segId);
+        const r = msg.op === 'pick' ? seg.op({ op: 'pick', index: msg.index! }) : seg.op({ op: msg.op } as Exclude<Parameters<Segment['op']>[0], { op: 'pick' }>);
+        return this.result(msg.seq, msg.segId, r);
+      }
+      case 'commit.undo': {
+        // 只管这个连接最近一次提交的那段；segId 对不上（已经又提交了别的段）就不动
+        if (this.lastLearn?.segId === msg.segId) core.undoLearn(this.lastLearn.receipt, msg.deleted);
+        return { type: 'ack', seq: msg.seq };
+      }
+      case 'app.focus':
+        this.app = msg.app;
+        return { type: 'app.lang', seq: msg.seq, app: msg.app, lang: this.enterLang(msg.app) };
+      case 'app.lang': {
+        const row = core.store.app(msg.app);
+        core.store.putApp({ id: msg.app, mode: row?.mode ?? 'last', last: msg.lang });
+        return { type: 'ack', seq: msg.seq };
+      }
+    }
+  }
+
+  /** 进入一个应用时的中英状态：按这个应用的设置；记住上次状态而又没记过时是英文（需求、架构 6.1）。 */
+  private enterLang(app: string): Lang {
+    const row = this.deps.core.store.app(app);
+    if (!row) {
+      this.deps.core.store.putApp({ id: app, mode: 'last', last: null });
+      return 'en';
+    }
+    if (row.mode === 'zh' || row.mode === 'en') return row.mode;
+    return row.last ?? 'en';
+  }
+
+  private start(msg: SegStartMsg): ServerMessage {
+    this.checkRoom(msg.segId, msg.seq);
+    const config = this.deps.config();
+    const seg = new Segment(this.deps.core.segmentDeps, {
+      ...(msg.lang ? { lang: msg.lang } : {}),
+      context: this.contextFor(msg, config),
+      ...(msg.keys ? { keys: msg.keys } : {}),
+    }, segmentOptions(config));
+    this.segs.set(msg.segId, seg);
+    return { type: 'seg.state', seq: msg.seq, segId: msg.segId, state: seg.state() };
+  }
+
+  /** 段左侧的上下文：客户端读到的光标前文字；读不到时用这个应用上次提交的那段里还在光标前的部分。 */
+  private contextFor(msg: SegStartMsg, config: Config): string {
+    if (msg.context !== undefined) return lastChars(msg.context, config.contextChars);
+    if (!msg.lastCommit) return '';
+    const last = this.lastCommits.get(this.app);
+    if (!last || this.now() - last.at > config.lastCommitTtlMs) return '';
+    const kept = Array.from(last.text).slice(0, msg.lastCommit).join('');
+    return lastChars(kept, config.contextChars);
+  }
+
+  private checkRoom(segId: string, seq: number): void {
+    if (!this.segs.has(segId) && this.segs.size >= MAX_SEGMENTS) {
+      throw new ProtocolError('too_many_segments', `同时开着的段不能超过 ${MAX_SEGMENTS} 个`, seq, segId);
+    }
+  }
+
+  private seg(seq: number, segId: string): Segment {
+    const seg = this.segs.get(segId);
+    if (!seg) throw new ProtocolError('no_segment', '没有这一段（服务端重启过，或已经提交、取消）', seq, segId);
+    return seg;
+  }
+
+  private result(seq: number, segId: string, r: SegmentResult): ServerMessage {
+    switch (r.type) {
+      case 'state':
+        return { type: 'seg.state', seq, segId, state: r.state };
+      case 'cancelled':
+        this.segs.delete(segId);
+        return { type: 'seg.cancelled', seq, segId };
+      case 'committed': {
+        this.segs.delete(segId);
+        const receipt = this.deps.core.learn(r.units, this.deps.config().autoSpace);
+        this.lastLearn = { segId, receipt };
+        this.lastCommits.set(this.app, { text: r.text, at: this.now() });
+        return { type: 'seg.committed', seq, segId, text: r.text };
+      }
+    }
+  }
+}
