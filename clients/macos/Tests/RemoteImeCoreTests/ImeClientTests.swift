@@ -332,3 +332,99 @@ final class InterceptedKeyTests: XCTestCase {
         XCTAssertEqual(client.meta, .option)
     }
 }
+
+final class LangTests: XCTestCase {
+    var clock: ManualScheduler!
+    var t: FakeTransport!
+    var client: ImeClient!
+    var owner: FakeOwner!
+    var hints: [String] = []
+
+    override func setUp() {
+        clock = ManualScheduler()
+        client = ImeClient(transport: { [unowned self] in self.t = FakeTransport(); return self.t }, password: { "pw" }, scheduler: clock)
+        owner = FakeOwner()
+        hints = []
+        client.onHint = { [unowned self] lang, link in self.hints.append("\(lang.rawValue)\(link == .online ? "" : "!")") }
+    }
+
+    func login() {
+        client.reconnect()
+        t.open()
+        t.reply(["type": "hello.ok", "seq": t.lastSeq, "version": 2, "server": ["name": "x", "version": "1"], "config": [String: Any]()])
+    }
+
+    func testPerAppModeFromServer() {
+        // 还不知道前台应用：中文
+        XCTAssertEqual(client.mode, .zh)
+        login()
+        XCTAssertEqual(hints, ["zh"], "连上时提示一下")
+        client.focus(app: "com.apple.Safari")
+        XCTAssertEqual(client.mode, .en, "服务端回之前按第一次进入是英文")
+        XCTAssertEqual(t.last["type"] as? String, "app.focus")
+        XCTAssertEqual(t.last["app"] as? String, "com.apple.Safari")
+        t.reply(["type": "app.lang", "seq": t.lastSeq, "app": "com.apple.Safari", "lang": "zh"])
+        XCTAssertEqual(client.mode, .zh)
+        XCTAssertEqual(hints, ["zh", "en", "zh"])
+        // 同一个应用再激活不重问
+        let n = t.sent.count
+        client.focus(app: "com.apple.Safari")
+        XCTAssertEqual(t.sent.count, n)
+        // 单按 Shift：没有段时切应用的状态，告诉服务端
+        client.toggleLang()
+        XCTAssertEqual(client.mode, .en)
+        XCTAssertEqual(t.last["type"] as? String, "app.lang")
+        XCTAssertEqual(t.last["lang"] as? String, "en")
+        t.reply(["type": "ack", "seq": t.lastSeq])
+        XCTAssertFalse(client.handle(key("n"), owner: owner), "英文状态下字母给应用")
+        // 换个应用再回来：本地记着
+        client.focus(app: "com.tinyspeck.slackmacgap")
+        t.reply(["type": "app.lang", "seq": t.lastSeq, "app": "com.tinyspeck.slackmacgap", "lang": "zh"])
+        client.focus(app: "com.apple.Safari")
+        XCTAssertEqual(client.mode, .en)
+        t.reply(["type": "app.lang", "seq": t.lastSeq, "app": "com.apple.Safari", "lang": "en"])
+        XCTAssertEqual(client.mode, .en)
+    }
+
+    func testReconnectRefocuses() {
+        login()
+        client.focus(app: "a")
+        t.reply(["type": "app.lang", "seq": t.lastSeq, "app": "a", "lang": "zh"])
+        t.drop()
+        XCTAssertEqual(hints.last, "zh!", "断开时提示带断开标识")
+        clock.advance(0.5)
+        t.open()
+        t.reply(["type": "hello.ok", "seq": t.lastSeq, "version": 2, "server": ["name": "x", "version": "1"], "config": [String: Any]()])
+        XCTAssertEqual(t.last["type"] as? String, "app.focus", "重连后再告诉服务端前台应用")
+        XCTAssertEqual(hints.last, "zh")
+    }
+
+    func testToggleInsideSegment() {
+        login()
+        client.focus(app: "a")
+        t.reply(["type": "app.lang", "seq": t.lastSeq, "app": "a", "lang": "zh"])
+        XCTAssertTrue(client.handle(key("n"), owner: owner))
+        client.toggleLang() // 开段的回复还没回来：排着
+        XCTAssertEqual(t.last["type"] as? String, "seg.start")
+        t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
+        XCTAssertEqual(t.last["op"] as? String, "toggleLang")
+        XCTAssertEqual(hints.last, "en")
+        t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "n"]], lang: "en"))
+        XCTAssertEqual(client.shownLang, .en)
+        XCTAssertEqual(client.mode, .zh, "段里切换不改应用的状态")
+        press("RET")
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s1", "text": "n"])
+        XCTAssertEqual(client.shownLang, .zh)
+    }
+
+    func testToggleOffline() {
+        client.toggleLang()
+        XCTAssertEqual(client.mode, .zh, "没连上时切换不起作用")
+        XCTAssertTrue(client.notice.contains("切换中英不起作用"))
+        XCTAssertEqual(hints, ["zh!"])
+    }
+
+    func press(_ name: String) {
+        _ = client.handle(key(name), owner: owner)
+    }
+}

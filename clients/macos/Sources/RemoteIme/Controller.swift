@@ -10,12 +10,26 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
     private static let notFound = NSRange(location: NSNotFound, length: NSNotFound)
 
     override func recognizedEvents(_ sender: Any!) -> Int {
-        Int(NSEvent.EventTypeMask.keyDown.rawValue)
+        Int(NSEvent.EventTypeMask([.keyDown, .flagsChanged]).rawValue)
     }
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
-        guard let event = event, event.type == .keyDown else { return false }
+        guard let event = event else { return false }
+        Ime.shared.activeController = self
         let f = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.type == .flagsChanged {
+            // 单按 Shift 切换中英（修饰键变化不吃掉，应用照常收到）
+            var m: KeyMods = []
+            if f.contains(.shift) { m.insert(.shift) }
+            if f.contains(.control) { m.insert(.control) }
+            if f.contains(.option) { m.insert(.option) }
+            if f.contains(.command) { m.insert(.command) }
+            if f.contains(.function) { m.insert(.control) } // fn 也算别的修饰键
+            if Ime.shared.shiftTap.flagsChanged(m) { Ime.shared.client.toggleLang() }
+            return false
+        }
+        guard event.type == .keyDown else { return false }
+        Ime.shared.shiftTap.keyDown()
         var mods: KeyMods = []
         if f.contains(.shift) { mods.insert(.shift) }
         if f.contains(.control) { mods.insert(.control) }
@@ -30,6 +44,15 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
         Ime.shared.client.commitComposition(owner: self)
     }
 
+    /// 输入法激活（切到这个文本框、这个应用）：告诉状态机前台是哪个应用，按应用记中英。
+    override func activateServer(_ sender: Any!) {
+        super.activateServer(sender)
+        Ime.shared.activeController = self
+        if let id = (sender as? IMKTextInput)?.bundleIdentifier() ?? textClient?.bundleIdentifier(), !id.isEmpty {
+            Ime.shared.client.focus(app: id)
+        }
+    }
+
     override func deactivateServer(_ sender: Any!) {
         Ime.shared.client.commitComposition(owner: self)
         Ime.shared.panel.hide()
@@ -39,37 +62,27 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
     // MARK: - 输入法菜单
 
     override func menu() -> NSMenu! {
-        let menu = NSMenu()
-        let status = NSMenuItem(title: Ime.shared.statusLine, action: nil, keyEquivalent: "")
-        status.isEnabled = false
-        menu.addItem(status)
-        let tap = NSMenuItem(title: Ime.shared.keyTapLine, action: nil, keyEquivalent: "")
-        tap.isEnabled = false
-        menu.addItem(tap)
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "设置服务端…", action: #selector(showSettings(_:)), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "重新连接", action: #selector(reconnect(_:)), keyEquivalent: ""))
-        if !Ime.shared.keyTap.running {
-            menu.addItem(NSMenuItem(title: "申请键盘拦截权限…", action: #selector(requestKeyTap(_:)), keyEquivalent: ""))
-        }
-        return menu
+        // 和菜单栏图标的菜单是同一份；这里的项由 IMK 发给输入控制器，所以下面几个方法名要和 MenuActions 一样
+        Ime.shared.buildMenu(target: nil)
     }
 
     @objc func showSettings(_ sender: Any?) {
-        // 菜单关掉以后再弹，免得和菜单的事件循环搅在一起
-        DispatchQueue.main.async { Ime.shared.showSettingsDialog() }
+        Ime.shared.actions.showSettings(sender)
     }
 
     @objc func requestKeyTap(_ sender: Any?) {
-        KeyTap.requestPermission()
-        // 系统已经问过一次就不再弹框：直接打开“隐私与安全性”，在“输入监控”等列表里打开 remote-ime
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
-            NSWorkspace.shared.open(url)
-        }
+        Ime.shared.actions.requestKeyTap(sender)
     }
 
     @objc func reconnect(_ sender: Any?) {
-        Ime.shared.client.reconnect()
+        Ime.shared.actions.reconnect(sender)
+    }
+
+    /// 光标那一行（屏幕坐标），光标旁的中英提示放在它下面；应用给不出时是零。
+    var caretRect: NSRect {
+        var rect = NSRect.zero
+        _ = textClient?.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+        return rect
     }
 
     // MARK: - SegmentOwner

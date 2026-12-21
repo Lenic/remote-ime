@@ -9,6 +9,8 @@
 //           重连后 seg.resume 接着编辑；服务端说没有这一段时用副本重建一次，还不行就按显示的文字上屏
 //   计时    连按两次 C-g / Esc（doubleCancelMs）在客户端算，按截下那一刻的时间
 //   心跳    每 heartbeatMs 发 ping，连续 heartbeatMisses 次没回、或者按了键 keyTimeoutMs 还没回复，就判定断开
+//   中英    没有段时的中英状态按应用记（app.focus 问服务端这个应用进入时是什么，单按 Shift 切换时 app.lang 告诉它）；
+//           段里单按 Shift 只切这一段（seg.op toggleLang），不改应用的状态
 //   失焦    系统要输入法结束这一段（点了别处、换了应用）：马上按显示的文字上屏，再让服务端提交这一段（学习），
 //           服务端回的上屏文字不再用
 
@@ -44,8 +46,26 @@ public final class ImeClient {
     /// 最近一条提示（出错、断线等）
     public private(set) var notice = ""
     public private(set) var config = Config()
-    /// 没有段时的中英状态（第 4 个 PR 按应用记）
-    public var mode: Lang = .zh
+    /// 前台应用（bundle id）；外壳在应用切换时调 focus(app:)
+    public private(set) var currentApp: String?
+    /// 每个应用现在的中英状态（服务端为准，app.focus 的回复填进来）
+    private var appModes: [String: Lang] = [:]
+    /// 还不知道前台应用时的中英状态
+    private var globalMode: Lang = .zh
+
+    /// 没有段时的中英状态：前台应用的；服务端还没回这个应用的状态时按“第一次进入是英文”。
+    public var mode: Lang {
+        get { currentApp.map { appModes[$0] ?? .en } ?? globalMode }
+        set {
+            if let a = currentApp { appModes[a] = newValue } else { globalMode = newValue }
+        }
+    }
+
+    /// 现在打字母会是什么：有段时是段的语言，没有段时是应用的状态。
+    public var shownLang: Lang { seg?.state.lang ?? mode }
+
+    /// 要在光标旁短暂提示一下中英状态：单按 Shift 切换了、换了应用、连上或断开了。
+    public var onHint: ((Lang, Link) -> Void)?
     /// 强制 M- 用哪个修饰键；nil 时按配置 macosMeta。键盘拦截没在跑时外壳设成 ⌥：
     /// 那时 ⌘ 组合键大多到不了输入法（第 0 步），所以拿不到拦截权限时 M- 自动改用 ⌥
     public var metaOverride: MetaKey? = .option
@@ -70,6 +90,12 @@ public final class ImeClient {
         case key(KeyPress, segId: String, at: TimeInterval, owner: SegmentOwner)
         /// 失焦时已经按显示的上屏了，让服务端提交这一段（学习），回的文字不用
         case detachedCommit(segId: String)
+        /// 段里单按 Shift
+        case toggleSeg(segId: String)
+        /// 问服务端这个应用进入时是中文还是英文
+        case appFocus(String)
+        /// 告诉服务端这个应用现在是中文还是英文
+        case appLang(String, Lang)
     }
 
     private struct Pending {
@@ -197,7 +223,9 @@ public final class ImeClient {
         clearTimers()
         pending = nil
         resuming = false
+        let wasOnline = link == .online
         link = .offline
+        if wasOnline { onHint?(shownLang, link) }
         if stopped {
             changed()
         } else {
@@ -266,6 +294,9 @@ public final class ImeClient {
             reconnectIndex = 0
             startTimers()
             changed()
+            onHint?(shownLang, link)
+            // 连上后先告诉服务端前台是哪个应用（重连后服务端那边的连接是新的）
+            if let app = currentApp { queue.insert(.appFocus(app), at: 0) }
             // 重连：把副本发回去接着编辑；开段的消息还没发出去的段按正常开段（排着的键里）；
             // 开段的回复没等到就断了的段（还没有任何单元）：服务端那边没有它，重新开
             if let s = seg, s.started {
@@ -304,7 +335,9 @@ public final class ImeClient {
         switch m {
         case let .segState(_, segId, state):
             if seg?.id == segId {
+                let langChanged = seg!.state.lang != state.lang && !seg!.state.units.isEmpty
                 seg!.state = state
+                if langChanged { changed() }
                 seg!.resumed = false
                 seg!.owner?.show(state, config: config)
             }
@@ -320,6 +353,14 @@ public final class ImeClient {
             }
         case let .error(_, segId, code, message):
             onError(code: code, message: message, segId: segId)
+        case let .appLang(_, app, lang):
+            // app.focus 的回复：这个应用进入时的中英状态
+            let before = appModes[app]
+            appModes[app] = lang
+            if app == currentApp && before != lang {
+                changed()
+                if seg == nil { onHint?(lang, link) }
+            }
         default:
             break
         }
@@ -409,6 +450,45 @@ public final class ImeClient {
         lastUndoLockAt = -.infinity
     }
 
+    // MARK: - 中英文
+
+    /// 前台应用换了（外壳在输入法激活、应用切换时调）：按本地记的状态先显示，再问服务端。
+    public func focus(app: String) {
+        guard app != currentApp else { return }
+        currentApp = app
+        if online {
+            queue.append(.appFocus(app))
+            drain()
+        }
+        changed()
+        if seg == nil { onHint?(mode, link) }
+    }
+
+    /// 单按 Shift（需求第 8 节）：有段时切这一段，没有段时切应用的状态并告诉服务端。
+    /// 没连上时不起作用（需求第 9 节），但也提示一下（带断开标识）。
+    public func toggleLang() {
+        guard online else {
+            notice = "没连上服务端，切换中英不起作用"
+            changed()
+            onHint?(shownLang, link)
+            return
+        }
+        if let cur = seg {
+            queue.append(.toggleSeg(segId: cur.id))
+            drain()
+            // 段的语言等服务端回了再变；先按切过去的提示
+            onHint?(cur.state.lang == .zh ? .en : .zh, link)
+            return
+        }
+        mode = mode == .zh ? .en : .zh
+        if let app = currentApp {
+            queue.append(.appLang(app, mode))
+            drain()
+        }
+        changed()
+        onHint?(mode, link)
+    }
+
     /// 系统要求结束这一段（失去焦点、换了文本框）：马上按显示的文字上屏；在线时再让服务端提交（学习），回的文字不用。
     public func commitComposition(owner: SegmentOwner?) {
         guard let cur = seg, owner == nil || cur.owner === owner else { return }
@@ -433,6 +513,12 @@ public final class ImeClient {
                 handleQueued(press, segId: segId, at: at, owner: owner)
             case let .detachedCommit(segId):
                 if online { request(.segOp(segId: segId, op: "commit", index: nil), key: false) }
+            case let .toggleSeg(segId):
+                if online, seg?.id == segId, seg!.started { request(.segOp(segId: segId, op: "toggleLang", index: nil), key: true) }
+            case let .appFocus(app):
+                if online { request(.appFocus(app: app), key: false) }
+            case let .appLang(app, lang):
+                if online { request(.appLang(app: app, lang: lang), key: false) }
             }
         }
     }

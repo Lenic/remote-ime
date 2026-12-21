@@ -201,3 +201,26 @@ final class InterceptTests: XCTestCase {
         XCTAssertTrue(KeyName.shouldIntercept(keyCode: 21, mods: [.command], hasSegment: true), "⌘4 不是截屏")
     }
 }
+
+final class ShiftTapTests: XCTestCase {
+    func testTap() {
+        var t = ShiftTap()
+        XCTAssertFalse(t.flagsChanged([.shift]))
+        XCTAssertTrue(t.flagsChanged([]), "按下松开")
+        XCTAssertFalse(t.flagsChanged([]), "松开两次只算一次")
+        // 按着 Shift 打了字母
+        XCTAssertFalse(t.flagsChanged([.shift]))
+        t.keyDown()
+        XCTAssertFalse(t.flagsChanged([]))
+        // Shift 加了别的修饰键
+        XCTAssertFalse(t.flagsChanged([.shift]))
+        XCTAssertFalse(t.flagsChanged([.shift, .command]))
+        XCTAssertFalse(t.flagsChanged([.shift]))
+        XCTAssertFalse(t.flagsChanged([]), "⌘ 先松开、Shift 后松开：按过 ⇧⌘，不算")
+        // 先按 ⌘ 再按 Shift
+        XCTAssertFalse(t.flagsChanged([.command]))
+        XCTAssertFalse(t.flagsChanged([.command, .shift]))
+        XCTAssertFalse(t.flagsChanged([.command]))
+        XCTAssertFalse(t.flagsChanged([]))
+    }
+}

@@ -152,3 +152,31 @@ extension KeyName {
         return !isSystemShortcut(keyCode: keyCode, mods: mods)
     }
 }
+
+// MARK: - 单按 Shift
+
+/// 认“单按一下 Shift”（需求第 8 节）：只按下 Shift、中间没按别的键、没加别的修饰键就松开。
+/// 外壳把修饰键变化（不含 Caps Lock）和每次按键喂进来；左右 Shift 都算。
+public struct ShiftTap: Sendable {
+    private var armed = false
+    private var prev: KeyMods = []
+
+    public init() {}
+
+    /// 修饰键变了；返回 true 表示刚刚单按了一下 Shift。
+    /// 只有从什么都没按到只按 Shift 才开始算；中间加过别的修饰键，要全松开后重来。
+    public mutating func flagsChanged(_ mods: KeyMods) -> Bool {
+        defer { prev = mods }
+        if mods == [.shift] {
+            if prev.isEmpty { armed = true }
+            return false
+        }
+        defer { armed = false }
+        return mods.isEmpty && armed
+    }
+
+    /// 按了一个键（Shift 按着的时候打大写字母不算单按）。
+    public mutating func keyDown() {
+        armed = false
+    }
+}
