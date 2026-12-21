@@ -17,11 +17,30 @@ after(async () => {
   tc.close();
 });
 
-async function connected(opts: { noContext?: boolean } = {}): Promise<ImeClient> {
+async function connected(opts: { noContext?: boolean; apps?: string[] } = {}): Promise<ImeClient> {
   const c = new ImeClient({ url: url(), password: PASSWORD, reconnect: { minMs: 50, maxMs: 200 }, ...opts });
   c.connect();
   await until(() => c.link === 'online');
+  await until(() => c.idle);
   return c;
+}
+
+/** 记下客户端发出去的消息。 */
+function spy(c: ImeClient): Record<string, unknown>[] {
+  const sent: Record<string, unknown>[] = [];
+  const ws = (c as unknown as { ws: WebSocket }).ws;
+  const orig = ws.send.bind(ws);
+  ws.send = (d: string) => {
+    sent.push(JSON.parse(d) as Record<string, unknown>);
+    orig(d);
+  };
+  return sent;
+}
+
+/** 等日志里出现匹配的一行，返回这一行。 */
+async function logged(c: ImeClient, re: RegExp): Promise<string> {
+  await until(() => c.logs.some((l) => re.test(l)));
+  return c.logs.find((l) => re.test(l))!;
 }
 
 /** 一个一个地按键，按完等所有回复回来。 */
@@ -131,19 +150,13 @@ describe('命令行模拟客户端', () => {
   test('读不到光标前文字的模拟：开段时发 lastCommit 而不是 context', async () => {
     const c = await connected({ noContext: true });
     try {
-      const sent: string[] = [];
-      const ws = (c as unknown as { ws: WebSocket }).ws;
-      const orig = ws.send.bind(ws);
-      ws.send = (d: string) => {
-        sent.push(d);
-        orig(d);
-      };
+      const sent = spy(c);
       await press(c, ...keys('nihk'), 'RET', ...keys('wo'));
-      const starts = sent.map((s) => JSON.parse(s)).filter((m) => m.type === 'seg.start');
-      assert.equal(starts[0].context, undefined);
-      assert.equal(starts[0].lastCommit, undefined);
-      assert.equal(starts[1].lastCommit, 2);
-      assert.equal(starts[1].context, undefined);
+      const starts = sent.filter((m) => m.type === 'seg.start');
+      assert.equal(starts[0]!.context, undefined);
+      assert.equal(starts[0]!.lastCommit, undefined);
+      assert.equal(starts[1]!.lastCommit, 2);
+      assert.equal(starts[1]!.context, undefined);
       await press(c, 'RET');
     } finally {
       c.stop();
@@ -196,5 +209,220 @@ describe('命令行模拟客户端', () => {
     await until(() => fatal !== '');
     assert.match(fatal, /密码/);
     assert.match(c.notice, /登录失败/);
+  });
+  test('文档有光标：段开在光标处，光标前的文字当上下文，提交的文字插在光标处', async () => {
+    const c = await connected();
+    try {
+      const sent = spy(c);
+      await press(c, 'C-\\', ...keys('abcd'), 'C-\\', '<left>', '<left>');
+      assert.equal(c.docCursor, 2);
+      await press(c, ...keys('nihk'));
+      assert.equal(view(c), '你·好|'); // 整段正好是一个系统词时拆开（架构 4.2）
+      assert.equal(sent.find((m) => m.type === 'seg.start')!.context, 'ab');
+      await press(c, 'RET');
+      assert.equal(c.doc, 'ab你好cd');
+      assert.equal(c.docCursor, 4);
+      // 文档自己的键：C-a 行首、C-e 行尾、C-d 删光标后的字
+      await press(c, 'C-a', 'C-d', 'C-e');
+      assert.equal(c.doc, 'b你好cd');
+      assert.equal(c.docCursor, 5);
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('读不到光标前文字时，lastCommit 跟着左右移动和末尾的退格走，按别的键就不发', async () => {
+    const c = await connected({ noContext: true });
+    try {
+      const sent = spy(c);
+      const starts = () => sent.filter((m) => m.type === 'seg.start');
+      await press(c, ...keys('nihkwo'), 'RET');
+      assert.equal(c.doc, '你好我');
+      // 末尾退格：上次提交的那段跟着缩短
+      await press(c, 'DEL', ...keys('tm'), 'RET');
+      assert.equal(starts()[1]!.lastCommit, 2);
+      assert.equal(c.doc, '你好天');
+      // 左右移动：光标还在这段里就跟着数
+      await press(c, ...keys('qi'), 'RET', '<left>', '<left>', '<right>', ...keys('wo'), 'RET');
+      assert.equal(c.doc, '你好天我气');
+      assert.equal(starts()[3]!.lastCommit, undefined); // “气”只有一个字，左移两次就出了这段
+      await press(c, ...keys('nihk'), 'RET', '<left>', ...keys('tm'), 'RET');
+      assert.equal(starts()[5]!.lastCommit, 1);
+      // 按了别的键（C-a）：不再发
+      await press(c, 'C-a', ...keys('tm'), 'RET');
+      assert.equal(starts()[6]!.lastCommit, undefined);
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('M-j：跳过光标前的空格；开头的分号不算；带大写字母的英文单词不转换', async () => {
+    const c = await connected();
+    try {
+      await press(c, 'C-\\', ...keys(';nihk  '), 'M-j');
+      assert.equal(view(c), '你·好|'); // 整段正好是一个系统词时拆开（架构 4.2）
+      await press(c, 'RET');
+      assert.equal(c.doc, ';你好');
+      await press(c, ...keys(' Hello'), 'M-j');
+      assert.equal(c.seg, null);
+      assert.match(c.notice, /没有要转换的字母/);
+      assert.equal(c.doc, ';你好 Hello');
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('服务端没有这一段：用副本重建一次；重建也不行就按显示的文字上屏', async () => {
+    const c = await connected();
+    try {
+      await press(c, ...keys('nihkwo'));
+      c.seg!.id = 'gone-1'; // 服务端没有这个 segId
+      await press(c, 'C-a');
+      assert.equal(view(c), '你好·我|'); // 出错的那个键丢掉，段用副本重建回来
+      await press(c, 'C-a');
+      assert.equal(view(c), '|你好·我');
+      await logged(c, /no_segment/);
+      await press(c, 'RET');
+      assert.equal(c.doc, '你好我');
+
+      await press(c, ...keys('tm'));
+      c.seg!.id = 'gone-2';
+      c.seg!.state = { ...c.seg!.state, units: [{ kind: 'hanzi', text: '天', keys: 't' }], text: '天' }; // 副本不合法
+      await press(c, 'C-a');
+      assert.equal(c.seg, null);
+      assert.equal(c.doc, '你好我天');
+      assert.match(c.notice, /已按显示的文字上屏/);
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('断线：切换中英不起作用；断开那一刻排着的回车按副本上屏', async () => {
+    const c = await connected();
+    try {
+      await press(c, ...keys('tmqi'));
+      // 模拟按键超时：在等回复时又按了回车，然后判定断开
+      const priv = c as unknown as { queue: string[]; pending: unknown; goOffline(why: string): void };
+      priv.pending = { seq: 999, at: 0, key: true, label: 'x' };
+      priv.queue.push('RET');
+      priv.goOffline('测试');
+      assert.equal(c.link, 'offline');
+      assert.equal(c.seg, null);
+      assert.equal(c.doc, '天气');
+      await press(c, 'C-\\');
+      assert.equal(c.mode, 'zh');
+      assert.match(c.logs.at(-1)!, /切换中英不起作用/);
+      await until(() => c.link === 'online', 5000);
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('配置推送：日志写出改了什么，心跳间隔变了就重开计时器', async () => {
+    const c = await connected();
+    try {
+      assert.equal(c.timerIntervals, '5000/1000');
+      tc.config.set({ heartbeatMs: 2000, perPage: 7 });
+      await until(() => c.config.heartbeatMs === 2000);
+      assert.equal(c.timerIntervals, '2000/1000');
+      const line = await logged(c, /配置推送/);
+      assert.match(line, /heartbeatMs 5000 → 2000/);
+      assert.match(line, /perPage 5 → 7/);
+    } finally {
+      tc.config.reset();
+      c.stop();
+    }
+  });
+
+  test('模拟应用：进入时的中英听服务端，切换时发 app.lang；切换应用时提交段，每个应用一份文档', async () => {
+    const a = 'com.example.cli-a';
+    const b = 'com.example.cli-b';
+    const c = await connected({ apps: [a, b] });
+    try {
+      assert.equal(c.mode, 'en'); // 第一次进入是英文
+      await press(c, 'C-\\');
+      assert.equal(c.mode, 'zh');
+      await until(() => tc.core.store.app(a)?.last === 'zh');
+      await press(c, ...keys('nihk'));
+      c.switchApp();
+      await until(() => c.idle && c.app.id === b);
+      assert.equal(c.apps[0]!.chars.join(''), '你好'); // 切走前按显示的提交了
+      assert.equal(c.mode, 'en');
+      await press(c, ...keys('hi'));
+      assert.equal(c.doc, 'hi');
+      c.switchApp();
+      await until(() => c.idle && c.app.id === a);
+      assert.equal(c.mode, 'zh'); // 记住了上次的中文
+      assert.equal(c.doc, '你好');
+      await logged(c, new RegExp(`前台应用 ${a.replace(/\./g, '\\.')} → 进入时中文`));
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('Shift+Delete 是 M-S-d 的备用键：把高亮的词从词库删掉', async () => {
+    const c = await connected();
+    try {
+      await press(c, ...keys('nihkwo'), 'C-a');
+      assert.equal(c.seg!.state.candidates!.items[0]!.text, '你好');
+      await press(c, 'S-<delete>');
+      assert.ok(tc.core.store.isHidden('ni hao', '你好'));
+      await press(c, 'C-g', 'C-g');
+    } finally {
+      tc.core.store.unhide('ni hao', '你好');
+      c.stop();
+    }
+  });
+
+  test('日志：每个操作一行，写段、候选、上屏和延迟', async () => {
+    const c = await connected();
+    try {
+      await press(c, ...keys('vhsjfg'), 'M-b', '2', 'RET');
+      const lines = c.logs.slice(-9);
+      assert.match(lines[0]!, /^v 开段 s\d+，光标前没有字 → v\|\s+[\d.]+ms$/);
+      assert.match(lines[6]!, /^M-b → 张三·\|风 {3}候选 1\/\d+: \*1\.\S+ 2\.\S+/);
+      assert.match(lines.at(-1)!, /^RET → 上屏「张三\S」/);
+      await press(c, ...keys('ni'), 'C-g', 'C-g');
+      assert.match(c.logs.at(-1)!, /^C-g（连按两次） → 取消整段/);
+      await press(c, ...keys('ni'), 'TAB');
+      assert.equal(c.logs.at(-1), 'TAB → 段里不起作用');
+      await press(c, 'C-g', 'C-g');
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('查询：客户端这边的直接答，服务端的排在按键后面问', async () => {
+    const c = await connected();
+    try {
+      await press(c, ...keys('nihkwo'), 'C-a', 'SPC');
+      const from = c.logs.length;
+      c.query('seg');
+      c.query('locks');
+      c.query('cand');
+      c.query('ctx');
+      c.query('config perPage');
+      c.query('link');
+      c.query('word nihk');
+      c.query('segs');
+      c.query('nope');
+      await until(() => c.idle);
+      const out = c.logs.slice(from).join('\n');
+      assert.match(out, /\? seg\n {2}s\d+ 中文 光标在第 2 个单元前 {2}显示「你好我」\n {2}你\(ni,锁1首\) 好\(hk,锁1\) ·我\(wo\)/);
+      assert.match(out, /\? locks\n {2}锁1「你好」/);
+      assert.match(out, /\? cand\n {2}候选 1\/\d+: \*1\.我/);
+      assert.match(out, /\? ctx\n {2}光标前没有字/);
+      assert.match(out, /perPage = 5/);
+      assert.match(out, /\? link\n {2}online/);
+      assert.match(out, /\? word nihk\n {2}code: nihk\n {2}readings: ni hao\n {2}lexicon: \{text=你好/);
+      assert.match(out, /\? segs\n {2}\{segId=s\d+ state=/);
+      assert.match(out, /\? nope：不认识的查询/);
+      await press(c, 'RET');
+      c.query('learned');
+      await until(() => c.idle);
+      assert.match(c.logs.slice(-6).join('\n'), /\? learned\n {2}segId: s\d+\n {2}length: 3\n {2}deleted: 0\n {2}changes: \{kind=word/);
+    } finally {
+      c.stop();
+    }
   });
 });

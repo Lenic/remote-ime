@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { parseKeys, printable } from '../../src/cli/keys.ts';
+import { expandKeys, parseKeys, printable } from '../../src/cli/keys.ts';
 
 test('字母、汉字、空格、回车、退格、Tab、Ctrl 组合', () => {
   assert.deepEqual(parseKeys('ab喜 '), ['a', 'b', '喜', 'SPC']);
@@ -32,4 +32,14 @@ test('可打印的按键', () => {
   assert.equal(printable('，'), '，');
   assert.equal(printable('C-a'), null);
   assert.equal(printable('<left>'), null);
+});
+
+test('Shift+Delete 记成 S-<delete>（删词的备用键），别的修饰键不管', () => {
+  assert.deepEqual(parseKeys('\x1b[3;2~\x1b[3;5~\x1b[5;2~'), ['S-<delete>', '<delete>', '<prior>']);
+});
+
+test('--keys 的写法：按键名一个一个，连着的字符逐个按', () => {
+  assert.deepEqual(expandKeys('vhsjfg M-b 1 RET'), ['v', 'h', 's', 'j', 'f', 'g', 'M-b', '1', 'RET']);
+  assert.deepEqual(expandKeys('  C-\\ hi SPC <left> M-S-d S-<delete> <sleep:600> '), ['C-\\', 'h', 'i', 'SPC', '<left>', 'M-S-d', 'S-<delete>', '<sleep:600>']);
+  assert.deepEqual(expandKeys(''), []);
 });

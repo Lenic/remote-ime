@@ -1,21 +1,53 @@
 // 命令行模拟客户端的逻辑（不碰终端，方便写测试）：照真实客户端的分工来，验证协议，
-// 也让人不用 Emacs 或 macOS 客户端就能在终端里打字（docs/architecture.md 第 2、3、6 节）。
+// 也让人不用 Emacs 或 macOS 客户端就能在终端里打字、调试服务端（docs/architecture.md 第 2、3、6 节）。
 //
-//   截键    客户端自己判断：有段时所有键都截下；没有段时只有中文状态下的字母、反引号、M-j 开启一段
+//   截键    客户端自己判断：有段时所有键都截下；没有段时只有中文状态下的字母、反引号、M-j 开启一段，
+//           其余键交给模拟的文档（应用自己的按键：移光标、删字、换行、输入字符）
+//   文档    每个模拟的应用一份文档和光标；段画在文档光标处，提交的文字插在那里，光标前的文字是上下文
 //   计时    连按两次 C-g（doubleCancelMs）、上屏后退格撤回学习（undoWindowMs）都在客户端
-//   副本    最近一次收到的段状态；断线时 Enter 按副本原样上屏，单按 C-g 丢掉，重连后 seg.resume 接着编辑
+//   副本    最近一次收到的段状态；断线时 Enter 按副本原样上屏，单按 C-g 丢掉，重连后 seg.resume 接着编辑；
+//           服务端说没有这一段时用副本重建一次，还不行就按显示的文字上屏
 //   心跳    每 heartbeatMs 发 ping，连续 heartbeatMisses 次没回、或者按了键 keyTimeoutMs 还没回复，就判定断开
+//   应用    给了应用列表（--app）时模拟 macOS：连上和切换应用时发 app.focus，按回复定中英；切换中英时发 app.lang
+//   日志    每个操作一行（按了什么 → 段、候选、上屏、延迟），排版在 log.ts；只给界面显示，不写文件
+//   查询    query()：客户端这边的（段、候选、锁定、上下文、配置、连接、应用）直接答，服务端的发 query 消息
 //
 // 按键名用 Emacs 的写法（见 keys.ts）。终端里没法单按 Shift，切换中英文用 C-\（Emacs 的 toggle-input-method）。
 // 为了简单，按键一个一个发：上一个回复回来之前，后面的键先排队（本机往返在毫秒级，打字感觉不到）。
 
-import type { ClientMessage, Config, ServerMessage } from '../../../server/src/net/index.ts';
-import type { SegmentOpName, SegmentState } from '../../../server/src/segment/index.ts';
-import { DEFAULT_CONFIG, PROTOCOL_VERSION } from '../../../server/src/net/index.ts';
+import type { ClientMessage, Config, QueryKind, ServerMessage } from '../../../server/src/net/index.ts';
+import type { Lang, SegmentOpName, SegmentState } from '../../../server/src/segment/index.ts';
+import { DEFAULT_CONFIG, PROTOCOL_VERSION, QUERY_KINDS } from '../../../server/src/net/index.ts';
 import { printable } from './keys.ts';
+import { candLine, compact, contextNote, formatResult, lockGroups, segLine, stateLine, unitDetail } from './log.ts';
 
 /** 切换中英文的键：终端里没法单按 Shift，用 Emacs 的 C-\ 代替。 */
 export const TOGGLE_KEY = 'C-\\';
+
+/**
+ * 终端里的备用键（服务端键位表里没有这个键时才用）：没把 Option 当 Meta 的终端发不出 M-S-d，
+ * 用 Shift+Delete 删词（Shift 表示“上方”，和 M-S-d 一样）。
+ */
+export const LOCAL_KEYS: Readonly<Record<string, SegmentOpName>> = { 'S-<delete>': 'deleteWord' };
+
+/** 内部排队用的动作（不是按键；parseKeys 不会产生 << 开头的名字）。 */
+const SWITCH_APP = '<<switch-app>>';
+const FOCUS = '<<focus>>';
+const QUERY = '<<query>>';
+
+/** 客户端这边答的查询（不用问服务端）。 */
+export const LOCAL_QUERIES = ['seg', 'cand', 'locks', 'ctx', 'config', 'link', 'apps', 'help'] as const;
+
+/** 日志最多留几行。 */
+export const MAX_LOGS = 500;
+
+export const QUERY_HELP = [
+  '查询（C-q 后输入，回车执行）：',
+  '  seg 段的每个单元  cand 整个候选条  locks 锁定的词（按先后）  ctx 下次开段发的上下文',
+  '  config [项]  配置  link 连接  apps 模拟的应用',
+  '  word <双拼编码|汉字> 词库里的这个词  learned 上次提交学了什么  stats 用户词库条数',
+  '  app [bundle id] 应用的中英设置  segs 服务端开着的段',
+];
 
 export type Link = 'connecting' | 'online' | 'offline';
 
@@ -27,8 +59,12 @@ export interface ClientOptions {
   password: string;
   /** 读不到光标前文字的模拟：不发 context，改发 lastCommit，让服务端用上次提交的那段 */
   noContext?: boolean;
+  /** 模拟的应用（macOS 的 bundle id）；给了就发 app.focus / app.lang，每个应用一份文档 */
+  apps?: string[];
   /** 毫秒时间，测试用 */
   now?: () => number;
+  /** 每条日志（也存在 logs 里） */
+  onLog?: (line: string) => void;
   /** 状态变了（要重画） */
   onChange?: () => void;
   /** 密码错、协议版本不对这类没法自动恢复的错误 */
@@ -42,22 +78,39 @@ interface Pending {
   at: number;
   /** 发的是不是按键（只有按键按 keyTimeoutMs 判断断开） */
   key: boolean;
+  /** 日志里这个请求写成什么（按了什么键、做了什么） */
+  label: string;
+}
+
+/** 一个模拟的应用：自己的文档、光标（在第几个字前面）和中英状态。 */
+export interface AppDoc {
+  id: string;
+  chars: string[];
+  cursor: number;
+  mode: Lang;
+  /**
+   * 读不到光标前文字时发的 lastCommit（架构 6.2）：上次提交的那段还剩 len 个字，光标前有其中 keep 个。
+   * 只按过退格（光标在这段末尾）、左右移动且光标仍在这段里时保留，按别的键就丢掉。
+   */
+  last: { keep: number; len: number } | null;
 }
 
 export class ImeClient {
   // ---- 给界面看的状态 ----
   link: Link = 'connecting';
-  /** 没有段时的中英状态 */
-  mode: 'zh' | 'en' = 'zh';
-  /** 已经上屏的文字（模拟的文档） */
-  doc = '';
-  /** 开着的段：id、最近一次收到的状态（副本）、开段时的上下文 */
-  seg: { id: string; state: SegmentState; context?: string } | null = null;
+  /** 开着的段：id、最近一次收到的状态（副本）、开段时的上下文、是否已经用副本重建过 */
+  seg: { id: string; state: SegmentState; context?: string; resumed?: boolean } | null = null;
   config: Config = structuredClone(DEFAULT_CONFIG) as Config;
   /** 最近一条提示（出错、断线等） */
   notice = '';
   /** 最近一次按键往返的毫秒数 */
   lastRtt: number | null = null;
+  /** 模拟的应用；没给 apps 时只有一个 id 为空串的文档，不发应用消息 */
+  readonly apps: AppDoc[];
+  /** 前台应用是 apps 里的第几个 */
+  appIndex = 0;
+  /** 最近的日志，最多 MAX_LOGS 行 */
+  readonly logs: string[] = [];
 
   private readonly opts: ClientOptions;
   private readonly now: () => number;
@@ -69,21 +122,53 @@ export class ImeClient {
   private lastUndoLockAt = -Infinity;
   /** 上屏后退格撤回学习：最近一次提交的段、从它末尾删了几个字、上次按退格（或上屏）的时间 */
   private undo: { segId: string; length: number; deleted: number; at: number } | null = null;
-  /** noContext 时：上次提交的那段还有几个字在光标前 */
-  private lastCommitKeep = 0;
   private pingOutstanding = false;
   private missed = 0;
   private timers: ReturnType<typeof setInterval>[] = [];
+  /** 计时器按哪个间隔开的（配置推送改了就重开） */
+  private timerConfig = '';
   private reconnectDelay: number;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
-  private helloSeq = -1;
   private resuming = false;
+  private readonly queries: string[] = [];
 
   constructor(opts: ClientOptions) {
     this.opts = opts;
     this.now = opts.now ?? (() => performance.now());
     this.reconnectDelay = opts.reconnect?.minMs ?? 500;
+    const ids = opts.apps?.length ? opts.apps : [''];
+    // 模拟应用时第一次进入是英文（需求第 8 节），连上后按服务端回的 app.lang 定；不模拟应用时是中文
+    this.apps = ids.map((id) => ({ id, chars: [], cursor: 0, mode: opts.apps?.length ? 'en' : 'zh', last: null }));
+  }
+
+  /** 前台应用。 */
+  get app(): AppDoc {
+    return this.apps[this.appIndex]!;
+  }
+
+  /** 是否模拟应用（发 app.focus / app.lang）。 */
+  get appsOn(): boolean {
+    return Boolean(this.opts.apps?.length);
+  }
+
+  /** 前台应用的文档文字。 */
+  get doc(): string {
+    return this.app.chars.join('');
+  }
+
+  /** 前台应用的文档光标（在第几个字前面）。 */
+  get docCursor(): number {
+    return this.app.cursor;
+  }
+
+  /** 没有段时的中英状态（前台应用的）。 */
+  get mode(): Lang {
+    return this.app.mode;
+  }
+
+  set mode(m: Lang) {
+    this.app.mode = m;
   }
 
   // ---------- 连接 ----------
@@ -95,7 +180,7 @@ export class ImeClient {
     const ws = new WebSocket(this.opts.url);
     this.ws = ws;
     ws.onopen = () => {
-      this.helloSeq = this.sendRaw({ type: 'hello', version: PROTOCOL_VERSION, client: { name: 'cli', version: '0.2.0' }, password: this.opts.password });
+      this.sendRaw({ type: 'hello', version: PROTOCOL_VERSION, client: { name: 'cli', version: '0.2.0' }, password: this.opts.password });
     };
     ws.onmessage = (e) => {
       if (ws !== this.ws) return;
@@ -128,6 +213,7 @@ export class ImeClient {
   private clearTimers(): void {
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
+    this.timerConfig = '';
   }
 
   private goOffline(why: string): void {
@@ -137,21 +223,27 @@ export class ImeClient {
     ws?.close();
     this.clearTimers();
     this.pending = null;
-    this.queue.length = 0;
     this.resuming = false;
     this.link = 'offline';
     this.notice = `${why}，${Math.round(this.reconnectDelay / 100) / 10} 秒后重连`;
+    this.log(`断开：${this.notice}${this.seg ? `；段留着：${segLine(this.seg.state)}` : ''}`);
     this.changed();
-    if (this.stopped) return;
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      this.connect();
-    }, this.reconnectDelay);
-    this.reconnectDelay = Math.min(this.reconnectDelay * 2, this.opts.reconnect?.maxMs ?? 8000);
+    if (!this.stopped) {
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = null;
+        this.connect();
+      }, this.reconnectDelay);
+      this.reconnectDelay = Math.min(this.reconnectDelay * 2, this.opts.reconnect?.maxMs ?? 8000);
+    }
+    // 断开前排着的键按断线的规则处理（回车按副本上屏、C-g 取消、其余不起作用），不悄悄丢掉
+    this.drain();
   }
 
+  /** 心跳和按键超时的计时器；配置推送改了间隔时重开。 */
   private startTimers(): void {
     this.clearTimers();
+    const { heartbeatMs, keyTimeoutMs } = this.config;
+    this.timerConfig = `${heartbeatMs}/${keyTimeoutMs}`;
     // 心跳
     this.timers.push(setInterval(() => {
       if (this.pingOutstanding) {
@@ -160,13 +252,18 @@ export class ImeClient {
       }
       this.pingOutstanding = true;
       this.sendRaw({ type: 'ping' });
-    }, this.config.heartbeatMs));
+    }, heartbeatMs));
     // 按键超时
     this.timers.push(setInterval(() => {
       if (this.pending?.key && this.now() - this.pending.at > this.config.keyTimeoutMs) {
         this.goOffline(`按键 ${this.config.keyTimeoutMs} 毫秒没有回复`);
       }
-    }, Math.max(50, Math.floor(this.config.keyTimeoutMs / 4))));
+    }, Math.max(50, Math.floor(keyTimeoutMs / 4))));
+  }
+
+  /** 现在的心跳间隔和按键超时（测试用）。 */
+  get timerIntervals(): string {
+    return this.timerConfig;
   }
 
   private sendRaw(m: Outgoing): number {
@@ -175,14 +272,33 @@ export class ImeClient {
     return seq;
   }
 
-  private request(m: Outgoing, key = true): void {
+  private request(m: Outgoing, key: boolean, label: string): void {
     const seq = this.sendRaw(m);
-    this.pending = { seq, at: this.now(), key };
+    this.pending = { seq, at: this.now(), key, label };
+  }
+
+  private log(line: string): void {
+    this.logs.push(line);
+    if (this.logs.length > MAX_LOGS) this.logs.splice(0, this.logs.length - MAX_LOGS);
+    this.opts.onLog?.(line);
+  }
+
+  /** 把副本整份发回去，让服务端重建这一段（重连后，或服务端说没有这一段时）。 */
+  private resume(label: string): void {
+    const seg = this.seg!;
+    const s = seg.state;
+    this.resuming = true;
+    this.request({
+      type: 'seg.resume', segId: seg.id, lang: s.lang, cursor: s.cursor,
+      ...(seg.context !== undefined ? { context: seg.context } : {}),
+      units: s.units.map((u) => ({ kind: u.kind, text: u.text, ...(u.keys ? { keys: u.keys } : {}), ...(u.lockId !== undefined ? { lockId: u.lockId } : {}), ...(u.edited ? { edited: true as const } : {}) })),
+    }, true, label);
   }
 
   private receive(m: ServerMessage): void {
     switch (m.type) {
       case 'hello.ok':
+        this.log(`已连接 ${m.server.name} ${m.server.version}（协议 ${m.version}）`);
         this.config = m.config;
         this.link = 'online';
         this.notice = '';
@@ -190,22 +306,16 @@ export class ImeClient {
         this.pingOutstanding = false;
         this.reconnectDelay = this.opts.reconnect?.minMs ?? 500;
         this.startTimers();
-        if (this.seg) {
-          // 重连：把副本发回去接着编辑
-          const s = this.seg.state;
-          this.resuming = true;
-          this.request({
-            type: 'seg.resume', segId: this.seg.id, lang: s.lang, cursor: s.cursor,
-            ...(this.seg.context !== undefined ? { context: this.seg.context } : {}),
-            units: s.units.map((u) => ({ kind: u.kind, text: u.text, ...(u.keys ? { keys: u.keys } : {}), ...(u.lockId !== undefined ? { lockId: u.lockId } : {}), ...(u.edited ? { edited: true as const } : {}) })),
-          });
-        }
+        // 模拟 macOS：连上后先告诉服务端前台是哪个应用（重连后服务端已经忘了），排在别的键前面
+        if (this.appsOn) this.queue.unshift(FOCUS);
+        if (this.seg) this.resume('重连后用副本重建段'); // 重连：把副本发回去接着编辑
         this.changed();
         this.drain();
         return;
       case 'hello.err':
         this.stopped = true;
         this.notice = `登录失败：${m.message}`;
+        this.log(`登录失败 ${m.code}：${m.message}`);
         this.changed();
         this.opts.onFatal?.(m.message);
         this.stop();
@@ -214,36 +324,68 @@ export class ImeClient {
         this.pingOutstanding = false;
         this.missed = 0;
         return;
-      case 'config':
+      case 'config': {
+        const changed = (Object.keys(m.config) as (keyof Config)[])
+          .filter((k) => JSON.stringify(m.config[k]) !== JSON.stringify(this.config[k]))
+          .map((k) => `${k} ${compact(this.config[k])} → ${compact(m.config[k])}`);
+        this.log(`配置推送：${changed.join('；') || '没有变化'}`);
         this.config = m.config;
         this.notice = '配置已更新';
+        // 心跳、按键超时的间隔变了就按新的重开计时器
+        if (this.link === 'online' && this.timerConfig !== `${m.config.heartbeatMs}/${m.config.keyTimeoutMs}`) this.startTimers();
         this.changed();
         return;
+      }
       default:
         break;
     }
     if (!('seq' in m) || m.seq === undefined || m.seq !== this.pending?.seq) return; // 过期的回复丢掉
-    if (this.pending.key) this.lastRtt = this.now() - this.pending.at;
+    const { label, key } = this.pending;
+    if (key) this.lastRtt = this.now() - this.pending.at;
+    const rtt = key && this.lastRtt !== null ? `   ${this.lastRtt.toFixed(1)}ms` : '';
     this.pending = null;
     this.resuming = false;
     switch (m.type) {
       case 'seg.state':
-        if (this.seg?.id === m.segId) this.seg.state = m.state;
+        if (this.seg?.id === m.segId) {
+          this.seg.state = m.state;
+          this.seg.resumed = false;
+          this.log(`${label} → ${stateLine(m.state)}${rtt}`);
+        }
         break;
       case 'seg.committed':
         if (this.seg?.id === m.segId) {
           this.seg = null;
           this.insert(m.text);
-          this.undo = { segId: m.segId, length: Array.from(m.text).length, deleted: 0, at: this.now() };
-          this.lastCommitKeep = Array.from(m.text).length;
+          const length = Array.from(m.text).length;
+          this.undo = { segId: m.segId, length, deleted: 0, at: this.now() };
+          this.app.last = length ? { keep: length, len: length } : null;
+          this.log(`${label} → 上屏「${m.text.replace(/\n/g, '⏎')}」${rtt}`);
         }
         break;
       case 'seg.cancelled':
-        if (this.seg?.id === m.segId) this.seg = null;
+        if (this.seg?.id === m.segId) {
+          this.seg = null;
+          this.log(`${label} → 取消整段${rtt}`);
+        }
         break;
+      case 'ack':
+        this.log(label);
+        break;
+      case 'query.result':
+        this.log(label);
+        for (const line of formatResult(m.what, m.result)) this.log(line);
+        break;
+      case 'app.lang': {
+        // app.focus 的回复：这个应用进入时的中英状态
+        const a = this.apps.find((x) => x.id === m.app);
+        if (a) a.mode = m.lang;
+        this.log(`${label} → 进入时${m.lang === 'zh' ? '中文' : '英文'}`);
+        break;
+      }
       case 'error':
-        this.notice = `服务端：${m.message}`;
-        if ((m.code === 'no_segment' || m.code === 'bad_resume') && this.seg?.id === m.segId) this.seg = null;
+        this.log(`${label} → 出错 ${m.code}：${m.message}${rtt}`);
+        this.onError(m.code, m.message, m.segId);
         break;
       default:
         break;
@@ -252,12 +394,118 @@ export class ImeClient {
     this.drain();
   }
 
+  /** 出错：服务端没有这一段时用副本重建一次，还不行就按显示的文字上屏，不丢已经打的字。 */
+  private onError(code: string, message: string, segId: string | undefined): void {
+    const seg = this.seg;
+    if (seg && segId === seg.id && code === 'no_segment' && !seg.resumed) {
+      seg.resumed = true;
+      // 出错那个键之后排着的键是照旧的显示按的，丢掉（切换应用这种动作留着）
+      const keep = this.queue.filter((k) => k.startsWith('<<'));
+      this.queue.length = 0;
+      this.queue.push(...keep);
+      this.notice = '服务端没有这一段，用副本重建';
+      this.resume('服务端没有这一段，用副本重建');
+      return;
+    }
+    if (seg && segId === seg.id && (code === 'no_segment' || code === 'bad_resume')) {
+      this.seg = null;
+      this.insert(seg.state.text, true);
+      this.notice = `服务端没法接着编辑这一段（${message}），已按显示的文字上屏`;
+      this.log(`没法重建，按显示的上屏「${seg.state.text}」`);
+      return;
+    }
+    this.notice = `服务端：${message}`;
+  }
+
   // ---------- 按键 ----------
 
   /** 按了一个键（按键名见 keys.ts）。 */
   key(name: string): void {
     this.queue.push(name);
     this.drain();
+  }
+
+  /**
+   * 切换到下一个模拟的应用（模拟 macOS 换前台应用，不是输入法的按键）：
+   * 有段就按显示的提交（和失去焦点时一样），停止撤回学习、丢掉 lastCommit，再发 app.focus。
+   */
+  switchApp(): void {
+    if (this.apps.length < 2) {
+      this.notice = '只有一个应用：用 --app 给几个应用的 bundle id';
+      this.changed();
+      return;
+    }
+    this.key(SWITCH_APP);
+  }
+
+  /**
+   * 查询（见 QUERY_HELP）：客户端这边的直接写进日志；服务端的排在按键后面发 query 消息，结果回来写进日志。
+   */
+  query(cmd: string): void {
+    const text = cmd.trim();
+    if (!text) return;
+    const [what = '', ...rest] = text.split(/\s+/);
+    const arg = rest.join(' ');
+    if ((LOCAL_QUERIES as readonly string[]).includes(what)) {
+      this.log(`? ${text}`);
+      for (const line of this.localQuery(what, arg)) this.log(`  ${line}`);
+      this.changed();
+      return;
+    }
+    if (!(QUERY_KINDS as readonly string[]).includes(what)) {
+      this.log(`? ${text}：不认识的查询，可以查 ${[...LOCAL_QUERIES, ...QUERY_KINDS].join(' ')}`);
+      this.changed();
+      return;
+    }
+    this.queries.push(text);
+    this.key(QUERY);
+  }
+
+  private localQuery(what: string, arg: string): string[] {
+    const seg = this.seg;
+    switch (what) {
+      case 'seg':
+        if (!seg) return ['没有段'];
+        return [
+          `${seg.id} ${seg.state.lang === 'zh' ? '中文' : '英文'} 光标在第 ${seg.state.cursor} 个单元前  显示「${seg.state.text}」`,
+          seg.state.units.map(unitDetail).join(' ') || '（空）',
+        ];
+      case 'cand':
+        if (!seg?.state.candidates) return ['没有候选条'];
+        return [candLine(seg.state.candidates), `  高亮第 ${seg.state.candidates.highlight + 1} 个，每页 ${this.config.perPage} 个`];
+      case 'locks': {
+        if (!seg) return ['没有段'];
+        const groups = lockGroups(seg.state);
+        return groups.length ? groups.map((g) => `锁${g.id}「${g.text}」${g.edited ? ' 改过' : ''}`) : ['没有锁定的字'];
+      }
+      case 'ctx': {
+        const a = this.app;
+        if (this.opts.noContext) return [a.last ? `lastCommit=${a.last.keep}（上次提交的那段还剩 ${a.last.len} 个字）` : '不发 lastCommit（没有可用的上次提交）'];
+        const context = a.chars.slice(Math.max(0, a.cursor - this.config.contextChars), a.cursor).join('');
+        return [contextNote(context, undefined)];
+      }
+      case 'config': {
+        if (arg) {
+          const v = (this.config as unknown as Record<string, unknown>)[arg];
+          return [v === undefined ? `没有配置项 ${arg}` : `${arg} = ${compact(v)}`];
+        }
+        const { keymap, ...rest } = this.config;
+        return [
+          Object.entries(rest).map(([k, v]) => `${k}=${compact(v)}`).join(' '),
+          `keymap: ${Object.entries(keymap).map(([op, keys]) => `${op}=${keys.join('/')}`).join(' ')}`,
+        ];
+      }
+      case 'link':
+        return [
+          `${this.link}${this.resuming ? '（正在重建段）' : ''}  ${this.opts.url}  上次按键往返 ${this.lastRtt === null ? '无' : `${this.lastRtt.toFixed(1)}ms`}`,
+          `在等回复：${this.pending ? `#${this.pending.seq} ${this.pending.label}` : '无'}  排队 ${this.queue.length} 个  心跳漏了 ${this.missed} 次  计时器 ${this.timerConfig || '未开'}`,
+        ];
+      case 'apps':
+        if (!this.appsOn) return ['没有模拟应用（用 --app 给几个 bundle id）'];
+        return this.apps.map((a, i) => `${i === this.appIndex ? '▸' : ' '} ${a.id} ${a.mode === 'zh' ? '中' : '英'} 文档 ${a.chars.length} 字`);
+      default:
+        return QUERY_HELP;
+    }
   }
 
   /** 排队的键是否都处理完了（测试用）。 */
@@ -273,59 +521,109 @@ export class ImeClient {
     }
   }
 
+  private get online(): boolean {
+    return this.link === 'online' && !this.resuming;
+  }
+
   private handleKey(name: string): void {
-    const online = this.link === 'online' && !this.resuming;
+    const online = this.online;
+    if (name === FOCUS) {
+      if (online && this.appsOn) this.request({ type: 'app.focus', app: this.app.id }, false, `前台应用 ${this.app.id}`);
+      return;
+    }
+    if (name === SWITCH_APP) return this.doSwitchApp();
+    if (name === QUERY) {
+      const text = this.queries.shift()!;
+      if (this.link !== 'online') {
+        this.log(`? ${text}：没连上服务端，查不了`);
+        return;
+      }
+      const [what = '', ...rest] = text.split(/\s+/);
+      return this.request({ type: 'query', what: what as QueryKind, ...(rest.length ? { arg: rest.join(' ') } : {}) }, false, `? ${text}`);
+    }
     if (name !== 'DEL') this.undo = null;
     if (this.seg) return online ? this.segKey(name) : this.offlineSegKey(name);
 
     // 没有段
     if (name === TOGGLE_KEY) {
+      if (!online) {
+        this.notice = '没连上服务端，切换中英不起作用';
+        this.log(`${name}（断线）→ 切换中英不起作用`);
+        return;
+      }
       this.mode = this.mode === 'zh' ? 'en' : 'zh';
+      const to = this.mode === 'zh' ? '中文' : '英文';
+      if (this.appsOn) this.request({ type: 'app.lang', app: this.app.id, lang: this.mode }, false, `${name} → ${to}（告诉服务端 ${this.app.id} 现在是${to}）`);
+      else this.log(`${name} → ${to}`);
       return;
     }
     const ch = printable(name);
-    if (online && this.mode === 'zh' && ch && /^[a-z]$/.test(ch)) return this.startSeg({ keys: ch });
-    if (online && ch === this.config.englishKey) return this.startSeg({ lang: 'en' });
-    if (online && name === 'M-j') {
-      // 光标左边第一段英文字母，往左到行首、空格或汉字为止
-      const m = /[a-z;]+$/.exec(this.doc);
-      if (m) {
-        this.doc = this.doc.slice(0, m.index);
-        this.lastCommitKeep = 0;
-        return this.startSeg({ keys: m[0] });
-      }
-      return;
-    }
-    if (name === 'DEL') return this.backspace();
-    if (name === 'RET') return this.insert('\n', true);
-    if (ch) return this.insert(ch, true);
+    if (online && this.mode === 'zh' && ch && /^[a-z]$/.test(ch)) return this.startSeg({ keys: ch }, name);
+    if (online && ch === this.config.englishKey) return this.startSeg({ lang: 'en' }, name);
+    if (name === 'M-j') return this.convertAtPoint();
+    this.docKey(name);
   }
 
-  private startSeg(start: { keys?: string; lang?: 'zh' | 'en' }): void {
+  /**
+   * M-j：把光标前的字母转成一段（需求第 8 节，和 Emacs 客户端同一个规则）：先跳过空格和 Tab，
+   * 再往前取连续的字母和分号；开头的分号不算（只能是音节的第二个键）；带大写字母的是英文单词，不转换。
+   * 跳过的空白和字母一起换成段。英文状态下也一样。
+   */
+  private convertAtPoint(): void {
+    if (!this.online) {
+      this.notice = this.link === 'connecting' ? '正在连接服务端，连上后再按一次' : '没连上服务端';
+      this.log(`M-j → ${this.notice}`);
+      return;
+    }
+    const a = this.app;
+    let i = a.cursor;
+    while (i > 0 && (a.chars[i - 1] === ' ' || a.chars[i - 1] === '\t')) i--;
+    const codeEnd = i;
+    while (i > 0 && /^[a-zA-Z;]$/.test(a.chars[i - 1]!)) i--;
+    while (i < codeEnd && a.chars[i] === ';') i++;
+    const code = a.chars.slice(i, codeEnd).join('');
+    if (!code || /[A-Z]/.test(code)) {
+      this.notice = '光标前没有要转换的字母';
+      this.log(`M-j → ${this.notice}`);
+      return;
+    }
+    a.chars.splice(i, a.cursor - i);
+    a.cursor = i;
+    a.last = null;
+    this.startSeg({ keys: code }, `M-j「${code}」`);
+  }
+
+  private startSeg(start: { keys?: string; lang?: Lang }, key: string): void {
     const id = `s${this.nextSegId++}`;
+    const a = this.app;
     let context: string | undefined;
     let lastCommit: number | undefined;
-    if (this.opts.noContext) lastCommit = this.lastCommitKeep || undefined;
-    else context = Array.from(this.doc).slice(-this.config.contextChars).join('');
+    if (this.opts.noContext) lastCommit = a.last?.keep || undefined;
+    else context = a.chars.slice(Math.max(0, a.cursor - this.config.contextChars), a.cursor).join('');
+    a.last = null;
     this.seg = {
       id,
       state: { units: [], cursor: 0, lang: start.lang ?? 'zh', candidates: null, text: '' },
       ...(context !== undefined ? { context } : {}),
     };
     this.lastUndoLockAt = -Infinity;
-    this.request({ type: 'seg.start', segId: id, ...start, ...(context !== undefined ? { context } : {}), ...(lastCommit ? { lastCommit } : {}) });
+    this.request(
+      { type: 'seg.start', segId: id, ...start, ...(context !== undefined ? { context } : {}), ...(lastCommit ? { lastCommit } : {}) },
+      true,
+      `${key} 开段 ${id}${start.lang === 'en' ? '（英文）' : ''}，${contextNote(context, lastCommit)}`,
+    );
   }
 
   private segKey(name: string): void {
     const segId = this.seg!.id;
-    const op = (o: SegmentOpName) => this.request({ type: 'seg.op', segId, op: o });
+    const op = (o: SegmentOpName, label = name) => this.request({ type: 'seg.op', segId, op: o }, true, label);
     if (name === TOGGLE_KEY) return op('toggleLang');
     const bound = this.opOf(name);
     if (bound === 'undoLock') {
       const t = this.now();
       if (t - this.lastUndoLockAt <= this.config.doubleCancelMs) {
         this.lastUndoLockAt = -Infinity;
-        return op('cancel');
+        return op('cancel', `${name}（连按两次）`);
       }
       this.lastUndoLockAt = t;
       return op('undoLock');
@@ -333,19 +631,24 @@ export class ImeClient {
     this.lastUndoLockAt = -Infinity;
     if (bound) return op(bound);
     const ch = printable(name);
-    if (ch) return this.request({ type: 'seg.key', segId, key: ch });
+    if (ch) return this.request({ type: 'seg.key', segId, key: ch }, true, name);
     // 其他键（Tab、别的快捷键）在段里不起作用
+    this.log(`${name} → 段里不起作用`);
   }
 
-  /** 断线时有段：Enter 按副本原样上屏，单按一次 C-g 丢掉，其他键不起作用（需求 5.6）。 */
+  /** 断线时有段：Enter 按副本原样上屏，单按一次 C-g（或 Esc）丢掉，其他键不起作用（需求 5.6）。 */
   private offlineSegKey(name: string): void {
     const bound = this.opOf(name);
     if (bound === 'commit') {
       const text = this.seg!.state.text;
       this.seg = null;
       this.insert(text, true);
+      this.log(`${name}（断线）→ 按显示的上屏「${text}」`);
     } else if (bound === 'undoLock') {
       this.seg = null;
+      this.log(`${name}（断线）→ 丢掉段`);
+    } else {
+      this.log(`${name}（断线）→ 不起作用，重连后接着编辑`);
     }
   }
 
@@ -353,27 +656,97 @@ export class ImeClient {
     for (const [op, keys] of Object.entries(this.config.keymap)) {
       if (keys.includes(name)) return op as SegmentOpName;
     }
-    return null;
+    return LOCAL_KEYS[name] ?? null;
   }
 
-  // ---------- 模拟的文档 ----------
+  private doSwitchApp(): void {
+    if (this.seg) {
+      // 失去焦点时按显示的提交：在线时让服务端提交（会学习），回来以后再切；断线时按副本上屏
+      if (this.online) {
+        this.queue.unshift(SWITCH_APP);
+        this.request({ type: 'seg.op', segId: this.seg.id, op: 'commit' }, true, '切换应用前提交段');
+        return;
+      }
+      const text = this.seg.state.text;
+      this.seg = null;
+      this.insert(text, true);
+      this.log(`切换应用（断线）→ 按显示的上屏「${text}」`);
+    }
+    this.undo = null;
+    for (const a of this.apps) a.last = null; // 换了应用，上次提交的那段不再当上下文（架构 6.2）
+    this.appIndex = (this.appIndex + 1) % this.apps.length;
+    this.notice = `切到 ${this.app.id}`;
+    this.handleKey(FOCUS);
+  }
 
+  // ---------- 模拟的文档（应用自己的按键） ----------
+
+  /** 没有段时交给文档的键：移光标、删字、换行、输入字符。 */
+  private docKey(name: string): void {
+    const a = this.app;
+    switch (name) {
+      case '<left>':
+      case 'C-b':
+        if (a.cursor > 0) a.cursor--;
+        if (a.last) a.last = a.last.keep > 1 ? { ...a.last, keep: a.last.keep - 1 } : null;
+        return;
+      case '<right>':
+      case 'C-f':
+        if (a.cursor < a.chars.length) a.cursor++;
+        if (a.last) a.last = a.last.keep < a.last.len ? { ...a.last, keep: a.last.keep + 1 } : null;
+        return;
+      case '<home>':
+      case 'C-a':
+        while (a.cursor > 0 && a.chars[a.cursor - 1] !== '\n') a.cursor--;
+        a.last = null;
+        return;
+      case '<end>':
+      case 'C-e':
+        while (a.cursor < a.chars.length && a.chars[a.cursor] !== '\n') a.cursor++;
+        a.last = null;
+        return;
+      case 'DEL':
+        return this.backspace();
+      case '<delete>':
+      case 'C-d':
+        a.chars.splice(a.cursor, 1);
+        a.last = null;
+        return;
+      case 'RET':
+        return this.insert('\n', true);
+      default: {
+        const ch = printable(name);
+        if (ch) this.insert(ch, true);
+        else a.last = null; // 别的键：上次提交的那段不再当上下文
+      }
+    }
+  }
+
+  /** 在文档光标处插入文字；typed 是自己打的（不是服务端提交的），打了就不再用上次提交的那段。 */
   private insert(text: string, typed = false): void {
-    this.doc += text;
-    if (typed) this.lastCommitKeep = 0;
+    const a = this.app;
+    const chars = Array.from(text);
+    a.chars.splice(a.cursor, 0, ...chars);
+    a.cursor += chars.length;
+    if (typed) a.last = null;
   }
 
   private backspace(): void {
-    const chars = Array.from(this.doc);
-    if (!chars.length) return;
-    this.doc = chars.slice(0, -1).join('');
-    this.lastCommitKeep = Math.max(0, this.lastCommitKeep - 1);
+    const a = this.app;
+    if (a.cursor === 0) {
+      this.undo = null;
+      return;
+    }
+    a.chars.splice(a.cursor - 1, 1);
+    a.cursor--;
+    // 光标正好在上次提交那段的末尾时，这段跟着缩短；删在这段中间就不再用
+    if (a.last) a.last = a.last.keep === a.last.len && a.last.keep > 1 ? { keep: a.last.keep - 1, len: a.last.len - 1 } : null;
     const u = this.undo;
     const t = this.now();
     if (u && this.link === 'online' && t - u.at <= this.config.undoWindowMs && u.deleted < u.length) {
       u.deleted++;
       u.at = t;
-      this.request({ type: 'commit.undo', segId: u.segId, deleted: u.deleted }, false);
+      this.request({ type: 'commit.undo', segId: u.segId, deleted: u.deleted }, false, `DEL → 撤回学习：${u.segId} 从末尾删了 ${u.deleted} 个字`);
     } else {
       this.undo = null;
     }

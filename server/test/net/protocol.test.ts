@@ -55,7 +55,10 @@ describe('协议消息', () => {
     rejects({ type: 'hello', seq: 1, version: 2, client: {}, password: 'x' }, 'bad_message', /client/);
     rejects({ type: 'commit.undo', seq: 1, segId: 'a' }, 'bad_message', /deleted/);
     rejects({ type: 'app.focus', seq: 1, app: '' }, 'bad_message', /app/);
-    const u = rejects({ type: 'query', seq: 4 }, 'unknown_type');
+    rejects({ type: 'query', seq: 1, what: 'drop' }, 'bad_message', /查询/);
+    rejects({ type: 'query', seq: 1, what: 'word', arg: 3 }, 'bad_message', /arg/);
+    assert.equal(parse({ type: 'query', seq: 1, what: 'word', arg: 'nihk' }).type, 'query');
+    const u = rejects({ type: 'fetch', seq: 4 }, 'unknown_type');
     assert.equal(u.seq, 4);
   });
 

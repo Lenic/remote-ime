@@ -17,6 +17,7 @@ import {
   MAX_SEGMENTS, ProtocolError, resumeOf,
   type ClientMessage, type SegStartMsg, type ServerMessage,
 } from './protocol.ts';
+import { runQuery } from './query.ts';
 
 export interface SessionDeps {
   core: Core;
@@ -116,6 +117,10 @@ export class Session {
         const row = core.store.app(msg.app);
         core.store.putApp({ id: msg.app, mode: row?.mode ?? 'last', last: msg.lang });
         return { type: 'ack', seq: msg.seq };
+      }
+      case 'query': {
+        const ctx = { core, lastLearn: this.lastLearn, segs: this.segs, app: this.app };
+        return { type: 'query.result', seq: msg.seq, what: msg.what, result: runQuery(ctx, msg.what, msg.arg ?? '', msg.seq) };
       }
     }
   }

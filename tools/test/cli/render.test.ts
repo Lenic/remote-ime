@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 import type { SegmentState } from '../../../server/src/segment/index.ts';
 import { ImeClient } from '../../src/cli/client.ts';
-import { candidateLines, charWidth, renderScreen, segmentCells, segmentText, textWidth } from '../../src/cli/render.ts';
+import { candidateLines, charWidth, clip, logRows, renderScreen, segmentCells, segmentText, textWidth } from '../../src/cli/render.ts';
 
 const strip = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
 
@@ -45,10 +45,16 @@ test('候选条：页内序号、高亮反色、页码；竖排一行一个', ()
   assert.deepEqual(candidateLines({ ...state, candidates: null }, false), []);
 });
 
+/** 直接设模拟文档的文字，光标放在 at（默认末尾）。 */
+function setDoc(c: ImeClient, text: string, at?: number): void {
+  c.app.chars = Array.from(text);
+  c.app.cursor = at ?? c.app.chars.length;
+}
+
 test('整屏：状态、文档接上段、候选条、说明，光标放在段里的光标处', () => {
   const c = new ImeClient({ url: 'ws://x', password: '' });
   c.link = 'online';
-  c.doc = '第一行\n前面';
+  setDoc(c, '第一行\n前面');
   c.seg = { id: 's1', state };
   const screen = renderScreen(c, 'ws://x', 80, 24);
   const text = strip(screen);
@@ -58,4 +64,41 @@ test('整屏：状态、文档接上段、候选条、说明，光标放在段�
   assert.match(text, /1\.丰  2\.风/);
   // 文档从第 4 行开始，段在第 5 行；“前面张三·”占 9 列，光标在第 10 列
   assert.match(screen, /\x1b\[5;10H$/);
+});
+
+test('整屏：文档光标在中间时段画在光标处，后面的文字接在段后面', () => {
+  const c = new ImeClient({ url: 'ws://x', password: '' });
+  c.link = 'online';
+  setDoc(c, '前面后面', 2);
+  c.seg = { id: 's1', state: { ...state, cursor: 3 } };
+  const screen = renderScreen(c, 'ws://x', 80, 24);
+  assert.match(strip(screen), /前面张三·丰后面/);
+  // “前面张三·丰”占 11 列，光标在段尾，第 12 列；文档在第 4 行
+  assert.match(screen, /\x1b\[4;12H$/);
+  // 没有段时光标在文档光标处
+  c.seg = null;
+  assert.match(renderScreen(c, 'ws://x', 80, 24), /\x1b\[4;5H$/);
+});
+
+test('日志区：最近几条，长了截掉；查询框打开时光标在框里', () => {
+  const c = new ImeClient({ url: 'ws://x', password: '' });
+  c.link = 'online';
+  for (let i = 0; i < 20; i++) c.logs.push(`日志 ${i}`);
+  c.logs.push('长'.repeat(100));
+  const text = strip(renderScreen(c, 'ws://x', 40, 24));
+  assert.match(text, /日志 19/);
+  assert.doesNotMatch(text, /日志 10\b/);
+  assert.match(text, /长…/);
+  const screen = renderScreen(c, 'ws://x', 40, 24, 'word');
+  assert.match(strip(screen), /查询> word/);
+  // 查询框是日志区最后一行：3 行抬头 + 文档 + 日志区
+  const rows = 24;
+  const body = rows - 3 - (1 + logRows(rows) + 1 + 1 + 1 + 5);
+  assert.ok(screen.endsWith(`\x1b[${3 + body + 1 + logRows(rows)};${textWidth('查询> word') + 1}H`));
+});
+
+test('按显示宽度截断', () => {
+  assert.equal(clip('abc', 3), 'abc');
+  assert.equal(clip('abcd', 3), 'ab…');
+  assert.equal(clip('我们他们', 5), '我们…');
 });

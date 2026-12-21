@@ -46,6 +46,9 @@ type Change =
   | { kind: 'pair'; prev: string; next: string; delta: number; created: boolean; prevLast: number }
   | { kind: 'unhide'; pinyin: string; text: string };
 
+/** 学习回执里的一条改动（命令行模拟客户端的查询要看）。 */
+export type LearnChange = Change;
+
 /** learn() 的回执：撤回学习用，只在内存里。 */
 export interface LearnReceipt {
   readonly units: readonly Unit[];
