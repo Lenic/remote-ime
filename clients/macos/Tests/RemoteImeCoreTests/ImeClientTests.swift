@@ -428,3 +428,145 @@ final class LangTests: XCTestCase {
         _ = client.handle(key(name), owner: owner)
     }
 }
+
+final class ContextFallbackTests: XCTestCase {
+    var clock: ManualScheduler!
+    var t: FakeTransport!
+    var client: ImeClient!
+    var owner: FakeOwner!
+
+    override func setUp() {
+        clock = ManualScheduler()
+        client = ImeClient(transport: { [unowned self] in self.t = FakeTransport(); return self.t }, password: { "pw" }, scheduler: clock)
+        owner = FakeOwner()
+        owner.context = nil // 读不到光标前文字（Ghostty、Sublime Text）
+        client.reconnect()
+        t.open()
+        t.reply(["type": "hello.ok", "seq": t.lastSeq, "version": 2, "server": ["name": "x", "version": "1"], "config": [String: Any]()])
+    }
+
+    func press(_ name: String) -> Bool { client.handle(key(name), owner: owner) }
+
+    /// 打一段“你好”并提交。
+    func typeNihao(_ segId: String) {
+        XCTAssertTrue(press("n"))
+        t.reply(stateMsg(t.lastSeq, segId, [["kind": "pending", "text": "n"]]))
+        XCTAssertTrue(press("RET"))
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": segId, "text": "你好"])
+    }
+
+    func testLastCommitWhenContextUnreadable() {
+        typeNihao("s1")
+        XCTAssertEqual(client.lastCommit?.keep, 2)
+        // ← 一次、→ 一次，光标仍在那段里
+        XCTAssertFalse(press("<left>"))
+        XCTAssertEqual(client.lastCommit?.keep, 1)
+        XCTAssertFalse(client.handle(KeyInput(keyCode: 124, characters: "\u{F703}", mods: []), owner: owner))
+        XCTAssertEqual(client.lastCommit?.keep, 2)
+        _ = press("w")
+        XCTAssertEqual(t.last["type"] as? String, "seg.start")
+        XCTAssertNil(t.last["context"])
+        XCTAssertEqual(t.last["lastCommit"] as? Int, 2)
+        XCTAssertNil(client.lastCommit, "开段后就用掉了")
+    }
+
+    func testLastCommitDroppedByOtherKeysAndClicks() {
+        typeNihao("s1")
+        XCTAssertFalse(press("C-a"))
+        XCTAssertNil(client.lastCommit, "挪到行首：不再用")
+        typeNihao("s2")
+        client.cursorMoved() // 点了鼠标
+        XCTAssertNil(client.lastCommit)
+        typeNihao("s3")
+        _ = press("DEL") // 在段尾退格：跟着缩短（也撤回学习）
+        XCTAssertEqual(client.lastCommit?.keep, 1)
+        XCTAssertEqual(client.lastCommit?.len, 1)
+        XCTAssertEqual(t.last["type"] as? String, "commit.undo")
+        t.reply(["type": "ack", "seq": t.lastSeq])
+        _ = press("<left>")
+        XCTAssertNil(client.lastCommit, "只剩一个字时再往左就出了这段")
+        typeNihao("s4")
+        client.focus(app: "other")
+        XCTAssertNil(client.lastCommit, "换了应用")
+        // 读得到光标前文字时发 context，不发 lastCommit
+        t.reply(["type": "app.lang", "seq": t.lastSeq, "app": "other", "lang": "zh"])
+        typeNihao("s5")
+        owner.context = "说"
+        _ = press("w")
+        XCTAssertEqual(t.last["context"] as? String, "说")
+        XCTAssertNil(t.last["lastCommit"])
+    }
+
+    func testCommitUndo() {
+        typeNihao("s1")
+        clock.advance(1)
+        XCTAssertFalse(press("DEL"), "退格照样给应用")
+        XCTAssertEqual(t.last["type"] as? String, "commit.undo")
+        XCTAssertEqual(t.last["segId"] as? String, "s1")
+        XCTAssertEqual(t.last["deleted"] as? Int, 1)
+        t.reply(["type": "ack", "seq": t.lastSeq])
+        clock.advance(1.5) // 每按一次重新计时
+        _ = press("DEL")
+        XCTAssertEqual(t.last["deleted"] as? Int, 2)
+        t.reply(["type": "ack", "seq": t.lastSeq])
+        let n = t.sent.count
+        _ = press("DEL") // 删完了这段，再删不算
+        XCTAssertEqual(t.sent.count, n)
+
+        // 超过时间窗不算
+        typeNihao("s2")
+        clock.advance(2.5)
+        let m = t.sent.count
+        _ = press("DEL")
+        XCTAssertEqual(t.sent.count, m)
+
+        // 按了别的键就停止计数
+        typeNihao("s3")
+        _ = press("<left>")
+        let k = t.sent.count
+        _ = press("DEL")
+        XCTAssertEqual(t.sent.count, k)
+    }
+
+    func testOfflineCommitNotUndoable() {
+        XCTAssertTrue(press("n"))
+        t.reply(stateMsg(t.lastSeq, "s1", [hz("你", "ni")]))
+        t.drop()
+        _ = press("RET")
+        XCTAssertEqual(owner.doc, "你")
+        XCTAssertEqual(client.lastCommit?.keep, 1, "断线时上屏的也能当上下文")
+        let n = t.sent.count
+        _ = press("DEL")
+        XCTAssertEqual(t.sent.count, n, "服务端没学过，不撤回")
+    }
+
+    func testPanelMode() {
+        XCTAssertFalse(client.panelMode)
+        client.focus(app: "com.mitchellh.ghostty")
+        XCTAssertTrue(client.panelMode)
+        client.focus(app: "com.apple.TextEdit")
+        XCTAssertFalse(client.panelMode)
+        t.reply(["type": "config", "config": ["panelApps": ["com.apple.TextEdit"]]])
+        XCTAssertTrue(client.panelMode, "名单是服务端的配置")
+    }
+}
+
+final class SegmentPayloadTests: XCTestCase {
+    func testPayloadWithSegment() throws {
+        let state = SegmentState(units: [Unit(kind: "hanzi", text: "你", keys: "ni", lockId: 1, lockStart: true),
+                                         Unit(kind: "hanzi", text: "好", keys: "hk", sep: true)],
+                                 cursor: 1, lang: .zh, candidates: nil, text: "你好")
+        XCTAssertNil(Display.barPayload(state, config: Config()), "没有候选、不画段：不显示")
+        let json = try XCTUnwrap(Display.barPayload(state, config: Config(), withSegment: true))
+        let o = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        XCTAssertNil(o["candidates"])
+        let seg = try XCTUnwrap(o["segment"] as? [String: Any])
+        XCTAssertEqual(seg["cursor"] as? Int, 1)
+        XCTAssertEqual(seg["separator"] as? String, "·")
+        let units = try XCTUnwrap(seg["units"] as? [[String: Any]])
+        XCTAssertEqual(units[0]["locked"] as? Bool, true)
+        XCTAssertNil(units[0]["sep"])
+        XCTAssertEqual(units[1]["sep"] as? Bool, true)
+        XCTAssertNil(units[1]["locked"])
+    }
+}

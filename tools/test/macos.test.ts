@@ -46,6 +46,7 @@ describe('macOS 客户端', { skip: hasSwift ? false : isMac ? '找不到 swift'
       assert.match(output, /E2ETests testAgainstRealServer\]' passed/, output);
       assert.doesNotMatch(output, /E2ETests testAgainstRealServer\]' skipped/, output);
       assert.match(output, /CandidatePanelTests testRendersCandidatesFromServerPage\]' passed/, output);
+      assert.match(output, /SegmentInPanelTests testSegmentRow\]' passed/, output);
     } finally {
       await server.close();
       tc.close();

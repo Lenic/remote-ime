@@ -20,6 +20,8 @@ final class Ime {
     private var statusItem: NSStatusItem?
     /// 菜单项的动作（菜单栏图标的菜单用）
     let actions = MenuActions()
+    /// 鼠标点击的全局监听
+    private var mouseMonitor: Any?
     /// 最近一个收到键或激活的输入控制器（提示放在它的光标旁）
     weak var activeController: RemoteImeController?
 
@@ -44,6 +46,10 @@ final class Ime {
             guard let self = self else { return }
             self.hint.show(Ime.label(lang, link), near: self.activeController?.caretRect ?? .zero)
             self.updateStatusItem()
+        }
+        // 点了鼠标：光标可能挪到别处了，上次提交的那段不再当上下文（全局监听，不要权限；第 0 步实测每个应用都记得到）
+        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            self?.client.cursorMoved()
         }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.menu = NSMenu()

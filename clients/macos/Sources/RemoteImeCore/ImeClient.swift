@@ -11,6 +11,9 @@
 //   心跳    每 heartbeatMs 发 ping，连续 heartbeatMisses 次没回、或者按了键 keyTimeoutMs 还没回复，就判定断开
 //   中英    没有段时的中英状态按应用记（app.focus 问服务端这个应用进入时是什么，单按 Shift 切换时 app.lang 告诉它）；
 //           段里单按 Shift 只切这一段（seg.op toggleLang），不改应用的状态
+//   上下文  开段时读不到光标前文字，就发 lastCommit：上次提交的那段还有几个字在光标前（只按过 ← → 和段尾的退格时还算数，
+//           点了鼠标、按了别的键、换了应用就不算了，docs/architecture.md 6.2）
+//   撤回    上屏后 undoWindowMs 内连按退格，发 commit.undo 告诉服务端从末尾删了几个字（撤掉那部分学习）
 //   失焦    系统要输入法结束这一段（点了别处、换了应用）：马上按显示的文字上屏，再让服务端提交这一段（学习），
 //           服务端回的上屏文字不再用
 
@@ -64,6 +67,17 @@ public final class ImeClient {
     /// 现在打字母会是什么：有段时是段的语言，没有段时是应用的状态。
     public var shownLang: Lang { seg?.state.lang ?? mode }
 
+    /// 前台应用的段要不要画在自己的悬浮条里（终端，配置 panelApps），应用里不放未确认的文字。
+    public var panelMode: Bool {
+        guard let app = currentApp else { return false }
+        return config.panelApps.contains(app)
+    }
+
+    /// 读不到光标前文字时用的上次提交的那段：还剩 len 个字，光标前有其中 keep 个。
+    public private(set) var lastCommit: (keep: Int, len: Int)?
+    /// 上屏后退格撤回学习：最近一次服务端提交的段、上屏了几个字、删了几个、上次按退格（或上屏）的时刻
+    private var undo: (segId: String, length: Int, deleted: Int, at: TimeInterval)?
+
     /// 要在光标旁短暂提示一下中英状态：单按 Shift 切换了、换了应用、连上或断开了。
     public var onHint: ((Lang, Link) -> Void)?
     /// 强制 M- 用哪个修饰键；nil 时按配置 macosMeta。键盘拦截没在跑时外壳设成 ⌥：
@@ -83,6 +97,8 @@ public final class ImeClient {
         var started = false
         var lang: Lang
         var keys: String?
+        /// 读不到光标前文字时发的 lastCommit
+        var lastCommit: Int?
     }
 
     private enum Action {
@@ -96,6 +112,8 @@ public final class ImeClient {
         case appFocus(String)
         /// 告诉服务端这个应用现在是中文还是英文
         case appLang(String, Lang)
+        /// 上屏后按退格撤回学习
+        case commitUndo(segId: String, deleted: Int)
     }
 
     private struct Pending {
@@ -345,6 +363,7 @@ public final class ImeClient {
             if let cur = seg, cur.id == segId {
                 seg = nil
                 cur.owner?.insert(text)
+                committed(text, segId: segId)
             }
         case let .segCancelled(_, segId):
             if let cur = seg, cur.id == segId {
@@ -387,7 +406,9 @@ public final class ImeClient {
         }
         seg = nil
         dropQueued(cur.id)
-        cur.owner?.insert(shownText(cur))
+        let text = shownText(cur)
+        cur.owner?.insert(text)
+        committed(text, segId: nil)
         notice = "服务端没法接着编辑这一段（\(message)），已按显示的文字上屏"
         changed()
     }
@@ -420,7 +441,10 @@ public final class ImeClient {
             drain()
             return true
         }
-        guard let start = startKind(press) else { return false }
+        guard let start = startKind(press) else {
+            passedThrough(press, at: now)
+            return false
+        }
         openSegment(owner: owner, lang: start)
         queue.append(.key(press, segId: seg!.id, at: now, owner: owner))
         drain()
@@ -446,7 +470,10 @@ public final class ImeClient {
         let id = "s\(nextSegId)"
         nextSegId += 1
         let context = owner.contextBefore(max: config.contextChars)
-        seg = Seg(id: id, owner: owner, state: SegmentState(lang: lang ?? .zh), context: context, lang: lang ?? .zh, keys: nil)
+        seg = Seg(id: id, owner: owner, state: SegmentState(lang: lang ?? .zh), context: context, lang: lang ?? .zh, keys: nil,
+                  lastCommit: context == nil ? lastCommit?.keep : nil)
+        lastCommit = nil
+        undo = nil
         lastUndoLockAt = -.infinity
     }
 
@@ -456,6 +483,9 @@ public final class ImeClient {
     public func focus(app: String) {
         guard app != currentApp else { return }
         currentApp = app
+        // 换了应用：上次提交的那段不再当上下文，也不再撤回学习
+        lastCommit = nil
+        undo = nil
         if online {
             queue.append(.appFocus(app))
             drain()
@@ -489,6 +519,50 @@ public final class ImeClient {
         onHint?(mode, link)
     }
 
+    // MARK: - 上下文后备和撤回学习
+
+    /// 段上屏了：记下上次提交的那段（读不到光标前文字时当上下文）；服务端学过的（segId 不是 nil）可以撤回学习。
+    private func committed(_ text: String, segId: String?) {
+        let n = text.count
+        lastCommit = n > 0 ? (n, n) : nil
+        undo = segId.map { (segId: $0, length: n, deleted: 0, at: scheduler.now()) }
+    }
+
+    /// 点了鼠标（光标可能挪到别处了）：上次提交的那段不再当上下文，也停止撤回学习。
+    public func cursorMoved() {
+        lastCommit = nil
+        undo = nil
+    }
+
+    /// 没有段时放给应用的键：照它挪光标、删字的效果更新上次提交的那段，退格还用来撤回学习。
+    private func passedThrough(_ press: KeyPress, at now: TimeInterval) {
+        let plain = press.mods.isEmpty
+        if plain && press.base == "DEL" {
+            if let l = lastCommit {
+                // 光标正好在那段末尾时这段跟着缩短；删在中间就不再用
+                lastCommit = l.keep == l.len && l.keep > 1 ? (l.keep - 1, l.len - 1) : nil
+            }
+            if var u = undo, link == .online, now - u.at <= TimeInterval(config.undoWindowMs) / 1000, u.deleted < u.length {
+                u.deleted += 1
+                u.at = now
+                undo = u
+                queue.append(.commitUndo(segId: u.segId, deleted: u.deleted))
+                drain()
+            } else {
+                undo = nil
+            }
+            return
+        }
+        undo = nil
+        if plain && press.base == "<left>", let l = lastCommit {
+            lastCommit = l.keep > 1 ? (l.keep - 1, l.len) : nil
+        } else if plain && press.base == "<right>", let l = lastCommit {
+            lastCommit = l.keep < l.len ? (l.keep + 1, l.len) : nil
+        } else {
+            lastCommit = nil // 别的键：打了字、挪了行，上次提交的那段不再当上下文
+        }
+    }
+
     /// 系统要求结束这一段（失去焦点、换了文本框）：马上按显示的文字上屏；在线时再让服务端提交（学习），回的文字不用。
     public func commitComposition(owner: SegmentOwner?) {
         guard let cur = seg, owner == nil || cur.owner === owner else { return }
@@ -496,7 +570,9 @@ public final class ImeClient {
         seg = nil
         dropQueued(cur.id)
         cur.owner?.insert(text)
-        if cur.started && link == .online {
+        let learned = cur.started && link == .online
+        committed(text, segId: learned ? cur.id : nil)
+        if learned {
             queue.append(.detachedCommit(segId: cur.id))
             drain()
         }
@@ -519,6 +595,8 @@ public final class ImeClient {
                 if online { request(.appFocus(app: app), key: false) }
             case let .appLang(app, lang):
                 if online { request(.appLang(app: app, lang: lang), key: false) }
+            case let .commitUndo(segId, deleted):
+                if online { request(.commitUndo(segId: segId, deleted: deleted), key: false) }
             }
         }
     }
@@ -538,6 +616,7 @@ public final class ImeClient {
                 handleQueued(press, segId: id, at: at, owner: owner)
             } else if let ch = press.printable, press.mods.isSubset(of: ["S"]) {
                 owner.insert(ch) // 本来该给应用的字，补打进去
+                passedThrough(press, at: at)
             }
             return
         }
@@ -558,7 +637,7 @@ public final class ImeClient {
     }
 
     private func sendStart(_ s: Seg) {
-        request(.segStart(segId: s.id, lang: s.lang == .en ? .en : nil, context: s.context, lastCommit: nil, keys: s.keys), key: true)
+        request(.segStart(segId: s.id, lang: s.lang == .en ? .en : nil, context: s.context, lastCommit: s.lastCommit, keys: s.keys), key: true)
     }
 
     /// 丢掉排着的这一段的键。
@@ -612,6 +691,7 @@ public final class ImeClient {
             seg = nil
             dropQueued(cur.id)
             cur.owner?.insert(text)
+            committed(text, segId: nil) // 服务端没学，不能撤回
         case "undoLock":
             seg = nil
             dropQueued(cur.id)

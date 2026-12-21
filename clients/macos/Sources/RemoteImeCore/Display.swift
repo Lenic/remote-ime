@@ -61,18 +61,34 @@ public enum Display {
 extension Display {
     /// 交给候选条页面（server/web/bar.html 的 remoteIme.render）的 JSON；没有候选时 nil（候选条收起）。
     /// id 是第几次画，页面画完回报时带回来。
-    public static func barPayload(_ state: SegmentState, config: Config, id: Int = 0) -> String? {
-        guard let bar = state.candidates, !bar.items.isEmpty else { return nil }
-        let o: [String: Any] = [
-            "candidates": [
+    /// withSegment：段也画在候选条里（终端，应用里不放未确认的文字），这时没有候选也要画。
+    public static func barPayload(_ state: SegmentState, config: Config, withSegment: Bool = false, id: Int = 0) -> String? {
+        var o: [String: Any] = [
+            "orientation": config.barOrientation == "vertical" ? "vertical" : "horizontal",
+            "id": id,
+        ]
+        if let bar = state.candidates, !bar.items.isEmpty {
+            o["candidates"] = [
                 "items": bar.items.map { ["text": $0.text] },
                 "page": bar.page,
                 "pages": bar.pages,
                 "highlight": bar.highlight,
-            ],
-            "orientation": config.barOrientation == "vertical" ? "vertical" : "horizontal",
-            "id": id,
-        ]
+            ] as [String: Any]
+        } else if !withSegment {
+            return nil
+        }
+        if withSegment {
+            o["segment"] = [
+                "units": state.units.map { u -> [String: Any] in
+                    var d: [String: Any] = ["text": u.text]
+                    if u.locked { d["locked"] = true }
+                    if u.sep == true { d["sep"] = true }
+                    return d
+                },
+                "cursor": state.cursor,
+                "separator": config.separator,
+            ] as [String: Any]
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]) else { return nil }
         return String(decoding: data, as: UTF8.self)
     }

@@ -23,3 +23,22 @@ export function barHtml(bar, orientation = 'horizontal') {
   const dir = orientation === 'vertical' ? 'vertical' : 'horizontal';
   return `<div class="bar ${dir}">${items}${pager}</div>`;
 }
+
+/**
+ * 段的 HTML（终端里段画在悬浮条里，docs/architecture.md 1.2 第 5 个 PR）：没锁定的字细下划线（class ul），
+ * 锁定的字粗下划线（class lk），词间分隔符画在 sep 的单元前面，光标是一条竖线；光标和分隔符在同一位置时画在分隔符右边。
+ * @param {{ units: { text: string, locked?: boolean, sep?: boolean }[], cursor: number, separator?: string }} seg
+ * @returns {string}
+ */
+export function segmentHtml(seg) {
+  const caret = '<span class="caret"></span>';
+  const sep = escapeHtml(seg.separator ?? '·');
+  let h = '';
+  seg.units.forEach((u, i) => {
+    if (u.sep) h += `<span class="ul sep">${sep}</span>`;
+    if (i === seg.cursor) h += caret;
+    h += `<span class="${u.locked ? 'lk' : 'ul'}">${escapeHtml(u.text)}</span>`;
+  });
+  if (seg.cursor >= seg.units.length) h += caret;
+  return `<div class="seg">${h}</div>`;
+}

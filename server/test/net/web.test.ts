@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 
-import { barHtml, escapeHtml } from '../../web/bar-render.js';
+import { barHtml, escapeHtml, segmentHtml } from '../../web/bar-render.js';
 import { startTestServer, type TestServer } from './fixtures.ts';
 
 describe('网页', () => {
@@ -23,7 +23,7 @@ describe('网页', () => {
     assert.match(page.headers.get('content-type') ?? '', /^text\/html/);
     assert.equal(page.headers.get('cache-control'), 'no-cache');
     const html = await page.text();
-    assert.match(html, /import \{ barHtml \} from '\.\/bar-render\.js'/);
+    assert.match(html, /import \{ barHtml, segmentHtml \} from '\.\/bar-render\.js'/);
     assert.match(html, /window\.remoteIme = /);
 
     const js = await fetch(`${base}/web/bar-render.js`);
@@ -77,5 +77,20 @@ describe('候选条的画法', () => {
   test('候选里的文字转义', () => {
     assert.equal(escapeHtml(`<a href="x">&'`), '&lt;a href=&quot;x&quot;&gt;&amp;&#39;');
     assert.match(barHtml({ items: [{ text: '<b>' }], page: 0, pages: 1, highlight: 0 }), /&lt;b&gt;/);
+  });
+
+  test('终端里的段：粗细下划线、分隔符、光标在分隔符右边', () => {
+    const h = segmentHtml({
+      units: [{ text: '张', locked: true }, { text: '三', locked: true }, { text: '丰', sep: true }, { text: '<' }],
+      cursor: 2,
+      separator: '·',
+    });
+    assert.equal(
+      h,
+      '<div class="seg"><span class="lk">张</span><span class="lk">三</span><span class="ul sep">·</span>'
+        + '<span class="caret"></span><span class="ul">丰</span><span class="ul">&lt;</span></div>',
+    );
+    assert.match(segmentHtml({ units: [{ text: '你' }], cursor: 1 }), /你<\/span><span class="caret"><\/span><\/div>$/);
+    assert.equal(segmentHtml({ units: [], cursor: 0 }), '<div class="seg"><span class="caret"></span></div>');
   });
 });
