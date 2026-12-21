@@ -1,0 +1,223 @@
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { after, describe, test } from 'node:test';
+
+import { SentenceDecoder, type Lock } from '../../src/engine/decoder.ts';
+import { SysDict } from '../../src/engine/sysdict.ts';
+import { splitKeys } from '../../src/engine/shuangpin.ts';
+import { TableGrammar, tempDir, writeSysDict } from './fixtures.ts';
+
+const { dir, cleanup } = tempDir();
+const dbPath = join(dir, 'sysdict.db');
+writeSysDict(dbPath, { maxSyllables: 3 });
+const dict = new SysDict(dbPath);
+after(() => {
+  dict.close();
+  cleanup();
+});
+
+function decoder(keys: string, table: Record<string, number> = {}, opts = {}): SentenceDecoder {
+  const d = new SentenceDecoder(dict, new TableGrammar(table), opts);
+  for (const p of splitKeys(keys).pairs) d.push(p);
+  return d;
+}
+
+describe('整句解码', () => {
+  test('词库分数加语法分数，取最好的一句', () => {
+    const r = decoder('woxihr').decode();
+    assert.equal(r.text, '我喜欢');
+    assert.deepEqual(r.units, ['我', '喜', '欢']);
+    assert.deepEqual(r.words, [{ text: '我', start: 0, end: 1 }, { text: '喜欢', start: 1, end: 3 }]);
+  });
+
+  test('语法模型的搭配能改变结果', () => {
+    assert.equal(decoder('woxihr', { '我|西环': 20 }).decode().text, '我西环');
+  });
+
+  test('照 librime 不用“一个词盖住整串”的边，可以打开', () => {
+    assert.deepEqual(decoder('xihr').decode().words.map((w) => w.text), ['喜', '欢']);
+    assert.deepEqual(decoder('xihr', {}, { wholeWordEdge: true }).decode().words.map((w) => w.text), ['喜欢']);
+  });
+
+  test('空段', () => {
+    assert.deepEqual(decoder('').decode(), { text: '', units: [], words: [], weight: 0 });
+  });
+
+  test('左侧上下文只用汉字，影响第一个词', () => {
+    assert.equal(decoder('qi').decode().text, '气');
+    const d = decoder('qi', { '天|起': 20 });
+    d.setContext('今天, OK');
+    assert.equal(d.context, '今天');
+    assert.equal(d.decode().text, '起');
+  });
+
+  test('不合法的两键原样显示字母，不当上下文', () => {
+    const g = new TableGrammar();
+    const d = new SentenceDecoder(dict, g);
+    for (const p of ['wo', 'zz', 'xi', 'hr']) d.push(p);
+    const r = d.decode();
+    assert.deepEqual(r.units, ['我', 'zz', '喜', '欢']);
+    assert.deepEqual(r.words[1], { text: 'zz', start: 1, end: 2, raw: true });
+    assert.ok(g.calls.some(([ctx, w]) => ctx === '我' && w === '喜欢'));
+    assert.ok(!g.calls.some(([ctx]) => ctx.includes('zz')));
+  });
+});
+
+describe('锁定', () => {
+  test('锁定的词在重新解码时不变', () => {
+    const d = decoder('woxihr');
+    d.lock({ start: 1, end: 3, text: '西环' });
+    assert.equal(d.decode().text, '我西环');
+    d.push('ni');
+    assert.equal(d.decode().text, '我西环你');
+  });
+
+  test('锁定词库里没有的字串（改过一个字的词）', () => {
+    const d = decoder('vhsjfg');
+    assert.equal(d.decode().text, '张三丰');
+    d.lock({ start: 0, end: 3, text: '张三分' });
+    assert.equal(d.decode().text, '张三分');
+  });
+
+  test('锁定单个字：只有这个位置固定', () => {
+    const d = decoder('woxihr');
+    d.lock({ start: 2, end: 3, text: '换' });
+    assert.equal(d.decode().units[2], '换');
+    assert.equal(d.decode().units[0], '我');
+  });
+
+  test('新锁定盖掉重叠的旧锁定，解锁后恢复', () => {
+    const d = decoder('woxihr');
+    d.lock({ start: 1, end: 3, text: '西环' });
+    d.lock({ start: 2, end: 3, text: '换' });
+    assert.deepEqual(d.locks, [{ start: 2, end: 3, text: '换' }]);
+    d.unlock(2);
+    assert.deepEqual(d.locks, []);
+    assert.equal(d.decode().text, '我喜欢');
+  });
+
+  test('插键和删字时锁定段跟着移动，被改动的锁定段解除', () => {
+    const d = decoder('woxihr');
+    d.lock({ start: 1, end: 3, text: '西环' });
+    d.insert(0, 'ni');
+    assert.deepEqual(d.locks, [{ start: 2, end: 4, text: '西环' }]);
+    assert.equal(d.decode().text, '你我西环');
+    d.remove(0);
+    assert.deepEqual(d.locks, [{ start: 1, end: 3, text: '西环' }]);
+    d.insert(2, 'wo');
+    assert.deepEqual(d.locks, []);
+    d.remove(2);
+    d.lock({ start: 1, end: 3, text: '西环' });
+    d.remove(2);
+    assert.deepEqual(d.locks, []);
+    assert.deepEqual(d.pairs, ['wo', 'xi']);
+  });
+
+  test('锁定的字数和范围对不上就报错', () => {
+    const d = decoder('woxihr');
+    assert.throws(() => d.lock({ start: 1, end: 3, text: '西' }), RangeError);
+    assert.throws(() => d.lock({ start: 2, end: 4, text: '欢你' }), RangeError);
+    assert.throws(() => d.lock({ start: 1, end: 1, text: '' }), RangeError);
+  });
+});
+
+describe('增量重算', () => {
+  // 一串随机编辑之后，增量算出来的结果要和从头重建的一样
+  test('随机编辑后和从头解码一致', () => {
+    const pool = ['wo', 'xi', 'hr', 'ni', 'hk', 'lo', 'vh', 'uj', 'fg', 'tm', 'qi', 'zz'];
+    const table = { '我|喜欢': 3, '你|好': 2, '天|气': 4, '张|三': 1 };
+    let seed = 12345;
+    const rand = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed % n;
+    };
+    const d = new SentenceDecoder(dict, new TableGrammar(table));
+    for (let step = 0; step < 400; step++) {
+      const n = d.pairs.length;
+      const op = rand(7);
+      if (op <= 1 || n === 0) d.push(pool[rand(pool.length)]!);
+      else if (op === 2) d.insert(rand(n + 1), pool[rand(pool.length)]!);
+      else if (op === 3) d.remove(rand(n));
+      else if (op === 4) {
+        const cur = d.decode();
+        const w = cur.words[rand(cur.words.length)]!;
+        if (!w.raw) d.lock({ start: w.start, end: w.end, text: w.text });
+      } else if (op === 5 && d.locks.length) d.unlock(d.locks[rand(d.locks.length)]!.start);
+      else if (op === 6) d.setContext(['', '今天', '我'][rand(3)]!);
+      if (d.pairs.length > 12) d.pop();
+      const fresh = new SentenceDecoder(dict, new TableGrammar(table));
+      fresh.setContext(d.context);
+      for (const p of d.pairs) fresh.push(p);
+      for (const l of d.locks) fresh.lock(l);
+      assert.deepEqual(d.decode(), fresh.decode(), `第 ${step} 步`);
+    }
+  });
+
+  test('段尾加键只算新的位置', () => {
+    const g = new TableGrammar();
+    const d = new SentenceDecoder(dict, g);
+    for (const p of ['wo', 'xi', 'hr']) d.push(p);
+    d.decode();
+    const before = g.calls.length;
+    d.decode();
+    assert.equal(g.calls.length, before, '没改动时不重算');
+    d.push('ni');
+    d.decode();
+    // 新位置只有以 ni 结尾的边要查语法分数；前面的位置不重查
+    assert.ok(g.calls.slice(before).every(([, w]) => w === '你'));
+  });
+});
+
+describe('候选', () => {
+  test('最长的词排第一，其余词和单字各按分数排', () => {
+    const c = decoder('woxihr').candidates(1);
+    assert.deepEqual(c.map((x) => [x.text, x.kind]), [
+      ['喜欢', 'longest'], ['西环', 'word'], ['喜', 'char'], ['西', 'char'],
+    ]);
+    assert.deepEqual([c[0]!.start, c[0]!.end], [1, 3]);
+    for (let i = 2; i < c.length - 1; i++) assert.ok(c[i]!.score >= c[i + 1]!.score);
+  });
+
+  test('候选只看左侧：左边的字作为上下文参与打分', () => {
+    const c = decoder('woxihr', { '我|西': 30 }).candidates(1);
+    assert.equal(c.find((x) => x.kind === 'char')!.text, '西');
+  });
+
+  test('光标在段首时用段左侧的上下文打分', () => {
+    const d = decoder('qi', { '天|起': 20 });
+    assert.equal(d.candidates(0)[0]!.text, '气');
+    d.setContext('今天');
+    assert.equal(d.candidates(0)[0]!.text, '起');
+  });
+
+  test('候选范围不越过下一个锁定词', () => {
+    const d = decoder('xihrwoni');
+    d.lock({ start: 2, end: 3, text: '我' });
+    assert.equal(d.candidateEnd(0), 2);
+    const c = d.candidates(0);
+    assert.ok(c.every((x) => x.end <= 2));
+    assert.equal(c[0]!.text, '喜欢');
+  });
+
+  test('光标停在锁定词开头时，这个词本身也在范围里，打分时不受它约束', () => {
+    const d = decoder('woxihr');
+    d.lock({ start: 1, end: 3, text: '西环' });
+    assert.equal(d.candidateEnd(1), 3);
+    const c = d.candidates(1);
+    assert.equal(c[0]!.text, '喜欢');
+    assert.ok(c.find((x) => x.text === '西环'));
+  });
+
+  test('光标在锁定词中间时，它右边的部分也在范围里', () => {
+    const d = decoder('vhsjfgwo');
+    d.lock({ start: 0, end: 2, text: '张三' });
+    d.lock({ start: 3, end: 4, text: '我' });
+    assert.equal(d.candidateEnd(1), 3);
+    assert.deepEqual(d.candidates(1).map((x) => x.text), ['三']);
+  });
+
+  test('光标在范围末尾或段尾没有候选', () => {
+    const d = decoder('woxihr');
+    assert.deepEqual(d.candidates(3), []);
+  });
+});

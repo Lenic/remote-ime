@@ -38,6 +38,8 @@ export interface BuildStats {
   zhSkipped: number;
   words: number;
   syllables: number;
+  /** 最长的词有几个音节，引擎据此定词格里一条边最长多少 */
+  maxSyllables: number;
   englishLines: number;
   english: number;
 }
@@ -53,6 +55,7 @@ export function readZhTables(sourceDir: string, tables: readonly string[]) {
   const syllables = new Set<string>();
   let lines = 0;
   let skipped = 0;
+  let maxSyllables = 0;
   for (const t of tables) {
     const content = readFileSync(join(sourceDir, dictFile(t)), 'utf8');
     for (const row of parseDictYaml(content)) {
@@ -64,6 +67,7 @@ export function readZhTables(sourceDir: string, tables: readonly string[]) {
         continue;
       }
       for (const s of sylls) syllables.add(s);
+      if (sylls.length > maxSyllables) maxSyllables = sylls.length;
       const pinyin = sylls.join(' ');
       const freq = parseWeight(row.weight);
       const key = pinyin + '\t' + row.text;
@@ -71,7 +75,7 @@ export function readZhTables(sourceDir: string, tables: readonly string[]) {
       if (!prev || prev.freq < freq) words.set(key, { pinyin, text: row.text, freq });
     }
   }
-  return { words: [...words.values()], syllables: [...syllables].sort(), lines, skipped };
+  return { words: [...words.values()], syllables: [...syllables].sort(), maxSyllables, lines, skipped };
 }
 
 export function readEnTable(sourceDir: string, table: string) {
@@ -122,6 +126,7 @@ export function buildSysDict(input: BuildInput): BuildStats {
       zhSkipped: zh.skipped,
       words: zh.words.length,
       syllables: zh.syllables.length,
+      maxSyllables: zh.maxSyllables,
       englishLines: en.lines,
       english: en.words.length,
     };
@@ -132,6 +137,7 @@ export function buildSysDict(input: BuildInput): BuildStats {
       en_table: input.enTable,
       word_count: String(stats.words),
       syllable_count: String(stats.syllables),
+      max_syllables: String(stats.maxSyllables),
       english_count: String(stats.english),
     };
     const insMeta = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)');

@@ -1,0 +1,397 @@
+// 整句解码（docs/architecture.md 4.2）：照 librime poet.cc 的 BeamSearch 写，加上增量重算和锁定。
+//
+// - 词格：位置是音节序号；从 i 到 j 的边是两键编码 pairs[i..j) 查到的词，每条边最多 maxHomophones 个。
+// - 每个位置按“最后一个词”各留一条最好的部分句子；从一个位置往后扩展时只取分数最高的 beam 条。
+// - 一个词的分数 = 词库分数 + 语法模型按“前面的词 + 这个词”查到的分数；最后一个词用句尾分数。
+//   段开头的第一个词用左侧上下文（光标前文字，只留汉字）。
+// - 增量：位置 p 的结果只依赖 p 之前的编码，所以段尾加键只算新位置，中间改动从改动处往右重算。
+//   句尾分数只在最后单独算，不写进缓存，这样加键时前面的结果不用重算。
+// - 锁定：一段 [start, end) 固定成某段文字，搜索里经过这段的边只能是它本身，所以重新转换时锁定的字不变。
+//   引擎只管“哪些位置固定成什么字”，锁定词的分组、锁定顺序和撤销由段状态机管。
+// - 不合法的两键（比如 fq）找不到任何字：这个音节原样显示两个字母，不参与语法打分，也不当上下文。
+
+import { hanziContext } from './context.ts';
+import type { Grammar } from './gram.ts';
+import { UNKNOWN_WORD_WEIGHT, type Entry, type Lexicon } from './sysdict.ts';
+
+export interface DecoderOptions {
+  /** 每条边最多取几个同音词，默认 8 */
+  maxHomophones: number;
+  /** 每个位置往后扩展时取分数最高的几条，默认 7（第 0 步：3 条和 7 条只差 2 句，16 条和 7 条一样） */
+  beam: number;
+  /**
+   * 整句也允许用“一个词盖住整串”这条边。librime 造句时不用这条边（整串是词时另有短语候选），
+   * 默认照 librime 关掉；第 0 步的 79.42% 是关掉时量的。
+   */
+  wholeWordEdge: boolean;
+}
+
+export const DEFAULT_DECODER_OPTIONS: Readonly<DecoderOptions> = { maxHomophones: 8, beam: 7, wholeWordEdge: false };
+
+/** 候选条里每种长度的词最多取几个、单字最多取几个。 */
+export const CANDIDATE_WORDS_PER_LENGTH = 8;
+export const CANDIDATE_CHARS = 16;
+
+/** 不合法两键原样显示时的分数：比任何词都低得多，有别的路就不走它。 */
+export const RAW_PAIR_WEIGHT = -100;
+
+/** 固定的一段：[start, end) 这几个音节必须是 text，text 的字数等于音节数。 */
+export interface Lock {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface Word {
+  text: string;
+  start: number;
+  end: number;
+  /** 不合法两键原样显示的字母 */
+  raw?: true;
+}
+
+export interface Decoded {
+  /** 整句文字 */
+  text: string;
+  /** 每个音节显示的文字：汉字一个字，不合法的两键是那两个字母 */
+  units: string[];
+  /** 分词：每个词的起止音节 */
+  words: Word[];
+  weight: number;
+}
+
+export type CandidateKind = 'longest' | 'word' | 'char';
+
+export interface Candidate {
+  text: string;
+  /** 选中后占的音节 [start, end) */
+  start: number;
+  end: number;
+  /** 以它开头、把候选范围剩下的编码整段解码的最好分数（含左侧上下文） */
+  score: number;
+  kind: CandidateKind;
+}
+
+interface Line {
+  prev: Line | null;
+  word: string;
+  start: number;
+  end: number;
+  weight: number;
+  raw: boolean;
+}
+
+type State = Map<string, Line>;
+type Tops = (i: number) => readonly Line[] | null;
+
+const START: Line = { prev: null, word: '', start: 0, end: 0, weight: 0, raw: false };
+
+function charCount(s: string): number {
+  return Array.from(s).length;
+}
+
+export class SentenceDecoder {
+  private readonly lexicon: Lexicon;
+  private readonly grammar: Grammar;
+  private readonly opts: DecoderOptions;
+
+  private codes: string[] = [];
+  private spans: Lock[] = [];
+  private preceding = '';
+
+  /** tops[p]：到位置 p 的部分句子里分数最高的 beam 条；tops[0..valid] 已算好 */
+  private tops: (readonly Line[] | null)[] = [[START]];
+  private valid = 0;
+  private version = 0;
+  private cached: { version: number; result: Decoded } | null = null;
+  private readonly edgeCache = new Map<string, readonly Entry[]>();
+  private readonly gramCache = new Map<string, readonly [number, number]>();
+
+  constructor(lexicon: Lexicon, grammar: Grammar, opts: Partial<DecoderOptions> = {}) {
+    this.lexicon = lexicon;
+    this.grammar = grammar;
+    this.opts = { ...DEFAULT_DECODER_OPTIONS, ...opts };
+  }
+
+  /** 段里的两键编码，一个音节一项。 */
+  get pairs(): readonly string[] {
+    return this.codes;
+  }
+
+  get locks(): readonly Lock[] {
+    return this.spans;
+  }
+
+  get context(): string {
+    return this.preceding;
+  }
+
+  // ---------- 编辑 ----------
+
+  private invalidate(from: number): void {
+    this.version++;
+    if (from < this.valid) this.valid = from;
+    this.tops.length = this.valid + 1;
+  }
+
+  private checkPos(pos: number, max: number): void {
+    if (!Number.isInteger(pos) || pos < 0 || pos > max) throw new RangeError(`位置 ${pos} 超出 0..${max}`);
+  }
+
+  /** 设置段左侧的上下文（光标前文字或上次提交的那段）；只留汉字。 */
+  setContext(text: string): void {
+    const ctx = hanziContext(text);
+    if (ctx === this.preceding) return;
+    this.preceding = ctx;
+    this.invalidate(0);
+  }
+
+  /** 在段尾加一个音节。 */
+  push(pair: string): void {
+    this.codes.push(pair);
+    this.version++;
+  }
+
+  /** 在 pos 处插入一个音节；跨过 pos 的锁定段解除，右边的锁定段跟着右移。 */
+  insert(pos: number, pair: string): void {
+    this.checkPos(pos, this.codes.length);
+    this.codes.splice(pos, 0, pair);
+    this.spans = this.spans
+      .filter((s) => !(s.start < pos && pos < s.end))
+      .map((s) => (s.start >= pos ? { ...s, start: s.start + 1, end: s.end + 1 } : s));
+    this.invalidate(pos);
+  }
+
+  /** 删掉 pos 处的音节；包含它的锁定段解除，右边的锁定段跟着左移。 */
+  remove(pos: number): void {
+    this.checkPos(pos, this.codes.length - 1);
+    this.codes.splice(pos, 1);
+    this.spans = this.spans
+      .filter((s) => !(s.start <= pos && pos < s.end))
+      .map((s) => (s.start > pos ? { ...s, start: s.start - 1, end: s.end - 1 } : s));
+    this.invalidate(pos);
+  }
+
+  /** 删掉段尾的音节。 */
+  pop(): void {
+    if (this.codes.length > 0) this.remove(this.codes.length - 1);
+  }
+
+  /** 把 [start, end) 固定成 text；和它重叠的旧锁定段解除。 */
+  lock(span: Lock): void {
+    const { start, end, text } = span;
+    this.checkPos(start, this.codes.length - 1);
+    this.checkPos(end, this.codes.length);
+    if (end <= start) throw new RangeError(`锁定范围为空：${start}..${end}`);
+    if (charCount(text) !== end - start) throw new RangeError(`锁定的“${text}”有 ${charCount(text)} 个字，范围是 ${end - start} 个音节`);
+    this.spans = this.spans.filter((s) => s.end <= start || s.start >= end);
+    this.spans.push({ start, end, text });
+    this.spans.sort((a, b) => a.start - b.start);
+    this.invalidate(start);
+  }
+
+  /** 解除从 start 开始的锁定段。 */
+  unlock(start: number): void {
+    const before = this.spans.length;
+    this.spans = this.spans.filter((s) => s.start !== start);
+    if (this.spans.length !== before) this.invalidate(start);
+  }
+
+  // ---------- 词格 ----------
+
+  private lexiconLookup(i: number, j: number, limit: number): readonly Entry[] {
+    const code = this.codes.slice(i, j);
+    const key = code.join('') + '#' + limit;
+    let e = this.edgeCache.get(key);
+    if (!e) {
+      e = this.lexicon.lookup(code, limit);
+      this.edgeCache.set(key, e);
+      if (this.edgeCache.size > 20000) this.edgeCache.delete(this.edgeCache.keys().next().value!);
+    }
+    return e;
+  }
+
+  /** 从 i 到 j 的边上的词；spans 是要遵守的锁定段。 */
+  private edges(i: number, j: number, spans: readonly Lock[]): readonly Entry[] {
+    for (const s of spans) {
+      if (s.end <= i || s.start >= j) continue;
+      if (s.start !== i || s.end !== j) return [];
+      const hit = this.lexiconLookup(i, j, 64).find((e) => e.text === s.text);
+      return [{ text: s.text, weight: hit ? hit.weight : UNKNOWN_WORD_WEIGHT }];
+    }
+    return this.lexiconLookup(i, j, this.opts.maxHomophones);
+  }
+
+  private isRaw(i: number, j: number, spans: readonly Lock[]): boolean {
+    if (j !== i + 1 || this.lexicon.pairs.has(this.codes[i]!)) return false;
+    return !spans.some((s) => s.start <= i && i < s.end);
+  }
+
+  private query(ctx: string, word: string): readonly [number, number] {
+    const key = ctx + '\u0001' + word;
+    let q = this.gramCache.get(key);
+    if (!q) {
+      q = this.grammar.query(ctx, word);
+      this.gramCache.set(key, q);
+      if (this.gramCache.size > 200000) this.gramCache.delete(this.gramCache.keys().next().value!);
+    }
+    return q;
+  }
+
+  /** 接在 line 后面的词要查的上下文：前两个词（librime 的做法）；段开头用左侧上下文；原样字母跳过。 */
+  private contextOf(line: Line, preceding: string): string {
+    if (line.raw) return line.prev ? this.contextOf(line.prev, preceding) : '';
+    if (!line.prev && line.word === '') return preceding;
+    const prev = line.prev && line.prev.word && !line.prev.raw ? line.prev.word : '';
+    return prev + line.word;
+  }
+
+  private static best(state: State, k: number): Line[] {
+    return [...state.values()].sort((a, b) => b.weight - a.weight).slice(0, k);
+  }
+
+  /**
+   * 到位置 j 的各条部分句子，按最后一个词各留最好的一条。
+   * tops(i) 给出位置 i 的前 beam 条；skipFrom 是不用的起点（整句时去掉“一个词盖住整串”）。
+   */
+  private stateAt(j: number, from: number, tops: Tops, preceding: string, rear: boolean, spans: readonly Lock[], skipFrom = -1): State {
+    const st: State = new Map();
+    const lo = Math.max(from, j - this.lexicon.maxSyllables);
+    for (let i = j - 1; i >= lo; i--) {
+      if (i === skipFrom) continue;
+      const lines = tops(i);
+      if (!lines || lines.length === 0) continue;
+      if (this.isRaw(i, j, spans)) {
+        // 不合法的两键：每条部分句子原样接上两个字母
+        for (const line of lines) {
+          const weight = line.weight + RAW_PAIR_WEIGHT;
+          const key = '\u0000' + this.codes[i]!;
+          const cur = st.get(key);
+          if (!cur || cur.weight < weight) st.set(key, { prev: line, word: this.codes[i]!, start: i, end: j, weight, raw: true });
+        }
+        continue;
+      }
+      const entries = this.edges(i, j, spans);
+      if (entries.length === 0) continue;
+      for (const line of lines) {
+        const ctx = this.contextOf(line, preceding);
+        for (const e of entries) {
+          const q = this.query(ctx, e.text);
+          const weight = line.weight + e.weight + (rear ? q[1] : q[0]);
+          const cur = st.get(e.text);
+          if (!cur || cur.weight < weight) st.set(e.text, { prev: line, word: e.text, start: i, end: j, weight, raw: false });
+        }
+      }
+    }
+    return st;
+  }
+
+  private ensureStates(): void {
+    const n = this.codes.length;
+    const tops: Tops = (i) => this.tops[i] ?? null;
+    for (let j = this.valid + 1; j <= n; j++) {
+      const st = this.stateAt(j, 0, tops, this.preceding, false, this.spans);
+      this.tops[j] = st.size ? SentenceDecoder.best(st, this.opts.beam) : null;
+    }
+    this.valid = n;
+  }
+
+  private static toDecoded(line: Line | null): Decoded {
+    const words: Word[] = [];
+    for (let l = line; l && l.word; l = l.prev) {
+      words.unshift(l.raw ? { text: l.word, start: l.start, end: l.end, raw: true } : { text: l.word, start: l.start, end: l.end });
+    }
+    const units: string[] = [];
+    for (const w of words) {
+      if (w.raw) units.push(w.text);
+      else units.push(...Array.from(w.text));
+    }
+    return { text: units.join(''), units, words, weight: line ? line.weight : 0 };
+  }
+
+  /** 整段最好的一句。没改动时直接返回上次的结果。 */
+  decode(): Decoded {
+    if (this.cached && this.cached.version === this.version) return this.cached.result;
+    const result = this.decodeUncached();
+    this.cached = { version: this.version, result };
+    return result;
+  }
+
+  private decodeUncached(): Decoded {
+    const n = this.codes.length;
+    if (n === 0) return { text: '', units: [], words: [], weight: 0 };
+    this.ensureStates();
+    const tops: Tops = (i) => this.tops[i] ?? null;
+    const skip = n >= 2 && !this.opts.wholeWordEdge ? 0 : -1;
+    let fin = this.stateAt(n, 0, tops, this.preceding, true, this.spans, skip);
+    if (fin.size === 0 && skip >= 0) fin = this.stateAt(n, 0, tops, this.preceding, true, this.spans);
+    let best: Line | null = null;
+    for (const l of fin.values()) if (!best || l.weight > best.weight) best = l;
+    return SentenceDecoder.toDecoded(best);
+  }
+
+  // ---------- 候选条（docs/architecture.md 4.3） ----------
+
+  /**
+   * 光标在第 cursor 个音节前时，候选范围的右端：下一个开头在光标右边的锁定段（不越过它），没有就到段尾。
+   * 光标停在某个锁定段开头时，这一段本身也在范围里，可以重新选；光标在锁定段中间时，它右边的部分也在范围里。
+   */
+  candidateEnd(cursor: number): number {
+    for (const s of this.spans) if (s.start > cursor) return s.start;
+    return this.codes.length;
+  }
+
+  /** 从 from 到 to 的最好接续分数，开头的上下文是 ctx。 */
+  private suffixBest(from: number, to: number, ctx: string, rearAtEnd: boolean, spans: readonly Lock[]): number {
+    if (from >= to) return 0;
+    const local: (readonly Line[] | null)[] = [];
+    local[from] = [{ ...START, start: from, end: from }];
+    const tops: Tops = (i) => local[i] ?? null;
+    for (let j = from + 1; j <= to; j++) {
+      const st = this.stateAt(j, from, tops, ctx, rearAtEnd && j === to, spans);
+      local[j] = st.size ? SentenceDecoder.best(st, this.opts.beam) : null;
+    }
+    const end = local[to];
+    return end && end.length ? end[0]!.weight : -1e9;
+  }
+
+  /**
+   * 光标在第 cursor 个音节前时的候选，已排好序：第一个是从光标开始能查到的最长的词（同长取分数高的），
+   * 其余的词和单字各按分数排。分数 = 以它开头、把候选范围剩下的编码整段解码的最好结果，
+   * 只看左侧上下文（光标左边的字，光标在段首时是段左侧的上下文），不看范围右边。
+   * 范围里的锁定段在打分时不算，因为选中候选会改掉它们。
+   */
+  candidates(cursor: number, end = this.candidateEnd(cursor)): Candidate[] {
+    const n = this.codes.length;
+    this.checkPos(cursor, n);
+    this.checkPos(end, n);
+    if (cursor >= end) return [];
+    const cur = this.decode();
+    const left = hanziContext(this.preceding + cur.units.slice(0, cursor).join(''));
+    const rearAtEnd = end === n;
+    const spans = this.spans.filter((s) => s.end <= cursor || s.start >= end);
+    const scored: Candidate[] = [];
+    let longestLen = 0;
+    for (let len = end - cursor; len >= 1; len--) {
+      if (this.codes.slice(cursor, cursor + len).some((p) => !this.lexicon.pairs.has(p))) continue;
+      const entries = this.lexiconLookup(cursor, cursor + len, len === 1 ? CANDIDATE_CHARS : CANDIDATE_WORDS_PER_LENGTH);
+      if (entries.length === 0) continue;
+      if (!longestLen) longestLen = len;
+      const isEnd = cursor + len === end;
+      for (const e of entries) {
+        const q = this.query(left, e.text);
+        const own = e.weight + (isEnd && rearAtEnd ? q[1] : q[0]);
+        const rest = this.suffixBest(cursor + len, end, left + e.text, rearAtEnd, spans);
+        scored.push({ text: e.text, start: cursor, end: cursor + len, score: own + rest, kind: len === 1 ? 'char' : 'word' });
+      }
+    }
+    if (!longestLen) return [];
+    const byScore = (a: Candidate, b: Candidate) => b.score - a.score;
+    let longest: Candidate | undefined;
+    for (const c of scored) if (c.end - c.start === longestLen && (!longest || c.score > longest.score)) longest = c;
+    const others = scored.filter((c) => c !== longest);
+    const words = others.filter((c) => c.kind === 'word').sort(byScore);
+    const chars = others.filter((c) => c.kind === 'char').sort(byScore);
+    return [{ ...longest!, kind: 'longest' }, ...words, ...chars];
+  }
+}

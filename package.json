@@ -11,7 +11,8 @@
   "scripts": {
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "data": "pnpm --filter @remote-ime/tools data"
+    "data": "pnpm --filter @remote-ime/tools data",
+    "eval": "pnpm --filter @remote-ime/tools eval"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",

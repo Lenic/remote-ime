@@ -1,0 +1,121 @@
+// 系统词库：只读的 sysdict.db（tools 的 `pnpm data` 生成，表见 docs/architecture.md 第 8 节）。
+//
+// 词库按无调全拼索引；引擎按双拼两键查，两键先换成音节（lo 对 luo 和 lo 两个音节），
+// 每种读音组合各查一次，再按词去重。
+// 词的分数照 librime：weight = ln(词频) - ln(1e8)，词频为 0 时用 DBL_EPSILON。
+
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
+
+import { PairTable } from './shuangpin.ts';
+
+/** sysdict.db 的表结构版本，和 tools/src/build.ts 的 SCHEMA_VERSION 一致。 */
+export const SYSDICT_SCHEMA_VERSION = 1;
+
+export interface Entry {
+  text: string;
+  /** 词库分数：ln(词频) - ln(1e8) */
+  weight: number;
+}
+
+/** 引擎查词的接口。第 5 步的用户词库会在这层叠加用户词和隐藏词。 */
+export interface Lexicon {
+  /** 按双拼两键查词，分数从高到低，最多 limit 条；没有返回空数组。 */
+  lookup(pairs: readonly string[], limit: number): readonly Entry[];
+  /** 最长的词有几个音节，决定词格里一条边最长多少。 */
+  readonly maxSyllables: number;
+  readonly pairs: PairTable;
+}
+
+const LN_1E8 = Math.log(1e8);
+const DBL_EPSILON = 2.220446049250313e-16;
+
+export function entryWeight(freq: number): number {
+  return Math.log(freq > 0 ? freq : DBL_EPSILON) - LN_1E8;
+}
+
+/** 锁定的字不在词库里时（比如“张三丰”）用的分数：等于词频 1 的词。 */
+export const UNKNOWN_WORD_WEIGHT = entryWeight(1);
+
+export interface SysDictOptions {
+  /** 同一段里会反复查同样的编码，留一个小缓存；默认 4096 条 */
+  cacheEntries?: number;
+}
+
+export class SysDict implements Lexicon {
+  readonly maxSyllables: number;
+  readonly pairs: PairTable;
+  readonly meta: ReadonlyMap<string, string>;
+  private readonly db: DatabaseSync;
+  private readonly stmt: StatementSync;
+  private readonly cache = new Map<string, readonly Entry[]>();
+  private readonly cacheMax: number;
+
+  constructor(path: string, opts: SysDictOptions = {}) {
+    this.db = new DatabaseSync(path, { readOnly: true });
+    try {
+      const meta = new Map<string, string>();
+      for (const row of this.db.prepare('SELECT key, value FROM meta').all() as { key: string; value: string }[]) {
+        meta.set(row.key, row.value);
+      }
+      this.meta = meta;
+      const version = meta.get('schema_version');
+      if (version !== String(SYSDICT_SCHEMA_VERSION)) {
+        throw new Error(`系统词库 ${path} 的表结构版本是 ${version ?? '空'}，需要 ${SYSDICT_SCHEMA_VERSION}；重跑一次 pnpm data build`);
+      }
+      const syllables = (this.db.prepare('SELECT pinyin FROM syllable').all() as { pinyin: string }[]).map((r) => r.pinyin);
+      this.pairs = new PairTable(syllables);
+      this.maxSyllables = Number(meta.get('max_syllables')) || this.scanMaxSyllables();
+      this.stmt = this.db.prepare('SELECT text, freq FROM word WHERE pinyin = ? ORDER BY freq DESC LIMIT ?');
+      this.cacheMax = opts.cacheEntries ?? 4096;
+    } catch (err) {
+      this.db.close();
+      throw err;
+    }
+  }
+
+  /** 旧库的 meta 里没有 max_syllables 时现算，全表扫一遍约 0.2 秒。 */
+  private scanMaxSyllables(): number {
+    const row = this.db.prepare("SELECT max(length(pinyin) - length(replace(pinyin, ' ', ''))) AS m FROM word").get() as { m: number | null };
+    return (row.m ?? 0) + 1;
+  }
+
+  lookup(pairs: readonly string[], limit: number): readonly Entry[] {
+    const key = pairs.join('') + '#' + limit;
+    const hit = this.cache.get(key);
+    if (hit) return hit;
+    const out = this.query(pairs, limit);
+    this.cache.set(key, out);
+    if (this.cache.size > this.cacheMax) this.cache.delete(this.cache.keys().next().value!);
+    return out;
+  }
+
+  private query(pairs: readonly string[], limit: number): readonly Entry[] {
+    if (pairs.length === 0 || pairs.length > this.maxSyllables) return [];
+    let readings: string[] = [''];
+    for (const p of pairs) {
+      const sylls = this.pairs.syllables(p);
+      if (!sylls) return [];
+      const next: string[] = [];
+      for (const r of readings) for (const s of sylls) next.push(r ? r + ' ' + s : s);
+      readings = next;
+    }
+    if (readings.length === 1) {
+      const rows = this.stmt.all(readings[0]!, limit) as { text: string; freq: number }[];
+      return rows.map((r) => ({ text: r.text, weight: entryWeight(r.freq) }));
+    }
+    // 多个读音：合起来按词去重，同一个词取分数高的
+    const best = new Map<string, number>();
+    for (const r of readings) {
+      for (const row of this.stmt.all(r, limit) as { text: string; freq: number }[]) {
+        const w = entryWeight(row.freq);
+        const prev = best.get(row.text);
+        if (prev === undefined || prev < w) best.set(row.text, w);
+      }
+    }
+    return [...best].map(([text, weight]) => ({ text, weight })).sort((a, b) => b.weight - a.weight).slice(0, limit);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
