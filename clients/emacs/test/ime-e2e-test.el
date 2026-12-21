@@ -130,10 +130,25 @@
       (should (equal (ime-e2e--shown) "我"))
       (ime-e2e--press "RET")
       (should (equal (buffer-string) "你好我"))
-      ;; C-\ 切到英文：汉字后面也直接输入字母
-      (execute-kbd-macro (kbd "C-\\ o k C-\\"))
+      ;; 没有字母时 M-j 切换：汉字后面切到英文，字母直接输入
+      (execute-kbd-macro (kbd "M-j o k"))
+      (should (eq ime--lang 'en))
       (should (equal (buffer-string) "你好我ok"))
-      (should (eq ime--lang 'zh)))))
+      ;; 逗号空格后面是蓝的：M-j 切回中文，就在这里接着打中文
+      (execute-kbd-macro (kbd ", SPC M-j"))
+      (should (eq ime--lang 'zh))
+      (ime-e2e--press "w o")
+      (should (equal (ime-e2e--shown) "我"))
+      ;; 段里 M-j 切换段里接下来的输入，段不断
+      (ime-e2e--press "M-j")
+      (should (equal (alist-get 'lang (plist-get ime--seg :state)) "en"))
+      (ime-e2e--press "o k")
+      (should (string-suffix-p "ok" (ime-e2e--shown)))
+      (ime-e2e--press "M-j")
+      (should (equal (alist-get 'lang (plist-get ime--seg :state)) "zh"))
+      (ime-e2e--press "RET")
+      (should-not ime--seg)
+      (should (string-prefix-p "你好我ok, 我" (buffer-string))))))
 
 (provide 'ime-e2e-test)
 ;;; ime-e2e-test.el ends here
