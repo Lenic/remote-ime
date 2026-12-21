@@ -59,9 +59,11 @@ if args.contains("--set-password") {
     exit(1)
 }
 
+// 先建好 NSApplication，候选条的面板要用
+let app = NSApplication.shared
 let connectionName = Bundle.main.object(forInfoDictionaryKey: "InputMethodConnectionName") as? String
     ?? "\(bundleID)_Connection"
 let server = IMKServer(name: connectionName, bundleIdentifier: Bundle.main.bundleIdentifier ?? bundleID)
 _ = server
 Ime.shared.start()
-NSApplication.shared.run()
+app.run()

@@ -55,3 +55,39 @@ public enum Display {
         return MarkedText(text: text, runs: runs, cursor: cursor ?? pos)
     }
 }
+
+// MARK: - 候选条
+
+extension Display {
+    /// 交给候选条页面（server/web/bar.html 的 remoteIme.render）的 JSON；没有候选时 nil（候选条收起）。
+    /// id 是第几次画，页面画完回报时带回来。
+    public static func barPayload(_ state: SegmentState, config: Config, id: Int = 0) -> String? {
+        guard let bar = state.candidates, !bar.items.isEmpty else { return nil }
+        let o: [String: Any] = [
+            "candidates": [
+                "items": bar.items.map { ["text": $0.text] },
+                "page": bar.page,
+                "pages": bar.pages,
+                "highlight": bar.highlight,
+            ],
+            "orientation": config.barOrientation == "vertical" ? "vertical" : "horizontal",
+            "id": id,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// 候选条页面的地址：和 WebSocket 同一个主机和端口，ws 换成 http、wss 换成 https。
+    public static func barPageURL(webSocket url: URL) -> URL? {
+        guard var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        switch c.scheme?.lowercased() {
+        case "ws": c.scheme = "http"
+        case "wss": c.scheme = "https"
+        default: return nil
+        }
+        c.path = "/web/bar.html"
+        c.query = nil
+        c.fragment = nil
+        return c.url
+    }
+}

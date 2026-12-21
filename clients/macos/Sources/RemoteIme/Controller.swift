@@ -1,5 +1,5 @@
 // IMK 的输入控制器：系统给每个文本输入会话（一个文本框）建一个。它只做外壳的事：
-// 把按键交给共用的客户端状态机（ImeClient），把段画成 marked text，上屏，读光标前的文字。
+// 把按键交给共用的客户端状态机（ImeClient），把段画成 marked text、候选交给候选条，上屏，读光标前的文字。
 
 import Cocoa
 import InputMethodKit
@@ -32,6 +32,7 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
 
     override func deactivateServer(_ sender: Any!) {
         Ime.shared.client.commitComposition(owner: self)
+        Ime.shared.panel.hide()
         super.deactivateServer(sender)
     }
 
@@ -85,13 +86,23 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
                             range: NSRange(location: r.location, length: r.length))
         }
         c.setMarkedText(s, selectionRange: NSRange(location: m.cursor, length: 0), replacementRange: Self.notFound)
+        // 候选条：光标离开段尾时服务端给候选，放在光标处那个字的那一行下面
+        if let payload = Display.barPayload(state, config: config) {
+            var rect = NSRect.zero
+            _ = c.attributes(forCharacterIndex: m.cursor, lineHeightRectangle: &rect)
+            Ime.shared.panel.show(payload: payload, below: rect)
+        } else {
+            Ime.shared.panel.hide()
+        }
     }
 
     func clear() {
+        Ime.shared.panel.hide()
         textClient?.setMarkedText("", selectionRange: NSRange(location: 0, length: 0), replacementRange: Self.notFound)
     }
 
     func insert(_ text: String) {
+        Ime.shared.panel.hide()
         guard let c = textClient else { return }
         if text.isEmpty {
             clear()

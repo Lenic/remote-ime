@@ -153,3 +153,30 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual((hello["client"] as? [String: String])?["name"], "macos")
     }
 }
+
+final class BarPayloadTests: XCTestCase {
+    func testPayload() throws {
+        var config = Config()
+        let state = SegmentState(units: [], cursor: 0, lang: .zh,
+                                 candidates: CandidateBar(items: [CandidateItem(text: "你", kind: "char")], page: 0, pages: 2, highlight: 0),
+                                 text: "")
+        let json = try XCTUnwrap(Display.barPayload(state, config: config, id: 7))
+        let o = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        XCTAssertEqual(o["orientation"] as? String, "horizontal")
+        XCTAssertEqual(o["id"] as? Int, 7)
+        let c = try XCTUnwrap(o["candidates"] as? [String: Any])
+        XCTAssertEqual((c["items"] as? [[String: String]])?.first?["text"], "你")
+        XCTAssertEqual(c["pages"] as? Int, 2)
+        config.barOrientation = "vertical"
+        XCTAssertTrue(Display.barPayload(state, config: config)!.contains("\"vertical\""))
+        XCTAssertNil(Display.barPayload(SegmentState(), config: config))
+    }
+
+    func testPageURL() {
+        XCTAssertEqual(Display.barPageURL(webSocket: URL(string: "ws://127.0.0.1:17321")!)?.absoluteString,
+                       "http://127.0.0.1:17321/web/bar.html")
+        XCTAssertEqual(Display.barPageURL(webSocket: URL(string: "wss://host:9/x?y=1")!)?.absoluteString,
+                       "https://host:9/web/bar.html")
+        XCTAssertNil(Display.barPageURL(webSocket: URL(string: "http://host")!))
+    }
+}

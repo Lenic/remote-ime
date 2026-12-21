@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>remote-ime 候选条</title>
+<!--
+  候选条（docs/architecture.md 第 1 节）：macOS 客户端在浮动面板的 WKWebView 里加载一次后常驻。
+  外壳调 remoteIme.render({ candidates, orientation }) 交候选进来，页面画完后通过
+  webkit.messageHandlers.remoteIme 回报：ready（可以画了）、size（候选条的宽高，外壳据此调面板大小）、
+  shown（画完了，下一帧已经显示）。页面自己不连服务端。
+-->
+<style>
+  :root { color-scheme: light dark; }
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  body { font: 16px -apple-system, "PingFang SC", sans-serif; }
+  #wrap { display: inline-block; padding: 1px; }
+  .bar {
+    display: inline-flex; gap: 12px; align-items: baseline; white-space: nowrap;
+    padding: 5px 10px; border-radius: 8px;
+    background: Canvas; color: CanvasText;
+    border: 1px solid color-mix(in srgb, CanvasText 20%, transparent);
+    box-shadow: 0 2px 8px color-mix(in srgb, CanvasText 18%, transparent);
+  }
+  .bar.vertical { flex-direction: column; align-items: stretch; gap: 2px; }
+  .cand { padding: 0 4px; border-radius: 4px; }
+  .cand.hl { background: Highlight; color: HighlightText; }
+  .n { opacity: .55; margin-right: 3px; font-size: 13px; }
+  .hl .n { opacity: .8; }
+  .page { opacity: .5; font-size: 12px; margin-left: 2px; }
+</style>
+</head>
+<body>
+<div id="wrap"></div>
+<script type="module">
+  import { barHtml } from './bar-render.js';
+
+  const post = (m) => window.webkit?.messageHandlers?.remoteIme?.postMessage(m);
+  const wrap = document.getElementById('wrap');
+
+  window.remoteIme = {
+    /** @param {{ candidates: object | null, orientation?: string, id?: number }} p */
+    render(p) {
+      wrap.innerHTML = p.candidates ? barHtml(p.candidates, p.orientation) : '';
+      const r = wrap.getBoundingClientRect();
+      post({ type: 'size', w: Math.ceil(r.width), h: Math.ceil(r.height), id: p.id ?? 0 });
+      requestAnimationFrame(() => requestAnimationFrame(() => post({ type: 'shown', id: p.id ?? 0 })));
+    },
+    /** 测试用：现在画着的候选（文字）和高亮的是第几个 */
+    snapshot() {
+      const items = [...wrap.querySelectorAll('.cand')];
+      return { items: items.map((e) => e.lastChild?.textContent ?? ''), highlight: items.findIndex((e) => e.classList.contains('hl')) };
+    },
+  };
+  post({ type: 'ready' });
+</script>
+</body>
+</html>

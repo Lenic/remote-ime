@@ -1,7 +1,7 @@
 // macOS 客户端（clients/macos）的测试从这里跑，跟着 pnpm test 一起：
 //
-//   swift test  Swift 单元测试（假连接、手动拨的时钟），加上一个连真的服务端的端到端测试：
-//               这里起一个用小样本数据的服务端，用环境变量把地址和密码交给 swift test
+//   swift test  Swift 单元测试（假连接、手动拨的时钟），加上连真的服务端的测试：状态机的端到端测试、
+//               候选条面板加载服务端的页面画候选。这里起一个用小样本数据的服务端，用环境变量把地址和密码交给 swift test
 //
 // 只在 macOS 上跑；没有 swift 时跳过。CI 的 macOS 任务设 REMOTE_IME_MACOS_E2E=1：这时缺了算失败，不跳过。
 // 输入法装进系统以后在各个应用里的表现（截键、marked text、上屏）CI 测不了，要在真的 Mac 上试。
@@ -33,7 +33,7 @@ function runSwift(args: string[], env: Record<string, string>): Promise<{ code: 
 }
 
 describe('macOS 客户端', { skip: hasSwift ? false : isMac ? '找不到 swift' : '不是 macOS' }, () => {
-  test('swift test：单元测试和连真的服务端的端到端测试', { timeout: 15 * 60_000 }, async () => {
+  test('swift test：单元测试、连真的服务端的端到端测试和候选条', { timeout: 15 * 60_000 }, async () => {
     const tc = openTestCore();
     const server = await startServer({ core: tc.core, config: tc.config, port: 0, log: () => {} });
     try {
@@ -45,6 +45,7 @@ describe('macOS 客户端', { skip: hasSwift ? false : isMac ? '找不到 swift'
       // 端到端测试真的跑了，没有因为缺环境变量跳过
       assert.match(output, /E2ETests testAgainstRealServer\]' passed/, output);
       assert.doesNotMatch(output, /E2ETests testAgainstRealServer\]' skipped/, output);
+      assert.match(output, /CandidatePanelTests testRendersCandidatesFromServerPage\]' passed/, output);
     } finally {
       await server.close();
       tc.close();
