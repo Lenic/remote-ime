@@ -23,8 +23,8 @@
 ;; 或者直接 M-x ime-mode。第一次连接时问密码（服务端启动时设的那个），只记在内存里；
 ;; 也可以设 `ime-password'。
 ;;
-;; 这是第 2 步的第 1 个 PR：连接、登录、段的输入和上屏。minibuffer 候选、中英文自动判断、
-;; 光标颜色、M-j 在后面的 PR 里加。
+;; 第 2 步分 4 个 PR 做（架构 1.1）：连接和段的输入、minibuffer 候选已做；
+;; 中英文自动判断、光标颜色、M-j，撤回学习和收尾在后面的 PR 里加。
 
 ;;; Code:
 
@@ -160,7 +160,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 (defconst ime--default-config
   '((doubleCancelMs . 500) (contextChars . 50) (separator . "·")
     (heartbeatMs . 5000) (heartbeatMisses . 2) (keyTimeoutMs . 1000)
-    (englishKey . "`")
+    (englishKey . "`") (barOrientation . "horizontal")
     (keymap . ((right "M-f" "<right>") (left "M-b" "<left>") (start "C-a") (end "C-e")
                (candNext "C-f" "<down>") (candPrev "C-b" "<up>")
                (pageNext "M-n" "<next>") (pagePrev "M-p" "<prior>")
@@ -474,7 +474,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
     (apply #'concat (nreverse parts))))
 
 (defun ime--refresh ()
-  "按副本重画段。"
+  "按副本重画段和 minibuffer 里的候选。"
   (when (overlayp ime--overlay) (delete-overlay ime--overlay))
   (setq ime--overlay nil)
   (when ime--seg
@@ -485,7 +485,84 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
           (setq ime--overlay (make-overlay marker marker buf))
           (overlay-put ime--overlay 'before-string
                        (ime--segment-string (plist-get ime--seg :state)))
-          (overlay-put ime--overlay 'priority 100))))))
+          (overlay-put ime--overlay 'priority 100)))))
+  (ime--show-candidates))
+
+;;;; minibuffer 里的候选（需求第 8 节“Emacs 里的中英文状态”最后一条，架构 1.1）
+;;
+;; 格式沿用 v1：[编码]  1.候选 2.候选 …  页码。编码按单元列出，汉字是它的两个双拼键，
+;; 光标处画 |；高亮的候选反色。什么时候显示由服务端决定：state 里 candidates 不是 null 就显示
+;; （光标左移后出现，回到段尾或光标右边不是汉字时消失，需求第 6 节）。
+
+(defface ime-candidate-highlight-face
+  '((t (:inverse-video t)))
+  "minibuffer 里高亮的候选。默认反色：有些主题的 `highlight' 背景和默认背景几乎一样。")
+
+(defface ime-candidate-code-face
+  '((t (:inherit shadow)))
+  "minibuffer 里候选前面的编码。")
+
+(defvar ime--shown-candidates nil
+  "最近一次显示在 echo area 里的候选字符串；用来判断该不该清掉，免得清掉别人的消息。")
+
+(defun ime--code-string (state)
+  "段的编码：汉字（和不合法的两键）写它的双拼键，没完成的键、英文、标点写原样，
+单元之间空一格（连续的英文字符连在一起），光标处画 |。"
+  (let ((units (alist-get 'units state))
+        (cursor (or (alist-get 'cursor state) 0))
+        (tokens nil)
+        (i 0))
+    (dolist (u units)
+      (when (= i cursor) (push "|" tokens))
+      (let ((tok (or (alist-get 'keys u) (alist-get 'text u))))
+        (if (and (equal (alist-get 'kind u) "en")
+                 tokens
+                 (not (equal (car tokens) "|"))
+                 (get-text-property 0 'ime-en (car tokens)))
+            (setcar tokens (propertize (concat (car tokens) tok) 'ime-en t))
+          (push (if (equal (alist-get 'kind u) "en") (propertize tok 'ime-en t) tok) tokens)))
+      (setq i (1+ i)))
+    (when (>= cursor (length units)) (push "|" tokens))
+    (substring-no-properties (string-join (nreverse tokens) " "))))
+
+(defun ime--candidates-string (state)
+  "候选条在 minibuffer 里的样子；候选条不显示时为 nil。"
+  (let ((bar (alist-get 'candidates state)))
+    (when bar
+      (let* ((items (append (alist-get 'items bar) nil))
+             (hl (or (alist-get 'highlight bar) 0))
+             (vertical (equal (ime--conf 'barOrientation) "vertical"))
+             (cands (cl-loop for item in items
+                             for i from 0
+                             collect (let ((s (format "%d.%s" (1+ i) (alist-get 'text item))))
+                                       (if (= i hl) (propertize s 'face 'ime-candidate-highlight-face) s))))
+             (pages (or (alist-get 'pages bar) 1))
+             (page (propertize (format "%d/%d" (1+ (or (alist-get 'page bar) 0)) pages)
+                               'face 'ime-candidate-code-face))
+             (code (propertize (format "[%s]" (ime--code-string state)) 'face 'ime-candidate-code-face)))
+        (if vertical
+            (string-join (append (list code) cands (list page)) "\n")
+          (concat code "  " (string-join cands " ") "  " page))))))
+
+(defun ime--show-candidates ()
+  "按副本在 echo area 显示或清掉候选。"
+  (let ((s (and ime--seg (ime--candidates-string (plist-get ime--seg :state)))))
+    (cond
+     (s
+      (unless (equal s (current-message))
+        (let ((message-log-max nil)) (message "%s" s)))
+      (setq ime--shown-candidates s))
+     (ime--shown-candidates
+      (when (equal (current-message) ime--shown-candidates)
+        (let ((message-log-max nil)) (message nil)))
+      (setq ime--shown-candidates nil)))))
+
+(defun ime--post-command ()
+  "每个命令之后：按键会清掉 echo area，有候选时画回来。"
+  (when (and ime--seg ime--shown-candidates)
+    (ime--show-candidates)))
+
+(add-hook 'post-command-hook #'ime--post-command)
 
 ;;;; 段内按键
 

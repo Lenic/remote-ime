@@ -68,7 +68,7 @@ describe('Emacs 客户端', { skip: hasEmacs ? false : `找不到 ${EMACS}` }, (
     assert.match(output, /Ran \d+ tests, \d+ results as expected, 0 unexpected/, output);
   });
 
-  test('连真的服务端：打字上屏、连按两次 C-g、断线重连接着编辑、断线时回车上屏', { skip: hasWebsocket ? false : '找不到 websocket 包' }, async () => {
+  test('连真的服务端：打字上屏、候选、连按两次 C-g、断线重连接着编辑、断线时回车上屏', { skip: hasWebsocket ? false : '找不到 websocket 包' }, async () => {
     const tc = openTestCore();
     const server = await startServer({ core: tc.core, config: tc.config, port: 0, log: () => {} });
     try {
@@ -77,7 +77,7 @@ describe('Emacs 客户端', { skip: hasEmacs ? false : `找不到 ${EMACS}` }, (
         { REMOTE_IME_TEST_URL: `ws://127.0.0.1:${server.port}`, REMOTE_IME_TEST_PASSWORD: PASSWORD },
       );
       assert.equal(code, 0, output);
-      assert.match(output, /Ran 4 tests, 4 results as expected, 0 unexpected/, output);
+      assert.match(output, /Ran 5 tests, 5 results as expected, 0 unexpected/, output);
     } finally {
       await server.close();
       tc.close();
