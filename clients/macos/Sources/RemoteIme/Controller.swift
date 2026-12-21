@@ -43,15 +43,29 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
         let status = NSMenuItem(title: Ime.shared.statusLine, action: nil, keyEquivalent: "")
         status.isEnabled = false
         menu.addItem(status)
+        let tap = NSMenuItem(title: Ime.shared.keyTapLine, action: nil, keyEquivalent: "")
+        tap.isEnabled = false
+        menu.addItem(tap)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "设置服务端…", action: #selector(showSettings(_:)), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "重新连接", action: #selector(reconnect(_:)), keyEquivalent: ""))
+        if !Ime.shared.keyTap.running {
+            menu.addItem(NSMenuItem(title: "申请键盘拦截权限…", action: #selector(requestKeyTap(_:)), keyEquivalent: ""))
+        }
         return menu
     }
 
     @objc func showSettings(_ sender: Any?) {
         // 菜单关掉以后再弹，免得和菜单的事件循环搅在一起
         DispatchQueue.main.async { Ime.shared.showSettingsDialog() }
+    }
+
+    @objc func requestKeyTap(_ sender: Any?) {
+        KeyTap.requestPermission()
+        // 系统已经问过一次就不再弹框：直接打开“隐私与安全性”，在“输入监控”等列表里打开 remote-ime
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     @objc func reconnect(_ sender: Any?) {

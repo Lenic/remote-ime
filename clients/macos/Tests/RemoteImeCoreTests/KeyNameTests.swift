@@ -180,3 +180,24 @@ final class BarPayloadTests: XCTestCase {
         XCTAssertNil(Display.barPageURL(webSocket: URL(string: "http://host")!))
     }
 }
+
+final class InterceptTests: XCTestCase {
+    func testShouldIntercept() {
+        // 没有段时什么都不截
+        XCTAssertFalse(KeyName.shouldIntercept(keyCode: 3, mods: [.command], hasSegment: false))
+        // 有段时截 ⌘ ⌥ ⌃ 组合键
+        XCTAssertTrue(KeyName.shouldIntercept(keyCode: 3, mods: [.command], hasSegment: true))
+        XCTAssertTrue(KeyName.shouldIntercept(keyCode: 5, mods: [.control], hasSegment: true))
+        XCTAssertTrue(KeyName.shouldIntercept(keyCode: 2, mods: [.command, .shift], hasSegment: true))
+        XCTAssertTrue(KeyName.shouldIntercept(keyCode: 45, mods: [.option], hasSegment: true))
+        // 不带修饰键（或只带 Shift）的键输入法本来就收得到
+        XCTAssertFalse(KeyName.shouldIntercept(keyCode: 0, mods: [], hasSegment: true))
+        XCTAssertFalse(KeyName.shouldIntercept(keyCode: 0, mods: [.shift], hasSegment: true))
+        // 系统自己的快捷键放行
+        XCTAssertFalse(KeyName.shouldIntercept(keyCode: 48, mods: [.command], hasSegment: true), "⌘Tab")
+        XCTAssertFalse(KeyName.shouldIntercept(keyCode: 50, mods: [.command], hasSegment: true), "⌘`")
+        XCTAssertFalse(KeyName.shouldIntercept(keyCode: 49, mods: [.control], hasSegment: true), "⌃空格")
+        XCTAssertFalse(KeyName.shouldIntercept(keyCode: 21, mods: [.command, .shift], hasSegment: true), "⇧⌘4")
+        XCTAssertTrue(KeyName.shouldIntercept(keyCode: 21, mods: [.command], hasSegment: true), "⌘4 不是截屏")
+    }
+}

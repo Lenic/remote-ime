@@ -46,7 +46,8 @@ public final class ImeClient {
     public private(set) var config = Config()
     /// 没有段时的中英状态（第 4 个 PR 按应用记）
     public var mode: Lang = .zh
-    /// M- 对应的修饰键；第 3 个 PR 之前没有键盘拦截，⌘ 组合键大多到不了输入法，所以先固定用 ⌥
+    /// 强制 M- 用哪个修饰键；nil 时按配置 macosMeta。键盘拦截没在跑时外壳设成 ⌥：
+    /// 那时 ⌘ 组合键大多到不了输入法（第 0 步），所以拿不到拦截权限时 M- 自动改用 ⌥
     public var metaOverride: MetaKey? = .option
     /// 连接状态或提示变了
     public var onChange: (() -> Void)?
@@ -383,6 +384,12 @@ public final class ImeClient {
         queue.append(.key(press, segId: seg!.id, at: now, owner: owner))
         drain()
         return true
+    }
+
+    /// 键盘拦截截下的键（有段时带修饰键的键）：交给有段的那个文本框。返回 true 表示吃掉，应用收不到。
+    public func handleIntercepted(_ input: KeyInput) -> Bool {
+        guard let owner = seg?.owner else { return false }
+        return handle(input, owner: owner)
     }
 
     /// 没有段时这个键会不会开一段，开的话是什么语言。

@@ -131,3 +131,24 @@ public enum KeyName {
         return (mods, base)
     }
 }
+
+// MARK: - 键盘拦截
+
+extension KeyName {
+    /// 带修饰键时系统自己要用、有段时也不截的键：切换应用（⌘Tab）、切换窗口（⌘`）、
+    /// 切换输入法和 Spotlight（带修饰键的空格）、截屏（⇧⌘3 到 ⇧⌘6）。
+    public static func isSystemShortcut(keyCode: UInt16, mods: KeyMods) -> Bool {
+        switch keyCode {
+        case 48, 50, 49: return true // Tab ` Space
+        case 20, 21, 23, 22: return mods.contains(.command) && mods.contains(.shift) // 3 4 5 6
+        default: return false
+        }
+    }
+
+    /// 键盘拦截要不要截下这个键（docs/architecture.md 1.2 第 3 个 PR）：只在有段时、只截带 ⌘ ⌥ ⌃ 的键
+    /// （不带修饰键的键输入法本来就收得到），系统自己的快捷键放行。截下的键直接交给段，应用收不到。
+    public static func shouldIntercept(keyCode: UInt16, mods: KeyMods, hasSegment: Bool) -> Bool {
+        guard hasSegment, !mods.intersection([.command, .option, .control]).isEmpty else { return false }
+        return !isSystemShortcut(keyCode: keyCode, mods: mods)
+    }
+}
