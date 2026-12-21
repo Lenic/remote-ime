@@ -6,7 +6,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 状态 | 新版从头重写中：第 0 步原型、第 1 步服务端核心已完成；第 2 步 Emacs 客户端进行中（连接和段的输入、minibuffer 候选） |
+| 状态 | 新版从头重写中：第 0 步原型、第 1 步服务端核心已完成；第 2 步 Emacs 客户端进行中（连接和段的输入、minibuffer 候选、中英文和 M-j） |
 | 本文职责 | 总览、目录结构、开发命令、许可证和数据署名 |
 | 细节去向 | 需求、架构、实测报告见 [docs/](docs/README.md)；协作约定见 [CONTRIBUTING.md](CONTRIBUTING.md) |
 
@@ -119,7 +119,7 @@ pnpm bench    # 起一个服务端，把评测的 311 句一个键一个键地�
 
 ### 3.5 Emacs 客户端
 
-装法和用法见 [clients/emacs/README.md](clients/emacs/README.md)：把 `clients/emacs` 加进 `load-path`、`(require 'ime)`，先 `pnpm server`，再在 Emacs 里用 C-\ 打开。`pnpm test` 会顺带跑 Emacs 客户端的测试（本机有 Emacs 时；连真服务端的那个还要 websocket 包）。
+装法和用法见 [clients/emacs/README.md](clients/emacs/README.md)：把 `clients/emacs` 加进 `load-path`、`(require 'ime)`，先 `pnpm server`，再在 Emacs 里用 M-j 或 C-\ 打开。`pnpm test` 会顺带跑 Emacs 客户端的测试（本机有 Emacs 时；连真服务端的那个还要 websocket 包）。
 
 ## 4. 许可证和数据署名
 
