@@ -197,6 +197,15 @@ export class SentenceDecoder {
     if (this.spans.length !== before) this.invalidate(start);
   }
 
+  /**
+   * 词库变了（比如 M-S-d 删了一个词）：丢掉查词缓存，整段重算。
+   * 词库自己的缓存由词库负责。
+   */
+  refreshLexicon(): void {
+    this.edgeCache.clear();
+    this.invalidate(0);
+  }
+
   // ---------- 词格 ----------
 
   private lexiconLookup(i: number, j: number, limit: number): readonly Entry[] {
