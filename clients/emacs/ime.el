@@ -1,0 +1,678 @@
+;;; ime.el --- remote-ime 的 Emacs 客户端（微软双拼整句）  -*- lexical-binding: t; -*-
+
+;; Author: Lenic
+;; Version: 0.2.0
+;; Package-Requires: ((emacs "29.1") (websocket "1.15"))
+;; Keywords: i18n, input method
+;; URL: https://github.com/Lenic/remote-ime
+
+;;; Commentary:
+
+;; 连本机的 remote-ime 服务端（`pnpm server'）。所有输入逻辑和段的状态都在服务端，
+;; 这里只截键、显示和上屏（docs/architecture.md 第 1、2 节）：
+;;
+;;   截键  有段时这个 buffer 里所有键都截下（需求 5.2）；没有段时中文状态下的字母、反引号开启一段
+;;   显示  段用 overlay 画在光标处，不改 buffer；没锁定的字细下划线，锁定的字粗下划线，词间画分隔符
+;;   上屏  服务端回 seg.committed 时才把文字插进 buffer
+;;   副本  最近一次收到的段状态；断线时 Enter 按它原样上屏，单按 C-g 丢掉，重连后 seg.resume 接着编辑
+;;
+;; 用法：
+;;   (add-to-list 'load-path "/path/to/remote-ime/clients/emacs")
+;;   (require 'ime)
+;;   (setq default-input-method "remote-ime")   ; 之后 C-\ 开关
+;; 或者直接 M-x ime-mode。第一次连接时问密码（服务端启动时设的那个），只记在内存里；
+;; 也可以设 `ime-password'。
+;;
+;; 这是第 2 步的第 1 个 PR：连接、登录、段的输入和上屏。minibuffer 候选、中英文自动判断、
+;; 光标颜色、M-j 在后面的 PR 里加。
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'subr-x)
+(require 'websocket nil t)
+
+(declare-function websocket-open "websocket")
+(declare-function websocket-send-text "websocket")
+(declare-function websocket-close "websocket")
+(declare-function websocket-openp "websocket")
+
+(defgroup ime nil
+  "remote-ime 的 Emacs 客户端。"
+  :group 'i18n
+  :prefix "ime-")
+
+;;;; 配置：只有服务端地址和密码存在客户端本地，其余都由服务端随 hello.ok 下发（架构第 9 节）
+
+(defcustom ime-server-url "ws://127.0.0.1:17321"
+  "服务端地址。现在服务端只监听本机。"
+  :type 'string)
+
+(defcustom ime-password nil
+  "连接密码。为 nil 时第一次连接问一次，只记在这次 Emacs 的内存里。"
+  :type '(choice (const :tag "连接时询问" nil) string))
+
+(defcustom ime-reconnect-delays '(0.5 1 2 4 8)
+  "断线后重连的间隔（秒），用完后一直用最后一个。"
+  :type '(repeat number))
+
+(defface ime-segment-face
+  '((t (:underline t)))
+  "段里没锁定的字：细下划线。")
+
+(defface ime-segment-locked-face
+  (if (>= emacs-major-version 30)
+      '((t (:underline (:style double-line))))
+    '((t (:underline t :weight bold))))
+  "段里锁定的字：粗下划线。
+Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有双线，用下划线加粗字代替。")
+
+(defface ime-separator-face
+  '((t (:inherit shadow)))
+  "段里词与词之间的分隔符。")
+
+(defconst ime-version "0.2.0")
+
+(defconst ime-protocol-version 2)
+
+;;;; 状态
+
+(defvar ime--link 'offline
+  "连接状态：`offline'、`connecting'（已连上、还没登录成功）或 `online'。")
+
+(defvar ime--conn nil "当前的 WebSocket 连接。")
+(defvar ime--want-connection nil "非 nil 时断线后自动重连；`ime-disconnect' 和登录失败时清掉。")
+(defvar ime--reconnect-attempt 0)
+(defvar ime--reconnect-timer nil)
+(defvar ime--heartbeat-timer nil)
+(defvar ime--ping-outstanding nil)
+(defvar ime--missed 0 "连续几次心跳没有回复。")
+(defvar ime--session-password nil "这次 Emacs 里输过的密码，只在内存里。")
+(defvar ime--seq 0)
+
+(defvar ime--config nil
+  "服务端下发的配置（alist，键是符号，如 `heartbeatMs'），hello.ok 和 config 消息带来。")
+
+(defvar ime--lang 'zh
+  "没有段时的中英状态，整个 Emacs 一个（需求第 8 节）。自动判断在后面的 PR 里加。")
+
+(defvar ime--seg nil
+  "开着的段，整个 Emacs 同时只有一个。plist：
+:id      segId
+:buffer  段所在的 buffer
+:marker  段的位置（上屏时插在这里）
+:state   最近一次收到的段状态（副本），alist
+:context 开段时发的光标前文字（重连时随 seg.resume 发回）")
+
+(defvar ime--seg-counter 0)
+
+(defvar ime-mode)
+
+(defvar ime--pending nil
+  "在等回复的请求：(SEQ . 发出的时间)。为 nil 时可以发下一个。")
+
+(defvar ime--key-timer nil "按键超时：发出后 keyTimeoutMs 还没回复就判定断开（架构 6.3）。")
+
+(defvar ime--queue nil
+  "还没发的输入，先进先出。为了简单，一次只有一个请求在路上（和命令行模拟客户端一样）。")
+
+(defvar ime--resuming nil "重连后正在用 seg.resume 重建段。")
+
+(defvar ime--last-undo-lock nil "上一次 C-g（undoLock）的时间，判断连按两次取消整段。")
+
+(defvar-local ime--seg-here nil
+  "非 nil 表示这个 buffer 里有段：段内键位（`ime--seg-map'）只在这时生效。")
+
+(defvar ime--overlay nil)
+
+;;;; 可以替换的底层（测试里换成假的）
+
+(defvar ime-transport
+  (list :open #'ime--ws-open :send #'ime--ws-send :close #'ime--ws-close)
+  "连接的底层函数：
+:open  (URL ON-OPEN ON-MESSAGE ON-CLOSE) → 连接；回调的参数都是这个连接，ON-MESSAGE 多一个文字参数
+:send  (CONN TEXT)
+:close (CONN)")
+
+(defvar ime-now-function #'float-time "当前时间（秒），测试里可以换。")
+
+(defun ime--now () (funcall ime-now-function))
+
+(defun ime--ws-open (url on-open on-message on-close)
+  (unless (featurep 'websocket)
+    (user-error "ime: 需要 websocket 包（M-x package-install RET websocket）"))
+  (websocket-open url
+                  :on-open on-open
+                  :on-message (lambda (ws frame) (funcall on-message ws (websocket-frame-text frame)))
+                  :on-close on-close
+                  :on-error (lambda (_ws _type _err) nil)))
+
+(declare-function websocket-frame-text "websocket")
+
+(defun ime--ws-send (conn text)
+  (when (websocket-openp conn) (websocket-send-text conn text)))
+
+(defun ime--ws-close (conn)
+  (when (websocket-openp conn) (websocket-close conn)))
+
+;;;; 配置的读法
+
+(defconst ime--default-config
+  '((doubleCancelMs . 500) (contextChars . 50) (separator . "·")
+    (heartbeatMs . 5000) (heartbeatMisses . 2) (keyTimeoutMs . 1000)
+    (englishKey . "`")
+    (keymap . ((right "M-f" "<right>") (left "M-b" "<left>") (start "C-a") (end "C-e")
+               (candNext "C-f" "<down>") (candPrev "C-b" "<up>")
+               (pageNext "M-n" "<next>") (pagePrev "M-p" "<prior>")
+               (space "SPC") (deleteLeft "DEL") (deleteRight "C-d") (deleteWord "M-S-d")
+               (undoLock "C-g" "<escape>") (commit "RET"))))
+  "还没收到服务端配置时用的默认值，和 server/src/net/config.ts 一致。")
+
+(defun ime--conf (key)
+  "配置项 KEY（符号）的值：先看服务端下发的，没有就用默认值。"
+  (let ((cell (assq key ime--config)))
+    (if cell (cdr cell) (alist-get key ime--default-config))))
+
+;;;; 连接
+
+(defun ime--password ()
+  (or ime-password ime--session-password
+      (setq ime--session-password (read-passwd "remote-ime 密码: "))))
+
+(defun ime--encode (obj)
+  (json-serialize obj :null-object :null :false-object :false))
+
+(defun ime--decode (text)
+  (json-parse-string text :object-type 'alist :array-type 'list
+                     :null-object nil :false-object nil))
+
+(defun ime--send (obj)
+  "发一条消息，自动加 seq，返回 seq。没连上时什么也不做，返回 nil。"
+  (when ime--conn
+    (let ((seq (setq ime--seq (1+ ime--seq))))
+      (funcall (plist-get ime-transport :send) ime--conn
+               (ime--encode (append obj `((seq . ,seq)))))
+      seq)))
+
+(defun ime-connect ()
+  "连接服务端并登录；之后断线会自动重连。"
+  (interactive)
+  (setq ime--want-connection t ime--reconnect-attempt 0)
+  (ime--cancel-reconnect)
+  (ime--open))
+
+(defun ime-disconnect ()
+  "断开服务端，不再自动重连。"
+  (interactive)
+  (setq ime--want-connection nil)
+  (ime--cancel-reconnect)
+  (ime--go-offline nil)
+  (message "ime: 已断开"))
+
+(defun ime--cancel-reconnect ()
+  (when (timerp ime--reconnect-timer) (cancel-timer ime--reconnect-timer))
+  (setq ime--reconnect-timer nil))
+
+(defun ime--open ()
+  "建一次连接。连上后先发 hello；失败时按退避间隔重连。"
+  (let ((password (ime--password)))
+    (ime--drop-conn)
+    (setq ime--link 'connecting)
+    (ime--refresh)
+    (condition-case err
+        (let (conn)
+          (setq conn
+                (funcall (plist-get ime-transport :open) ime-server-url
+                         (lambda (c)
+                           (when (eq c ime--conn)
+                             (ime--send `((type . "hello") (version . ,ime-protocol-version)
+                                          (client . ((name . "emacs") (version . ,ime-version)))
+                                          (password . ,password)))))
+                         (lambda (c text)
+                           (when (eq c ime--conn) (ime--receive text)))
+                         (lambda (c)
+                           (when (eq c ime--conn) (ime--go-offline "连接断开")))))
+          (setq ime--conn conn))
+      (error
+       (ime--go-offline (format "连不上服务端：%s" (error-message-string err)))))))
+
+(defun ime--drop-conn ()
+  "丢掉当前连接和它的计时器，不重连。"
+  (let ((conn ime--conn))
+    (setq ime--conn nil)
+    (when conn (ignore-errors (funcall (plist-get ime-transport :close) conn))))
+  (when (timerp ime--heartbeat-timer) (cancel-timer ime--heartbeat-timer))
+  (when (timerp ime--key-timer) (cancel-timer ime--key-timer))
+  (setq ime--heartbeat-timer nil ime--key-timer nil ime--pending nil
+        ime--queue nil ime--resuming nil ime--ping-outstanding nil ime--missed 0))
+
+(defun ime--go-offline (why)
+  "判定断开：丢掉连接，段留着（副本），按需安排重连。WHY 为 nil 时不提示。"
+  (ime--drop-conn)
+  (setq ime--link 'offline)
+  (ime--refresh)
+  (if (and ime--want-connection (not (timerp ime--reconnect-timer)))
+      (let* ((delays ime-reconnect-delays)
+             (delay (nth (min ime--reconnect-attempt (1- (length delays))) delays)))
+        (setq ime--reconnect-attempt (1+ ime--reconnect-attempt))
+        (when why (message "ime: %s，%s 秒后重连" why delay))
+        (setq ime--reconnect-timer
+              (run-at-time delay nil (lambda ()
+                                       (setq ime--reconnect-timer nil)
+                                       (when ime--want-connection (ime--open))))))
+    (when why (message "ime: %s" why))))
+
+(defun ime--start-heartbeat ()
+  (when (timerp ime--heartbeat-timer) (cancel-timer ime--heartbeat-timer))
+  (let ((interval (/ (ime--conf 'heartbeatMs) 1000.0)))
+    (setq ime--heartbeat-timer (run-at-time interval interval #'ime--heartbeat))))
+
+(defun ime--heartbeat ()
+  "每 heartbeatMs 发一次 ping，连续 heartbeatMisses 次没回就判定断开（架构 6.3）。"
+  (when ime--ping-outstanding
+    (setq ime--missed (1+ ime--missed)))
+  (if (>= ime--missed (ime--conf 'heartbeatMisses))
+      (ime--go-offline (format "连续 %d 次心跳没有回复" ime--missed))
+    (setq ime--ping-outstanding t)
+    (ime--send '((type . "ping")))))
+
+;;;; 收消息
+
+(defun ime--receive (text)
+  (let ((m (condition-case nil (ime--decode text) (error nil))))
+    (when m (ime--dispatch m))))
+
+(defun ime--dispatch (m)
+  (let ((type (alist-get 'type m)))
+    (pcase type
+      ("hello.ok" (ime--on-hello-ok m))
+      ("hello.err" (ime--on-hello-err m))
+      ("pong" (setq ime--ping-outstanding nil ime--missed 0))
+      ("config" (setq ime--config (alist-get 'config m)) (ime--rebuild-seg-map))
+      (_ (ime--on-reply m)))))
+
+(defun ime--on-hello-ok (m)
+  (setq ime--config (alist-get 'config m)
+        ime--link 'online
+        ime--reconnect-attempt 0
+        ime--ping-outstanding nil
+        ime--missed 0)
+  (ime--rebuild-seg-map)
+  (ime--start-heartbeat)
+  (if ime--seg
+      (ime--resume)
+    (message "ime: 已连接"))
+  (ime--refresh)
+  (ime--drain))
+
+(defun ime--on-hello-err (m)
+  "登录失败：密码错、协议版本不对这类没法自动恢复的错误，不再重连。"
+  (when (equal (alist-get 'code m) "bad_password")
+    (setq ime--session-password nil))
+  (setq ime--want-connection nil)
+  (ime--go-offline nil)
+  (message "ime: 登录失败：%s" (alist-get 'message m)))
+
+(defun ime--on-reply (m)
+  "请求的回复：只认在等的那个 seq，过期的丢掉。"
+  (let ((seq (alist-get 'seq m)))
+    (when (and seq ime--pending (= seq (car ime--pending)))
+      (setq ime--pending nil ime--resuming nil)
+      (when (timerp ime--key-timer) (cancel-timer ime--key-timer))
+      (setq ime--key-timer nil)
+      (let ((seg-id (alist-get 'segId m))
+            (cur (plist-get ime--seg :id)))
+        (pcase (alist-get 'type m)
+          ("seg.state"
+           (when (equal seg-id cur)
+             (setq ime--seg (plist-put ime--seg :state (alist-get 'state m)))
+             (setq ime--seg (plist-put ime--seg :resumed nil))))
+          ("seg.committed"
+           (when (equal seg-id cur) (ime--commit-text (alist-get 'text m))))
+          ("seg.cancelled"
+           (when (equal seg-id cur) (ime--end-seg)))
+          ("error"
+           (ime--on-error m seg-id cur))))
+      (ime--refresh)
+      (ime--drain))))
+
+(defun ime--on-error (m seg-id cur)
+  (let ((code (alist-get 'code m)))
+    (cond
+     ;; 服务端没有这一段（重启过）：有副本就重建一次
+     ((and (equal code "no_segment") (equal seg-id cur) (not (plist-get ime--seg :resumed)))
+      (setq ime--seg (plist-put ime--seg :resumed t))
+      (setq ime--queue nil)
+      (ime--resume))
+     ((and (member code '("no_segment" "bad_resume")) (equal seg-id cur))
+      (message "ime: 服务端没法接着编辑这一段（%s），已按显示的文字上屏" (alist-get 'message m))
+      (ime--commit-text (alist-get 'text (plist-get ime--seg :state))))
+     (t (message "ime: 服务端出错：%s" (alist-get 'message m))))))
+
+;;;; 发请求
+
+(defun ime--request (obj)
+  "发一个要等回复的请求，开始按键超时计时。"
+  (let ((seq (ime--send obj)))
+    (when seq
+      (setq ime--pending (cons seq (ime--now)))
+      (when (timerp ime--key-timer) (cancel-timer ime--key-timer))
+      (setq ime--key-timer
+            (run-at-time (/ (ime--conf 'keyTimeoutMs) 1000.0) nil
+                         (lambda ()
+                           (when (and ime--pending (= (car ime--pending) seq))
+                             (ime--go-offline (format "按键 %d 毫秒没有回复" (ime--conf 'keyTimeoutMs))))))))
+    seq))
+
+(defun ime--resume ()
+  "重连后把副本发回去，服务端重建这一段（架构第 2 节）。"
+  (let* ((state (plist-get ime--seg :state))
+         (context (plist-get ime--seg :context))
+         (units (mapcar (lambda (u)
+                          (append `((kind . ,(alist-get 'kind u)) (text . ,(alist-get 'text u)))
+                                  (when (alist-get 'keys u) `((keys . ,(alist-get 'keys u))))
+                                  (when (alist-get 'lockId u) `((lockId . ,(alist-get 'lockId u))))
+                                  (when (alist-get 'edited u) '((edited . t)))))
+                        (alist-get 'units state))))
+    (setq ime--resuming t)
+    (ime--request (append `((type . "seg.resume") (segId . ,(plist-get ime--seg :id))
+                            (lang . ,(or (alist-get 'lang state) "zh"))
+                            (cursor . ,(or (alist-get 'cursor state) 0)))
+                          (when context `((context . ,context)))
+                          `((units . ,(vconcat units)))))))
+
+(defun ime--online-p ()
+  (and (eq ime--link 'online) (not ime--resuming)))
+
+(defun ime--drain ()
+  "排队的输入一个一个处理：上一个回复回来之前，后面的先排着。"
+  (while (and ime--queue (not ime--pending) (ime--online-p))
+    (ime--handle (pop ime--queue))))
+
+(defun ime--enqueue (input)
+  "INPUT 是 (op NAME) 或 (key CHAR-STRING)。"
+  (setq ime--queue (append ime--queue (list input)))
+  (ime--drain))
+
+(defun ime--handle (input)
+  (when ime--seg
+    (let ((id (plist-get ime--seg :id)))
+      (pcase input
+        (`(op ,name) (ime--request `((type . "seg.op") (segId . ,id) (op . ,name))))
+        (`(key ,ch) (ime--request `((type . "seg.key") (segId . ,id) (key . ,ch))))))))
+
+;;;; 段的开始、上屏、结束
+
+(defun ime--context ()
+  "光标前最多 contextChars 个字（需求第 11 节；Emacs 总能读到）。"
+  (let ((n (ime--conf 'contextChars)))
+    (buffer-substring-no-properties (max (point-min) (- (point) n)) (point))))
+
+(defun ime--start-seg (&rest start)
+  "在光标处开一段。START 是 seg.start 的字段，如 (keys . \"w\") 或 (lang . \"en\")。"
+  (let ((id (format "e%d" (setq ime--seg-counter (1+ ime--seg-counter))))
+        (context (ime--context)))
+    (setq ime--seg (list :id id :buffer (current-buffer)
+                         :marker (copy-marker (point))
+                         :context context
+                         :state `((units) (cursor . 0)
+                                  (lang . ,(or (alist-get 'lang start) "zh"))
+                                  (text . ""))))
+    (setq ime--seg-here t ime--last-undo-lock nil)
+    (ime--request (append `((type . "seg.start") (segId . ,id))
+                          start
+                          `((context . ,context))))
+    (ime--refresh)))
+
+(defun ime--commit-text (text)
+  "把 TEXT 插到段的位置，结束这一段。光标原来在段那里就跟到上屏文字后面。"
+  (let ((buf (plist-get ime--seg :buffer))
+        (marker (plist-get ime--seg :marker)))
+    (ime--end-seg)
+    (when (and (buffer-live-p buf) (markerp marker) (not (string-empty-p (or text ""))))
+      (with-current-buffer buf
+        (if (= (point) marker)
+            (progn (goto-char marker) (insert text))
+          (save-excursion (goto-char marker) (insert text)))))
+    (when (markerp marker) (set-marker marker nil))))
+
+(defun ime--abandon-seg ()
+  "客户端自己丢掉段（比如关掉 ime-mode）：在线时告诉服务端取消，不等回复。"
+  (when ime--seg
+    (when (eq ime--link 'online)
+      (ime--send `((type . "seg.op") (segId . ,(plist-get ime--seg :id)) (op . "cancel"))))
+    (let ((marker (plist-get ime--seg :marker)))
+      (ime--end-seg)
+      (when (markerp marker) (set-marker marker nil)))))
+
+(defun ime--end-seg ()
+  (let ((buf (plist-get ime--seg :buffer)))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf (setq ime--seg-here nil))))
+  (setq ime--seg nil ime--queue nil ime--last-undo-lock nil)
+  (ime--refresh))
+
+;;;; 显示：段画在光标处（overlay 的 before-string），不改 buffer
+
+(defun ime--segment-string (state)
+  "把段状态画成字符串：细/粗下划线、分隔符，光标所在的字带 `cursor' 属性。"
+  (let* ((units (alist-get 'units state))
+         (cursor (or (alist-get 'cursor state) 0))
+         (sep (ime--conf 'separator))
+         (parts nil)
+         (i 0))
+    (dolist (u units)
+      (when (alist-get 'sep u)
+        (push (propertize sep 'face 'ime-separator-face) parts))
+      (let ((s (propertize (copy-sequence (alist-get 'text u))
+                           'face (if (alist-get 'lockId u) 'ime-segment-locked-face 'ime-segment-face))))
+        ;; 光标画在这个单元的第一个字上（和分隔符同一位置时画在分隔符右边，架构第 3 节）。
+        ;; 用整数 1 不用 t：光标后面还有正文时 t 不起作用（v1 实测）。
+        (when (= i cursor) (put-text-property 0 1 'cursor 1 s))
+        (push s parts))
+      (setq i (1+ i)))
+    (apply #'concat (nreverse parts))))
+
+(defun ime--refresh ()
+  "按副本重画段。"
+  (when (overlayp ime--overlay) (delete-overlay ime--overlay))
+  (setq ime--overlay nil)
+  (when ime--seg
+    (let ((buf (plist-get ime--seg :buffer))
+          (marker (plist-get ime--seg :marker)))
+      (when (buffer-live-p buf)
+        (with-current-buffer buf
+          (setq ime--overlay (make-overlay marker marker buf))
+          (overlay-put ime--overlay 'before-string
+                       (ime--segment-string (plist-get ime--seg :state)))
+          (overlay-put ime--overlay 'priority 100))))))
+
+;;;; 段内按键
+
+(defun ime--canonical-key (ev)
+  "把一个按键事件变成可比较的形式：(修饰键集合 . 基本键)。
+Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、RET），
+这样配置里写的 DEL / RET 在图形界面和终端里都对得上。"
+  (let ((ev (pcase ev ('backspace ?\d) ('return ?\r) ('kp-enter ?\r) ('tab ?\t) (_ ev))))
+    (cons (sort (copy-sequence (event-modifiers ev)) #'string<)
+          (event-basic-type ev))))
+
+(defun ime--keys-event (keys)
+  "按键序列 KEYS 的最后一个事件；终端里 Meta 键以 ESC 前缀发来，合成带 meta 的事件。"
+  (if (and (= (length keys) 2) (eql (aref keys 0) ?\e) (characterp (aref keys 1)))
+      (event-apply-modifier (aref keys 1) 'meta 27 "M-")
+    (aref keys (1- (length keys)))))
+
+(defun ime--op-of (ev)
+  "事件 EV 在服务端键位表里对应的操作名（字符串），没有就 nil。"
+  (let ((key (ime--canonical-key ev)))
+    (cl-loop for (op . keys) in (ime--conf 'keymap)
+             when (cl-some (lambda (k)
+                             (let ((v (ignore-errors (key-parse k))))
+                               (and v (> (length v) 0)
+                                    (equal key (ime--canonical-key (aref v (1- (length v))))))))
+                           keys)
+             return (symbol-name op))))
+
+(defun ime--printable (ev)
+  "EV 是不带修饰键的可打印 ASCII 字符时返回这个字符的字符串。"
+  (when (and (characterp ev) (>= ev 32) (<= ev 126))
+    (string ev)))
+
+(defun ime--seg-input (ev)
+  "段里按了 EV：按键位表转成操作，可打印字符原样输入，其余键不起作用（需求 5.2）。"
+  (let ((op (ime--op-of ev)))
+    (cond
+     ;; 断线时（重连后正在重建段时不算，键先排着）
+     ((not (eq ime--link 'online)) (ime--offline-seg-input op))
+     ((equal op "undoLock")
+      ;; 连按两次在 doubleCancelMs 内就取消整段（计时在客户端，架构第 2 节）
+      (let ((now (ime--now)))
+        (if (and ime--last-undo-lock
+                 (<= (- now ime--last-undo-lock) (/ (ime--conf 'doubleCancelMs) 1000.0)))
+            (progn (setq ime--last-undo-lock nil) (ime--enqueue '(op "cancel")))
+          (setq ime--last-undo-lock now)
+          (ime--enqueue '(op "undoLock")))))
+     (op (setq ime--last-undo-lock nil) (ime--enqueue (list 'op op)))
+     ((ime--printable ev) (setq ime--last-undo-lock nil) (ime--enqueue (list 'key (ime--printable ev)))))))
+
+(defun ime--offline-seg-input (op)
+  "断线时有段：Enter 按副本原样上屏，单按一次 C-g 丢掉，其他键不起作用（需求 5.6）。"
+  (pcase op
+    ("commit" (ime--commit-text (alist-get 'text (plist-get ime--seg :state))))
+    ("undoLock" (ime--abandon-seg) (message "ime: 已丢掉没上屏的段"))
+    (_ (message "ime: 服务端已断开：回车按显示的文字上屏，C-g 丢掉"))))
+
+(defun ime-seg-key ()
+  "段里的按键都走这里。"
+  (interactive)
+  (if (not ime--seg)
+      ;; 段刚结束（比如上一个键提交了）还没来得及关掉段内键位：照常执行
+      (ime--passthrough (this-command-keys-vector))
+    (ime--seg-input (ime--keys-event (this-command-keys-vector)))))
+
+(defconst ime--system-events
+  '(switch-frame select-window focus-in focus-out mouse-movement delete-frame
+    iconify-frame make-frame-visible move-frame config-changed-event)
+  "有段时照常处理的系统事件。")
+
+(defun ime-seg-other ()
+  "段里别的键（鼠标、功能键等）：系统事件照常处理，其余不起作用。"
+  (interactive)
+  (let* ((keys (this-command-keys-vector))
+         (ev (aref keys (1- (length keys))))
+         (type (if (consp ev) (car ev) ev)))
+    (cond
+     ((and (symbolp type)
+           (or (memq type ime--system-events) (string-prefix-p "ns-" (symbol-name type))))
+      (ime--passthrough keys))
+     ((null ime--seg) (ime--passthrough keys))
+     (t (ime--seg-input ev)))))
+
+(defun ime--passthrough (keys)
+  "执行 KEYS 在没有段时的原绑定。"
+  (let ((cmd (let ((ime--seg-here nil) (ime-mode nil)) (key-binding keys t))))
+    (when (commandp cmd) (call-interactively cmd))))
+
+(defvar ime--seg-map nil "有段时生效的键位，由服务端的键位表生成。")
+
+(defun ime--build-seg-map ()
+  (let ((map (make-sparse-keymap)))
+    ;; 默认绑定：没列出的键都不起作用（系统事件除外，见 `ime-seg-other'）
+    (define-key map [t] #'ime-seg-other)
+    ;; 可打印字符
+    (dolist (ch (number-sequence 32 126))
+      (define-key map (vector ch) #'ime-seg-key))
+    ;; Meta + 可打印字符：图形界面的 M-x 和终端的 ESC x 都存在 ESC 前缀下。
+    ;; 跳过 ESC [ 和 ESC O，免得把终端还没读完的转义序列（方向键等）吞掉（v1 踩过）。
+    (dolist (ch (number-sequence 32 126))
+      (unless (memq ch '(?\[ ?O))
+        (define-key map (vector ?\e ch) #'ime-seg-key)))
+    ;; 键位表里的键（C-g、方向键、DEL、RET 等）显式绑上，不靠默认绑定：
+    ;; 有显式绑定时 Emacs 不会把 <backspace> 这类键翻译成别的键
+    (dolist (entry (ime--conf 'keymap))
+      (dolist (k (cdr entry))
+        (let ((v (ignore-errors (key-parse k))))
+          (when (and v (> (length v) 0))
+            (define-key map v #'ime-seg-key)
+            ;; M-S-d 在图形界面里实际发来的是 M-D
+            (let* ((ev (aref v (1- (length v))))
+                   (mods (event-modifiers ev))
+                   (base (event-basic-type ev)))
+              (when (and (memq 'shift mods) (characterp base) (<= ?a base ?z))
+                (define-key map (vector (event-convert-list
+                                         (append (remq 'shift mods) (list (upcase base)))))
+                            #'ime-seg-key)))))))
+    (dolist (k '([backspace] [return] [kp-enter] [escape]))
+      (define-key map k #'ime-seg-key))
+    map))
+
+(defvar ime--emulation-alist nil)
+
+(defun ime--rebuild-seg-map ()
+  (setq ime--seg-map (ime--build-seg-map))
+  (setq ime--emulation-alist `((ime--seg-here . ,ime--seg-map))))
+
+(ime--rebuild-seg-map)
+(add-to-list 'emulation-mode-map-alists 'ime--emulation-alist)
+
+;;;; 没有段时：中文状态下的字母、反引号开启一段
+
+(defun ime-self-insert ()
+  "ime-mode 里字母和反引号的命令：在线、中文状态下开启一段，否则照常输入。"
+  (interactive)
+  (let ((ch last-command-event))
+    (cond
+     ((or ime--seg (not (ime--online-p)) buffer-read-only)
+      (when ime--seg
+        (unless (eq (plist-get ime--seg :buffer) (current-buffer))
+          (message "ime: 另一个 buffer 里还有没上屏的段")))
+      (ime--passthrough (this-command-keys-vector)))
+     ((and (characterp ch) (string= (string ch) (ime--conf 'englishKey)))
+      (ime--start-seg '(lang . "en")))
+     ((and (eq ime--lang 'zh) (characterp ch) (<= ?a ch ?z))
+      (ime--start-seg `(keys . ,(string ch))))
+     (t (ime--passthrough (this-command-keys-vector))))))
+
+(defun ime-toggle-lang ()
+  "切换中英（没有段时）。单按 Shift 的替代键在后面的 PR 里定。"
+  (interactive)
+  (setq ime--lang (if (eq ime--lang 'zh) 'en 'zh))
+  (message "ime: %s" (if (eq ime--lang 'zh) "中文" "英文")))
+
+(defvar ime-mode-map
+  (let ((map (make-sparse-keymap)))
+    (dolist (ch (number-sequence ?a ?z))
+      (define-key map (vector ch) #'ime-self-insert))
+    (define-key map "`" #'ime-self-insert)
+    map)
+  "ime-mode 打开、没有段时的键位。")
+
+;;;###autoload
+(define-minor-mode ime-mode
+  "remote-ime 输入法（微软双拼整句）。打开时自动连接服务端。"
+  :lighter " 双"
+  :keymap ime-mode-map
+  (if ime-mode
+      (unless (or ime--want-connection (eq ime--link 'online))
+        (ime-connect))
+    (when (and ime--seg (eq (plist-get ime--seg :buffer) (current-buffer)))
+      (ime--abandon-seg))
+    (when (equal current-input-method "remote-ime")
+      (setq current-input-method nil current-input-method-title nil))))
+
+;;;; 注册成 Emacs 输入法：(setq default-input-method "remote-ime") 后用 C-\ 开关
+
+;;;###autoload
+(defun ime-activate (&optional _name)
+  (ime-mode 1)
+  (setq-local deactivate-current-input-method-function #'ime-deactivate))
+
+(defun ime-deactivate ()
+  (ime-mode -1))
+
+;;;###autoload
+(register-input-method "remote-ime" "Chinese-GB" #'ime-activate "双" "remote-ime（微软双拼整句）")
+
+(provide 'ime)
+;;; ime.el ends here
