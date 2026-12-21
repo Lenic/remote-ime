@@ -1,7 +1,8 @@
 node_modules/
-rime-ice/
-server/user.db
-server/user.db-*
-server/dict.db
 .DS_Store
 *.log
+
+# 数据不进仓库：万象原始文件、系统词库、语法模型、用户数据都在数据目录（默认 ~/.config/remote-ime/）
+*.db
+*.db-*
+*.gram

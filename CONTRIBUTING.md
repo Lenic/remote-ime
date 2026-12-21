@@ -15,6 +15,7 @@
 | 2026-12-16 | Lenic 定：分支与 PR、文档标准、依赖管理 |
 | 2026-12-17 | Lenic 定：测试规则 |
 | 2026-12-18 | 整理：补状态表与目录；文档标准补层级标题、结构化、先整体再细节、ASCII 图按显示宽度对齐 |
+| 2026-12-21 | 新版重写：依赖管理里的工作区成员改为根目录 + `server/` + `tools/` |
 
 ## 目录
 
@@ -94,7 +95,7 @@
 
 - Node 版本由 fnm 管理，固化在仓库根目录 `.node-version`；进入仓库先 `fnm use`。
 - pnpm 由 corepack 管理，版本固化在根目录 `package.json` 的 `packageManager` 字段；首次 `corepack enable` 后直接用 `pnpm`。
-- 依赖用 pnpm workspace 管理（根目录 + `server/`），锁文件 `pnpm-lock.yaml` 进仓库；不要用 npm/yarn，不要提交 `package-lock.json`。
+- 依赖用 pnpm workspace 管理（根目录 + `server/` + `tools/`，以后的 TypeScript 包也加进 `pnpm-workspace.yaml`），锁文件 `pnpm-lock.yaml` 进仓库；不要用 npm/yarn，不要提交 `package-lock.json`。
 - 升级 Node/pnpm 时同步改 `.node-version`、`packageManager` 与 `engines`，并重新 `pnpm install` 更新锁文件。
 
 ## 6. 测试
