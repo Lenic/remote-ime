@@ -16,6 +16,7 @@ import { parseArgs } from 'node:util';
 import { Worker } from 'node:worker_threads';
 
 import { openEngine, paginate, type Candidate, type Engine, type SentenceDecoder } from '../../server/src/engine/index.ts';
+import { UserLexicon, UserStore } from '../../server/src/learn/index.ts';
 import { defaultDataDir } from './data-dir.ts';
 import type { EvalSet, Item } from './eval/annotate.ts';
 import { CORPUS_FILE, EVAL_DIR } from './eval/corpus.ts';
@@ -198,9 +199,12 @@ async function main(): Promise<void> {
 
   const rssBefore = rssMB();
   let t = performance.now();
+  // 和服务端一样，解码器查叠了用户词库的那一层；用户词库是内存里的空库，所以结果和只用系统词库一样
+  const userStore = new UserStore(':memory:');
   const engine = openEngine(dataDir, {
     gram: { load: values.gram, ...(values['cache-bytes'] ? { cacheBytes: Number(values['cache-bytes']) } : {}) },
     decoder: { wholeWordEdge: values['whole-word'], ...(values.beam ? { beam: Number(values.beam) } : {}) },
+    lexicon: (dict) => new UserLexicon(dict, userStore),
   });
   const loadMs = performance.now() - t;
   const rssLoaded = rssMB();
@@ -212,6 +216,7 @@ async function main(): Promise<void> {
   const edit = values['skip-edit'] ? null : editBench(engine, items);
   const rssAfterEdit = rssMB();
   engine.close();
+  userStore.close();
 
   const config = { gram: values.gram, cacheBytes: values['cache-bytes'] ?? null, beam: values.beam ?? null, wholeWord: values['whole-word'], context: values.context };
   const result = {

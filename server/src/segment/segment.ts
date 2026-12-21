@@ -700,15 +700,31 @@ export class Segment {
   }
 
   private commitText(units: readonly Unit[]): string {
-    let out = '';
-    let prev: Unit | undefined;
-    for (const u of units) {
-      if (this.opts.autoSpace && prev && needsSpace(prev, u)) out += ' ';
-      out += u.text;
-      prev = u;
-    }
-    return out.replace(/ +$/, '');
+    return committedText(units, this.opts.autoSpace).text;
   }
+}
+
+/**
+ * 提交时上屏的文字（已加中英间空格、去掉末尾空格），以及每个单元在这段文字里结束的位置
+ * （按 Unicode 码点数；末尾去掉的空格单元结束位置超出 text 的长度）。
+ * 上屏后按退格撤回学习时，学习模块据此知道删掉了哪些单元（docs/architecture.md 第 3 节）。
+ */
+export function committedText(units: readonly Unit[], autoSpace: boolean): { text: string; ends: number[] } {
+  let out = '';
+  let len = 0;
+  const ends: number[] = [];
+  let prev: Unit | undefined;
+  for (const u of units) {
+    if (autoSpace && prev && needsSpace(prev, u)) {
+      out += ' ';
+      len++;
+    }
+    out += u.text;
+    len += Array.from(u.text).length;
+    ends.push(len);
+    prev = u;
+  }
+  return { text: out.replace(/ +$/, ''), ends };
 }
 
 /** 锁定成 ch 的字算不算改过：锁定前显示的不是它，或者它本来就是改过之后锁定的同一个字。 */

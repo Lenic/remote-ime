@@ -15,19 +15,42 @@ export interface Entry {
   text: string;
   /** 词库分数：ln(词频) - ln(1e8) */
   weight: number;
+  /** 用户自造词（server/src/learn/）：整段正好是这个词时，整句也直接用它 */
+  made?: true;
 }
 
-/** 引擎查词的接口。第 5 步的用户词库会在这层叠加用户词和隐藏词。 */
+/** 引擎查词的接口。用户词库（server/src/learn/）在这层叠加用户词、学到的词频和隐藏词。 */
 export interface Lexicon {
   /** 按双拼两键查词，分数从高到低，最多 limit 条；没有返回空数组。 */
   lookup(pairs: readonly string[], limit: number): readonly Entry[];
   /** 最长的词有几个音节，决定词格里一条边最长多少。 */
   readonly maxSyllables: number;
   readonly pairs: PairTable;
+  /**
+   * 词间搭配加分：prev 后面紧跟 word 时加的分（docs/architecture.md 第 5 节），叠在语法模型分数上。
+   * prev 是空串表示前面没有词（段开头）。系统词库没有这一项，等于 0。
+   */
+  pairBonus?(prev: string, word: string): number;
 }
 
 const LN_1E8 = Math.log(1e8);
 const DBL_EPSILON = 2.220446049250313e-16;
+
+/**
+ * 一串双拼两键的全部读音（空格分隔的无调全拼）：lo 对 luo 和 lo，所以可能不止一种。
+ * 有一个两键不是音节时返回 null。
+ */
+export function readingsOf(pairs: readonly string[], table: PairTable): string[] | null {
+  let readings: string[] = [''];
+  for (const p of pairs) {
+    const sylls = table.syllables(p);
+    if (!sylls) return null;
+    const next: string[] = [];
+    for (const r of readings) for (const s of sylls) next.push(r ? r + ' ' + s : s);
+    readings = next;
+  }
+  return readings;
+}
 
 export function entryWeight(freq: number): number {
   return Math.log(freq > 0 ? freq : DBL_EPSILON) - LN_1E8;
@@ -47,6 +70,7 @@ export class SysDict implements Lexicon {
   readonly meta: ReadonlyMap<string, string>;
   private readonly db: DatabaseSync;
   private readonly stmt: StatementSync;
+  private readonly freqStmt: StatementSync;
   private readonly cache = new Map<string, readonly Entry[]>();
   private readonly cacheMax: number;
 
@@ -66,6 +90,7 @@ export class SysDict implements Lexicon {
       this.pairs = new PairTable(syllables);
       this.maxSyllables = Number(meta.get('max_syllables')) || this.scanMaxSyllables();
       this.stmt = this.db.prepare('SELECT text, freq FROM word WHERE pinyin = ? ORDER BY freq DESC LIMIT ?');
+      this.freqStmt = this.db.prepare('SELECT max(freq) AS freq FROM word WHERE pinyin = ? AND text = ?');
       this.cacheMax = opts.cacheEntries ?? 4096;
     } catch (err) {
       this.db.close();
@@ -89,16 +114,24 @@ export class SysDict implements Lexicon {
     return out;
   }
 
+  /**
+   * 一个词在系统词库里按哪些读音收录（读音由两键换算，按 readingsOf 的顺序）；不收录时返回空数组。
+   * 学习时用它判断“是不是系统词”和用户词记哪个读音。
+   */
+  readingsOfWord(pairs: readonly string[], text: string): { pinyin: string; weight: number }[] {
+    if (pairs.length === 0 || pairs.length > this.maxSyllables) return [];
+    const out: { pinyin: string; weight: number }[] = [];
+    for (const r of readingsOf(pairs, this.pairs) ?? []) {
+      const row = this.freqStmt.get(r, text) as { freq: number | null } | undefined;
+      if (row && row.freq !== null) out.push({ pinyin: r, weight: entryWeight(row.freq) });
+    }
+    return out;
+  }
+
   private query(pairs: readonly string[], limit: number): readonly Entry[] {
     if (pairs.length === 0 || pairs.length > this.maxSyllables) return [];
-    let readings: string[] = [''];
-    for (const p of pairs) {
-      const sylls = this.pairs.syllables(p);
-      if (!sylls) return [];
-      const next: string[] = [];
-      for (const r of readings) for (const s of sylls) next.push(r ? r + ' ' + s : s);
-      readings = next;
-    }
+    const readings = readingsOf(pairs, this.pairs);
+    if (!readings) return [];
     if (readings.length === 1) {
       const rows = this.stmt.all(readings[0]!, limit) as { text: string; freq: number }[];
       return rows.map((r) => ({ text: r.text, weight: entryWeight(r.freq) }));

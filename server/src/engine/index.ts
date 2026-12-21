@@ -12,7 +12,7 @@ import { join } from 'node:path';
 
 import { SentenceDecoder, type DecoderOptions } from './decoder.ts';
 import { Octagram, type OctagramOptions } from './gram.ts';
-import { SysDict } from './sysdict.ts';
+import { SysDict, type Lexicon } from './sysdict.ts';
 
 export { hanziContext } from './context.ts';
 export {
@@ -22,7 +22,7 @@ export {
 export { DEFAULT_GRAM_CACHE_BYTES, encodeChars, Octagram, WANXIANG_GRAMMAR, type Grammar, type GrammarParams, type OctagramOptions } from './gram.ts';
 export { DEFAULT_PER_PAGE, MAX_PER_PAGE, MIN_PER_PAGE, paginate, wordsPerPage } from './pages.ts';
 export { encodeSyllable, isShuangpinKey, PairTable, splitKeys } from './shuangpin.ts';
-export { entryWeight, SYSDICT_SCHEMA_VERSION, SysDict, UNKNOWN_WORD_WEIGHT, type Entry, type Lexicon } from './sysdict.ts';
+export { entryWeight, readingsOf, SYSDICT_SCHEMA_VERSION, SysDict, UNKNOWN_WORD_WEIGHT, type Entry, type Lexicon } from './sysdict.ts';
 
 /** 数据目录里系统词库的文件名，和 tools/src/data.ts 一致。 */
 export const SYSDICT_FILE = 'sysdict.db';
@@ -30,11 +30,15 @@ export const SYSDICT_FILE = 'sysdict.db';
 export interface EngineOptions {
   gram?: OctagramOptions;
   decoder?: Partial<DecoderOptions>;
+  /** 在系统词库上叠一层（用户词库，server/src/learn/）；不给就直接用系统词库 */
+  lexicon?: (dict: SysDict) => Lexicon;
 }
 
 export interface Engine {
   readonly dict: SysDict;
   readonly gram: Octagram;
+  /** 解码器查词用的词库：系统词库，或叠了用户词库的那一层 */
+  readonly lexicon: Lexicon;
   createDecoder(): SentenceDecoder;
   close(): void;
 }
@@ -51,10 +55,12 @@ export function openEngine(dataDir: string, opts: EngineOptions = {}): Engine {
     dict.close();
     throw err;
   }
+  const lexicon = opts.lexicon ? opts.lexicon(dict) : dict;
   return {
     dict,
     gram,
-    createDecoder: () => new SentenceDecoder(dict, gram, opts.decoder),
+    lexicon,
+    createDecoder: () => new SentenceDecoder(lexicon, gram, opts.decoder),
     close() {
       gram.close();
       dict.close();
