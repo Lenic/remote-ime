@@ -1,0 +1,339 @@
+// 用户数据 user.db（docs/architecture.md 第 5、8 节）：学到的词频、自造词、词间搭配和隐藏的系统词。
+//
+// 只存学习规则需要的东西，不存上屏文字的记录：
+//
+//   word    词、读音、次数、最近一次的时间、是不是自造词
+//   pair    前词、后词、次数、最近一次的时间
+//   hidden  M-S-d 删掉的系统词（读音 + 词）
+//
+// 数据不多（几千到几万行），打开时整份读进内存，查词只查内存；改动先改内存、记下哪些行脏了，
+// flush() 在一个事务里写回。什么时候 flush 由 persist.ts 用 RxJS 安排（批量写库），关闭时也会写。
+// 全部是普通的同步函数。
+
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+/** user.db 的表结构版本。 */
+export const USERDB_SCHEMA_VERSION = 1;
+
+/** 用户词表里的一行：学到的词频，或者自造词。 */
+export interface UserWord {
+  /** 空格分隔的无调全拼（ü 记 v），和系统词库一样 */
+  pinyin: string;
+  text: string;
+  /** 学到的次数 */
+  count: number;
+  /** 最近一次学到的时间，Unix 秒 */
+  last: number;
+  /** 自造词：系统词库里没有，从你锁定过的字造出来的 */
+  made: boolean;
+}
+
+/** 搭配表里的一行：prev 后面紧跟 next 出现过几次。 */
+export interface UserPair {
+  prev: string;
+  next: string;
+  count: number;
+  last: number;
+}
+
+/** 隐藏的系统词。 */
+export interface HiddenWord {
+  pinyin: string;
+  text: string;
+}
+
+/** 导出、导入用的整份数据。 */
+export interface UserData {
+  words: UserWord[];
+  pairs: UserPair[];
+  hidden: HiddenWord[];
+}
+
+const SEP = '\t';
+const key2 = (a: string, b: string) => a + SEP + b;
+const split2 = (k: string) => k.split(SEP) as [string, string];
+
+function syllableCount(pinyin: string): number {
+  return pinyin.split(' ').length;
+}
+
+export class UserStore {
+  readonly path: string;
+  private readonly db: DatabaseSync;
+  private readonly words = new Map<string, Map<string, UserWord>>();
+  private readonly pairMap = new Map<string, UserPair>();
+  private readonly hiddenMap = new Map<string, Set<string>>();
+  private readonly dirtyWords = new Set<string>();
+  private readonly dirtyPairs = new Set<string>();
+  private readonly dirtyHidden = new Set<string>();
+  private readonly listeners = new Set<() => void>();
+  private changes = 0;
+  private madeMax = 0;
+  private closed = false;
+
+  /** 打开（没有就新建）user.db；path 是 ':memory:' 时只在内存里，用于测试和评测。 */
+  constructor(path: string) {
+    this.path = path;
+    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+    this.db = new DatabaseSync(path);
+    try {
+      if (path !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL');
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS word (
+          pinyin TEXT NOT NULL, text TEXT NOT NULL, count INTEGER NOT NULL, last INTEGER NOT NULL, made INTEGER NOT NULL,
+          PRIMARY KEY (pinyin, text)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS pair (
+          prev TEXT NOT NULL, next TEXT NOT NULL, count INTEGER NOT NULL, last INTEGER NOT NULL,
+          PRIMARY KEY (prev, next)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS hidden (pinyin TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (pinyin, text)) WITHOUT ROWID;
+      `);
+      const v = this.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string } | undefined;
+      if (!v) this.db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', ?)").run(String(USERDB_SCHEMA_VERSION));
+      else if (v.value !== String(USERDB_SCHEMA_VERSION)) {
+        throw new Error(`用户数据 ${path} 的表结构版本是 ${v.value}，这个版本的服务端只认 ${USERDB_SCHEMA_VERSION}`);
+      }
+      this.load();
+    } catch (err) {
+      this.db.close();
+      throw err;
+    }
+  }
+
+  private load(): void {
+    for (const r of this.db.prepare('SELECT pinyin, text, count, last, made FROM word').all() as unknown as (Omit<UserWord, 'made'> & { made: number })[]) {
+      this.setWordRow({ pinyin: r.pinyin, text: r.text, count: Number(r.count), last: Number(r.last), made: !!r.made });
+    }
+    for (const r of this.db.prepare('SELECT prev, next, count, last FROM pair').all() as unknown as UserPair[]) {
+      this.pairMap.set(key2(r.prev, r.next), { prev: r.prev, next: r.next, count: Number(r.count), last: Number(r.last) });
+    }
+    for (const r of this.db.prepare('SELECT pinyin, text FROM hidden').all() as unknown as HiddenWord[]) {
+      let s = this.hiddenMap.get(r.pinyin);
+      if (!s) this.hiddenMap.set(r.pinyin, (s = new Set()));
+      s.add(r.text);
+    }
+  }
+
+  // ---------- 改动通知 ----------
+
+  /** 每次改动加一；查词缓存据此作废。 */
+  get version(): number {
+    return this.changes;
+  }
+
+  /** 有没有还没写进 user.db 的改动。 */
+  get dirty(): boolean {
+    return this.dirtyWords.size + this.dirtyPairs.size + this.dirtyHidden.size > 0;
+  }
+
+  /** 每次改动后调用 fn；返回取消订阅的函数。 */
+  onChange(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private touched(): void {
+    this.changes++;
+    for (const fn of this.listeners) fn();
+  }
+
+  // ---------- 用户词 ----------
+
+  /** 自造词最长有几个音节（决定词格里的边最长多少）。 */
+  get maxMadeSyllables(): number {
+    return this.madeMax;
+  }
+
+  word(pinyin: string, text: string): UserWord | undefined {
+    return this.words.get(pinyin)?.get(text);
+  }
+
+  wordsAt(pinyin: string): Iterable<UserWord> {
+    return this.words.get(pinyin)?.values() ?? [];
+  }
+
+  private setWordRow(w: UserWord): void {
+    let m = this.words.get(w.pinyin);
+    if (!m) this.words.set(w.pinyin, (m = new Map()));
+    m.set(w.text, w);
+    if (w.made) this.madeMax = Math.max(this.madeMax, syllableCount(w.pinyin));
+  }
+
+  putWord(w: UserWord): void {
+    this.setWordRow({ ...w });
+    this.dirtyWords.add(key2(w.pinyin, w.text));
+    this.touched();
+  }
+
+  deleteWord(pinyin: string, text: string): boolean {
+    const m = this.words.get(pinyin);
+    if (!m?.delete(text)) return false;
+    if (m.size === 0) this.words.delete(pinyin);
+    this.dirtyWords.add(key2(pinyin, text));
+    this.touched();
+    return true;
+  }
+
+  // ---------- 搭配 ----------
+
+  get pairCount(): number {
+    return this.pairMap.size;
+  }
+
+  pair(prev: string, next: string): UserPair | undefined {
+    return this.pairMap.get(key2(prev, next));
+  }
+
+  putPair(p: UserPair): void {
+    const k = key2(p.prev, p.next);
+    this.pairMap.set(k, { ...p });
+    this.dirtyPairs.add(k);
+    this.touched();
+  }
+
+  deletePair(prev: string, next: string): boolean {
+    const k = key2(prev, next);
+    if (!this.pairMap.delete(k)) return false;
+    this.dirtyPairs.add(k);
+    this.touched();
+    return true;
+  }
+
+  /** 删掉含这个词的全部搭配（删词时连带）。返回删了几条。 */
+  deletePairsWith(text: string): number {
+    let n = 0;
+    for (const [k, p] of this.pairMap) {
+      if (p.prev !== text && p.next !== text) continue;
+      this.pairMap.delete(k);
+      this.dirtyPairs.add(k);
+      n++;
+    }
+    if (n) this.touched();
+    return n;
+  }
+
+  // ---------- 隐藏的系统词 ----------
+
+  isHidden(pinyin: string, text: string): boolean {
+    return this.hiddenMap.get(pinyin)?.has(text) ?? false;
+  }
+
+  hiddenAt(pinyin: string): ReadonlySet<string> | undefined {
+    return this.hiddenMap.get(pinyin);
+  }
+
+  hide(pinyin: string, text: string): void {
+    let s = this.hiddenMap.get(pinyin);
+    if (!s) this.hiddenMap.set(pinyin, (s = new Set()));
+    if (s.has(text)) return;
+    s.add(text);
+    this.dirtyHidden.add(key2(pinyin, text));
+    this.touched();
+  }
+
+  unhide(pinyin: string, text: string): boolean {
+    const s = this.hiddenMap.get(pinyin);
+    if (!s?.delete(text)) return false;
+    if (s.size === 0) this.hiddenMap.delete(pinyin);
+    this.dirtyHidden.add(key2(pinyin, text));
+    this.touched();
+    return true;
+  }
+
+  // ---------- 整份数据 ----------
+
+  /** 整份数据，按读音和词排好（设置页的用户词库列表和导出用）。 */
+  snapshot(): UserData {
+    const words = [...this.words.values()].flatMap((m) => [...m.values()].map((w) => ({ ...w })));
+    words.sort((a, b) => a.pinyin.localeCompare(b.pinyin) || a.text.localeCompare(b.text));
+    const pairs = [...this.pairMap.values()].map((p) => ({ ...p }));
+    pairs.sort((a, b) => a.prev.localeCompare(b.prev) || a.next.localeCompare(b.next));
+    const hidden = [...this.hiddenMap].flatMap(([pinyin, s]) => [...s].map((text) => ({ pinyin, text })));
+    hidden.sort((a, b) => a.pinyin.localeCompare(b.pinyin) || a.text.localeCompare(b.text));
+    return { words, pairs, hidden };
+  }
+
+  /** 用 data 整份替换现有数据，并马上写进 user.db（导入用；替换前的备份由调用方做）。 */
+  replaceAll(data: UserData): void {
+    this.db.exec('BEGIN');
+    try {
+      this.db.exec('DELETE FROM word; DELETE FROM pair; DELETE FROM hidden;');
+      const iw = this.db.prepare('INSERT OR REPLACE INTO word (pinyin, text, count, last, made) VALUES (?, ?, ?, ?, ?)');
+      for (const w of data.words) iw.run(w.pinyin, w.text, w.count, w.last, w.made ? 1 : 0);
+      const ip = this.db.prepare('INSERT OR REPLACE INTO pair (prev, next, count, last) VALUES (?, ?, ?, ?)');
+      for (const p of data.pairs) ip.run(p.prev, p.next, p.count, p.last);
+      const ih = this.db.prepare('INSERT OR IGNORE INTO hidden (pinyin, text) VALUES (?, ?)');
+      for (const h of data.hidden) ih.run(h.pinyin, h.text);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    this.words.clear();
+    this.pairMap.clear();
+    this.hiddenMap.clear();
+    this.dirtyWords.clear();
+    this.dirtyPairs.clear();
+    this.dirtyHidden.clear();
+    this.madeMax = 0;
+    this.load();
+    this.touched();
+  }
+
+  // ---------- 写回 ----------
+
+  /** 把内存里的改动在一个事务里写进 user.db。没有改动时什么都不做。 */
+  flush(): void {
+    if (!this.dirty || this.closed) return;
+    this.db.exec('BEGIN');
+    try {
+      const upW = this.db.prepare('INSERT OR REPLACE INTO word (pinyin, text, count, last, made) VALUES (?, ?, ?, ?, ?)');
+      const delW = this.db.prepare('DELETE FROM word WHERE pinyin = ? AND text = ?');
+      for (const k of this.dirtyWords) {
+        const [py, text] = split2(k);
+        const w = this.word(py, text);
+        if (w) upW.run(w.pinyin, w.text, w.count, w.last, w.made ? 1 : 0);
+        else delW.run(py, text);
+      }
+      const upP = this.db.prepare('INSERT OR REPLACE INTO pair (prev, next, count, last) VALUES (?, ?, ?, ?)');
+      const delP = this.db.prepare('DELETE FROM pair WHERE prev = ? AND next = ?');
+      for (const k of this.dirtyPairs) {
+        const p = this.pairMap.get(k);
+        if (p) upP.run(p.prev, p.next, p.count, p.last);
+        else delP.run(...split2(k));
+      }
+      const upH = this.db.prepare('INSERT OR IGNORE INTO hidden (pinyin, text) VALUES (?, ?)');
+      const delH = this.db.prepare('DELETE FROM hidden WHERE pinyin = ? AND text = ?');
+      for (const k of this.dirtyHidden) {
+        const [py, text] = split2(k);
+        if (this.isHidden(py, text)) upH.run(py, text);
+        else delH.run(py, text);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    this.dirtyWords.clear();
+    this.dirtyPairs.clear();
+    this.dirtyHidden.clear();
+  }
+
+  /** 先 flush，再用 VACUUM INTO 写一份完整拷贝到 file（file 不能已存在）。 */
+  backupTo(file: string): void {
+    this.flush();
+    mkdirSync(dirname(file), { recursive: true });
+    this.db.prepare('VACUUM INTO ?').run(file);
+  }
+
+  /** 写回改动后关闭。 */
+  close(): void {
+    if (this.closed) return;
+    this.flush();
+    this.closed = true;
+    this.listeners.clear();
+    this.db.close();
+  }
+}

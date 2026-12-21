@@ -4,6 +4,7 @@
 // - 每个位置按“最后一个词”各留一条最好的部分句子；从一个位置往后扩展时只取分数最高的 beam 条。
 // - 一个词的分数 = 词库分数 + 语法模型按“前面的词 + 这个词”查到的分数；最后一个词用句尾分数。
 //   段开头的第一个词用左侧上下文（光标前文字，只留汉字）。
+//   词库有用户学到的词间搭配时（Lexicon.pairBonus），再加上“前一个词之后是这个词”的加分。
 // - 增量：位置 p 的结果只依赖 p 之前的编码，所以段尾加键只算新位置，中间改动从改动处往右重算。
 //   句尾分数只在最后单独算，不写进缓存，这样加键时前面的结果不用重算。
 // - 锁定：一段 [start, end) 固定成某段文字，搜索里经过这段的边只能是它本身，所以重新转换时锁定的字不变。
@@ -79,6 +80,8 @@ interface Line {
   end: number;
   weight: number;
   raw: boolean;
+  /** 起点用：搭配加分时当作“前一个词”的词（候选打分时是候选本身）；段开头没有 */
+  tail?: string;
 }
 
 type State = Map<string, Line>;
@@ -255,19 +258,29 @@ export class SentenceDecoder {
     return prev + line.word;
   }
 
+  /** 搭配加分里接在 line 后面的词的“前一个词”：原样字母和段开头都算没有。 */
+  private static prevWord(line: Line): string {
+    if (line.raw) return '';
+    return line.word || line.tail || '';
+  }
+
+  private bonus(line: Line, word: string): number {
+    return this.lexicon.pairBonus ? this.lexicon.pairBonus(SentenceDecoder.prevWord(line), word) : 0;
+  }
+
   private static best(state: State, k: number): Line[] {
     return [...state.values()].sort((a, b) => b.weight - a.weight).slice(0, k);
   }
 
   /**
    * 到位置 j 的各条部分句子，按最后一个词各留最好的一条。
-   * tops(i) 给出位置 i 的前 beam 条；skipFrom 是不用的起点（整句时去掉“一个词盖住整串”）。
+   * tops(i) 给出位置 i 的前 beam 条；skipFrom 是不用的起点（整句时去掉“一个词盖住整串”），
+   * 但用户自造词例外：整段正好是一个自造词时直接用它（设计选择，比如只打一个人名）。
    */
   private stateAt(j: number, from: number, tops: Tops, preceding: string, rear: boolean, spans: readonly Lock[], skipFrom = -1): State {
     const st: State = new Map();
     const lo = Math.max(from, j - this.lexicon.maxSyllables);
     for (let i = j - 1; i >= lo; i--) {
-      if (i === skipFrom) continue;
       const lines = tops(i);
       if (!lines || lines.length === 0) continue;
       if (this.isRaw(i, j, spans)) {
@@ -280,13 +293,14 @@ export class SentenceDecoder {
         }
         continue;
       }
-      const entries = this.edges(i, j, spans);
+      let entries = this.edges(i, j, spans);
+      if (i === skipFrom) entries = entries.filter((e) => e.made);
       if (entries.length === 0) continue;
       for (const line of lines) {
         const ctx = this.contextOf(line, preceding);
         for (const e of entries) {
           const q = this.query(ctx, e.text);
-          const weight = line.weight + e.weight + (rear ? q[1] : q[0]);
+          const weight = line.weight + e.weight + (rear ? q[1] : q[0]) + this.bonus(line, e.text);
           const cur = st.get(e.text);
           if (!cur || cur.weight < weight) st.set(e.text, { prev: line, word: e.text, start: i, end: j, weight, raw: false });
         }
@@ -350,11 +364,11 @@ export class SentenceDecoder {
     return this.codes.length;
   }
 
-  /** 从 from 到 to 的最好接续分数，开头的上下文是 ctx。 */
-  private suffixBest(from: number, to: number, ctx: string, rearAtEnd: boolean, spans: readonly Lock[]): number {
+  /** 从 from 到 to 的最好接续分数，开头的上下文是 ctx，前一个词是 tail（搭配加分用）。 */
+  private suffixBest(from: number, to: number, ctx: string, tail: string, rearAtEnd: boolean, spans: readonly Lock[]): number {
     if (from >= to) return 0;
     const local: (readonly Line[] | null)[] = [];
-    local[from] = [{ ...START, start: from, end: from }];
+    local[from] = [{ ...START, start: from, end: from, tail }];
     const tops: Tops = (i) => local[i] ?? null;
     for (let j = from + 1; j <= to; j++) {
       const st = this.stateAt(j, from, tops, ctx, rearAtEnd && j === to, spans);
@@ -377,6 +391,9 @@ export class SentenceDecoder {
     if (cursor >= end) return [];
     const cur = this.decode();
     const left = hanziContext(this.preceding + cur.units.slice(0, cursor).join(''));
+    // 搭配加分的“前一个词”：当前分词里正好在光标处结束的词；光标在词中间或段首时没有
+    const before = cur.words.find((w) => w.end === cursor && !w.raw);
+    const prevText = before && cursor > 0 ? before.text : '';
     const rearAtEnd = end === n;
     const spans = this.spans.filter((s) => s.end <= cursor || s.start >= end);
     const scored: Candidate[] = [];
@@ -389,8 +406,8 @@ export class SentenceDecoder {
       const isEnd = cursor + len === end;
       for (const e of entries) {
         const q = this.query(left, e.text);
-        const own = e.weight + (isEnd && rearAtEnd ? q[1] : q[0]);
-        const rest = this.suffixBest(cursor + len, end, left + e.text, rearAtEnd, spans);
+        const own = e.weight + (isEnd && rearAtEnd ? q[1] : q[0]) + (this.lexicon.pairBonus ? this.lexicon.pairBonus(prevText, e.text) : 0);
+        const rest = this.suffixBest(cursor + len, end, left + e.text, e.text, rearAtEnd, spans);
         scored.push({ text: e.text, start: cursor, end: cursor + len, score: own + rest, kind: len === 1 ? 'char' : 'word' });
       }
     }
