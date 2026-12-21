@@ -9,6 +9,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'cl-lib)
 (require 'ime)
 
 (defun ime-e2e--wait (pred &optional seconds)
@@ -91,6 +92,23 @@
     (execute-kbd-macro (kbd "a RET"))
     (should-not ime--seg)
     (should (equal (buffer-string) "我x"))))
+
+(ert-deftest ime-e2e-candidates ()
+  (ime-e2e--with
+    (ime-e2e--press "w o x i h r")
+    (should-not ime--shown-candidates)
+    ;; 左移一个字：minibuffer 里出候选，编码里画光标
+    (ime-e2e--press "M-b")
+    (should (string-prefix-p "[wo xi | hr]" (substring-no-properties ime--shown-candidates)))
+    (let* ((items (alist-get 'items (alist-get 'candidates (plist-get ime--seg :state))))
+           (k (cl-position "换" items :key (lambda (i) (alist-get 'text i)) :test #'equal)))
+      (should k)
+      (ime-e2e--press (number-to-string (1+ k))))
+    (should (equal (ime-e2e--shown) "我喜换"))
+    ;; 选完光标到段尾，候选消失
+    (should-not ime--shown-candidates)
+    (ime-e2e--press "RET")
+    (should (equal (buffer-string) "我喜换"))))
 
 (provide 'ime-e2e-test)
 ;;; ime-e2e-test.el ends here

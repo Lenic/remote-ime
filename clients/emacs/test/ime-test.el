@@ -451,5 +451,109 @@
     (execute-kbd-macro (kbd "SPC"))
     (should (equal (buffer-string) " "))))
 
+;;;; minibuffer 里的候选
+
+(defvar ime-test--echo nil "假的 echo area（batch 模式下 `current-message' 总是 nil）。")
+
+(defmacro ime-test--with-echo (&rest body)
+  "把 `message' 和 `current-message' 换成假的 echo area 再跑 BODY。"
+  (declare (indent 0))
+  `(let ((ime-test--echo nil))
+     (cl-letf (((symbol-function 'message)
+                (lambda (fmt &rest args) (setq ime-test--echo (and fmt (apply #'format fmt args)))))
+               ((symbol-function 'current-message) (lambda () ime-test--echo)))
+       ,@body)))
+
+(defun ime-test--state-with-bar (cursor bar)
+  (ime-test--server `((type . "seg.state") (seq . ,(ime-test--last-seq))
+                      (segId . ,(plist-get ime--seg :id))
+                      (state . ((units . [,(ime-test--hz "我" "wo") ,(ime-test--hz "喜" "xi" '(sep . t))
+                                          ,(ime-test--hz "欢" "hr")])
+                                (cursor . ,cursor) (lang . "zh")
+                                (candidates . ,(or bar :null))
+                                (text . "我喜欢"))))))
+
+(defconst ime-test--bar
+  '((items . [((text . "喜欢") (kind . "longest")) ((text . "西环") (kind . "word"))
+              ((text . "喜") (kind . "char")) ((text . "西") (kind . "char"))])
+    (page . 0) (pages . 2) (highlight . 1)))
+
+(ert-deftest ime-test-code-string ()
+  (should (equal (ime--code-string
+                  `((units . (,(ime-test--hz "我" "wo") ,(ime-test--hz "喜" "xi") ((kind . "pending") (text . "h"))))
+                    (cursor . 1)))
+                 "wo | xi h"))
+  (should (equal (ime--code-string `((units . (,(ime-test--hz "我" "wo"))) (cursor . 1))) "wo |"))
+  (should (equal (ime--code-string `((units . (,(ime-test--hz "我" "wo"))) (cursor . 0))) "| wo"))
+  ;; 连续的英文字符连在一起，标点照写
+  (should (equal (ime--code-string
+                  `((units . (((kind . "en") (text . "n")) ((kind . "en") (text . "o")) ((kind . "en") (text . "d"))
+                              ((kind . "en") (text . "e")) ((kind . "punct") (text . "，")) ,(ime-test--hz "我" "wo")))
+                    (cursor . 2)))
+                 "no | de ， wo")))
+
+(ert-deftest ime-test-candidates-string ()
+  (let ((ime--config ime-test--config))
+    (let ((s (ime--candidates-string `((units . (,(ime-test--hz "我" "wo") ,(ime-test--hz "喜" "xi") ,(ime-test--hz "欢" "hr")))
+                                       (cursor . 1) (candidates . ,ime-test--bar)))))
+      (should (equal (substring-no-properties s) "[wo | xi hr]  1.喜欢 2.西环 3.喜 4.西  1/2"))
+      ;; 高亮的是第 2 个
+      (let ((i (string-search "2.西环" s)))
+        (should (eq (get-text-property i 'face s) 'ime-candidate-highlight-face))
+        (should-not (get-text-property (string-search "1.喜欢" s) 'face s))))
+    (should-not (ime--candidates-string '((units) (cursor . 0) (candidates))))))
+
+(ert-deftest ime-test-candidates-vertical ()
+  (let ((ime--config (cons '(barOrientation . "vertical") ime-test--config)))
+    (should (equal (substring-no-properties
+                    (ime--candidates-string `((units . (,(ime-test--hz "我" "wo"))) (cursor . 0)
+                                              (candidates . ,ime-test--bar))))
+                   "[| wo]\n1.喜欢\n2.西环\n3.喜\n4.西\n1/2"))))
+
+(ert-deftest ime-test-candidates-shown-and-hidden ()
+  (ime-test--with-echo
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state-with-bar 3 nil)
+    (should-not ime--shown-candidates)
+    ;; 光标左移：服务端给候选，显示出来
+    (ime-test--key "M-b")
+    (ime-test--state-with-bar 1 ime-test--bar)
+    (should (equal (substring-no-properties (current-message))
+                   "[wo | xi hr]  1.喜欢 2.西环 3.喜 4.西  1/2"))
+    ;; 按键清掉 echo area 后，命令结束时画回来
+    (message nil)
+    (ime--post-command)
+    (should (string-prefix-p "[wo | xi hr]" (current-message)))
+    ;; 回到段尾：候选消失
+    (ime-test--key "C-e")
+    (ime-test--state-with-bar 3 nil)
+    (should-not (current-message))
+    (should-not ime--shown-candidates))))
+
+(ert-deftest ime-test-hiding-candidates-keeps-other-messages ()
+  (ime-test--with-echo
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state-with-bar 1 ime-test--bar)
+    (message "别人的消息")
+    (ime-test--key "C-e")
+    (ime-test--state-with-bar 3 nil)
+    (should (equal (current-message) "别人的消息")))))
+
+(ert-deftest ime-test-commit-clears-candidates ()
+  (ime-test--with-echo
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state-with-bar 1 ime-test--bar)
+    (ime-test--key "SPC")
+    (ime-test--server `((type . "seg.committed") (seq . ,(ime-test--last-seq))
+                        (segId . ,(plist-get ime--seg :id)) (text . "我喜欢")))
+    (should-not (current-message))
+    (should-not ime--shown-candidates))))
+
 (provide 'ime-test)
 ;;; ime-test.el ends here
