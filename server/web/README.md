@@ -58,7 +58,7 @@ server/web/
 代价：
 
 - **写错属性名没人提醒**：模板是字符串，TypeScript 查不到里面。所以有一个测试用真的 Chrome 把页面点一遍（`server/test/web/settings-page.test.ts`）。
-- **Preact 的版本跟着 `htm` 包走**：合在里面的是 2022 年发 `htm` 3.1.1 时的 Preact 10，不能单独升级。这个页面只用到 `useState`、`useEffect`、`useRef`，够用；哪天要用新功能，再单独装 `preact`，在 `settings.html` 里加一段 `<script type="importmap">` 告诉浏览器包名对应哪个地址（内容安全策略也要放行这一段）。
+- **Preact 的版本跟着 `htm` 包走**：合在里面的是 2022 年发 `htm` 3.1.1 时的 Preact 10，不能单独升级。这个页面只用到 `useState`、`useEffect`、`useLayoutEffect`、`useRef`，够用；哪天要用新功能，再单独装 `preact`，在 `settings.html` 里加一段 `<script type="importmap">` 告诉浏览器包名对应哪个地址（内容安全策略也要放行这一段）。
 - **文件多了会慢**：每个文件一次请求。现在一共 8 个，又在本机，感觉不到。
 
 ## 3. 怎么改设置页
