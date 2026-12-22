@@ -3,7 +3,7 @@
 //   RemoteIme                 被系统当输入法启动：连服务端、等按键
 //   RemoteIme --register      安装后注册并启用输入源（install.sh 调用）
 //   RemoteIme --set-server <地址>   改服务端地址（默认 ws://127.0.0.1:17321）
-//   RemoteIme --set-password  在终端里输入密码，存进钥匙串（也可以在输入法菜单里“设置服务端…”）
+//   RemoteIme --set-password  在终端里输入密码，存进偏好设置（也可以在输入法菜单里“设置服务端…”）
 
 import Cocoa
 import Carbon
@@ -50,13 +50,15 @@ if args.contains("--set-password") {
         print("没有输入密码")
         exit(1)
     }
-    if Keychain.setPassword(pw, for: Settings.serverURL) {
-        print("已存进钥匙串")
-        notifyRunningInstance()
-        exit(0)
+    Settings.passwords.set(pw, for: Settings.serverURL)
+    // 等系统收下再结束，新启动的输入法才读得到
+    guard UserDefaults.standard.synchronize(), Settings.password == pw else {
+        print("没能存进偏好设置")
+        exit(1)
     }
-    print("没能存进钥匙串")
-    exit(1)
+    print("已保存")
+    notifyRunningInstance()
+    exit(0)
 }
 
 // 先建好 NSApplication，候选条的面板要用

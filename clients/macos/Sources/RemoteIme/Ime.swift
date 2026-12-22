@@ -33,7 +33,7 @@ final class Ime {
                 // 地址不合法时用一个必然连不上的地址，状态机按连不上处理、提示重连
                 WebSocketTransport(url: URL(string: Settings.serverURL) ?? URL(string: "ws://127.0.0.1:1")!)
             },
-            password: { Keychain.password(for: Settings.serverURL) }
+            password: { Settings.password }
         )
     }
 
@@ -164,17 +164,12 @@ final class Ime {
         }()
         let url = Settings.serverURL
         let status = client.link == .online ? "已连接 \(url)。" : statusLine
-        panel.show(url: url, hasPassword: Keychain.password(for: url) != nil, status: status)
+        panel.show(url: url, hasPassword: Settings.password != nil, status: status)
     }
 
     private func saveSettings(url: String, password: String?) {
         Settings.serverURL = url
-        if let pw = password, !Keychain.setPassword(pw, for: Settings.serverURL) {
-            let a = NSAlert()
-            a.messageText = "密码没能存进钥匙串"
-            a.informativeText = "可以在终端里用 RemoteIme --set-password 再试一次（见 clients/macos/README.md 第 1 节）。"
-            a.runModal()
-        }
+        if let pw = password { Settings.passwords.set(pw, for: url) }
         loadPanel()
         client.reconnect()
     }

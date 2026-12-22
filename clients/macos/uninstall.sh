@@ -1,5 +1,5 @@
 #!/bin/bash
-# 删掉输入法。钥匙串里存的密码不删（要删：钥匙串访问里搜 com.github.lenic.inputmethod.RemoteIme）。
+# 删掉输入法。偏好设置（服务端地址和密码）不删，要删：defaults delete com.github.lenic.inputmethod.RemoteIme
 set -euo pipefail
 pkill -x RemoteIme 2>/dev/null || true
 rm -rf "$HOME/Library/Input Methods/RemoteIme.app"
