@@ -34,10 +34,11 @@ jobs:
         run: pnpm typecheck
 
       # Emacs 客户端的测试（tools/test/emacs.test.ts）要 Emacs 和 websocket 包
-      - name: 安装 Emacs 和 websocket 包
+      # 设置页的截图要中文字体
+      - name: 安装 Emacs、websocket 包和中文字体
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq emacs-nox elpa-websocket
+          sudo apt-get install -y -qq emacs-nox elpa-websocket fonts-noto-cjk
 
       - name: 测试
         run: pnpm test
@@ -46,6 +47,17 @@ jobs:
           REMOTE_IME_EMACS_E2E: '1'
           # 设置页的测试要 Chrome（GitHub 的机器自带），缺了也算失败
           REMOTE_IME_BROWSER_E2E: '1'
+          REMOTE_IME_SCREENSHOT_DIR: ${{ runner.temp }}/settings-page
+
+      # 打开这次运行的页面，在 Artifacts 里下载 settings-page，就能看到设置页现在的样子
+      - name: 上传设置页的截图
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: settings-page
+          path: ${{ runner.temp }}/settings-page
+          if-no-files-found: ignore
+          retention-days: 14
 
   macos:
     name: macOS 客户端
@@ -75,19 +87,3 @@ jobs:
         env:
           # 缺 swift 时算失败，不跳过
           REMOTE_IME_MACOS_E2E: '1'
-
-      # 设置页在 Chrome 里点一遍，顺便截图：打开这次运行的页面，在 Artifacts 里下载 settings-page 就能看
-      - name: 设置页
-        run: node --test "server/test/web/*.test.ts"
-        env:
-          REMOTE_IME_BROWSER_E2E: '1'
-          REMOTE_IME_SCREENSHOT_DIR: ${{ runner.temp }}/settings-page
-
-      - name: 上传设置页的截图
-        if: always()
-        uses: actions/upload-artifact@v5
-        with:
-          name: settings-page
-          path: ${{ runner.temp }}/settings-page
-          if-no-files-found: ignore
-          retention-days: 14
