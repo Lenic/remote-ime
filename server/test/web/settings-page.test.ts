@@ -122,6 +122,31 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     assert.equal(await page.eval(`!!document.querySelector(${JSON.stringify(`${row('每页候选数')} .error`)})`), false);
   });
 
+  test('宽窗口、窄窗口里都不横向溢出，说明和控件不重叠，出错提示也不顶歪', async () => {
+    await page.fill(field('每页候选数'), '99'); // 带着一条出错提示一起量
+    await page.waitFor(`!!document.querySelector(${JSON.stringify(`${row('每页候选数')} .error`)})`);
+    await page.eval(`document.querySelector('details').open = true`);
+    for (const width of [1200, 860, 390]) {
+      await page.resize(width);
+      const problems = await page.eval(`(() => {
+        const out = [];
+        const box = (e) => e.getBoundingClientRect();
+        if (document.documentElement.scrollWidth > innerWidth) out.push('页面比窗口宽');
+        for (const r of document.querySelectorAll('.row')) {
+          const name = r.getAttribute('aria-label');
+          const [card, about, control] = [r.parentElement, r.querySelector('.about'), r.querySelector('.control')].map(box);
+          if (control.left < card.left || control.right > card.right || about.right > card.right) out.push(name + '：超出卡片');
+          if (about.right > control.left && about.bottom > control.top) out.push(name + '：说明和控件重叠');
+          if (about.width < 180) out.push(name + '：说明太窄');
+          for (const c of r.querySelectorAll('.control > *')) if (box(c).height > 70) out.push(name + '：控件被挤成好几行');
+        }
+        return out;
+      })()`);
+      assert.deepEqual(problems, [], `宽 ${width}`);
+    }
+    await page.fill(field('每页候选数'), '6');
+  });
+
   test('在别处改了配置，切回来就是新的', async () => {
     ts.config.set({ separator: '/' });
     await page.eval(`document.dispatchEvent(new Event('visibilitychange'))`);

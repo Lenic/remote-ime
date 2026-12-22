@@ -127,10 +127,15 @@ export class Chrome {
     }
   }
 
+  /** 改窗口的宽度。 */
+  async resize(width: number): Promise<void> {
+    await this.send('Emulation.setDeviceMetricsOverride', { width, height: 700, deviceScaleFactor: 2, mobile: false });
+  }
+
   /** 整页截图，存成 PNG。 */
   async screenshot(file: string, opts: { dark?: boolean; width?: number } = {}): Promise<void> {
     await this.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: opts.dark ? 'dark' : 'light' }] });
-    await this.send('Emulation.setDeviceMetricsOverride', { width: opts.width ?? 860, height: 700, deviceScaleFactor: 2, mobile: false });
+    await this.resize(opts.width ?? 860);
     const { cssContentSize: s } = await this.send('Page.getLayoutMetrics');
     const { data } = await this.send('Page.captureScreenshot', { captureBeyondViewport: true, clip: { x: 0, y: 0, width: s.width, height: s.height, scale: 1 } });
     writeFileSync(file, Buffer.from(data, 'base64'));
