@@ -42,7 +42,7 @@ export interface Core {
   /** 开段用：解码器查叠了用户词库的词库，M-S-d 删进用户词库 */
   readonly segmentDeps: SegmentDeps;
   /** 学一段提交；回执只留在内存里，给上屏后退格撤回学习用 */
-  learn(units: readonly Unit[], autoSpace?: boolean): LearnReceipt;
+  learn(units: readonly Unit[], autoSpace?: boolean, english?: boolean): LearnReceipt;
   /** 上屏后退格删掉了这段末尾的 deleted 个字 */
   undoLearn(receipt: LearnReceipt, deleted: number): void;
   close(): void;
@@ -73,8 +73,9 @@ export function openCore(opts: CoreOptions): Core {
     segmentDeps: {
       createDecoder: () => engine.createDecoder(),
       deleteWord: (w) => learner.deleteWord(w),
+      english: learner.english,
     },
-    learn: (units, autoSpace = true) => learner.learn(units, autoSpace),
+    learn: (units, autoSpace = true, english = true) => learner.learn(units, autoSpace, english),
     undoLearn: (receipt, deleted) => learner.undo(receipt, deleted),
     close() {
       if (closed) return;

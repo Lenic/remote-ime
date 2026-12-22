@@ -3,6 +3,8 @@
 // 词库按无调全拼索引；引擎按双拼两键查，两键先换成音节（lo 对 luo 和 lo 两个音节），
 // 每种读音组合各查一次，再按词去重。
 // 词的分数照 librime：weight = ln(词频) - ln(1e8)，词频为 0 时用 DBL_EPSILON。
+//
+// 同一个库里还有英文词表（english），englishPrefix / englishFreq 给英文候选用（docs/architecture.md 4.5）。
 
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 
@@ -71,6 +73,8 @@ export class SysDict implements Lexicon {
   private readonly db: DatabaseSync;
   private readonly stmt: StatementSync;
   private readonly freqStmt: StatementSync;
+  private readonly enPrefixStmt: StatementSync;
+  private readonly enStmt: StatementSync;
   private readonly cache = new Map<string, readonly Entry[]>();
   private readonly cacheMax: number;
 
@@ -91,6 +95,11 @@ export class SysDict implements Lexicon {
       this.maxSyllables = Number(meta.get('max_syllables')) || this.scanMaxSyllables();
       this.stmt = this.db.prepare('SELECT text, freq FROM word WHERE pinyin = ? ORDER BY freq DESC LIMIT ?');
       this.freqStmt = this.db.prepare('SELECT max(freq) AS freq FROM word WHERE pinyin = ? AND text = ?');
+      // 万象的词表里混着些整句（“Yes, I am.”），当补全没用，跳过
+      this.enPrefixStmt = this.db.prepare(
+        "SELECT text, freq FROM english WHERE lower >= ? AND lower < ? AND text NOT GLOB '* *[.!?]' ORDER BY lower = ? DESC, freq DESC, length(text), text LIMIT ?",
+      );
+      this.enStmt = this.db.prepare('SELECT freq FROM english WHERE text = ?');
       this.cacheMax = opts.cacheEntries ?? 4096;
     } catch (err) {
       this.db.close();
@@ -126,6 +135,17 @@ export class SysDict implements Lexicon {
       if (row && row.freq !== null) out.push({ pinyin: r, weight: entryWeight(row.freq) });
     }
     return out;
+  }
+
+  /** 英文词表里以 prefix 开头的词，不分大小写：先是就差大小写的（ai → AI），再按词频从高到低。 */
+  englishPrefix(prefix: string, limit: number): { text: string; freq: number }[] {
+    const p = prefix.toLowerCase();
+    return this.enPrefixStmt.all(p, `${p}\uffff`, p, limit) as { text: string; freq: number }[];
+  }
+
+  /** 英文词表里这个词的词频，大小写要一样；没有是 undefined。 */
+  englishFreq(text: string): number | undefined {
+    return (this.enStmt.get(text) as { freq: number } | undefined)?.freq;
   }
 
   private query(pairs: readonly string[], limit: number): readonly Entry[] {

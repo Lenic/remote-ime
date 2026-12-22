@@ -3,6 +3,7 @@
 //   store.ts    user.db：用户词、搭配、隐藏的系统词；整份读进内存，改动批量写回
 //   lexicon.ts  叠在系统词库上的用户词库：隐藏、加分、自造词、搭配加分
 //   learner.ts  提交时学习、上屏后退格撤回学习、M-S-d 删词
+//   english.ts  英文候选的词：系统英文词表加打过的英文词
 //   backup.ts   每日备份、导出、导入
 //   persist.ts  用 RxJS 安排批量写库和每日备份
 //
@@ -16,5 +17,6 @@ export { analyze, Learner, MAX_NEW_WORD_CHARS, MIN_NEW_WORD_CHARS, type Analysis
 export {
   BONUS_HALF_LIFE_DAYS, learnedBonus, MADE_WORD_FREQ, unixNow, USER_PAIR_BONUS, USER_WORD_BONUS, UserLexicon, type UserLexiconOptions,
 } from './lexicon.ts';
+export { EN_PINYIN, EnglishLexicon } from './english.ts';
 export { DEFAULT_BACKUP_CHECK_MS, DEFAULT_FLUSH_DELAY_MS, startPersistence, storeChanges, type PersistOptions } from './persist.ts';
 export { USERDB_SCHEMA_VERSION, UserStore, type AppMode, type AppRow, type HiddenWord, type UserData, type UserPair, type UserWord } from './store.ts';

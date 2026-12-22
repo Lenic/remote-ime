@@ -75,6 +75,8 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await click(field('中英文之间自动加空格'));
     assert.equal((await pushed()).autoSpace, false);
     await saved('中英文之间自动加空格');
+    await click(field('打英文时出候选'));
+    assert.equal((await pushed()).englishCandidates, false);
 
     await click(`${row('候选条方向')} button`, '竖排');
     assert.equal((await pushed()).barOrientation, 'vertical');

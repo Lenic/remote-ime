@@ -90,6 +90,10 @@ describe('候选条的画法', () => {
     );
   });
 
+  test('没有高亮（英文候选，highlight 是 -1）时都不加 hl', () => {
+    assert.doesNotMatch(barHtml(bar(3, -1)), / hl/);
+  });
+
   test('不止一页时写页码，竖排', () => {
     const h = barHtml(bar(2, 0, 1, 3), 'vertical');
     assert.match(h, /^<div class="bar vertical">/);

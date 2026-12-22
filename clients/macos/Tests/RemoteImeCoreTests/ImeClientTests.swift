@@ -190,6 +190,27 @@ final class ImeClientTests: XCTestCase {
         XCTAssertEqual(owner.events.last, "clear")
     }
 
+    /// 英文候选：取消高亮、收起候选的 C-g 不算连按，之后的才算
+    func testDismissingEnglishCandidatesDoesNotCount() {
+        connect()
+        press("`")
+        let g: [[String: Any]] = [["kind": "en", "text": "g"]]
+        t.reply(stateMsg(t.lastSeq, "s1", g, lang: "en", english: ["GitHub"], highlight: 0))
+        XCTAssertEqual(client.segmentState?.candidates?.dismiss, true)
+        press("C-g")
+        XCTAssertEqual(t.last["op"] as? String, "undoLock")
+        t.reply(stateMsg(t.lastSeq, "s1", g, lang: "en", english: ["GitHub"]))
+        XCTAssertEqual(client.segmentState?.candidates?.highlight, -1)
+        press("C-g")
+        XCTAssertEqual(t.last["op"] as? String, "undoLock")
+        t.reply(stateMsg(t.lastSeq, "s1", g, lang: "en"))
+        press("C-g")
+        XCTAssertEqual(t.last["op"] as? String, "undoLock", "候选刚收起，从这里开始才数")
+        t.reply(stateMsg(t.lastSeq, "s1", g, lang: "en"))
+        press("C-g")
+        XCTAssertEqual(t.last["op"] as? String, "cancel")
+    }
+
     func testOfflineRules() {
         // 没连上：键都给应用
         XCTAssertFalse(press("n"))

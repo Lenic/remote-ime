@@ -124,6 +124,17 @@ final class E2ETests: XCTestCase {
         press("2")
         XCTAssertEqual(client.segmentState?.units.count, 5)
         press("C-g C-g")
+
+        // 英文候选：数字选，空格是空格，收起候选的 C-g 不算连按
+        press("` g i t")
+        XCTAssertEqual(client.segmentState?.candidates?.items.map(\.text), ["GitHub", "GitLab", "GitHub Actions"])
+        XCTAssertEqual(client.segmentState?.candidates?.highlight, -1)
+        press("SPC g i t 2")
+        XCTAssertEqual(owner.shown, "git GitLab")
+        press("SPC g i C-g 3")
+        XCTAssertEqual(owner.shown, "git GitLab gi3")
+        press("C-g C-g")
+        XCTAssertFalse(client.hasSegment)
         client.stop()
     }
 }

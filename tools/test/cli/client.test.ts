@@ -316,17 +316,61 @@ describe('命令行模拟客户端', () => {
     }
   });
 
-  test('M-j：跳过光标前的空格；开头的分号不算；带大写字母的英文单词不转换', async () => {
+  test('M-j：跳过光标前的空格；左边的英文标点一起转；带大写字母的英文单词不转换', async () => {
     const c = await connected();
     try {
       await press(c, 'C-\\', ...keys(';nihk  '), 'M-j');
-      assert.equal(view(c), '你·好|'); // 整段正好是一个系统词时拆开（架构 4.2）
+      assert.equal(view(c), '；你·好|'); // 整段正好是一个系统词时拆开（架构 4.2）
       await press(c, 'RET');
-      assert.equal(c.doc, ';你好');
+      assert.equal(c.doc, '；你好');
       await press(c, ...keys(' Hello'), 'M-j');
       assert.equal(c.seg, null);
-      assert.match(c.notice, /没有要转换的字母/);
-      assert.equal(c.doc, ';你好 Hello');
+      assert.match(c.notice, /没有要转换的英文/);
+      assert.equal(c.doc, '；你好 Hello');
+      // 数字里的点、配对的右括号不转；紧挨着光标的逗号转
+      await press(c, ...keys(' 3.'), 'M-j', ...keys(' foo()'), 'M-j');
+      assert.equal(c.seg, null);
+      await press(c, ...keys(' react,'), 'M-j');
+      assert.equal(view(c), '，|');
+      assert.match(c.doc, / react$/);
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('M-j 转成的段：再按一次还原，整段取消时原文放回文档', async () => {
+    const c = await connected();
+    try {
+      await press(c, 'C-\\', ...keys('a,nihk '), 'M-j');
+      assert.equal(view(c), '，你·好|');
+      assert.equal(c.doc, 'a');
+      await press(c, 'M-j');
+      assert.equal(view(c), ',nihk|');
+      await press(c, 'C-g', 'C-g');
+      assert.equal(c.seg, null);
+      assert.equal(c.doc, 'a,nihk ');
+      // 退格删空的不放回
+      await press(c, 'DEL', 'M-j', 'DEL', 'DEL', 'DEL');
+      assert.equal(c.seg, null);
+      assert.equal(c.doc, 'a');
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('英文候选：数字选、空格不选；收候选的 C-g 不算连按两次', async () => {
+    const c = await connected();
+    try {
+      await press(c, '`', ...keys('git'));
+      assert.deepEqual(c.seg!.state.candidates!.items.map((i) => i.text), ['GitHub', 'GitLab', 'GitHub Actions']);
+      c.query('cand');
+      assert.match(c.logs.at(-1)!, /没有高亮/);
+      await press(c, ' ', ...keys('git2'));
+      assert.equal(view(c), 'git GitLab|');
+      await press(c, ' ', ...keys('git'), 'C-f', 'C-g', 'C-g', '4');
+      assert.equal(view(c), 'git GitLab git4|');
+      await press(c, 'C-g', 'C-g');
+      assert.equal(c.seg, null, '候选收起以后照旧连按两次取消');
     } finally {
       c.stop();
     }

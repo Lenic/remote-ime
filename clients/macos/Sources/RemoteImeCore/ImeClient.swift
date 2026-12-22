@@ -7,7 +7,7 @@
 //   排队    截下的键排着，一次只有一个请求在路上：上一个回复回来之前后面的键先等着
 //   副本    最近一次收到的段状态；断线时回车按副本上屏，单按 C-g 丢掉，其他键不起作用，
 //           重连后 seg.resume 接着编辑；服务端说没有这一段时用副本重建一次，还不行就按显示的文字上屏
-//   计时    连按两次 C-g / Esc（doubleCancelMs）在客户端算，按截下那一刻的时间
+//   计时    连按两次 C-g / Esc（doubleCancelMs）在客户端算，按截下那一刻的时间；收英文候选的那一下（dismiss）不算
 //   心跳    每 heartbeatMs 发 ping，连续 heartbeatMisses 次没回、或者按了键 keyTimeoutMs 还没回复，就判定断开
 //   中英    没有段时的中英状态按应用记（app.focus 问服务端这个应用进入时是什么，单按 Shift 切换时 app.lang 告诉它）；
 //           段里单按 Shift、或者按键位表里 toggleLang 的键（默认 M-j）只切这一段（seg.op toggleLang，光标左边的字母
@@ -762,7 +762,8 @@ public final class ImeClient {
 
     private func segKey(_ press: KeyPress, segId: String, at: TimeInterval) {
         let op = opOf(press)
-        if op == "undoLock" {
+        // 只是取消英文候选的高亮、收起英文候选的那一下，不算连按两次，免得手快把整段丢掉
+        if op == "undoLock", seg?.state.candidates?.dismiss != true {
             if at - lastUndoLockAt <= TimeInterval(config.doubleCancelMs) / 1000 {
                 lastUndoLockAt = -.infinity
                 request(.segOp(segId: segId, op: "cancel", index: nil), key: true)

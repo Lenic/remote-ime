@@ -6,6 +6,7 @@ import { openCore, type Core } from '../../src/core.ts';
 import { ConfigStore, setPassword, startServer, type ImeServer, type ServerMessage, type ServerOptions } from '../../src/net/index.ts';
 import { tempDir, writeGram, writeSysDict } from '../engine/fixtures.ts';
 import { WORDS } from '../learn/fixtures.ts';
+import { ENGLISH } from '../segment/fixtures.ts';
 
 export const PASSWORD = 'secret-pw';
 
@@ -18,7 +19,7 @@ export interface TestCore {
 /** 双拼键：我 wo、喜 xi、欢 hr、你 ni、好 hk、张 vh、三 sj、风/丰 fg、天 tm、气 qi（见 learn/fixtures.ts）。 */
 export function openTestCore(): TestCore {
   const t = tempDir();
-  writeSysDict(join(t.dir, 'sysdict.db'), { words: WORDS, maxSyllables: 3, gramFile: 'test.gram' });
+  writeSysDict(join(t.dir, 'sysdict.db'), { words: WORDS, english: ENGLISH, maxSyllables: 3, gramFile: 'test.gram' });
   writeGram(join(t.dir, 'test.gram'), { 我喜欢: 0 });
   const core = openCore({ dataDir: t.dir, userDb: ':memory:', persist: false });
   setPassword(core.store, PASSWORD);
