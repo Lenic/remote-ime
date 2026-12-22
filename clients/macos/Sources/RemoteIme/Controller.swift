@@ -74,6 +74,10 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
         Ime.shared.actions.showSettings(sender)
     }
 
+    @objc func openSettingsPage(_ sender: Any?) {
+        Ime.shared.actions.openSettingsPage(sender)
+    }
+
     @objc func requestKeyTap(_ sender: Any?) {
         Ime.shared.actions.requestKeyTap(sender)
     }

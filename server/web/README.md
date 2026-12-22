@@ -1,6 +1,85 @@
 # server/web
 
-候选条和设置页的网页放在这里，由服务端用同一个端口提供，和服务端共用一套协议类型（见 [架构方案](../../docs/architecture.md) 第 1、3 节）。
+服务端提供的网页：macOS 客户端的候选条，和用浏览器打开的设置页。都没有打包这一步，仓库里的文件原样发给浏览器。
 
-- **候选条**（`bar.html`、`bar-render.js`）：macOS 客户端在浮动面板的 WKWebView 里加载一次后常驻，外壳把 `seg.state` 里的候选交给页面的 `remoteIme.render` 画，页面自己不连服务端。地址是 `http://127.0.0.1:17321/web/bar.html`，服务端只提供 `server/src/net/web.ts` 白名单里的文件。画法在 `bar-render.js`（纯函数，测试在 `server/test/net/web.test.ts`）；`bar-render.d.ts` 是给测试用的类型。
-- **设置页**：用户词库列表、每个应用的中英设置、配置、备份、导出导入。第 4 步（设置页和运维）时加。
+## 文档状态
+
+| 项目 | 内容 |
+| --- | --- |
+| 状态 | 现行：候选条；设置页的登录和配置 |
+| 本文职责 | 网页的文件怎么分、浏览器怎么加载、怎么改 |
+| 细节去向 | 设置页的接口和设计选择见[架构方案](../../docs/architecture.md) 3.3，安全见 7.1 |
+
+### 修订记录
+
+| 日期 | 修订 |
+| --- | --- |
+| 2026-12-21 | 候选条 |
+| 2026-12-22 | 设置页的登录和配置：写明不打包怎么加载、怎么改 |
+
+## 目录
+
+- [1. 文件](#1-文件)
+- [2. 不打包，浏览器怎么跑起来](#2-不打包浏览器怎么跑起来)
+- [3. 怎么改设置页](#3-怎么改设置页)
+- [4. 候选条](#4-候选条)
+
+## 1. 文件
+
+```text
+server/web/
+├── settings.html      设置页的外壳：标题、样式、一行 <script type="module">
+├── settings/
+│   ├── app.js         入口：没登录显示登录框，登录了显示配置
+│   ├── api.js         和服务端说话：登录、退出、读配置、改配置
+│   ├── login.js       登录框
+│   ├── config.js      配置页：有哪些配置、怎么分组、怎么说明
+│   ├── fields.js      输入控件：开关、几选一、多选、文字、数字
+│   └── style.css      样式，深色模式换一套颜色
+├── bar.html           候选条
+└── bar-render.js      候选条的画法
+```
+
+## 2. 不打包，浏览器怎么跑起来
+
+平时要打包，主要为了两件事：把 JSX、TypeScript 翻译成浏览器认得的 JS，和把 `node_modules` 里的包找出来、合成一个文件。这里两件都不需要：
+
+- **不用翻译**：页面直接写浏览器认得的 JS。JSX 换成 htm，它用的是 JS 自带的模板字符串：`` html`<button onClick=${save}>保存</button>` `` 在浏览器里现场解析，效果和 JSX 一样。
+- **不用找包**：浏览器本来就认 `import`，只是它只认地址，不认包名。`import … from 'preact'` 不行，`import … from '../vendor/preact-htm.js'` 可以。
+
+打开 `http://127.0.0.1:17321/web/settings.html` 后：
+
+1. 浏览器读到 `<script type="module" src="settings/app.js">`，去取 `app.js`。
+2. `app.js` 开头 `import` 了 `../vendor/preact-htm.js`、`./api.js`、`./config.js`、`./login.js`，浏览器接着去取，取到的文件里再有 `import` 就再取，每个文件只取一次。
+3. 全取到了才开始执行，最后一行 `render(…, document.body)` 把页面画出来。
+
+**`vendor/preact-htm.js` 在哪**：仓库里没有这个文件。它是 npm 的 `htm` 包里现成的 `preact/standalone.module.js`，Preact、它的 hooks 和 htm 合在一起，13 KB。`pnpm install` 装好后，服务端（`server/src/net/web.ts`）把这个地址对应到 `node_modules` 里的那个文件。不从外面的 CDN 取，断网也能用。
+
+代价：
+
+- **写错属性名没人提醒**：模板是字符串，TypeScript 查不到里面。所以有一个测试用真的 Chrome 把页面点一遍（`server/test/web/settings-page.test.ts`）。
+- **Preact 的版本跟着 `htm` 包走**：合在里面的是 2022 年发 `htm` 3.1.1 时的 Preact 10，不能单独升级。这个页面只用到 `useState`、`useEffect`、`useRef`，够用；哪天要用新功能，再单独装 `preact`，在 `settings.html` 里加一段 `<script type="importmap">` 告诉浏览器包名对应哪个地址（内容安全策略也要放行这一段）。
+- **文件多了会慢**：每个文件一次请求。现在一共 8 个，又在本机，感觉不到。
+
+## 3. 怎么改设置页
+
+改完存盘，刷新浏览器就能看到，不用重启服务端（服务端每次请求都重读文件）。出错了看浏览器的控制台，行号就是源文件的行号。
+
+- **改说明文字、换顺序、挪分组**：只改 `settings/config.js`。
+- **加一项已有类型的配置**：先在 `server/src/net/config.ts` 加默认值和检查（这个要重启服务端），再在 `settings/config.js` 里加一个控件，例如：
+
+  ```js
+  <${Toggle} label="中英文之间自动加空格" ...${item('autoSpace')} />
+  ```
+
+  `item('autoSpace')` 给出现在的值、默认值和怎么存，“已保存”“恢复默认”和出错提示控件自己会显示。
+- **加一种新控件**：写在 `settings/fields.js`，外面套上 `Row`。
+- **加一个新文件**：还要写进 `server/src/net/web.ts` 的 `WEB_FILES`，服务端只提供名单里的文件（这个要重启服务端）。忘了的话测试会报。
+
+和 React 写法不同的地方：组件写成 `<${Toggle} … />`，结束标签写 `<//>`；属性值用 `${…}`，前面没有等号后的花括号；展开写 `...${props}`；`class` 就写 `class`；输入框的 `onChange` 是浏览器原生的，按回车或离开输入框才触发，每打一个字触发的是 `onInput`。
+
+## 4. 候选条
+
+`bar.html` 和 `bar-render.js`：macOS 客户端在浮动面板的 WKWebView 里加载一次后常驻，外壳把 `seg.state` 里的候选交给页面的 `remoteIme.render` 画，页面自己不连服务端。地址是 `http://127.0.0.1:17321/web/bar.html`。画法在 `bar-render.js`（纯函数，测试在 `server/test/net/web.test.ts`）；`bar-render.d.ts` 是给测试用的类型。
+
+候选条不用 Preact：它只画一行字，要快，也没有状态要管。

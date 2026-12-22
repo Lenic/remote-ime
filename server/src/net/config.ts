@@ -1,5 +1,5 @@
 // 配置（docs/architecture.md 第 9 节）：服务端地址和密码存在各客户端本地，其余都存在服务端，
-// 随 hello.ok 下发，改了以后推给所有连接。设置页（第 4 步）来改；现在只有代码里的 ConfigStore.set()。
+// 随 hello.ok 下发，改了以后推给所有连接。改配置的地方是设置页（web/settings.html，接口在 api.ts）。
 //
 // user.db 的 setting 表里只存和默认值不同的项（键 'config'，一个 JSON 对象），
 // 所以以后改默认值，没改过的人自动跟着变。
@@ -109,30 +109,104 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
 
 const SETTING_KEY = 'config';
 
-const intIn = (lo: number, hi: number) => (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
-const oneChar = (v: unknown) => typeof v === 'string' && Array.from(v).length === 1;
+/** 数字配置项的范围 [最小, 最大]，都是整数。设置页的输入框也用这份（GET /api/config 一起下发）。 */
+export const CONFIG_LIMITS = {
+  doubleCancelMs: [100, 2000],
+  contextChars: [0, MAX_CONTEXT_CHARS],
+  perPage: [MIN_PER_PAGE, MAX_PER_PAGE],
+  heartbeatMs: [1000, 60_000],
+  heartbeatMisses: [1, 10],
+  keyTimeoutMs: [200, 10_000],
+  undoWindowMs: [0, 10_000],
+  lastCommitTtlMs: [0, 3_600_000],
+} as const satisfies Partial<Record<keyof Config, readonly [number, number]>>;
+
+const inLimits = (k: keyof typeof CONFIG_LIMITS) => (v: unknown) =>
+  typeof v === 'number' && Number.isInteger(v) && v >= CONFIG_LIMITS[k][0] && v <= CONFIG_LIMITS[k][1];
+/** 一个看得见的字符：控制字符、换行画不出来，不收。 */
+const oneChar = (v: unknown) => typeof v === 'string' && Array.from(v).length === 1 && !/[\p{C}\p{Zl}\p{Zp}]/u.test(v);
 
 const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   autoSpace: (v) => typeof v === 'boolean',
   barOrientation: (v) => v === 'horizontal' || v === 'vertical',
-  englishKey: oneChar,
+  // 字母、数字、空格当了开启键就打不出来了
+  englishKey: (v) => typeof v === 'string' && /^[!-/:-@[-`{-~]$/.test(v),
   endPunct: (v) => Array.isArray(v) && v.every((p) => typeof p === 'string' && p.length > 0 && p.length <= 4),
-  doubleCancelMs: intIn(100, 2000),
-  contextChars: intIn(0, MAX_CONTEXT_CHARS),
+  doubleCancelMs: inLimits('doubleCancelMs'),
+  contextChars: inLimits('contextChars'),
   macosMeta: (v) => v === 'command' || v === 'option',
-  perPage: intIn(MIN_PER_PAGE, MAX_PER_PAGE),
+  perPage: inLimits('perPage'),
   separator: oneChar,
   lockMarks: (v) => Array.isArray(v) && v.length === 2 && v.every(oneChar),
-  heartbeatMs: intIn(1000, 60_000),
-  heartbeatMisses: intIn(1, 10),
-  keyTimeoutMs: intIn(200, 10_000),
-  undoWindowMs: intIn(0, 10_000),
-  lastCommitTtlMs: intIn(0, 3_600_000),
+  heartbeatMs: inLimits('heartbeatMs'),
+  heartbeatMisses: inLimits('heartbeatMisses'),
+  keyTimeoutMs: inLimits('keyTimeoutMs'),
+  undoWindowMs: inLimits('undoWindowMs'),
+  lastCommitTtlMs: inLimits('lastCommitTtlMs'),
   panelApps: (v) => Array.isArray(v) && v.length <= 200 && v.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 256),
   keymap: (v) =>
     typeof v === 'object' && v !== null && !Array.isArray(v)
-    && Object.entries(v).every(([op, keys]) => op in DEFAULT_KEYMAP && Array.isArray(keys) && keys.every((k) => typeof k === 'string' && k.length > 0)),
+    && Object.entries(v).every(([op, keys]) => Object.hasOwn(DEFAULT_KEYMAP, op) && Array.isArray(keys) && keys.every((k) => typeof k === 'string')),
 };
+
+// ---------- 键位表里的按键 ----------
+
+/** 各客户端都认得的、不是单个字符的键（Emacs 写法）。 */
+const NAMED_KEYS = new Set([
+  'SPC', 'RET', 'DEL', 'TAB', '<delete>', '<escape>', '<left>', '<right>', '<up>', '<down>', '<prior>', '<next>', '<home>', '<end>',
+]);
+
+/**
+ * 按键的统一写法，用来比较是不是同一个键：修饰键排好序，大写字母记成 S- 加小写（M-D 就是 M-S-d）。
+ * 不认识的写法返回 null。
+ */
+export function canonicalKey(kbd: string): string | null {
+  const m = /^((?:[CMSsA]-)*)(<[a-z]+>|[A-Z]{3}|[!-~])$/.exec(kbd);
+  if (!m) return null;
+  const mods = new Set(m[1]!.split('-').filter(Boolean));
+  let base = m[2]!;
+  if (base.length > 1 && !NAMED_KEYS.has(base)) return null;
+  if (/^[A-Z]$/.test(base)) {
+    mods.add('S');
+    base = base.toLowerCase();
+  }
+  return [...mods].sort().map((x) => `${x}-`).join('') + base;
+}
+
+/** 没有键就没法收场的操作：提交、取消。 */
+const NEED_KEY: readonly (keyof Keymap)[] = ['commit', 'undoLock'];
+
+/** 同一个键给了两个操作；conflict 是已经用着它的那个操作（设置页据此写出它的中文名）。 */
+export class KeyConflictError extends RangeError {
+  readonly conflict: keyof Keymap;
+  constructor(key: string, conflict: keyof Keymap) {
+    super(`${key} 已经用在别的操作上了`);
+    this.conflict = conflict;
+  }
+}
+
+/**
+ * 检查 patch 叠在现在的键位表 base 上以后的整张表；有问题抛 RangeError，说明是哪个键。
+ * 先登记没改的操作，再看改了的，这样撞键时报的是原来就用着这个键的那个操作。
+ */
+function checkKeymap(base: Keymap, patch: Keymap): void {
+  const km = mergeConfig({ keymap: { ...base, ...patch } }).keymap;
+  const ops = (Object.keys(km) as (keyof Keymap)[]).sort((a, b) => Number(a in patch) - Number(b in patch));
+  const owner = new Map<string, keyof Keymap>();
+  for (const op of ops) {
+    const keys = km[op];
+    if (!keys.length && NEED_KEY.includes(op)) throw new RangeError('这个操作至少要留一个键');
+    for (const k of keys) {
+      const c = canonicalKey(k);
+      if (c === null) throw new RangeError(`不认识的按键 ${k}`);
+      if (/^(S-)?[!-~]$/.test(c)) throw new RangeError(`${k} 要用来打字，前面得加 C- 或 M-`);
+      const other = owner.get(c);
+      if (other === op) throw new RangeError(`${k} 写了两次`);
+      if (other !== undefined) throw new KeyConflictError(k, other);
+      owner.set(c, op);
+    }
+  }
+}
 
 /** 检查一份局部配置；不合法的项抛 RangeError。不认识的项也算错，免得拼错了没发现。 */
 export function checkConfig(patch: ConfigPatch): void {
@@ -174,6 +248,7 @@ export class ConfigStore {
         for (const [k, v] of Object.entries(p)) {
           try {
             checkConfig({ [k]: v });
+            if (k === 'keymap') checkKeymap({}, v as Keymap);
             (this.patch as Record<string, unknown>)[k] = v;
           } catch {
             console.error(`[remote-ime] 配置项 ${k} 不合法，已忽略`);
@@ -202,6 +277,7 @@ export class ConfigStore {
     const next: ConfigPatch = { ...this.patch, ...structuredClone(patch) };
     if (patch.keymap) {
       // 键位表按操作叠，和默认一样的操作不存
+      checkKeymap(this.patch.keymap ?? {}, patch.keymap);
       const km: Keymap = { ...this.patch.keymap, ...structuredClone(patch.keymap) };
       for (const op of Object.keys(km) as (keyof Keymap)[]) {
         if (JSON.stringify(km[op]) === JSON.stringify(DEFAULT_KEYMAP[op])) delete km[op];

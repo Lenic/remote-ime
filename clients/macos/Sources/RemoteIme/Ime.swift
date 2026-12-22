@@ -120,7 +120,8 @@ final class Ime {
             menu.addItem(item)
         }
         menu.addItem(.separator())
-        var items = [NSMenuItem(title: "设置服务端…", action: #selector(MenuActions.showSettings(_:)), keyEquivalent: ""),
+        var items = [NSMenuItem(title: "打开设置页", action: #selector(MenuActions.openSettingsPage(_:)), keyEquivalent: ""),
+                     NSMenuItem(title: "设置服务端…", action: #selector(MenuActions.showSettings(_:)), keyEquivalent: ""),
                      NSMenuItem(title: "重新连接", action: #selector(MenuActions.reconnect(_:)), keyEquivalent: "")]
         if !keyTap.working {
             items.append(NSMenuItem(title: "申请键盘拦截权限…", action: #selector(MenuActions.requestKeyTap(_:)), keyEquivalent: ""))
@@ -154,6 +155,13 @@ final class Ime {
         }
     }
 
+    /// 用默认浏览器打开服务端的设置页（登录和改配置都在网页里）。
+    func openSettingsPage() {
+        if let ws = URL(string: Settings.serverURL), let page = Display.settingsPageURL(webSocket: ws) {
+            NSWorkspace.shared.open(page)
+        }
+    }
+
     /// 设置服务端地址和密码的窗口。保存了就重连。
     func showSettingsDialog() {
         let panel = settingsPanel ?? {
@@ -180,6 +188,10 @@ final class MenuActions: NSObject, NSMenuDelegate {
     @objc func showSettings(_ sender: Any?) {
         // 菜单关掉以后再弹，免得和菜单的事件循环搅在一起
         DispatchQueue.main.async { Ime.shared.showSettingsDialog() }
+    }
+
+    @objc func openSettingsPage(_ sender: Any?) {
+        Ime.shared.openSettingsPage()
     }
 
     @objc func requestKeyTap(_ sender: Any?) {

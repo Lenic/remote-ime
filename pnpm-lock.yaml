@@ -194,6 +194,9 @@ importers:
 
   server:
     dependencies:
+      htm:
+        specifier: ^3.1.1
+        version: 3.1.1
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
@@ -341,6 +344,9 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  htm@3.1.1:
+    resolution: {integrity: sha512-983Vyg8NwUE7JkZ6NmOqpCZ+sh1bKv2iYTlUkzlWmA5JD2acKoxd4KVxbMmxX/85mtfdnDmTFoNKcg5DGAvxNQ==}
+
   rxjs@7.8.2:
     resolution: {integrity: sha512-dhKf903U/PQZY6boNNtAGdWbG85WAbjT/1xYoZIC7FAY0yWapOBQVsVrDl58W86//e1VpMNBtRV4MaXfdMySFA==}
 
@@ -439,6 +445,8 @@ snapshots:
 
   '@typescript/typescript-win32-x64@7.1.2':
     optional: true
+
+  htm@3.1.1: {}
 
   rxjs@7.8.2:
     dependencies:

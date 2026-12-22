@@ -1,0 +1,141 @@
+// 配置页：有哪些配置、怎么分组、怎么说明，都在这里。加一项配置就是加一个控件。
+
+import { html } from '../vendor/preact-htm.js';
+import { Choice, NumberField, Several, TextField, Toggle } from './fields.js';
+
+/** 段内操作的中文名，按这个顺序列出来（键位表 keymap，默认值在 server/src/net/config.ts）。 */
+const OPS = [
+  ['right', '右移一个字'],
+  ['left', '左移一个字'],
+  ['wordLeft', '左移到词首'],
+  ['start', '到段首'],
+  ['end', '到段尾'],
+  ['candNext', '下一个候选'],
+  ['candPrev', '上一个候选'],
+  ['pageNext', '下一页候选'],
+  ['pagePrev', '上一页候选'],
+  ['space', '选中候选（段尾是空格）'],
+  ['deleteLeft', '删光标前一个字'],
+  ['deleteRight', '删光标后一个字'],
+  ['deleteWord', '把高亮的候选从词库删掉'],
+  ['undoLock', '撤销锁定，连按两次取消整段'],
+  ['commit', '提交整段'],
+  ['toggleLang', '段里切换中英文'],
+];
+
+/** 一对符号写在一个框里：‹› 存成 ['‹', '›']。 */
+function parsePair(text) {
+  const pair = Array.from(text.trim());
+  if (pair.length !== 2) throw new Error('要填两个字符，左边一个、右边一个');
+  return pair;
+}
+
+export function ConfigPage({ config, defaults, limits, server, save }) {
+  /** 一项配置共同的属性：现在的值、默认值、怎么存。用法：<${Toggle} label="…" ...${item('autoSpace')} /> */
+  const item = (name) => ({
+    value: config[name],
+    initial: defaults[name],
+    onSave: (value) => save({ [name]: value }),
+  });
+  const number = (name) => ({ ...item(name), limits: limits[name] });
+
+  /** 键位表里的一个操作。和别的操作撞了键时，说清楚是哪个操作。 */
+  const keys = (op) => ({
+    value: config.keymap[op],
+    initial: defaults.keymap[op],
+    onSave: (value) =>
+      save({ keymap: { [op]: value } }).catch((err) => {
+        const other = OPS.find(([name]) => name === err.body?.conflict);
+        throw other ? new Error(`这个键已经用在“${other[1]}”上了`) : err;
+      }),
+  });
+
+  const [left, right] = config.lockMarks;
+
+  return html`
+    <main>
+      <p class="lead">改完马上保存，所有客户端跟着生效。正在打的那一段不变，从下一段开始用新的。</p>
+
+      <section>
+        <h2>显示</h2>
+        <${TextField} label="词与词之间的分隔符" size="3" ...${item('separator')} />
+        <${TextField}
+          label="锁定的词两边的符号"
+          hint=${html`macOS 普通应用里用。效果：今天${config.separator}天气${left}很好${right}`}
+          size="3"
+          show=${(pair) => pair.join('')}
+          parse=${parsePair}
+          ...${item('lockMarks')}
+        />
+        <${Choice} label="候选条方向" options=${[['horizontal', '横排'], ['vertical', '竖排']]} ...${item('barOrientation')} />
+        <${NumberField} label="每页候选数" hint="大约三个词配两个单字" size="3" ...${number('perPage')} />
+      </section>
+
+      <section>
+        <h2>输入</h2>
+        <${Toggle} label="中英文之间自动加空格" ...${item('autoSpace')} />
+        <${Several} label="打了就提交整段的标点" options=${['。', '？', '！', '……', '；']} ...${item('endPunct')} />
+        <${TextField} label="开始英文段的键" hint="还没有段时按它，直接以英文开头" size="3" ...${item('englishKey')} />
+        <${NumberField} label="参考光标前多少个字" hint="开始一段时用来猜得更准" unit="字" ...${number('contextChars')} />
+        <${NumberField} label="连按两次取消整段的间隔" unit="秒" scale=${1000} ...${number('doubleCancelMs')} />
+        <${NumberField}
+          label="上屏后多久内退格算打错"
+          hint="这段时间里删掉的字不会被学进词库"
+          unit="秒"
+          scale=${1000}
+          ...${number('undoWindowMs')}
+        />
+      </section>
+
+      <section>
+        <h2>段里的按键</h2>
+        <p class="hint">
+          用 Emacs 的写法，几个键之间空一格。<code>C-</code> 是 Control，<code>M-</code> 是 Meta，<code>S-</code> 是 Shift；
+          <code>SPC</code> 空格，<code>RET</code> 回车，<code>DEL</code> 退格，还有
+          ${' '}<code>${'<left>'}</code> <code>${'<right>'}</code> <code>${'<up>'}</code> <code>${'<down>'}</code>${' '}
+          <code>${'<prior>'}</code>（上翻页）<code>${'<next>'}</code>（下翻页）<code>${'<escape>'}</code>。数字键固定用来选候选。
+        </p>
+        <${Choice}
+          label="macOS 里 M- 是哪个键"
+          hint="没有键盘拦截权限时一律用 ⌥。Emacs 里跟着 Emacs 自己的设置"
+          options=${[['command', '⌘ Command'], ['option', '⌥ Option']]}
+          ...${item('macosMeta')}
+        />
+        ${OPS.map(([op, label]) => html`
+          <${TextField}
+            key=${op}
+            label=${label}
+            hint=${op === 'toggleLang' && 'macOS 另外固定有单按 Shift。没有段时的切换键还不能在这里改'}
+            size="16"
+            show=${(list) => list.join(' ')}
+            parse=${(text) => text.split(/\s+/).filter(Boolean)}
+            ...${keys(op)}
+          />
+        `)}
+      </section>
+
+      <details>
+        <summary>连接和断线（一般不用改）</summary>
+        <${NumberField} label="多久检查一次连接" unit="秒" scale=${1000} ...${number('heartbeatMs')} />
+        <${NumberField} label="几次没回应算断开" unit="次" ...${number('heartbeatMisses')} />
+        <${NumberField} label="按键多久没回应算断开" unit="秒" scale=${1000} ...${number('keyTimeoutMs')} />
+        <${NumberField}
+          label="上一段文字记多久"
+          hint="读不到光标前的文字时，用上一段来猜。只在内存里"
+          unit="秒"
+          scale=${1000}
+          ...${number('lastCommitTtlMs')}
+        />
+      </details>
+
+      <footer>
+        <p>服务端 ${server.name} ${server.version}</p>
+        <p>
+          词库、语法模型和英文词表来自
+          ${' '}<a href="https://github.com/amzxyz/rime_wanxiang" target="_blank" rel="noreferrer">万象拼音</a>（作者 amzxyz），授权
+          ${' '}<a href="https://creativecommons.org/licenses/by/4.0/deed.zh-hans" target="_blank" rel="noreferrer">CC BY 4.0</a>。
+        </p>
+      </footer>
+    </main>
+  `;
+}

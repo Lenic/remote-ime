@@ -1,7 +1,7 @@
 ;;; ime.el --- remote-ime 的 Emacs 客户端（微软双拼整句）  -*- lexical-binding: t; -*-
 
 ;; Author: Lenic
-;; Version: 0.3.0
+;; Version: 0.3.1
 ;; Package-Requires: ((emacs "29.1") (websocket "1.15"))
 ;; Keywords: i18n, input method
 ;; URL: https://github.com/Lenic/remote-ime
@@ -28,7 +28,7 @@
 ;; 没有段时，光标前有字母就把它们转成一段，没有就切换光标处的中英文。
 ;; 光标在汉字后面自动中文、其余英文。光标颜色：中文绿、英文蓝、断开红。
 ;;
-;; 上屏后 2 秒内退格会撤回这次学习；出了毛病用 M-x ime-reset 重来。
+;; 上屏后 2 秒内退格会撤回这次学习；M-x ime-open-settings 打开设置页；出了毛病用 M-x ime-reset 重来。
 
 ;;; Code:
 
@@ -75,7 +75,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   '((t (:inherit shadow)))
   "段里词与词之间的分隔符。")
 
-(defconst ime-version "0.3.0")
+(defconst ime-version "0.3.1")
 
 (defconst ime-protocol-version 2)
 
@@ -305,8 +305,16 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
       ("hello.ok" (ime--on-hello-ok m))
       ("hello.err" (ime--on-hello-err m))
       ("pong" (setq ime--ping-outstanding nil ime--missed 0))
-      ("config" (setq ime--config (alist-get 'config m)) (ime--rebuild-seg-map))
+      ("config" (ime--on-config (alist-get 'config m)))
       (_ (ime--on-reply m)))))
+
+(defun ime--on-config (config)
+  "设置页改了配置，服务端推来新的一份 CONFIG。心跳间隔变了就按新的重新计时。"
+  (let ((old (ime--conf 'heartbeatMs)))
+    (setq ime--config config)
+    (ime--rebuild-seg-map)
+    (when (and (eq ime--link 'online) (/= old (ime--conf 'heartbeatMs)))
+      (ime--start-heartbeat))))
 
 (defun ime--on-hello-ok (m)
   (setq ime--config (alist-get 'config m)
@@ -815,6 +823,17 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
                  (ime--enqueue '(op "commit"))
                (ime--handle '(op "commit"))))
     (ime--commit-text (alist-get 'text (plist-get ime--seg :state)))))
+
+(defun ime--web-url (path)
+  "服务端上网页 PATH 的地址：和 `ime-server-url' 同一个主机和端口，ws 换成 http、wss 换成 https。"
+  (if (string-match "\\`ws\\(s?\\)://\\([^/?#]+\\)" ime-server-url)
+      (format "http%s://%s%s" (match-string 1 ime-server-url) (match-string 2 ime-server-url) path)
+    (user-error "ime: 服务端地址不对：%s" ime-server-url)))
+
+(defun ime-open-settings ()
+  "用浏览器打开设置页，在那里登录、改配置（`browse-url'）。"
+  (interactive)
+  (browse-url (ime--web-url "/web/settings.html")))
 
 (defun ime-reset ()
   "出了毛病时重来：丢掉没上屏的段和排着的键，重新连接服务端。"

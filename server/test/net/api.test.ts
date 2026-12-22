@@ -1,0 +1,254 @@
+// 设置页的接口（server/src/net/api.ts）和对别的网页的防护（origin.ts）。
+// 用 node:http 发请求：Origin、Host、Cookie 这些头 fetch 不让随便改。
+
+import assert from 'node:assert/strict';
+import { request as httpRequest, type IncomingHttpHeaders } from 'node:http';
+import { after, before, beforeEach, describe, test } from 'node:test';
+
+import { canonicalKey, checkHost, CONFIG_LIMITS, DEFAULT_CONFIG, Lockout, SESSION_TTL_MS, WebSessions } from '../../src/net/index.ts';
+import { PASSWORD, startTestServer, TestSocket, type TestServer } from './fixtures.ts';
+
+interface Reply {
+  status: number;
+  headers: IncomingHttpHeaders;
+  body: any;
+}
+
+/** 发一个请求。默认像设置页那样带上同源的 Origin 和 JSON 类型；headers 里给 undefined 就不带那个头。 */
+function call(port: number, method: string, path: string, body?: unknown, headers: Record<string, string | undefined> = {}): Promise<Reply> {
+  const all: Record<string, string | undefined> = {
+    ...(method === 'GET' ? {} : { origin: `http://127.0.0.1:${port}` }),
+    ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    ...headers,
+  };
+  return new Promise((ok, fail) => {
+    const req = httpRequest(
+      { host: '127.0.0.1', port, method, path, headers: Object.fromEntries(Object.entries(all).filter(([, v]) => v !== undefined)) as Record<string, string> },
+      (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (d) => (text += d));
+        res.on('end', () => {
+          let parsed: unknown = text;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            // 不是 JSON 就原样留着
+          }
+          ok({ status: res.statusCode!, headers: res.headers, body: parsed });
+        });
+      },
+    );
+    req.on('error', fail);
+    req.end(body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body));
+  });
+}
+
+const cookieOf = (r: Reply) => r.headers['set-cookie']![0]!.split(';')[0]!;
+
+describe('设置页的接口', () => {
+  let ts: TestServer;
+  let port: number;
+  let cookie: string;
+  before(async () => {
+    ts = await startTestServer({ lockout: new Lockout({ maxFailures: 1000 }) });
+    port = ts.server.port;
+    cookie = cookieOf(await call(port, 'POST', '/api/session', { password: PASSWORD }));
+  });
+  after(() => ts.stop());
+  beforeEach(() => {
+    ts.config.reset();
+    ts.logs.length = 0;
+  });
+
+  test('登录：发 HttpOnly、SameSite=Strict 的会话 cookie，名字带端口；密码不对是 401', async () => {
+    const r = await call(port, 'POST', '/api/session', { password: PASSWORD });
+    assert.equal(r.status, 200);
+    const c = r.headers['set-cookie']![0]!;
+    assert.match(c, new RegExp(`^remote_ime_${port}=[\\w-]{43}; Path=/api/; HttpOnly; SameSite=Strict; Max-Age=604800$`));
+    assert.notEqual(cookieOf(r), cookie, '每次登录是新的会话');
+
+    for (const body of [{ password: 'wrong' }, { password: 1 }, {}]) {
+      const bad = await call(port, 'POST', '/api/session', body);
+      assert.equal(bad.status, 401);
+      assert.deepEqual(bad.body, { error: '密码不对' });
+      assert.equal(bad.headers['set-cookie'], undefined);
+    }
+    assert.ok(!ts.logs.join('\n').includes(PASSWORD));
+  });
+
+  test('没登录、会话号不对：读不到也改不了配置', async () => {
+    for (const headers of [{}, { cookie: `remote_ime_${port}=nope` }, { cookie: cookie.replace(/^\w+=/, 'other=') }]) {
+      assert.equal((await call(port, 'GET', '/api/config', undefined, headers)).status, 401);
+      assert.equal((await call(port, 'PATCH', '/api/config', { perPage: 6 }, headers)).status, 401);
+    }
+    assert.equal(ts.config.get().perPage, 5);
+  });
+
+  test('退出后原来的 cookie 失效', async () => {
+    const mine = cookieOf(await call(port, 'POST', '/api/session', { password: PASSWORD }));
+    assert.equal((await call(port, 'GET', '/api/config', undefined, { cookie: mine })).status, 200);
+    const out = await call(port, 'DELETE', '/api/session', undefined, { cookie: mine });
+    assert.match(out.headers['set-cookie']![0]!, /Max-Age=0$/);
+    assert.equal((await call(port, 'GET', '/api/config', undefined, { cookie: mine })).status, 401);
+    assert.equal((await call(port, 'GET', '/api/config', undefined, { cookie })).status, 200, '别的会话不受影响');
+  });
+
+  test('读配置：现在的值、默认值、数字的范围', async () => {
+    ts.config.set({ perPage: 7 });
+    const r = await call(port, 'GET', '/api/config', undefined, { cookie: `a=1; ${cookie}; b=2` });
+    assert.equal(r.status, 200);
+    assert.equal(r.headers['cache-control'], 'no-store');
+    assert.equal(r.body.config.perPage, 7);
+    assert.deepEqual(r.body.defaults, DEFAULT_CONFIG);
+    assert.deepEqual(r.body.limits, CONFIG_LIMITS);
+    assert.equal(r.body.server.name, 'remote-ime');
+  });
+
+  test('改配置：存下来，推给连着的客户端，日志只写改了哪几项', async () => {
+    const s = await TestSocket.login(ts.url);
+    const r = await call(port, 'PATCH', '/api/config', { separator: '·', keymap: { commit: ['RET', 'C-j'] } }, { cookie });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.config.separator, '·');
+    const pushed = await s.next();
+    assert.ok(pushed.type === 'config');
+    assert.equal(pushed.config.separator, '·');
+    assert.deepEqual(pushed.config.keymap.commit, ['RET', 'C-j']);
+    assert.deepEqual(pushed.config.keymap.left, ['<left>'], '没改的操作不动');
+    assert.ok(ts.logs.includes('设置页改了配置：separator、keymap'));
+    s.close();
+  });
+
+  test('不合法的值是 400，什么都不改', async () => {
+    for (const patch of [
+      { perPage: 99 }, { perPage: 5.5 }, { nope: 1 }, { separator: '' }, { separator: '\n' }, { lockMarks: ['a'] },
+      { englishKey: 'a' }, { englishKey: ' ' }, { englishKey: '1' },
+      { perPage: 6, contextChars: -1 }, // 一项不对，整个请求都不生效
+      { keymap: { constructor: ['C-x'] } },
+    ]) {
+      const r = await call(port, 'PATCH', '/api/config', patch, { cookie });
+      assert.equal(r.status, 400, JSON.stringify(patch));
+      assert.equal(typeof r.body.error, 'string');
+    }
+    assert.deepEqual(ts.config.get(), DEFAULT_CONFIG);
+  });
+
+  test('键位表：不认识的键、打字要用的键、撞键、必须留键的操作', async () => {
+    const patch = async (keymap: Record<string, string[]>) => (await call(port, 'PATCH', '/api/config', { keymap }, { cookie })).body;
+    assert.match((await patch({ left: ['C-<nope>'] })).error, /不认识的按键/);
+    assert.match((await patch({ left: ['Ctrl-b'] })).error, /不认识的按键/);
+    assert.match((await patch({ left: ['b'] })).error, /要用来打字/);
+    assert.match((await patch({ left: ['B'] })).error, /要用来打字/);
+    assert.match((await patch({ left: ['C-h', 'C-h'] })).error, /写了两次/);
+    assert.equal((await patch({ left: ['M-D'] })).conflict, 'deleteWord', 'M-D 就是 M-S-d');
+    assert.match((await patch({ commit: [] })).error, /至少要留一个键/);
+    assert.deepEqual(ts.config.get(), DEFAULT_CONFIG);
+    // 两个操作一起换就不算撞
+    assert.equal((await patch({ right: ['M-b'], wordLeft: ['M-f'] })).error, undefined);
+    assert.deepEqual((await patch({ pageNext: [] })).config.keymap.pageNext, [], '别的操作可以不留键');
+  });
+
+  test('正文要是 JSON 对象，不能太大；没有的接口是 404', async () => {
+    assert.equal((await call(port, 'PATCH', '/api/config', '{"perPage":6}', { cookie, 'content-type': 'text/plain' })).status, 415);
+    for (const body of ['nope', '[]', 'null']) {
+      assert.equal((await call(port, 'PATCH', '/api/config', body, { cookie })).status, 400, body);
+    }
+    assert.equal((await call(port, 'PATCH', '/api/config', JSON.stringify({ separator: 'x'.repeat(70_000) }), { cookie })).status, 413);
+    assert.equal((await call(port, 'GET', '/api/nope', undefined, { cookie })).status, 404);
+    assert.equal(ts.config.get().perPage, 5);
+  });
+});
+
+describe('挡住别的网页', () => {
+  let ts: TestServer;
+  let port: number;
+  let cookie: string;
+  before(async () => {
+    ts = await startTestServer({ lockout: new Lockout({ maxFailures: 2 }) });
+    port = ts.server.port;
+    cookie = cookieOf(await call(port, 'POST', '/api/session', { password: PASSWORD }));
+  });
+  after(() => ts.stop());
+
+  test('Origin 不是自己：带着 cookie 也不行，试密码也不算次数', async () => {
+    // 本机别的端口和服务端“同站”，SameSite 挡不住，要靠 Origin
+    for (const origin of ['https://evil.example', `http://127.0.0.1:${port + 1}`, `http://localhost:${port}`, 'null', undefined]) {
+      assert.equal((await call(port, 'PATCH', '/api/config', { perPage: 6 }, { cookie, origin })).status, 403, String(origin));
+      for (let i = 0; i < 3; i++) assert.equal((await call(port, 'POST', '/api/session', { password: 'x' }, { origin })).status, 403);
+    }
+    assert.equal(ts.config.get().perPage, 5);
+    const s = await TestSocket.login(ts.url); // 没被锁
+    s.close();
+  });
+
+  test('GET 看 Origin 和 Sec-Fetch-Site', async () => {
+    const get = async (headers: Record<string, string>) => (await call(port, 'GET', '/api/config', undefined, { cookie, ...headers })).status;
+    assert.equal(await get({ 'sec-fetch-site': 'same-origin' }), 200);
+    assert.equal(await get({ 'sec-fetch-site': 'same-site' }), 403);
+    assert.equal(await get({ 'sec-fetch-site': 'cross-site' }), 403);
+    assert.equal(await get({ origin: 'https://evil.example' }), 403);
+  });
+
+  test('Host 不是本机地址（DNS 重绑定）：网页、接口、WebSocket 都不给', async () => {
+    const host = `evil.example:${port}`;
+    for (const path of ['/', '/web/settings.html', '/web/bar.html', '/api/config']) {
+      assert.equal((await call(port, 'GET', path, undefined, { cookie, host })).status, 403, path);
+    }
+    const headers = (h: string | undefined) => ({ headers: h === undefined ? {} : { host: h } }) as Parameters<typeof checkHost>[0];
+    for (const h of ['127.0.0.1', '127.0.0.1:1', 'localhost:1', 'LOCALHOST', '[::1]:1']) assert.equal(checkHost(headers(h)), null, h);
+    for (const h of [undefined, '', '127.0.0.1.evil.example', 'localhost.evil.example:1', '10.0.0.1', '[::2]:1', 'a@127.0.0.1']) {
+      assert.notEqual(checkHost(headers(h)), null, String(h));
+    }
+  });
+
+  test('网页连不了 WebSocket；客户端不带 Origin，照常能连', async () => {
+    const upgrade = (extra: Record<string, string>) => new Promise<number>((ok, fail) => {
+      const req = httpRequest({
+        host: '127.0.0.1', port, path: '/',
+        headers: { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13', 'sec-websocket-key': 'AAAAAAAAAAAAAAAAAAAAAA==', ...extra },
+      });
+      req.on('response', (res) => { res.resume(); ok(res.statusCode!); });
+      req.on('upgrade', (_res, socket) => { socket.destroy(); ok(101); });
+      req.on('error', fail);
+      req.end();
+    });
+    assert.equal(await upgrade({}), 101);
+    for (const origin of ['https://evil.example', 'null', `http://127.0.0.1:${port}`]) assert.equal(await upgrade({ origin }), 401, origin);
+    assert.equal(await upgrade({ host: 'evil.example' }), 401);
+  });
+
+  test('设置页自己输错太多次也会锁，和客户端登录合在一起算', async () => {
+    assert.equal((await call(port, 'POST', '/api/session', { password: 'x' })).status, 401);
+    const s = await TestSocket.open(ts.url);
+    const r = await s.request({ type: 'hello', version: 2, client: { name: 't' }, password: 'x' });
+    assert.equal(r.type === 'hello.err' && r.code, 'locked_out');
+    assert.equal((await call(port, 'POST', '/api/session', { password: PASSWORD })).status, 429);
+    assert.equal((await call(port, 'GET', '/api/config', undefined, { cookie })).status, 200, '已经登录的不受影响');
+  });
+});
+
+describe('零件', () => {
+  test('会话到期作废', () => {
+    let t = 1000;
+    const s = new WebSessions({ now: () => t });
+    const a = s.create();
+    assert.ok(s.has(a));
+    t += SESSION_TTL_MS;
+    assert.ok(!s.has(a));
+    assert.ok(!s.has(undefined));
+    // 太多了就去掉最早的
+    const first = s.create();
+    for (let i = 0; i < 50; i++) s.create();
+    assert.ok(!s.has(first));
+  });
+
+  test('按键的统一写法', () => {
+    assert.equal(canonicalKey('M-S-d'), 'M-S-d');
+    assert.equal(canonicalKey('S-M-d'), 'M-S-d');
+    assert.equal(canonicalKey('M-D'), 'M-S-d');
+    assert.equal(canonicalKey('C--'), 'C--');
+    assert.equal(canonicalKey('<left>'), '<left>');
+    assert.equal(canonicalKey('S-<delete>'), 'S-<delete>');
+    for (const bad of ['', 'C-', 'X-a', '<f1>', 'ESC', 'C-你', 'ab']) assert.equal(canonicalKey(bad), null, bad);
+  });
+});
