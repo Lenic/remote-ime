@@ -158,7 +158,20 @@
       (should (equal (alist-get 'lang (plist-get ime--seg :state)) "zh"))
       (ime-e2e--press "RET")
       (should-not ime--seg)
-      (should (string-prefix-p "你好我ok, 我" (buffer-string))))))
+      (should (string-prefix-p "你好我ok, 我" (buffer-string)))
+      ;; 段尾空格切成英文（光标蓝），M-b 回到中文里又是中文（绿），数字键选候选
+      (goto-char (point-max))
+      (insert "\n")
+      (ime-e2e--press "n i M-j")
+      (ime-e2e--press "h k w o SPC")
+      (should (equal (ime--indicator-color) ime-cursor-color-english))
+      (ime-e2e--press "M-b")
+      (should (equal (ime--indicator-color) ime-cursor-color-chinese))
+      (should (alist-get 'candidates (plist-get ime--seg :state)))
+      (let ((n (length (alist-get 'units (plist-get ime--seg :state)))))
+        (ime-e2e--press "1")
+        (should (= (length (alist-get 'units (plist-get ime--seg :state))) n)))
+      (ime-e2e--press "RET"))))
 
 (provide 'ime-e2e-test)
 ;;; ime-e2e-test.el ends here

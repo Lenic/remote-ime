@@ -19,7 +19,7 @@
 import type { Candidate, SentenceDecoder } from '../engine/decoder.ts';
 import { paginate, DEFAULT_PER_PAGE } from '../engine/pages.ts';
 import { splitKeys, takesSemicolon } from '../engine/shuangpin.ts';
-import { convertSymbol, DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isPunctKey } from './punct.ts';
+import { convertSymbol, DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isHalfWidthSymbol, isPunctKey } from './punct.ts';
 
 export type Lang = 'zh' | 'en';
 
@@ -56,7 +56,7 @@ export interface SegmentState {
   units: Unit[];
   cursor: number;
   lang: Lang;
-  /** 光标在段尾、或光标右边不是能出候选的汉字时为 null（候选条不显示） */
+  /** 光标在段尾、光标右边不是能出候选的汉字、或者正在打英文时为 null（候选条不显示） */
   candidates: CandidateBar | null;
   /** 现在显示的整段文字，断线时客户端按它上屏（需求 5.6） */
   text: string;
@@ -182,6 +182,8 @@ interface Layout {
 
 const HAN = /\p{Script=Han}/u;
 const ALNUM = /^[A-Za-z0-9]$/;
+/** ASCII 的符号（不是字母、数字、空格）。 */
+const SYMBOL = /^[!-/:-@[-`{-~]$/;
 
 /** 能当双拼键转换的项（段里 toggleLang 用）：没打完的键、英文字母和分号；别的返回 null。 */
 function codeKey(it: Item): string | null {
@@ -205,7 +207,15 @@ export class Segment {
   private readonly opts: SegmentOptions;
   private items: Item[] = [];
   private cursor = 0;
+  /** 接下来打的是中文还是英文。移动光标或删除后按光标左边重新定（langAt），平常打字不变 */
   private lang: Lang;
+  /** 这一段是怎么开始的：光标在段首时用它 */
+  private readonly startLang: Lang;
+  /**
+   * 正在打英文：手动切成了英文，或者英文状态下已经打了一个字符。这时候选条收起，数字和空格原样输入
+   * （docs/architecture.md 2.3）。
+   */
+  private typingEn = false;
   private readonly context: string;
   private records: LockRecord[] = [];
   private nextLockId = 1;
@@ -229,12 +239,15 @@ export class Segment {
       if (/^[a-z]$/.test(ch) || (ch === ';' && this.items.at(-1)?.kind === 'pending')) this.typeShuangpin(ch);
       else this.insert({ kind: 'en', ch });
     }
-    this.lang = start.lang ?? 'zh';
+    this.lang = this.startLang = start.lang ?? 'zh';
   }
 
   /** 用客户端发回的副本重建一段（重连后接着编辑）。锁定的先后按 lockId 排。 */
   static resume(deps: SegmentDeps, r: SegmentResume, opts: Partial<SegmentOptions> = {}): Segment {
-    const seg = new Segment(deps, { lang: r.lang, context: r.context ?? '' }, opts);
+    // 副本里没有段是怎么开始的：第一个单元是英文就当英文开始的（只影响光标在段首时）
+    const first = r.units[0];
+    const startLang = first ? (first.kind === 'en' ? 'en' : 'zh') : r.lang;
+    const seg = new Segment(deps, { lang: startLang, context: r.context ?? '' }, opts);
     const ids = new Set<number>();
     for (const u of r.units) {
       switch (u.kind) {
@@ -270,6 +283,9 @@ export class Segment {
     seg.cursor = r.cursor;
     for (const id of [...ids].sort((a, b) => a - b)) seg.records.push({ id, displaced: new Map() });
     seg.nextLockId = Math.max(0, ...ids) + 1;
+    seg.lang = r.lang;
+    // 按规则该是中文却是英文：断线前手动切过，正在打英文
+    seg.typingEn = r.lang === 'en' && seg.langAt(seg.cursor) === 'zh';
     seg.changed();
     return seg;
   }
@@ -300,7 +316,10 @@ export class Segment {
     this.converted = null;
     if (ch === ' ') return this.space();
     if (/^[\p{Cc}]$/u.test(ch)) return this.result(); // Tab、回车等控制字符不起作用（回车是 commit 操作）
+    // 看得见候选时数字就是选候选，不管现在是中文还是英文
+    if (/^[0-9]$/.test(ch) && this.candidateBar()) return this.pick(Number(ch));
     if (this.lang === 'en') {
+      this.typingEn = true;
       this.insert({ kind: 'en', ch });
       return this.result();
     }
@@ -308,13 +327,8 @@ export class Segment {
       this.typeShuangpin(ch);
       return this.result();
     }
-    if (/^[0-9]$/.test(ch)) {
-      if (this.candidateBar()) return this.pick(Number(ch));
-      this.insert({ kind: 'en', ch });
-      return this.result();
-    }
     if (isPunctKey(ch) && !this.literalAfterDigit(ch)) return this.punct(ch);
-    // 大写字母（按住 Shift）、反引号和其他符号原样输入，不切换中英文
+    // 数字、大写字母（按住 Shift）、反引号和其他符号原样输入，不切换中英文
     this.insert({ kind: 'en', ch });
     return this.result();
   }
@@ -418,30 +432,57 @@ export class Segment {
   }
 
   private moveTo(pos: number): SegmentResult {
-    const p = Math.max(0, Math.min(this.items.length, pos));
-    if (p !== this.cursor) {
-      this.cursor = p;
-      this.page = 0;
-      this.highlight = 0;
-    }
+    this.setCursor(Math.max(0, Math.min(this.items.length, pos)));
     return this.result();
+  }
+
+  /** 光标真的挪了才重新判断中英文；到头了再按 C-e 之类的不算，手动切换的留着。 */
+  private setCursor(p: number): void {
+    if (p === this.cursor) return;
+    this.cursor = p;
+    this.page = 0;
+    this.highlight = 0;
+    this.typingEn = false;
+    this.lang = this.langAt(p);
+  }
+
+  // ---------- 中英文跟着光标走（需求第 8 节，架构 2.3） ----------
+
+  /**
+   * 光标停在 pos 时接下来打什么：左边是汉字、全角标点、没打完的双拼键是中文，英文字母、空格、别的半角符号是英文；
+   * 数字（含 3.14、10:30 里的点和冒号）和中文里也用半角的符号（5%、3-5）跳过，看它们前面；段首看这一段是怎么开始的。
+   */
+  private langAt(pos: number): Lang {
+    let p = pos;
+    while (p > 0) {
+      const it = this.items[p - 1]!;
+      if (it.kind !== 'en') return 'zh';
+      const skip = afterDigit(it) || isHalfWidthSymbol(it.ch) || (/^[.,:]$/.test(it.ch) && afterDigit(this.items[p - 2]));
+      if (!skip) return 'en';
+      p--;
+    }
+    return this.startLang;
   }
 
   /**
    * M-b：往左到词首（需求 5.2）。光标在词中间时先到这个词的词首，已经在词首就到左边那个词的词首。
    * 词按显示的分词（分隔符）算；一串连着的英文字符（不含空格）算一个词，没打完的键自己算一个；
-   * 标点和空格跳过，不停在它们前面（那里没有候选可改，设计选择）。
+   * 标点、空格和只有半角符号的一串（“你-我”的 -）跳过，不停在它们前面（那里没有候选可改，设计选择）。
    */
   private wordLeftOf(pos: number): number {
     const gap = (it: Item) => it.kind === 'punct' || (it.kind === 'en' && it.ch === ' ');
     let p = pos;
-    while (p > 0 && gap(this.items[p - 1]!)) p--;
-    if (p === 0) return 0;
-    const it = this.items[p - 1]!;
-    if (it.kind === 'syl') return this.layout().word[p - 1]![0];
-    if (it.kind === 'pending') return p - 1;
-    while (p > 0 && this.items[p - 1]!.kind === 'en' && !gap(this.items[p - 1]!)) p--;
-    return p;
+    for (;;) {
+      while (p > 0 && gap(this.items[p - 1]!)) p--;
+      if (p === 0) return 0;
+      const it = this.items[p - 1]!;
+      if (it.kind === 'syl') return this.layout().word[p - 1]![0];
+      if (it.kind === 'pending') return p - 1;
+      let start = p;
+      while (start > 0 && this.items[start - 1]!.kind === 'en' && !gap(this.items[start - 1]!)) start--;
+      if (this.items.slice(start, p).some((x) => x.kind === 'en' && !SYMBOL.test(x.ch))) return start;
+      p = start;
+    }
   }
 
   /** 段里没有内容了：段结束，没有东西上屏（设计选择）。 */
@@ -454,6 +495,8 @@ export class Segment {
     if (pos < 0 || pos >= this.items.length) return this.result();
     this.items.splice(pos, 1);
     if (pos < this.cursor) this.cursor--;
+    this.lang = this.langAt(this.cursor);
+    if (this.lang === 'zh') this.typingEn = false; // 还是英文时接着打（改打错的字母），候选条不冒出来
     this.changed();
     return this.items.length === 0 ? this.finishEmpty() : this.result();
   }
@@ -472,6 +515,7 @@ export class Segment {
       if (last?.kind === 'en' && last.ch === ' ') return this.commit(true);
       this.lang = 'en';
     }
+    this.typingEn = true;
     this.insert({ kind: 'en', ch: ' ' });
     return this.result();
   }
@@ -493,8 +537,10 @@ export class Segment {
       this.changed();
     } else if (this.lang === 'zh') {
       this.lang = 'en';
+      this.typingEn = true;
     } else {
       this.lang = 'zh';
+      this.typingEn = false;
       this.convertBeforeCursor();
     }
     return this.result();
@@ -655,9 +701,9 @@ export class Segment {
 
   // ---------- 候选条（需求第 6 节，架构 4.3） ----------
 
-  /** 光标右边那一项是能出候选的汉字时，当前的候选分页；否则 null。 */
+  /** 光标右边那一项是能出候选的汉字、又不是正在打英文时，当前的候选分页；否则 null。 */
   private candidatePages(): Candidate[][] | null {
-    if (this.cursor >= this.items.length) return null; // 段尾不出候选条
+    if (this.cursor >= this.items.length || this.typingEn) return null; // 段尾、正在打英文时不出候选条
     const c = this.candCache;
     if (c && c.version === this.version && c.cursor === this.cursor) return c.pages.length ? c.pages : null;
     const L = this.layout();
@@ -756,6 +802,7 @@ export class Segment {
       }
       this.cursor = e;
     }
+    this.lang = 'zh'; // 光标在刚选的字后面
     this.records.push(rec);
     this.changed();
     return this.result();
@@ -780,10 +827,10 @@ export class Segment {
       for (const [s, prev] of rec.displaced) {
         if (s.lockId === undefined && this.items.includes(s)) Object.assign(s, defined(prev));
       }
-      if (rec.cursorItem === null) this.cursor = this.items.length;
+      if (rec.cursorItem === null) this.setCursor(this.items.length);
       else if (rec.cursorItem) {
         const i = this.items.indexOf(rec.cursorItem);
-        if (i >= 0) this.cursor = i;
+        if (i >= 0) this.setCursor(i);
       }
       this.changed();
       break;

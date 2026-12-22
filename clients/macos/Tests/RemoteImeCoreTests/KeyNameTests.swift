@@ -190,6 +190,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(config.keymap["commit"], ["RET", "C-m"])
         XCTAssertEqual(config.keymap["left"], ["<left>"])
         XCTAssertEqual(config.keymap["wordLeft"], ["M-b"])
+        XCTAssertEqual(config.keymap["toggleLang"], ["M-j"])
         XCTAssertEqual(config.separator, "ˌ")
         XCTAssertEqual(config.lockMarks, ["‹", "›"])
     }

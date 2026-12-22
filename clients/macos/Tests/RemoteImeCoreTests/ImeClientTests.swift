@@ -124,6 +124,24 @@ final class ImeClientTests: XCTestCase {
         t.reply(stateMsg(t.lastSeq, "s3", []))
         t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s3", "text": "。"])
 
+        // 中文状态下也是半角的符号：没有段时直接给应用，不开段（行首的 - 清单、# 标题）
+        let n = t.sent.count
+        owner.context = ""
+        for ch in ["-", "*", "#", "+", "=", "%", "&", "@", "|", "~"] {
+            XCTAssertFalse(client.handle(KeyInput(keyCode: 27, characters: ch, mods: []), owner: owner), ch)
+            XCTAssertFalse(client.handle(KeyInput(keyCode: 27, characters: ch, mods: [.shift]), owner: owner), ch)
+        }
+        XCTAssertFalse(client.hasSegment)
+        XCTAssertEqual(t.sent.count, n)
+        // 有段时照样截下，交给服务端
+        XCTAssertTrue(press("n"))
+        t.reply(stateMsg(t.lastSeq, "s4", [["kind": "pending", "text": "n"]]))
+        XCTAssertTrue(client.handle(KeyInput(keyCode: 27, characters: "-", mods: []), owner: owner))
+        XCTAssertEqual(t.last["key"] as? String, "-")
+        t.reply(stateMsg(t.lastSeq, "s4", [["kind": "pending", "text": "n"], ["kind": "en", "text": "-"]]))
+        press("RET")
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s4", "text": "n-"])
+
         // 反斜杠不是标点；英文状态下标点都给应用
         XCTAssertFalse(client.handle(KeyInput(keyCode: 42, characters: "\\", mods: []), owner: owner))
         client.mode = .en
@@ -481,8 +499,9 @@ final class LangTests: XCTestCase {
         XCTAssertEqual(t.last["op"] as? String, "space")
         let space: [[String: Any]] = [hz("我", "wo"), ["kind": "en", "text": " "]]
         t.reply(stateMsg(t.lastSeq, "s1", space, lang: "en"))
-        XCTAssertEqual(hints, ["en"])
         XCTAssertEqual(client.shownLang, .en)
+        clock.advance(0.2)
+        XCTAssertEqual(hints, ["en"], "不是手动切换的，等一小会儿再提示")
         press("n")
         t.reply(stateMsg(t.lastSeq, "s1", space + [["kind": "en", "text": "n"]], lang: "en"))
         press("i")
@@ -496,7 +515,104 @@ final class LangTests: XCTestCase {
         press("RET")
         t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s1", "text": "我 ni"])
         XCTAssertEqual(client.shownLang, .zh, "上屏后回到应用的状态")
-        XCTAssertEqual(hints.count, 3, "段结束不提示")
+        clock.advance(0.2)
+        XCTAssertEqual(hints.count, 3, "段结束时语言没变，不提示")
+    }
+
+    /// 段里的语言跟着光标走（服务端定）：停下来才提示；连着移动、又变回去的不提示，菜单栏图标马上跟着变。
+    func testHintAfterMovingSettles() {
+        login()
+        client.focus(app: "a")
+        t.reply(["type": "app.lang", "seq": t.lastSeq, "app": "a", "lang": "zh"])
+        let units: [[String: Any]] = [hz("我", "wo"), ["kind": "en", "text": "a"], hz("你", "ni")]
+        press("w")
+        t.reply(stateMsg(t.lastSeq, "s1", units))
+        clock.advance(0.2)
+        hints = []
+        var changes = 0
+        client.onChange = { changes += 1 }
+        // 连着按 ←：中 → 英 → 中，中间没停
+        press("<left>")
+        t.reply(stateMsg(t.lastSeq, "s1", units, cursor: 2, lang: "en"))
+        XCTAssertEqual(client.shownLang, .en)
+        XCTAssertEqual(changes, 1, "菜单栏图标马上变")
+        clock.advance(0.05)
+        press("<left>")
+        t.reply(stateMsg(t.lastSeq, "s1", units, cursor: 1))
+        XCTAssertEqual(changes, 2)
+        clock.advance(1)
+        XCTAssertEqual(hints, [], "又变回中文了，不提示")
+        // 停在英文后面：提示一次；同是英文时接着动不再提示，也不会把提示往后拖
+        press("M-f")
+        t.reply(stateMsg(t.lastSeq, "s1", units, cursor: 2, lang: "en"))
+        clock.advance(0.08)
+        press("x")
+        t.reply(stateMsg(t.lastSeq, "s1", units, cursor: 2, lang: "en"))
+        XCTAssertEqual(hints, [])
+        clock.advance(0.05)
+        XCTAssertEqual(hints, ["en"])
+        clock.advance(1)
+        XCTAssertEqual(hints, ["en"])
+        // 英文状态下上屏：回到应用的中文，也提示
+        press("RET")
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s1", "text": "我 a 你"])
+        clock.advance(0.2)
+        XCTAssertEqual(hints, ["en", "zh"])
+        // 中文应用里用反引号开英文段：提示英；取消后提示中
+        press("`")
+        t.reply(stateMsg(t.lastSeq, "s2", [], lang: "en", leader: "`"))
+        clock.advance(0.2)
+        XCTAssertEqual(hints, ["en", "zh", "en"])
+        press("DEL")
+        t.reply(["type": "seg.cancelled", "seq": t.lastSeq, "segId": "s2"])
+        clock.advance(0.2)
+        XCTAssertEqual(hints, ["en", "zh", "en", "zh"])
+    }
+
+    /// 失去焦点时段上屏、语言变回去：输入法停用就不再提示（免得画到别的应用上），没停用照常提示。
+    func testHintAfterLosingFocus() {
+        login()
+        for leave in [true, false] {
+            press("`")
+            t.reply(stateMsg(t.lastSeq, leave ? "s1" : "s2", [["kind": "en", "text": "a"]], lang: "en"))
+            clock.advance(0.2)
+            hints = []
+            client.commitComposition(owner: owner)
+            if leave { client.cancelHint() }
+            t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": leave ? "s1" : "s2", "text": "a"])
+            clock.advance(0.2)
+            XCTAssertEqual(hints, leave ? [] : ["zh"])
+            XCTAssertEqual(client.shownLang, .zh)
+        }
+    }
+
+    /// 段里按键位表里 toggleLang 的键（默认 M-j）和单按 Shift 一样，也马上提示；可以配几个键；没有段时归应用。
+    func testToggleKeyInKeymap() {
+        login()
+        client.focus(app: "a")
+        t.reply(["type": "app.lang", "seq": t.lastSeq, "app": "a", "lang": "zh"])
+        XCTAssertFalse(client.handle(key("M-j"), owner: owner))
+        XCTAssertEqual(client.mode, .zh)
+        press("n")
+        t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
+        hints = []
+        var n = t.sent.count
+        XCTAssertTrue(client.handle(key("M-j"), owner: owner))
+        XCTAssertEqual(t.sent.count, n + 1, "只发一次")
+        XCTAssertEqual(t.last["op"] as? String, "toggleLang")
+        t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "n"]], lang: "en"))
+        XCTAssertEqual(hints, ["en"], "手动切换马上提示")
+        // 刚转成中文再按是还原字母，语言没变也提示一下
+        press("M-j")
+        t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "n"]], lang: "en"))
+        XCTAssertEqual(hints, ["en", "en"])
+        clock.advance(0.2)
+        XCTAssertEqual(hints.count, 2, "不再另外提示一次")
+        t.reply(["type": "config", "config": ["keymap": ["toggleLang": ["M-j", "C-t"]]]])
+        n = t.sent.count
+        press("C-t")
+        XCTAssertEqual(t.sent.count, n + 1)
+        XCTAssertEqual(t.last["op"] as? String, "toggleLang")
     }
 
     /// 反引号引导符：段里没有内容时画出来，失焦或断线时按回车都不上屏。

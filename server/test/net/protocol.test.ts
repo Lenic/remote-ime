@@ -140,6 +140,7 @@ describe('配置', () => {
     assert.deepEqual(c.keymap.wordLeft, ['M-b']); // 按词左移；一个字一个字左移用 ←
     assert.deepEqual(c.keymap.left, ['<left>']);
     assert.deepEqual(c.keymap.undoLock, ['C-g', '<escape>']);
+    assert.deepEqual(c.keymap.toggleLang, ['M-j']); // 段里切换中英；macOS 另外认单按 Shift
   });
 
   test('改配置：检查、只存和默认不同的项、推给订阅者；重开后还在', () => {

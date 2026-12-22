@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { fullWidth, hasUnclosed, type SegmentResult } from '../../src/segment/index.ts';
+import { fullWidth, hasUnclosed, isPunctKey, type SegmentResult } from '../../src/segment/index.ts';
 import { make, stateOf, type, view } from './fixtures.ts';
 
 function committed(r: SegmentResult): string {
@@ -17,6 +17,23 @@ describe('第 7 节 标点', () => {
     const s = stateOf(type(seg, 'wo,ni:'));
     assert.equal(s.text, '我，你：');
     assert.deepEqual(s.units.map((u) => u.kind), ['hanzi', 'punct', 'hanzi', 'punct']);
+  });
+
+  test('- * # + = % & @ | ~ 中文状态下也是半角，不切换中英，接着打还是中文', () => {
+    for (const ch of '-*#+=%&@|~') {
+      assert.equal(isPunctKey(ch), false, ch);
+      const { seg } = make();
+      const s = stateOf(type(seg, `wo${ch}ni`));
+      assert.equal(s.text, `我${ch}你`);
+      assert.equal(s.lang, 'zh');
+      assert.deepEqual(s.units.map((u) => u.kind), ['hanzi', 'en', 'hanzi']);
+      assert.equal(committed(seg.op({ op: 'commit' })), `我${ch}你`); // 和汉字之间不加空格
+    }
+  });
+
+  test('别的标点照旧转成全角', () => {
+    const table = { ',': '，', ':': '：', ';': '；', '(': '（', ')': '）', '[': '【', ']': '】', '{': '『', '}': '』', '<': '《', '>': '》', _: '——', $: '￥', '/': '、' };
+    for (const [ch, want] of Object.entries(table)) assert.equal(stateOf(type(make().seg, `wo${ch}`)).text, `我${want}`);
   });
 
   test('句号、问号、感叹号、省略号提交整段并带上这个标点', () => {

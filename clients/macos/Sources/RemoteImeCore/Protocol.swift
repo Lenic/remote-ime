@@ -124,6 +124,7 @@ public struct Config: Decodable, Equatable, Sendable {
         "deleteWord": ["M-S-d"],
         "undoLock": ["C-g", "<escape>"],
         "commit": ["RET"],
+        "toggleLang": ["M-j"],
     ]
 
     public static let defaultPanelApps = [

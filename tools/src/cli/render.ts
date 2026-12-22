@@ -84,7 +84,7 @@ export function candidateLines(state: SegmentState, vertical: boolean): string[]
 }
 
 export const HELP = [
-  '中文打字母开段  ` 英文段  M-j 转光标前的字母  C-\\ 切换中英  C-o 切换应用  C-q 查询  C-c 退出',
+  '中文打字母开段  ` 英文段  M-j 转光标前的字母，段里切换中英  C-\\ 切换中英  C-o 切换应用  C-q 查询  C-c 退出',
   '没有段时是文档的键：←→ C-b/C-f  C-a/C-e Home/End  退格 C-d Delete  回车换行',
   '段内：M-f →/← 右/左移一字  M-b 左移一词  C-a/C-e 段首段尾  C-f/C-b ↑↓ 高亮  M-n/M-p PgDn/PgUp 翻页',
   '      空格或数字选  段尾空格后打英文，再按空格提交  回车提交  退格/C-d 删字  M-S-d 或 Shift+Delete 删词  C-g/Esc 撤销锁定',

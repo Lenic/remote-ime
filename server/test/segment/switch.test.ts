@@ -79,6 +79,18 @@ describe('5.2 M-b 按词左移', () => {
     type(c, 'wox');
     c.op({ op: 'wordLeft' });
     assert.equal(view(c), '我|x');
+    // 只有半角符号的一串也跳过；带字母、数字的算一个词
+    const e = make().seg;
+    type(e, 'wo-ni');
+    e.op({ op: 'wordLeft' });
+    assert.equal(view(e), '我-|你');
+    e.op({ op: 'wordLeft' });
+    assert.equal(view(e), '|我-你');
+    const f = make().seg;
+    type(f, 'wo5%ni');
+    f.op({ op: 'wordLeft' });
+    f.op({ op: 'wordLeft' });
+    assert.equal(view(f), '我|5%你');
     // 段首的标点左边没有词了：到段首
     const d = make().seg;
     type(d, '"wo');
@@ -169,7 +181,7 @@ describe('第 8 节 段里切换中英时转换字母', () => {
   });
 
   test('光标左边是空格、数字、别的符号时只切换', () => {
-    for (const s of ['hello ', 'a1', 'c++', 'a/', '100%', 'snake_', '`code`']) {
+    for (const s of ['hello ', 'a1', 'c++', 'a/', '100%', 'snake_', 'ok~', '`code`']) {
       const seg = english(s);
       const st = toggle(seg);
       assert.equal(st.text, s);
