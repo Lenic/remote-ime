@@ -209,4 +209,15 @@ describe('WebSocket 服务器：配置推送、空闲断开、消息上限、日
       tc.close();
     }
   });
+
+  test('端口被占用：报一句看得懂的错，不是整个进程崩掉', async () => {
+    const ts = await startTestServer();
+    const tc = openTestCore();
+    try {
+      await assert.rejects(startServer({ core: tc.core, config: tc.config, port: ts.server.port }), /端口 \d+ 已经有程序在用/);
+    } finally {
+      tc.close();
+      await ts.stop();
+    }
+  });
 });

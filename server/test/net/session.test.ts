@@ -133,6 +133,19 @@ describe('会话', () => {
     assert.equal(count(), before);
   });
 
+  test('学习出错时照常上屏，不丢这一段', (t) => {
+    const errors = t.mock.method(console, 'error', () => {});
+    const core = { ...tc.core, learn: () => { throw new Error('坏了'); } };
+    const s = new Session({ core, config: () => tc.config.get() });
+    const send = driver(s);
+    send({ type: 'seg.start', segId: 'a' });
+    typeKeys(send, 'a', 'nihk');
+    assert.deepEqual(send({ type: 'seg.op', segId: 'a', op: 'commit' }), { type: 'seg.committed', seq: 6, segId: 'a', text: '你好' });
+    assert.equal(send({ type: 'commit.undo', segId: 'a', deleted: 1 }).type, 'ack');
+    assert.equal(errors.mock.callCount(), 1);
+    assert.ok(!String(errors.mock.calls[0]!.arguments).includes('你好'), '日志里没有上屏文字');
+  });
+
   test('光标前上下文：客户端给的只取最后 contextChars 个字', () => {
     assert.equal(lastChars('一二三四五', 3), '三四五');
     assert.equal(lastChars('ab', 5), 'ab');

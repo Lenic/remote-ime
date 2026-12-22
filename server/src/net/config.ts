@@ -215,7 +215,8 @@ function checkKeymap(base: Keymap, patch: Keymap): void {
 /** 检查一份局部配置；不合法的项抛 RangeError。不认识的项也算错，免得拼错了没发现。 */
 export function checkConfig(patch: ConfigPatch): void {
   for (const [k, v] of Object.entries(patch)) {
-    const check = CHECKS[k as keyof Config];
+    // 用 hasOwn：constructor、toString 这类名字在对象上本来就有，不能当成配置项
+    const check = Object.hasOwn(CHECKS, k) ? CHECKS[k as keyof Config] : undefined;
     if (!check) throw new RangeError(`不认识的配置项 ${k}`);
     if (!check(v)) throw new RangeError(`配置项 ${k} 的值不合法：${JSON.stringify(v)}`);
   }

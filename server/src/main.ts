@@ -6,7 +6,7 @@
 //   pnpm server --set-password         改密码（第一次启动时会自动问）
 //
 // 密码第一次启动时设定，只把 scrypt 哈希存进 user.db；不在终端里时用环境变量 REMOTE_IME_PASSWORD 给。
-// 日志只记启动、连接、登录、断开，不记按键和上屏文字。Ctrl-C 停止：先写回学习结果、做当天的备份再退出。
+// 日志只记启动、连接、登录、断开，不记按键和上屏文字。Ctrl-C 停止：先写回学习结果再退出。
 
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';

@@ -181,8 +181,13 @@ export class Session {
       case 'committed': {
         this.segs.delete(segId);
         const { autoSpace, englishCandidates } = this.deps.config();
-        const receipt = this.deps.core.learn(r.units, autoSpace, englishCandidates);
-        this.lastLearn = { segId, receipt };
+        // 段已经结束了，学习出错也要把文字回给客户端，不然打的整段就没了
+        this.lastLearn = null;
+        try {
+          this.lastLearn = { segId, receipt: this.deps.core.learn(r.units, autoSpace, englishCandidates) };
+        } catch (err) {
+          console.error('[remote-ime] 学习出错，这一段照常上屏：', err instanceof Error ? err.stack : err);
+        }
         this.lastCommits.set(this.app, { text: r.text, at: this.now() });
         return { type: 'seg.committed', seq, segId, text: r.text };
       }

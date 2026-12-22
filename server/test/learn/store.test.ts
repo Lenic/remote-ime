@@ -2,7 +2,7 @@
 // 以及“不记上屏文字”（Lenic 定的规则）。
 
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, test } from 'node:test';
@@ -216,6 +216,41 @@ describe('需求第 10 节 每日备份', () => {
       const copy = new UserStore(file);
       assert.deepEqual(copy.snapshot(), snap);
       copy.close();
+      h.store.close();
+    });
+  });
+
+  test('写到一半失败不留下半份备份，上次留下的半份也不碍事', () => {
+    withDir((dir) => {
+      const h = make(new UserStore(join(dir, 'user.db')));
+      const bdir = join(dir, 'backups');
+      const day = new Date(2026, 11, 21);
+      const file = backupFile(bdir, '2026-12-21');
+      // 目标位置放一个目录：拷贝写得完，最后改名不行
+      mkdirSync(join(file, 'x'), { recursive: true });
+      assert.throws(() => h.store.backupTo(file));
+      assert.deepEqual(readdirSync(bdir), ['user-2026-12-21.db']);
+      writeFileSync(`${backupFile(bdir, '2026-12-22')}.part`, '上次断电留下的');
+      assert.ok(dailyBackup(h.store, bdir, new Date(day.getTime() + 86400_000)));
+      assert.ok(!existsSync(`${backupFile(bdir, '2026-12-22')}.part`));
+      new UserStore(backupFile(bdir, '2026-12-22')).close();
+      h.store.close();
+    });
+  });
+
+  test('user.db 和备份只有自己能读写，以前建的也改过来', () => {
+    withDir((dir) => {
+      const path = join(dir, 'user.db');
+      new UserStore(path).close();
+      chmodSync(path, 0o644);
+      const h = make(new UserStore(path));
+      h.commit('woxihr');
+      const file = dailyBackup(h.store, join(dir, 'backups'), new Date(2026, 11, 21))!;
+      const mode = (p: string) => (statSync(p).mode & 0o777).toString(8);
+      assert.equal(mode(path), '600');
+      assert.equal(mode(`${path}-wal`), '600');
+      assert.equal(mode(file), '600');
+      assert.equal(mode(join(dir, 'backups')), '700');
       h.store.close();
     });
   });

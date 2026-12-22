@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { request as httpRequest, type IncomingHttpHeaders } from 'node:http';
 import { after, before, beforeEach, describe, test } from 'node:test';
 
-import { canonicalKey, checkHost, CONFIG_LIMITS, DEFAULT_CONFIG, Lockout, SESSION_TTL_MS, WebSessions } from '../../src/net/index.ts';
+import { canonicalKey, checkHost, CONFIG_LIMITS, DEFAULT_CONFIG, Lockout, setPassword, SESSION_TTL_MS, WebSessions } from '../../src/net/index.ts';
 import { PASSWORD, startTestServer, TestSocket, type TestServer } from './fixtures.ts';
 
 interface Reply {
@@ -225,6 +225,21 @@ describe('挡住别的网页', () => {
     assert.equal((await call(port, 'POST', '/api/session', { password: PASSWORD })).status, 429);
     assert.equal((await call(port, 'GET', '/api/config', undefined, { cookie })).status, 200, '已经登录的不受影响');
   });
+});
+
+test('改了密码（服务端没重启），以前的登录作废', async () => {
+  const ts = await startTestServer();
+  try {
+    const { port } = ts.server;
+    const cookie = cookieOf(await call(port, 'POST', '/api/session', { password: PASSWORD }));
+    assert.equal((await call(port, 'GET', '/api/config', undefined, { cookie })).status, 200);
+    setPassword(ts.core.store, 'new-password');
+    assert.equal((await call(port, 'GET', '/api/config', undefined, { cookie })).status, 401);
+    const again = cookieOf(await call(port, 'POST', '/api/session', { password: 'new-password' }));
+    assert.equal((await call(port, 'GET', '/api/config', undefined, { cookie: again })).status, 200);
+  } finally {
+    await ts.stop();
+  }
 });
 
 describe('零件', () => {

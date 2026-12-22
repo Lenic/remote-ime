@@ -12,9 +12,18 @@
 // flush() 在一个事务里写回。什么时候 flush 由 persist.ts 用 RxJS 安排（批量写库），关闭时也会写。
 // 全部是普通的同步函数。
 
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+
+/** 只让自己读写：里面有学到的词和密码的哈希。文件系统不支持权限时算了，不影响使用。 */
+function ownerOnly(path: string, mode: number): void {
+  try {
+    chmodSync(path, mode);
+  } catch {
+    // 比如装在不分权限的外接盘上
+  }
+}
 
 /** user.db 的表结构版本。 */
 export const USERDB_SCHEMA_VERSION = 2;
@@ -92,6 +101,7 @@ export class UserStore {
     this.path = path;
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
+    if (path !== ':memory:') ownerOnly(path, 0o600); // 在建 -wal、-shm 以前改，它们跟着这个文件的权限走
     try {
       if (path !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL');
       this.db.exec(`
@@ -371,11 +381,24 @@ export class UserStore {
     this.dirtyHidden.clear();
   }
 
-  /** 先 flush，再用 VACUUM INTO 写一份完整拷贝到 file（file 不能已存在）。 */
+  /**
+   * 先 flush，再用 VACUUM INTO 写一份完整拷贝到 file。先写到 `.part`，写完才改名：
+   * 写到一半断电、磁盘满时不会留下一份坏的，还被当成今天已经备份过。
+   */
   backupTo(file: string): void {
     this.flush();
     mkdirSync(dirname(file), { recursive: true });
-    this.db.prepare('VACUUM INTO ?').run(file);
+    ownerOnly(dirname(file), 0o700);
+    const part = `${file}.part`;
+    rmSync(part, { force: true });
+    try {
+      writeFileSync(part, '', { mode: 0o600 }); // VACUUM INTO 可以写进空文件，权限就定好了
+      this.db.prepare('VACUUM INTO ?').run(part);
+      renameSync(part, file);
+    } catch (err) {
+      rmSync(part, { force: true });
+      throw err;
+    }
   }
 
   /** 写回改动后关闭。 */
