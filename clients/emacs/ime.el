@@ -1,7 +1,7 @@
 ;;; ime.el --- remote-ime 的 Emacs 客户端（微软双拼整句）  -*- lexical-binding: t; -*-
 
 ;; Author: Lenic
-;; Version: 0.4.0
+;; Version: 0.5.0
 ;; Package-Requires: ((emacs "29.1") (websocket "1.15"))
 ;; Keywords: i18n, input method
 ;; URL: https://github.com/Lenic/remote-ime
@@ -75,7 +75,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   '((t (:inherit shadow)))
   "段里词与词之间的分隔符。")
 
-(defconst ime-version "0.4.0")
+(defconst ime-version "0.5.0")
 
 (defconst ime-protocol-version 2)
 
@@ -104,6 +104,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   "开着的段，整个 Emacs 同时只有一个。plist：
 :id       segId
 :buffer   段所在的 buffer
+:window   开段时的窗口
 :marker   段的位置（上屏时插在这里）
 :state    最近一次收到的段状态（副本），alist
 :context  开段时发的光标前文字（重连时随 seg.resume 发回）
@@ -199,12 +200,13 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
                      :null-object nil :false-object nil))
 
 (defun ime--send (obj)
-  "发一条消息，自动加 seq，返回 seq。没连上时什么也不做，返回 nil。"
+  "发一条消息，自动加 seq，返回 seq。没连上、发不出去（连接刚断，马上判定断开）时返回 nil。"
   (when ime--conn
-    (let ((seq (setq ime--seq (1+ ime--seq))))
-      (funcall (plist-get ime-transport :send) ime--conn
-               (ime--encode (append obj `((seq . ,seq)))))
-      seq)))
+    (let* ((seq (setq ime--seq (1+ ime--seq)))
+           (text (ime--encode (append obj `((seq . ,seq))))))
+      (condition-case nil
+          (progn (funcall (plist-get ime-transport :send) ime--conn text) seq)
+        (error (ime--go-offline "连接断开") nil)))))
 
 (defun ime-connect ()
   "连接服务端并登录；之后断线会自动重连。"
@@ -315,6 +317,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   (let ((old (ime--conf 'heartbeatMs)))
     (setq ime--config config)
     (ime--rebuild-seg-map)
+    (ime--bind-english-key)
     (when (and (eq ime--link 'online) (/= old (ime--conf 'heartbeatMs)))
       (ime--start-heartbeat))))
 
@@ -325,6 +328,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
         ime--ping-outstanding nil
         ime--missed 0)
   (ime--rebuild-seg-map)
+  (ime--bind-english-key)
   (ime--start-heartbeat)
   (if ime--seg
       (ime--resume)
@@ -333,12 +337,16 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   (ime--drain))
 
 (defun ime--on-hello-err (m)
-  "登录失败：密码错、协议版本不对这类没法自动恢复的错误，不再重连。"
-  (when (equal (alist-get 'code m) "bad_password")
-    (setq ime--session-password nil))
-  (setq ime--want-connection nil)
-  (ime--go-offline nil)
-  (message "ime: 登录失败：%s" (alist-get 'message m)))
+  "登录失败：密码错、协议版本不对这类没法自动恢复的错误，不再重连。
+输错太多次被暂时拒绝（locked_out）过一会儿就好，照样重连：输错的可能是本机别的客户端或设置页。"
+  (let ((code (alist-get 'code m)))
+    (if (equal code "locked_out")
+        (ime--go-offline (format "登录失败：%s" (alist-get 'message m)))
+      (when (equal code "bad_password")
+        (setq ime--session-password nil))
+      (setq ime--want-connection nil)
+      (ime--go-offline nil)
+      (message "ime: 登录失败：%s" (alist-get 'message m)))))
 
 (defun ime--on-reply (m)
   "请求的回复：只认在等的那个 seq，过期的丢掉。"
@@ -450,20 +458,26 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 ;;;; 段的开始、上屏、结束
 
 (defun ime--context ()
-  "光标前最多 contextChars 个字（需求第 11 节；Emacs 总能读到）。"
+  "光标前最多 contextChars 个字（需求第 11 节；Emacs 总能读到）。
+去掉不是 Unicode 字符的：解码不了的原始字节、落单的代理码位进不了 JSON，`json-serialize' 会报错。"
   (let ((n (ime--conf 'contextChars)))
-    (buffer-substring-no-properties (max (point-min) (- (point) n)) (point))))
+    (concat (cl-remove-if
+             (lambda (ch) (or (<= #xD800 ch #xDFFF) (> ch #x10FFFF)))
+             (string-to-list
+              (string-to-multibyte
+               (buffer-substring-no-properties (max (point-min) (- (point) n)) (point))))))))
 
 (defun ime--start-seg (&rest start)
   "在光标处开一段。START 是 seg.start 的字段，如 (keys . \"w\") 或 (lang . \"en\")。
-有 text 时（M-j 从 buffer 里收进来的英文）副本里先放上它：回复回来之前断线也不会丢。"
-  (let ((text (alist-get 'text start))
+打的第一个字母（keys）、M-j 从 buffer 里收进来的英文（text）先放进副本：回复回来之前断线也不会丢。"
+  (let ((text (or (alist-get 'text start) (alist-get 'keys start)))
+        (kind (if (alist-get 'keys start) "pending" "en"))
         (id (format "e%d" (setq ime--seg-counter (1+ ime--seg-counter))))
         (context (ime--context)))
-    (setq ime--seg (list :id id :buffer (current-buffer)
+    (setq ime--seg (list :id id :buffer (current-buffer) :window (selected-window)
                          :marker (copy-marker (point))
                          :context context
-                         :state `((units . ,(mapcar (lambda (ch) `((kind . "en") (text . ,(string ch)))) text))
+                         :state `((units . ,(mapcar (lambda (ch) `((kind . ,kind) (text . ,(string ch)))) text))
                                   (cursor . ,(length text))
                                   (lang . ,(or (alist-get 'lang start) "zh"))
                                   (text . ,(or text "")))))
@@ -478,10 +492,15 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 (defun ime--commit-text (text &optional learned-id)
   "把 TEXT 插到段的位置，结束这一段。光标原来在段那里就跟到上屏文字后面。
 LEARNED-ID 是服务端已经学过的那段的 segId（seg.committed 时给）：插入后开始记上屏后的退格，
-插不进去（buffer 只读、已关掉）就告诉服务端整段撤回学习。"
-  (let ((buf (plist-get ime--seg :buffer))
-        (marker (plist-get ime--seg :marker))
-        (len (length (or text ""))))
+插不进去（buffer 只读、已关掉）就告诉服务端整段撤回学习，文字放进 kill-ring，不让它丢掉。"
+  (let* ((buf (plist-get ime--seg :buffer))
+         (win (plist-get ime--seg :window))
+         (marker (plist-get ime--seg :marker))
+         (len (length (or text "")))
+         ;; 切到别的窗口才上屏的：那个窗口有自己的光标，插入时不会跟着走
+         (follow (and (window-live-p win) (eq (window-buffer win) buf) (markerp marker)
+                      (not (eq win (selected-window)))
+                      (= (window-point win) marker))))
     (ime--end-seg)
     (when (> len 0)
       (let ((inserted
@@ -492,9 +511,14 @@ LEARNED-ID 是服务端已经学过的那段的 segId（seg.committed 时给）�
                           (if (= (point) marker)
                               (progn (goto-char marker) (insert text))
                             (save-excursion (goto-char marker) (insert text)))
+                          (when follow (set-window-point win (+ marker len)))
                           t)
-                      (error (message "ime: 文字没能插进去：%s" (error-message-string err))
-                             nil))))))
+                      (error
+                       ;; 只放进 kill-ring，不动系统剪贴板
+                       (let ((interprogram-cut-function nil)) (kill-new text))
+                       (message "ime: 文字没能插进去（%s），已放进 kill-ring，C-y 可以粘贴"
+                                (error-message-string err))
+                       nil))))))
         (when learned-id
           (if inserted
               (ime--start-undo-watch learned-id buf (+ marker 0) len)
@@ -739,9 +763,12 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
      (t (ime--seg-input ev)))))
 
 (defun ime--passthrough (keys)
-  "执行 KEYS 在没有段时的原绑定。"
+  "执行 KEYS 在没有段时的原绑定。
+`this-command' 也换成它：补全弹窗（company、corfu）、electric 这类靠它认出是不是在打字。"
   (let ((cmd (let ((ime--seg-here nil) (ime-mode nil)) (key-binding keys t))))
-    (when (commandp cmd) (call-interactively cmd))))
+    (when (commandp cmd)
+      (setq this-command cmd)
+      (call-interactively cmd))))
 
 (defvar ime--seg-map nil "有段时生效的键位，由服务端的键位表生成。")
 
@@ -982,7 +1009,8 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
 右括号和引号在左边有没配对的另一半时不转，免得 foo() 变成一半全角。"
   (let ((ch (char-before pos))
         (bol (save-excursion (goto-char pos) (line-beginning-position)))
-        (digit (lambda (c) (and c (<= ?0 c ?9)))))
+        (digit (lambda (c) (and c (<= ?0 c ?9))))
+        (letter (lambda (c) (and c (or (<= ?a c ?z) (<= ?A c ?Z))))))
     (and ch
          (> pos bol)
          (memq ch (string-to-list ",.?!:;^'\"()<>[]{}"))
@@ -993,9 +1021,12 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
             ((assq ch ime--brackets) (not (ime--unpaired-p (cdr (assq ch ime--brackets)) ch bol (1- pos))))
             ((memq ch '(?\" ?'))
              ;; 左边有奇数个，说明这个是右边那半；don't 里的撇号不是引号，不数
-             (cl-evenp (cl-count ch (replace-regexp-in-string
-                                     "\\([A-Za-z]\\)'\\([A-Za-z]\\)" "\\1\\2"
-                                     (buffer-substring-no-properties bol (1- pos))))))
+             (cl-evenp (cl-loop for i from bol below (1- pos)
+                                count (and (eql (char-after i) ch)
+                                           (not (and (eql ch ?')
+                                                     (funcall letter (char-before i))
+                                                     (< (1+ i) (1- pos))
+                                                     (funcall letter (char-after (1+ i)))))))))
             (t t))))))
 
 (defun ime--text-before-point ()
@@ -1064,6 +1095,18 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
   "ime-mode 打开、没有段时的键位。想把 M-j 换成别的键，改这里（段里新的键也能切中英，键位表里的 M-j 照样有效）：
   (define-key ime-mode-map (kbd \"M-j\") nil)
   (define-key ime-mode-map (kbd \"C-;\") #\\='ime-switch)")
+
+(defvar ime--english-key-bound "`" "`ime-mode-map' 里现在绑着的英文段起始键。")
+
+(defun ime--bind-english-key ()
+  "设置页改了英文段的起始键（englishKey）时，`ime-mode-map' 里跟着换。用户自己绑过的键不动。"
+  (let ((key (ime--conf 'englishKey)))
+    (unless (equal key ime--english-key-bound)
+      (when (eq (lookup-key ime-mode-map ime--english-key-bound) #'ime-self-insert)
+        (define-key ime-mode-map ime--english-key-bound nil))
+      (unless (lookup-key ime-mode-map key)
+        (define-key ime-mode-map key #'ime-self-insert))
+      (setq ime--english-key-bound key))))
 
 (defun ime--any-buffer-on-p ()
   (cl-some (lambda (b) (buffer-local-value 'ime-mode b)) (buffer-list)))

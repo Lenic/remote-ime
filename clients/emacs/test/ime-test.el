@@ -852,6 +852,7 @@
       (should (equal (at "say \"") "\""))
       (should (equal (at "don't '") "'"))
       (should-not (at "don't 'a'"))
+      (should (equal (at "rock'n'roll '") "'"))                ; 单词里连着两个撇号也不算引号
       ;; 不转的
       (should-not (at "我说"))
       (should-not (at "Hello"))                                ; 带大写的是英文单词
@@ -1079,6 +1080,129 @@
     (should-not ime--seg)
     (should-not ime--queue)
     (should (= ime-test--opens 2))))
+
+;;;; 2026-12-23 整体检查时补的
+
+(ert-deftest ime-test-raw-bytes-before-point ()
+  "光标前有解码不了的字节（日志、二进制文件里常见）时照样能开段。"
+  (ime-test--with
+    (ime-test--login)
+    (insert "好" (string-to-multibyte "\377") "的")
+    (ime-test--type ?w)
+    (should (equal (alist-get 'type (ime-test--last)) "seg.start"))
+    (should (equal (alist-get 'context (ime-test--last)) "好的")))
+  (ime-test--with
+    (ime-test--login)
+    (set-buffer-multibyte nil)
+    (insert "a\300")
+    (ime-test--type ?w)
+    (should (equal (alist-get 'context (ime-test--last)) "a"))))
+
+(ert-deftest ime-test-first-letter-survives-disconnect ()
+  "第一个字母的回复还没来就断线：回车上屏它，重连后也接着它编辑。"
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime--go-offline nil)
+    (ime-connect)
+    (ime-test--login)
+    (let ((m (ime-test--last)))
+      (should (equal (alist-get 'type m) "seg.resume"))
+      (should (equal (alist-get 'units m) '(((kind . "pending") (text . "w")))))
+      (should (equal (alist-get 'cursor m) 1)))
+    (ime--go-offline nil)
+    (ime-test--key "RET")
+    (should (equal (buffer-string) "w"))))
+
+(ert-deftest ime-test-send-failure-goes-offline ()
+  "连接已经断了、还没收到通知时发消息会报错：当成断线，段留着。"
+  (ime-test--with
+    (ime-test--login)
+    (setq ime-transport (plist-put (copy-sequence ime-transport) :send (lambda (&rest _) (error "Broken pipe"))))
+    (ime-test--type ?w)
+    (should (eq ime--link 'offline))
+    (should (timerp ime--reconnect-timer))
+    (ime-test--key "RET")
+    (should (equal (buffer-string) "w"))))
+
+(ert-deftest ime-test-locked-out-keeps-reconnecting ()
+  "输错太多次被暂时拒绝：过一会儿就好，照样重连，密码留着。"
+  (ime-test--with
+    (setq ime-password nil ime--session-password "pw")
+    (funcall (plist-get ime-test--conn :on-open) ime-test--conn)
+    (ime-test--server '((type . "hello.err") (code . "locked_out") (message . "输错太多次")))
+    (should (eq ime--link 'offline))
+    (should ime--want-connection)
+    (should (equal ime--session-password "pw"))
+    (should (timerp ime--reconnect-timer))))
+
+(ert-deftest ime-test-english-key-follows-config ()
+  "设置页改了英文段的起始键：新键开英文段，旧键照常输入；用户自己绑过的键不动。"
+  (let ((ime-mode-map (copy-keymap ime-mode-map))
+        (ime--english-key-bound "`"))
+    (cl-flet ((config (key) (ime-test--server
+                             `((type . "config")
+                               (config . ((englishKey . ,key)
+                                          ,@(assq-delete-all 'englishKey (copy-alist ime-test--config))))))))
+      (ime-test--with
+        (ime-test--login)
+        (config "\\")
+        (should (eq (lookup-key ime-mode-map "\\") #'ime-self-insert))
+        (should-not (lookup-key ime-mode-map "`"))
+        (define-key ime-mode-map "/" #'ignore)
+        (config "/")
+        (should (eq (lookup-key ime-mode-map "/") #'ignore))
+        (config "`")
+        (should (eq (lookup-key ime-mode-map "/") #'ignore))
+        (should (eq (lookup-key ime-mode-map "`") #'ime-self-insert))))))
+
+(ert-deftest ime-test-commit-moves-point-of-left-window ()
+  "切到别的窗口时提交的段：原来那个窗口的光标跟到上屏文字后面。"
+  (ime-test--with
+    (delete-other-windows)
+    (switch-to-buffer (current-buffer))
+    (ime-test--login)
+    (insert "你好")
+    (let ((win (selected-window))
+          (other (split-window))
+          (buf (generate-new-buffer "*ime-other*")))
+      (unwind-protect
+          (progn
+            (ime-test--type ?w)
+            (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+            (set-window-buffer other buf)
+            (select-window other)
+            (ime--check-seg-buffer)
+            (ime-test--server `((type . "seg.committed") (seq . ,(ime-test--last-seq))
+                                (segId . ,(plist-get ime--seg :id)) (text . "我")))
+            (should (= (window-point win) 4)))
+        (select-window win)
+        (delete-window other)
+        (kill-buffer buf)))
+    (should (equal (buffer-string) "你好我"))))
+
+(ert-deftest ime-test-commit-failure-keeps-text ()
+  "文字插不进去时放进 kill-ring。"
+  (let ((kill-ring nil) (kill-ring-yank-pointer nil))
+    (ime-test--with
+      (ime-test--login)
+      (ime-test--type ?w)
+      (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+      (setq buffer-read-only t)
+      (ime--go-offline nil)
+      (ime-test--key "RET")
+      (should-not ime--seg)
+      (should (equal (car kill-ring) "我")))))
+
+(ert-deftest ime-test-passthrough-sets-this-command ()
+  "照常输入时 `this-command' 是原来的命令，靠它判断的补全弹窗才会出来。"
+  (ime-test--with
+    (ime-test--login)
+    (setq ime--lang 'en)
+    (let ((this-command 'ime-self-insert))
+      (ime-test--type ?a)
+      (should (eq this-command 'self-insert-command)))
+    (should (equal (buffer-string) "a"))))
 
 (provide 'ime-test)
 ;;; ime-test.el ends here
