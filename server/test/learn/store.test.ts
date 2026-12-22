@@ -255,6 +255,22 @@ describe('需求第 10 节 每日备份', () => {
     });
   });
 
+  test('旧版留下的 -wal、-shm 谁都能读，打开时也改过来', () => {
+    withDir((dir) => {
+      const path = join(dir, 'user.db');
+      const files = [path, `${path}-wal`, `${path}-shm`];
+      // 不关第一个，-wal、-shm 就还在盘上，和旧版服务端开着、或者被强行结束时一样
+      const old = new UserStore(path);
+      old.setSetting('k', 'v');
+      for (const f of files) chmodSync(f, 0o644);
+      const store = new UserStore(path);
+      const modes = files.map((f) => (statSync(f).mode & 0o777).toString(8));
+      store.close();
+      old.close();
+      assert.deepEqual(modes, ['600', '600', '600']);
+    });
+  });
+
   test('超过 30 天的备份清掉，别的文件不动', () => {
     withDir((dir) => {
       for (const name of ['user-2026-11-20.db', 'user-2026-11-21.db', 'user-2026-12-20.db', 'user-2026-11-01-1.db', 'notes.txt']) {

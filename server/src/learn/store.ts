@@ -16,7 +16,7 @@ import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-/** 只让自己读写：里面有学到的词和密码的哈希。文件系统不支持权限时算了，不影响使用。 */
+/** 只让自己读写：里面有学到的词和密码的哈希。文件不存在、文件系统不支持权限时算了，不影响使用。 */
 function ownerOnly(path: string, mode: number): void {
   try {
     chmodSync(path, mode);
@@ -101,9 +101,13 @@ export class UserStore {
     this.path = path;
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
-    if (path !== ':memory:') ownerOnly(path, 0o600); // 在建 -wal、-shm 以前改，它们跟着这个文件的权限走
+    if (path !== ':memory:') ownerOnly(path, 0o600); // 新建的 -wal、-shm 跟着这个文件的权限走，所以先改它
     try {
-      if (path !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL');
+      if (path !== ':memory:') {
+        this.db.exec('PRAGMA journal_mode = WAL');
+        // 旧版留在盘上的不会跟着变，单独改；没有时不管
+        for (const f of [`${path}-wal`, `${path}-shm`]) ownerOnly(f, 0o600);
+      }
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS word (
