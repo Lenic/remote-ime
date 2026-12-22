@@ -23,6 +23,7 @@ remote-ime 的 macOS 客户端：Swift 写的 IMK 输入法，连服务端，截
 | 2026-12-22 | 锁定的字不再画粗线（段里有粗线时应用不画光标），默认用〔〕括起来；三种画法可以切换 |
 | 2026-12-22 | 试用后改手感：⌘B 按词左移，段尾空格接着打英文，段里单按 Shift 把字母转成中文；锁定的词改用 ‹›，分隔符改用 ˌ |
 | 2026-12-22 | 1.1 节补英文界面的菜单名和 macOS 15 的权限名；1.3 节写全加证书和验证签名的步骤；`build.sh` 用证书签名后不再报 unbound variable |
+| 2026-12-22 | 服务端密码改存偏好设置（plist），不再用钥匙串（Lenic 定）：修重新编译安装后切到 remote-ime 弹密码框、键盘卡死；加 1.4 节；更正 1.3 节“用自己的证书签名后钥匙串不再问”的说法 |
 | 2026-12-22 | 段里的中英文跟着光标走；段里也能用 ⌘J 切换；中英变了就提示，有段时提示放在光标上面；中文状态下 `- * # + = % & @ \| ~` 保持半角 |
 
 ## 目录
@@ -59,12 +60,12 @@ cd clients/macos
 
 然后在菜单栏的输入法菜单里选“remote-ime”。列表里没有的话，去 系统设置 > 键盘 > 文本输入 > 编辑，在简体中文下添加；还没有就注销重新登录一次。
 
-第一次用要告诉它服务端的密码（存在钥匙串里），两种办法选一个：
+第一次用要告诉它服务端的密码，两种办法选一个：
 
 - 切到 remote-ime 后，在菜单栏的输入法菜单里选“设置服务端…”，填密码（地址默认本机 `ws://127.0.0.1:17321`，不用改）。
 - 在终端里：`~/Library/Input\ Methods/RemoteIme.app/Contents/MacOS/RemoteIme --set-password`；换服务端地址用 `--set-server ws://主机:端口`。
 
-重新编译安装后，钥匙串可能问一次是否允许 RemoteIme 读这个密码（临时签名每次编译都会变），选“始终允许”。
+重新编译后直接再跑一次 `./build.sh && ./install.sh`，不用先卸载，密码也不用重输。密码存在哪、从钥匙串版本升级要做什么，见 1.4 节。
 
 ### 1.1 键盘拦截的权限
 
@@ -93,7 +94,7 @@ M- 要用 ⌘，得在有段时把 ⌘ 组合键先截下来，不让应用的�
 
 ### 1.3 重新编译后不用重给权限：用自己的证书签名（可选）
 
-临时签名每次编译都会变，所以每次重新编译都要去删掉、重加权限，钥匙串也会再问一次。自己建一个代码签名证书，`build.sh` 会按名字找到它、一直用它签名，权限和钥匙串就都认得出是同一个程序。
+临时签名每次编译都会变，所以每次重新编译都要去删掉、重加权限。自己建一个代码签名证书，`build.sh` 会按名字找到它、一直用它签名，权限就认得出是同一个程序。
 
 证书的私钥只在这台 Mac 的钥匙串里，不会进仓库。换一台 Mac 要在那台上照样建一个同名的。
 
@@ -145,7 +146,34 @@ security find-identity -p codesigning
 
 证书名不是 `remote-ime` 的话，用环境变量 `REMOTE_IME_SIGN_IDENTITY` 指定。
 
-删掉：`./uninstall.sh`，再到输入法菜单里移除。钥匙串里的密码不删，要删就在“钥匙串访问”里搜 `com.github.lenic.inputmethod.RemoteIme`。
+### 1.4 服务端密码存在哪
+
+客户端本地只存连上服务端以前就要用的两样：服务端地址和密码（一个地址一个密码）。都在偏好设置里：
+
+`~/Library/Preferences/com.github.lenic.inputmethod.RemoteIme.plist`
+
+- **是明文**：文件权限只让你这个账号读，但你账号下运行的别的程序也读得到，备份里也会有。别用和其他地方一样的密码。
+- **为什么可以接受**：服务端现在只监听本机。以后支持远程连接时再重新考虑放哪。
+- **删掉**：`defaults delete com.github.lenic.inputmethod.RemoteIme serverPasswords`。
+
+#### 1.4.1 为什么不用钥匙串
+
+2026-12-22 以前密码存在钥匙串里。没有苹果的开发者证书时，钥匙串按程序内容的哈希认程序，每次编译都变，自己建的证书也一样（`securityd` 源码 `clientid.cpp` 的 `partitionIdForProcess`；在 CI 的 Mac 上也试过）。所以重新编译安装后一切到 remote-ime，系统就弹框要密码，输入法停在那里等；弹框里打字又要经过输入法，于是互相等，键盘打不了字。
+
+#### 1.4.2 从钥匙串版本升级
+
+1. 键盘已经卡住的话：用鼠标在菜单栏的输入法菜单里选 ABC，再点弹框的 Deny（拒绝），弹几次点几次；点不动就打开“活动监视器”（Activity Monitor），强制退出 RemoteIme。弹框要的是这台 Mac 的登录密码，不是证书的密码。
+2. 保持 ABC，拉取新版本后 `./build.sh && ./install.sh`。
+3. 切到 remote-ime，选“设置服务端…”重输一次服务端密码（`pnpm server` 第一次启动时设的那个）。新版本不读钥匙串里的旧密码，因为一读又可能弹框。
+4. 钥匙串里那条旧密码没用了，可以删掉，不影响你的证书：
+
+   ```sh
+   security delete-generic-password -s com.github.lenic.inputmethod.RemoteIme
+   ```
+
+### 1.5 卸载
+
+`./uninstall.sh`，再到输入法菜单里移除。服务端地址和密码不删，要删就 `defaults delete com.github.lenic.inputmethod.RemoteIme`。
 
 ## 2. 用法
 
@@ -172,7 +200,7 @@ security find-identity -p codesigning
 
 | PR | 内容 |
 | --- | --- |
-| 1（已合并） | Swift 包和装卸脚本；连接、钥匙串里的密码、心跳和按键超时、断线重连；截键、段用 marked text 显示、段内按键、上屏、失焦时提交；断线时的回车和 ⌃G；重连后接着编辑；开段时带光标前的文字 |
+| 1（已合并） | Swift 包和装卸脚本；连接、服务端密码、心跳和按键超时、断线重连；截键、段用 marked text 显示、段内按键、上屏、失焦时提交；断线时的回车和 ⌃G；重连后接着编辑；开段时带光标前的文字 |
 | 2（已合并） | 候选条：服务端提供的网页，浮动面板里的 WKWebView 常驻，收起时只设成透明 |
 | 3（已合并） | 键盘拦截：有段时截下 ⌘ 组合键，M- 改用 ⌘（配置 `macosMeta`），拿不到权限时自动退回 ⌥ |
 | 4（已合并） | 中英文：单按 Shift 切换、按应用记中英、光标旁提示、菜单栏图标和断开标识 |
@@ -188,7 +216,7 @@ security find-identity -p codesigning
 | --- | --- |
 | `Sources/RemoteImeCore` | 只用 Foundation，不碰 AppKit：协议（`Protocol.swift`）、按键名和键位表比较（`KeyName.swift`）、段怎么画（`Display.swift`）、客户端状态机（`ImeClient.swift`，照命令行模拟客户端的分工）、WebSocket 连接和计时器（`Runtime.swift`） |
 | `Sources/RemoteImeUI` | 浮在应用上面的窗口：候选条面板（`CandidatePanel.swift`，页面是服务端的 `server/web/bar.html`）、光标旁的中英提示（`HintPanel.swift`） |
-| `Sources/RemoteIme` | 输入法本身：IMK 输入控制器（`Controller.swift`）、键盘拦截（`KeyTap.swift`）、共用的连接（`Ime.swift`）、偏好设置和钥匙串（`Settings.swift`）、启动和命令行参数（`main.swift`） |
+| `Sources/RemoteIme` | 输入法本身：IMK 输入控制器（`Controller.swift`）、键盘拦截（`KeyTap.swift`）、共用的连接（`Ime.swift`）、偏好设置（`Settings.swift`）、启动和命令行参数（`main.swift`） |
 
 ## 5. 测试
 
@@ -197,6 +225,7 @@ security find-identity -p codesigning
 - **单元测试**：`Tests/RemoteImeCoreTests`，连接换成假的、时钟手动拨，测按键名、段的画法、协议、状态机（开段、排队、提交、连按两次取消、断线规则、重连接着编辑、服务端没有这一段时重建、失焦提交、回车后马上打的字、心跳、登录失败）。
 - **端到端**：起一个用小样本数据的服务端，`swift test` 里的 `E2ETests` 连上去：打字上屏、连按两次 ⌃G、断线重连接着编辑、断线时回车上屏、失焦提交、英文段。
 - **上下文和撤回**：读不到光标前文字时发 `lastCommit`、什么键让它不算数、上屏后退格撤回学习（时间窗、删完为止、断线上屏的不撤）、终端名单，都有单元测试。
+- **密码**：一个地址一个、改一个不动另一个，有单元测试。`tools/test/macos-settings.test.ts` 用编译好的程序试 `--set-password`：重新签名后照样读得到、文件只有自己能读、程序里没有钥匙串调用。会改偏好设置，所以只在 CI 上跑。
 - **中英文**：单按 Shift 的认法、按应用记中英（`app.focus` / `app.lang`）、段里切换、断线时切换不起作用、什么时候提示，都有单元测试。
 - **候选条和提示**：`Tests/RemoteImeUITests` 用真的 WebKit 从这个服务端加载候选条页面，交一份候选进去，看画出来的候选、高亮、页码、竖排和回报的大小；终端里段画在悬浮条里（粗细线、分隔符、光标）；光标旁的提示显示后会淡出。
 

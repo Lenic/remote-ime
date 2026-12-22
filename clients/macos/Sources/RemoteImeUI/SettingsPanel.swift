@@ -97,14 +97,14 @@ public final class SettingsPanel: NSObject, NSWindowDelegate {
     /// 打开窗口（已经开着就放到最前面）。
     /// - Parameters:
     ///   - url: 现在的地址
-    ///   - hasPassword: 这个地址在钥匙串里有没有密码
+    ///   - hasPassword: 这个地址存过密码没有
     ///   - status: 现在的连接状态，写在窗口上面（比如“没连上：密码不对”）
     public func show(url: String, hasPassword: Bool, status: String) {
         urlField.stringValue = url
         passwordField.stringValue = ""
         passwordField.placeholderString = hasPassword ? "已存，不改就留空" : "服务端第一次启动时设的密码"
         messageLabel.stringValue = status.isEmpty
-            ? "地址默认是本机的 \(defaultURL)，密码存在钥匙串里。"
+            ? "地址默认是本机的 \(defaultURL)，密码存在这台 Mac 的偏好设置里。"
             : status
         if !window.isVisible { window.center() }
         // 能激活就激活（从菜单栏图标点开时一般可以）；激活不了时面板不激活也能当键盘窗口

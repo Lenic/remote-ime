@@ -69,7 +69,7 @@ jobs:
 
       # Swift 单元测试，加上连真的服务端（小样本数据）的端到端测试
       - name: 测试
-        run: node --test tools/test/macos.test.ts
+        run: node --test tools/test/macos.test.ts tools/test/macos-settings.test.ts
         env:
           # 缺 swift 时算失败，不跳过
           REMOTE_IME_MACOS_E2E: '1'
