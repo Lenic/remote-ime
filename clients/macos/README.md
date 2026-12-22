@@ -22,6 +22,7 @@ remote-ime 的 macOS 客户端：Swift 写的 IMK 输入法，连服务端，截
 | 2026-12-22 | 中文状态下没有段时标点也出全角；键盘拦截收不到按键时菜单写明、M- 退回 ⌥；加 1.3 节“重新编译后不用重给权限” |
 | 2026-12-22 | 锁定的字不再画粗线（段里有粗线时应用不画光标），默认用〔〕括起来；三种画法可以切换 |
 | 2026-12-22 | 试用后改手感：⌘B 按词左移，段尾空格接着打英文，段里单按 Shift 把字母转成中文；锁定的词改用 ‹›，分隔符改用 ˌ |
+| 2026-12-22 | 1.1、1.3 节补英文界面的菜单名和 macOS 15 的权限名，建证书时把有效期改长；`build.sh` 用证书签名后不再报 unbound variable |
 
 ## 目录
 
@@ -39,7 +40,7 @@ remote-ime 的 macOS 客户端：Swift 写的 IMK 输入法，连服务端，截
 1. **服务端**：仓库根目录 `pnpm install`，没跑过就先 `pnpm data`，再 `pnpm server`（第一次会让你设密码）。浏览器打开 `http://127.0.0.1:17321/web/bar.html` 能打开一个空白页，说明候选条页面也有了。
 2. **装输入法**：`cd clients/macos && ./build.sh && ./install.sh`，在输入法菜单里选 remote-ime（没有就到 系统设置 > 键盘 > 文本输入 > 编辑 里在简体中文下添加）。菜单栏右边出现一个“英”或“中”。
 3. **密码**：在菜单栏的“中/英”或输入法菜单里选“设置服务端…”，在弹出的小窗口里填密码（地址框不用动，⌘V 能粘贴），点“保存并连接”。菜单第一行变成“已连接”，“中/英”不再是红色；不是的话照 1.2 节看第一行写的原因。
-4. **键盘拦截权限**：照 1.1 节给“输入监控”和 Device Control and Data Access（或 System & App Protection Override）。菜单第二行变成“键盘拦截：开着，M- 是 ⌘”。
+4. **键盘拦截权限**：照 1.1 节给“输入监控”（Input Monitoring）和“辅助功能”（Accessibility；macOS 27 起叫 Device Control and Data Access 或 System & App Protection Override）。菜单第二行变成“键盘拦截：开着，M- 是 ⌘”。
 5. **TextEdit**：第一次进入是英文，单按 Shift 切成中文（光标旁闪一下“中”）。打 `woxihr` 应该显示“我ˌ喜欢”（细下划线，词间是 ˌ），空格按两下上屏。再打一段，⌘B 往左挪一个词，光标下面出候选条，⌃F 移高亮、空格选（选了的字用 ‹› 括起来，光标照样看得见），回车上屏。
 6. **其他应用**：Safari、Chrome、Telegram 里同样试一遍，重点看 ⌘F ⌘B ⌘N ⌘P 有段时应用自己没反应、没有段时照常是应用的快捷键；换应用时中英状态各记各的。
 7. **终端**：Terminal.app、iTerm2、Ghostty 里打字，段不出现在终端里，而是画在光标下面的悬浮条里（带光标、粗细下划线），上屏后才进终端。
@@ -66,10 +67,10 @@ cd clients/macos
 
 ### 1.1 键盘拦截的权限
 
-M- 要用 ⌘，得在有段时把 ⌘ 组合键先截下来，不让应用的菜单拿走（第 0 步实测）。这要两个权限，都在 系统设置 > 隐私与安全性 里：
+M- 要用 ⌘，得在有段时把 ⌘ 组合键先截下来，不让应用的菜单拿走（第 0 步实测）。这要两个权限，都在 系统设置 > 隐私与安全性（System Settings > Privacy & Security）里：
 
-- **输入监控**；
-- macOS 27.0–27.2 的 **Device Control and Data Access**（27.3 起叫 **System & App Protection Override**，以前叫“辅助功能”；27.3 里另有一个新的“辅助功能”分类，不是这里要的）。
+- **输入监控**（Input Monitoring）；
+- **辅助功能**（Accessibility），macOS 15 等旧系统里叫这个；macOS 27.0–27.2 改名叫 **Device Control and Data Access**，27.3 起叫 **System & App Protection Override**（27.3 里另有一个新的“辅助功能”分类，不是这里要的）。
 
 输入法第一次启动时会向系统申请，系统弹框后按提示去打开 remote-ime 的开关；没弹框就在输入法菜单里选“申请键盘拦截权限…”，或者在上面两个列表里点 +，选 `~/Library/Input Methods/RemoteIme.app`。给了权限一两秒内拦截就开，不用重启输入法；输入法菜单第二行写着拦截开没开、M- 现在是哪个键。没有权限时 M- 自动改用 ⌥，照样能用。
 
@@ -93,9 +94,10 @@ M- 要用 ⌘，得在有段时把 ⌘ 组合键先截下来，不让应用的�
 
 临时签名每次编译都会变，所以每次重新编译都要去删掉、重加权限，钥匙串也会再问一次。自己建一个代码签名证书，`build.sh` 就会一直用它签名，权限和钥匙串都认得出是同一个程序：
 
-1. 打开“钥匙串访问”，菜单 钥匙串访问 > 证书助理 > 创建证书…
-2. 名称填 `remote-ime`，身份类型选“自签名根证书”，证书类型选“代码签名”，创建。
-3. 重新 `./build.sh && ./install.sh`，输出里写“签名：证书 remote-ime”就对了。最后再删掉、重加一次权限（换了签名），以后重新编译就不用了。
+1. 打开“钥匙串访问”（Keychain Access，用聚焦搜索能找到），菜单 钥匙串访问 > 证书助理 > 创建证书…（Keychain Access > Certificate Assistant > Create a Certificate…）。
+2. 名称（Name）填 `remote-ime`，身份类型（Identity Type）选“自签名根证书”（Self-Signed Root），证书类型（Certificate Type）选“代码签名”（Code Signing），再勾上“让我覆盖这些默认值”（Let me override defaults）。
+3. 接着的几页里把有效期（Validity Period）改成 3650 天，不改的话一年后就过期；钥匙串（Keychain）选“登录”（login）；其余不用改，一路继续到创建完。
+4. 重新 `./build.sh && ./install.sh`，输出里写“签名：证书 remote-ime”就对了。最后再删掉、重加一次权限（换了签名），以后重新编译就不用了。
 
 证书名不是 `remote-ime` 的话，用环境变量 `REMOTE_IME_SIGN_IDENTITY` 指定。
 
