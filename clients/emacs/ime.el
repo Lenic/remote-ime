@@ -175,7 +175,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
                (candNext "C-f" "<down>") (candPrev "C-b" "<up>")
                (pageNext "M-n" "<next>") (pagePrev "M-p" "<prior>")
                (space "SPC") (deleteLeft "DEL") (deleteRight "C-d") (deleteWord "M-S-d")
-               (undoLock "C-g" "<escape>") (commit "RET"))))
+               (undoLock "C-g" "<escape>") (commit "RET") (toggleLang "M-j"))))
   "还没收到服务端配置时用的默认值，和 server/src/net/config.ts 一致。")
 
 (defun ime--conf (key)
@@ -655,7 +655,8 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
 
 (defun ime--seg-input (ev)
   "段里按了 EV：按键位表转成操作，可打印字符原样输入，其余键不起作用（需求 5.2）。
-切换中英的键（`ime-switch' 的键，默认 M-j，代替单按 Shift）发 toggleLang。"
+切换中英：键位表里 toggleLang 的键（默认 M-j）和 `ime-switch' 的键（换过键位时）都发 toggleLang，
+同一个键两边都有也只发一次。"
   (let ((op (or (ime--op-of ev) (and (ime--switch-key-p ev) "toggleLang"))))
     (cond
      ;; 断线时（重连后正在重建段时不算，键先排着）
@@ -740,7 +741,7 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
                             #'ime-seg-key)))))))
     (dolist (k '([backspace] [return] [kp-enter] [escape]))
       (define-key map k #'ime-seg-key))
-    ;; 切换中英的键（默认 M-j 已经在上面的 Meta + 可打印字符里）
+    ;; `ime-switch' 的键（用户可能换过；默认的 M-j 上面已经绑了）
     (dolist (k (ime--switch-keys))
       (define-key map k #'ime-seg-key))
     map))
@@ -973,7 +974,7 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
     (define-key map "`" #'ime-self-insert)
     (define-key map (kbd "M-j") #'ime-switch)
     map)
-  "ime-mode 打开、没有段时的键位。想把 M-j 换成别的键，改这里（段里切中英也跟着换）：
+  "ime-mode 打开、没有段时的键位。想把 M-j 换成别的键，改这里（段里新的键也能切中英，键位表里的 M-j 照样有效）：
   (define-key ime-mode-map (kbd \"M-j\") nil)
   (define-key ime-mode-map (kbd \"C-;\") #\\='ime-switch)")
 

@@ -12,7 +12,8 @@
 //   日志    每个操作一行（按了什么 → 段、候选、上屏、延迟），排版在 log.ts；界面和日志文件（logfile.ts）从 onLog 拿
 //   查询    query()：客户端这边的（段、候选、锁定、上下文、配置、连接、应用）直接答，服务端的发 query 消息
 //
-// 按键名用 Emacs 的写法（见 keys.ts）。终端里没法单按 Shift，切换中英文用 C-\（Emacs 的 toggle-input-method）。
+// 按键名用 Emacs 的写法（见 keys.ts）。终端里没法单按 Shift，切换中英文用 C-\（Emacs 的 toggle-input-method）；
+// 段里 M-j 也行（键位表里的 toggleLang）。
 // 为了简单，按键一个一个发：上一个回复回来之前，后面的键先排队（本机往返在毫秒级，打字感觉不到）。
 
 import type { ClientMessage, Config, QueryKind, ServerMessage } from '../../../server/src/net/index.ts';

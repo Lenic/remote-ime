@@ -155,6 +155,30 @@ describe('命令行模拟客户端', () => {
     }
   });
 
+  test('段尾空格后 M-b 回到中文里又是中文，数字键选候选；段里 M-j 和 C-\\ 一样，切成英文后数字原样输入', async () => {
+    const c = await connected();
+    try {
+      await press(c, ...keys('woxihr'), 'SPC');
+      assert.equal(c.seg!.state.lang, 'en');
+      await press(c, 'M-b');
+      assert.equal(c.seg!.state.lang, 'zh');
+      assert.ok(c.seg!.state.candidates);
+      await press(c, '1');
+      assert.equal(c.seg!.state.text, '我喜欢 ');
+      assert.ok(c.seg!.state.units[1]!.lockId);
+      await press(c, 'M-b', 'M-j');
+      assert.equal(c.seg!.state.lang, 'en');
+      assert.equal(c.seg!.state.candidates, null);
+      await press(c, '2', 'SPC');
+      assert.equal(c.seg!.state.text, '我2 喜欢 ');
+      await press(c, 'M-j');
+      assert.equal(c.seg!.state.lang, 'zh');
+      assert.ok(c.seg!.state.candidates);
+    } finally {
+      c.stop();
+    }
+  });
+
   test('M-b 左移一个词，← 左移一个字', async () => {
     const c = await connected();
     try {

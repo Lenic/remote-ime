@@ -8,6 +8,8 @@ import RemoteImeCore
 @objc(RemoteImeController)
 final class RemoteImeController: IMKInputController, SegmentOwner {
     private static let notFound = NSRange(location: NSNotFound, length: NSNotFound)
+    /// 应用里画着的段中，光标在第几个 UTF-16 单位（在段尾时是最后一个字）；没有段、段画在悬浮条里时是 0
+    private var caretIndex = 0
 
     override func recognizedEvents(_ sender: Any!) -> Int {
         Int(NSEvent.EventTypeMask([.keyDown, .flagsChanged]).rawValue)
@@ -56,6 +58,7 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
 
     override func deactivateServer(_ sender: Any!) {
         Ime.shared.client.commitComposition(owner: self)
+        if Ime.shared.activeController === self { Ime.shared.client.cancelHint() }
         Ime.shared.panel.hide()
         super.deactivateServer(sender)
     }
@@ -79,10 +82,13 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
         Ime.shared.actions.reconnect(sender)
     }
 
-    /// 光标那一行（屏幕坐标），光标旁的中英提示放在它下面；应用给不出时是零。
+    /// 光标处那个字（屏幕坐标），光标旁的中英提示放在它旁边；应用给不出时用段首的，再没有就是零。
     var caretRect: NSRect {
         var rect = NSRect.zero
-        _ = textClient?.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+        _ = textClient?.attributes(forCharacterIndex: caretIndex, lineHeightRectangle: &rect)
+        if rect == .zero && caretIndex > 0 {
+            _ = textClient?.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+        }
         return rect
     }
 
@@ -105,6 +111,7 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
 
     func show(_ state: SegmentState, config: Config) {
         guard let c = textClient else { return }
+        caretIndex = 0
         if Ime.shared.client.panelMode {
             // 终端：应用里不放未确认的文字，段和候选都画在悬浮条里，放在段开始的地方（光标处）下面
             c.setMarkedText("", selectionRange: NSRange(location: 0, length: 0), replacementRange: Self.notFound)
@@ -128,6 +135,7 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
             s.addAttributes(attrs, range: NSRange(location: r.location, length: r.length))
         }
         c.setMarkedText(s, selectionRange: NSRange(location: m.cursor, length: 0), replacementRange: Self.notFound)
+        caretIndex = min(m.cursor, max(0, s.length - 1))
         // 候选条：光标离开段尾时服务端给候选，放在光标处那个字的那一行下面
         if let payload = Display.barPayload(state, config: config) {
             var rect = NSRect.zero
@@ -139,11 +147,13 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
     }
 
     func clear() {
+        caretIndex = 0
         Ime.shared.panel.hide()
         textClient?.setMarkedText("", selectionRange: NSRange(location: 0, length: 0), replacementRange: Self.notFound)
     }
 
     func insert(_ text: String) {
+        caretIndex = 0
         Ime.shared.panel.hide()
         guard let c = textClient else { return }
         if text.isEmpty {

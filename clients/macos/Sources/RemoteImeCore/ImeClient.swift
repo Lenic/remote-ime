@@ -10,8 +10,10 @@
 //   计时    连按两次 C-g / Esc（doubleCancelMs）在客户端算，按截下那一刻的时间
 //   心跳    每 heartbeatMs 发 ping，连续 heartbeatMisses 次没回、或者按了键 keyTimeoutMs 还没回复，就判定断开
 //   中英    没有段时的中英状态按应用记（app.focus 问服务端这个应用进入时是什么，单按 Shift 切换时 app.lang 告诉它）；
-//           段里单按 Shift 只切这一段（seg.op toggleLang，光标左边的字母要不要转成中文由服务端定），不改应用的状态；
-//           段尾空格会让服务端把这一段切成英文，这两种都按回复里的语言在光标旁提示
+//           段里单按 Shift、或者按键位表里 toggleLang 的键（默认 M-j）只切这一段（seg.op toggleLang，光标左边的字母
+//           要不要转成中文由服务端定），不改应用的状态；段的语言还会跟着光标走，全由服务端定，这里照回复里的显示
+//   提示    “现在打字母会是什么”（shownLang）变了就在光标旁提示：手动切换马上提示；移动、删除、段尾空格、段开始和结束
+//           带来的变化先等 hintDelay，这期间又变回去就不提示，连着移动时不会一路闪
 //   上下文  开段时读不到光标前文字，就发 lastCommit：上次提交的那段还有几个字在光标前（只按过 ← → 和段尾的退格时还算数，
 //           点了鼠标、按了别的键、换了应用就不算了，docs/architecture.md 6.2）
 //   撤回    上屏后 undoWindowMs 内连按退格，发 commit.undo 告诉服务端从末尾删了几个字（撤掉那部分学习）
@@ -42,6 +44,8 @@ public final class ImeClient {
         public var version = "0.2.0"
         /// 断线后重连的间隔，之后一直用最后一个
         public var reconnectDelays: [TimeInterval] = [0.5, 1, 2, 4, 8]
+        /// 不是手动切换的中英变化，过多久还没变回去才提示
+        public var hintDelay: TimeInterval = 0.12
         public init() {}
     }
 
@@ -82,8 +86,13 @@ public final class ImeClient {
     /// 上屏后退格撤回学习：最近一次服务端提交的段、上屏了几个字、删了几个、上次按退格（或上屏）的时刻
     private var undo: (segId: String, length: Int, deleted: Int, at: TimeInterval)?
 
-    /// 要在光标旁短暂提示一下中英状态：单按 Shift 切换了、换了应用、连上或断开了。
+    /// 要在光标旁短暂提示一下中英状态：shownLang 变了、按了切换键、换了应用、连上或断开了。
     public var onHint: ((Lang, Link) -> Void)?
+    /// 上次看到的 shownLang（变了要更新菜单栏图标）
+    private var seenLang: Lang = .zh
+    /// 上次提示的是什么
+    private var hintedLang: Lang?
+    private var hintTimer: Cancellable?
     /// 强制 M- 用哪个修饰键；nil 时按配置 macosMeta。键盘拦截没在跑时外壳设成 ⌥：
     /// 那时 ⌘ 组合键大多到不了输入法（第 0 步），所以拿不到拦截权限时 M- 自动改用 ⌥
     public var metaOverride: MetaKey? = .option
@@ -125,7 +134,7 @@ public final class ImeClient {
         var at: TimeInterval
         /// 是不是按键（只有按键按 keyTimeoutMs 判断断开）
         var key: Bool
-        /// 段里单按 Shift：回复回来时不管语言变没变都提示一下
+        /// 段里按了切换键：回复回来时不管语言变没变都马上提示一下
         var toggle = false
     }
 
@@ -253,7 +262,7 @@ public final class ImeClient {
         resuming = false
         let wasOnline = link == .online
         link = .offline
-        if wasOnline { onHint?(shownLang, link) }
+        if wasOnline { hintNow() }
         if stopped {
             changed()
         } else {
@@ -324,7 +333,7 @@ public final class ImeClient {
             reconnectIndex = 0
             startTimers()
             changed()
-            onHint?(shownLang, link)
+            hintNow()
             // 连上后先告诉服务端前台是哪个应用（重连后服务端那边的连接是新的）
             if let app = currentApp { queue.insert(.appFocus(app), at: 0) }
             // 重连：把副本发回去接着编辑；开段的消息还没发出去的段按正常开段（排着的键里）；
@@ -372,13 +381,11 @@ public final class ImeClient {
         switch m {
         case let .segState(_, segId, state):
             if seg?.id == segId {
-                let langChanged = seg!.state.lang != state.lang
                 seg!.state = state
-                if langChanged { changed() }
                 seg!.resumed = false
                 seg!.owner?.show(state, config: config)
-                // 段的语言变了（单按 Shift、段尾空格后开始打英文）：先画段再提示，提示放在新的光标旁
-                if langChanged || toggled { onHint?(state.lang, link) }
+                // 先画段再提示，提示放在新的光标旁；不是手动切换的变化由 drain() 末尾的 langMayHaveChanged() 管
+                if toggled { hintNow() }
             }
         case let .segCommitted(_, segId, text):
             if let cur = seg, cur.id == segId {
@@ -399,7 +406,7 @@ public final class ImeClient {
             appModes[app] = lang
             if app == currentApp && before != lang {
                 changed()
-                if seg == nil { onHint?(lang, link) }
+                if seg == nil { hintNow() }
             }
         default:
             break
@@ -533,7 +540,38 @@ public final class ImeClient {
             drain()
         }
         changed()
-        if seg == nil { onHint?(mode, link) }
+        if seg == nil { hintNow() }
+    }
+
+    /// 现在打字母会是什么可能变了：变了就更新菜单栏图标，过一小会儿还没变回去再提示。
+    private func langMayHaveChanged() {
+        let lang = shownLang
+        guard lang != seenLang else { return }
+        seenLang = lang
+        changed()
+        hintTimer?.cancel()
+        hintTimer = nil
+        guard lang != hintedLang else { return }
+        hintTimer = scheduler.after(options.hintDelay) { [weak self] in self?.hintNow() }
+    }
+
+    /// 马上提示现在的状态；还在等的那次不要了。
+    private func hintNow() {
+        hintTimer?.cancel()
+        hintTimer = nil
+        let lang = shownLang
+        if lang != seenLang {
+            seenLang = lang
+            changed()
+        }
+        hintedLang = lang
+        onHint?(lang, link)
+    }
+
+    /// 离开了文本框（输入法停用）：还在等的提示不出了，免得画到别的应用上。
+    public func cancelHint() {
+        hintTimer?.cancel()
+        hintTimer = nil
     }
 
     /// 单按 Shift（需求第 8 节）：有段时切这一段，没有段时切应用的状态并告诉服务端。
@@ -542,7 +580,7 @@ public final class ImeClient {
         guard online else {
             notice = "没连上服务端，切换中英不起作用"
             changed()
-            onHint?(shownLang, link)
+            hintNow()
             return
         }
         if let cur = seg {
@@ -557,7 +595,7 @@ public final class ImeClient {
             drain()
         }
         changed()
-        onHint?(mode, link)
+        hintNow()
     }
 
     // MARK: - 上下文后备和撤回学习
@@ -619,6 +657,7 @@ public final class ImeClient {
             queue.append(.detachedCommit(segId: cur.id))
             drain()
         }
+        langMayHaveChanged()
     }
 
     private func drain() {
@@ -645,6 +684,7 @@ public final class ImeClient {
                 if online { request(.commitUndo(segId: segId, deleted: deleted), key: false) }
             }
         }
+        langMayHaveChanged()
     }
 
     private func handleQueued(_ press: KeyPress, segId: String, at: TimeInterval, owner: SegmentOwner) {
@@ -734,6 +774,7 @@ public final class ImeClient {
         lastUndoLockAt = -.infinity
         if let op = op {
             request(.segOp(segId: segId, op: op, index: nil), key: true)
+            if op == "toggleLang" { pending?.toggle = true }
         } else if let ch = press.printable, press.mods.isSubset(of: ["S"]) {
             request(.segKey(segId: segId, key: ch), key: true)
         }

@@ -108,6 +108,22 @@ final class E2ETests: XCTestCase {
         press("M-b") // 按词左移
         XCTAssertEqual(client.segmentState?.cursor, 2)
         press("C-g C-g")
+
+        // 段尾空格切成英文后，M-b 回到中文里：又是中文，数字键选候选；M-j 切成英文后数字原样输入
+        press("w o x i h r SPC")
+        XCTAssertEqual(client.shownLang, .en)
+        press("M-b")
+        XCTAssertEqual(client.shownLang, .zh)
+        XCTAssertNotNil(client.segmentState?.candidates)
+        press("1")
+        XCTAssertNotNil(client.segmentState?.units[1].lockId)
+        XCTAssertEqual(client.segmentState?.units.count, 4)
+        press("M-b M-j")
+        XCTAssertEqual(client.shownLang, .en)
+        XCTAssertNil(client.segmentState?.candidates)
+        press("2")
+        XCTAssertEqual(client.segmentState?.units.count, 5)
+        press("C-g C-g")
         client.stop()
     }
 }

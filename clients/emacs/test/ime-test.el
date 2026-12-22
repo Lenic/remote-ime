@@ -37,7 +37,7 @@
                (candNext . ["C-f" "<down>"]) (candPrev . ["C-b" "<up>"])
                (pageNext . ["M-n" "<next>"]) (pagePrev . ["M-p" "<prior>"])
                (space . ["SPC"]) (deleteLeft . ["DEL"]) (deleteRight . ["C-d"]) (deleteWord . ["M-S-d"])
-               (undoLock . ["C-g" "<escape>"]) (commit . ["RET"]))))
+               (undoLock . ["C-g" "<escape>"]) (commit . ["RET"]) (toggleLang . ["M-j"]))))
   "服务端下发的配置（hello.ok 里的样子；contextChars 故意设小）。")
 
 (defun ime-test--server (obj)
@@ -301,7 +301,8 @@
                     ("C-e" . "end") ("C-f" . "candNext") ("<up>" . "candPrev") ("M-n" . "pageNext")
                     ("<prior>" . "pagePrev") ("SPC" . "space") ("DEL" . "deleteLeft")
                     ("<backspace>" . "deleteLeft") ("C-d" . "deleteRight") ("M-S-d" . "deleteWord")
-                    ("M-D" . "deleteWord") ("<return>" . "commit") ("RET" . "commit")))
+                    ("M-D" . "deleteWord") ("<return>" . "commit") ("RET" . "commit")
+                    ("M-j" . "toggleLang")))
       (ime-test--key (car case))
       (should (equal (alist-get 'op (ime-test--last)) (cdr case)))
       (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1)))
@@ -701,7 +702,7 @@
     (should ime--seg)))
 
 (ert-deftest ime-test-switch-key-rebound ()
-  "把 ime-switch 换到别的键：没有段时和段里都跟着换。"
+  "把 ime-switch 换到别的键：没有段时跟着换；段里新的键和键位表里的 M-j 都能切换，各只发一次。"
   (let* ((orig ime-mode-map)
          (ime-mode-map (copy-keymap orig)))
     (define-key ime-mode-map (kbd "M-j") nil)
@@ -714,12 +715,13 @@
           (ime-test--type ?w)
           (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
           (should (eq (key-binding (kbd "C-;")) 'ime-seg-key))
-          (ime-test--key "C-;")
-          (should (equal (alist-get 'op (ime-test--last)) "toggleLang"))
-          (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
-          (let ((n (length ime-test--sent)))
-            (ime-test--key "M-j")
-            (should (= (length ime-test--sent) n))))
+          (dolist (k '("C-;" "M-j"))
+            (let ((n (length ime-test--sent)))
+              (ime-test--key k)
+              (should (= (length ime-test--sent) (1+ n)))
+              (should (equal (alist-get 'op (ime-test--last)) "toggleLang"))
+              (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+              (should (= (length ime-test--sent) (1+ n))))))
       (setcdr (assq 'ime-mode minor-mode-map-alist) orig))))
 
 (ert-deftest ime-test-input-method-toggle ()

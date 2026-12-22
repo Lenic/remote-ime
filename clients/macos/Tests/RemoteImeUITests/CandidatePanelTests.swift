@@ -28,6 +28,7 @@ final class CandidatePanelTests: XCTestCase {
         panel.onMessage = { type, m in
             if type == "size" { sizes.append(m) }
         }
+        XCTAssertNil(panel.occupied, "没在显示：不用避开")
         panel.load(page)
         wait("页面加载好") { panel.ready }
 
@@ -43,6 +44,7 @@ final class CandidatePanelTests: XCTestCase {
         let h = (sizes.last?["h"] as? NSNumber)?.doubleValue ?? 0
         XCTAssertGreaterThan(w, 40)
         XCTAssertGreaterThan(h, 10)
+        XCTAssertEqual(panel.occupied?.size, NSSize(width: w, height: h))
 
         var snap: [String: Any]?
         panel.evaluate("remoteIme.snapshot()") { r, _ in snap = r as? [String: Any] }

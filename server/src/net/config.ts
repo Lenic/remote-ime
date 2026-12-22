@@ -15,11 +15,12 @@ import { MAX_CONTEXT_CHARS } from './protocol.ts';
 /**
  * 键位表：段内操作 → 按键，Emacs 的 kbd 写法（`M-f`、`C-g`、`<left>`、`M-S-d`）。
  * 一个操作可以有几个键；M- 在 macOS 普通应用里按配置 macosMeta 对应 ⌘ 或 ⌥。
- * 数字键选候选、连按两次取消（cancel）、单按 Shift 切换中英（toggleLang）是固定的，不在表里配：
- * 数字键原样用 seg.key 发，服务端在出候选条时当选择；连按两次 undoLock 的键在 doubleCancelMs 内就发 cancel。
+ * toggleLang 是段里切换中英；macOS 单按 Shift 也做同样的事，它不是普通的键，写不进表里。
+ * 数字键选候选、连按两次取消（cancel）是固定的，不在表里配：数字键原样用 seg.key 发，
+ * 服务端在出候选条时当选择；连按两次 undoLock 的键在 doubleCancelMs 内就发 cancel。
  */
 export type Keymap = Partial<Record<'right' | 'left' | 'wordLeft' | 'start' | 'end' | 'candNext' | 'candPrev' | 'pageNext' | 'pagePrev'
-  | 'space' | 'deleteLeft' | 'deleteRight' | 'deleteWord' | 'undoLock' | 'commit', string[]>>;
+  | 'space' | 'deleteLeft' | 'deleteRight' | 'deleteWord' | 'undoLock' | 'commit' | 'toggleLang', string[]>>;
 
 /** 默认键位表，按需求 5.2；不带修饰键的 ← → ↑ ↓ PageUp PageDown 是备用键（架构第 2 节）。 */
 export const DEFAULT_KEYMAP: Readonly<Required<Keymap>> = {
@@ -38,6 +39,7 @@ export const DEFAULT_KEYMAP: Readonly<Required<Keymap>> = {
   deleteWord: ['M-S-d'],
   undoLock: ['C-g', '<escape>'],
   commit: ['RET'],
+  toggleLang: ['M-j'],
 };
 
 export interface Config {

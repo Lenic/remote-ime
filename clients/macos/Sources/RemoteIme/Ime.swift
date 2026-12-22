@@ -46,7 +46,9 @@ final class Ime {
         }
         client.onHint = { [weak self] lang, link in
             guard let self = self else { return }
-            self.hint.show(Ime.label(lang, link), near: self.activeController?.caretRect ?? .zero)
+            // 有段时放在光标那一行的上面：下面是候选条（终端里还有段本身）
+            self.hint.show(Ime.label(lang, link), near: self.activeController?.caretRect ?? .zero,
+                           above: self.client.hasSegment, avoiding: self.panel.occupied)
             self.updateStatusItem()
         }
         // 点了鼠标：光标可能挪到别处了，上次提交的那段不再当上下文（全局监听，不要权限；第 0 步实测每个应用都记得到）

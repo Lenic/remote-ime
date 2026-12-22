@@ -26,6 +26,8 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
     private var renderId = 0
     private var wantVisible = false
     private var lineRect = NSRect.zero
+    /// 页面最近一次回报的大小；还没回报过时先按一行候选估
+    private var size = NSSize(width: 300, height: 36)
 
     public override init() {
         let config = WKWebViewConfiguration()
@@ -88,6 +90,12 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
         }
     }
 
+    /// 候选条占着（或者马上要占）的地方，光标旁的提示要避开；没在显示时是 nil。
+    /// 页面画好、量好大小要一会儿，这之前按上次的大小算。
+    public var occupied: NSRect? {
+        wantVisible ? place(size) : nil
+    }
+
     /// 测试用：在页面里跑一段 JS。
     public func evaluate(_ js: String, completion: @escaping (Any?, Error?) -> Void) {
         web.evaluateJavaScript(js, completionHandler: completion)
@@ -112,7 +120,8 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
         case "size":
             guard (m["id"] as? Int) == renderId, wantVisible,
                   let w = (m["w"] as? NSNumber)?.doubleValue, let h = (m["h"] as? NSNumber)?.doubleValue, w > 0, h > 0 else { break }
-            layout(size: NSSize(width: w, height: h))
+            size = NSSize(width: w, height: h)
+            panel.setFrame(place(size), display: true)
             if !visible {
                 panel.alphaValue = 1
                 visible = true
@@ -123,14 +132,15 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
         onMessage?(type, m)
     }
 
-    private func layout(size: NSSize) {
+    /// 放在光标那一行下面；下面放不下就放上面。
+    private func place(_ size: NSSize) -> NSRect {
         var origin = NSPoint(x: lineRect.minX, y: lineRect.minY - size.height - 2)
         let screen = NSScreen.screens.first { $0.frame.contains(lineRect.origin) } ?? NSScreen.main
         if let vf = screen?.visibleFrame {
             if origin.y < vf.minY { origin.y = lineRect.maxY + 2 }
             origin.x = min(max(origin.x, vf.minX), vf.maxX - size.width)
         }
-        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        return NSRect(origin: origin, size: size)
     }
 
     // MARK: - WKNavigationDelegate
