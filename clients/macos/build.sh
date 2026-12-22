@@ -17,7 +17,8 @@ cp -R Resources/*.lproj "$APP/Contents/Resources/"
 IDENTITY="${REMOTE_IME_SIGN_IDENTITY:-remote-ime}"
 if security find-identity -p codesigning 2>/dev/null | grep -q "\"$IDENTITY\"" &&
    codesign --force --sign "$IDENTITY" "$APP" 2>/dev/null; then
-  echo "签名：证书 $IDENTITY（重新编译后权限不用重加）"
+  # 变量名后面紧跟中文时要写成 ${…}：macOS 自带的 bash 3.2 会把中文的头几个字节当成变量名的一部分
+  echo "签名：证书 ${IDENTITY}（重新编译后权限不用重加）"
 else
   codesign --force --sign - "$APP"
   echo "签名：临时签名。重新编译后要到“输入监控”等列表里把旧的 remote-ime 删掉（-）再加（+），只关了再开不算数"
