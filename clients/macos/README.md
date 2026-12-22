@@ -22,7 +22,7 @@ remote-ime 的 macOS 客户端：Swift 写的 IMK 输入法，连服务端，截
 | 2026-12-22 | 中文状态下没有段时标点也出全角；键盘拦截收不到按键时菜单写明、M- 退回 ⌥；加 1.3 节“重新编译后不用重给权限” |
 | 2026-12-22 | 锁定的字不再画粗线（段里有粗线时应用不画光标），默认用〔〕括起来；三种画法可以切换 |
 | 2026-12-22 | 试用后改手感：⌘B 按词左移，段尾空格接着打英文，段里单按 Shift 把字母转成中文；锁定的词改用 ‹›，分隔符改用 ˌ |
-| 2026-12-22 | 1.1、1.3 节补英文界面的菜单名和 macOS 15 的权限名，建证书时把有效期改长；`build.sh` 用证书签名后不再报 unbound variable |
+| 2026-12-22 | 1.1 节补英文界面的菜单名和 macOS 15 的权限名；1.3 节写全加证书和验证签名的步骤；`build.sh` 用证书签名后不再报 unbound variable |
 
 ## 目录
 
@@ -90,14 +90,57 @@ M- 要用 ⌘，得在有段时把 ⌘ 组合键先截下来，不让应用的�
 
 服务端的终端里，每个连接登录成功、密码错、别的登录失败、没登录就断开都各有一行。终端里什么也没有，说明输入法根本没连过来：多半是还没设密码，看菜单第一行。
 
-### 1.3 重新编译后不用重给权限（可选）
+### 1.3 重新编译后不用重给权限：用自己的证书签名（可选）
 
-临时签名每次编译都会变，所以每次重新编译都要去删掉、重加权限，钥匙串也会再问一次。自己建一个代码签名证书，`build.sh` 就会一直用它签名，权限和钥匙串都认得出是同一个程序：
+临时签名每次编译都会变，所以每次重新编译都要去删掉、重加权限，钥匙串也会再问一次。自己建一个代码签名证书，`build.sh` 会按名字找到它、一直用它签名，权限和钥匙串就都认得出是同一个程序。
 
-1. 打开“钥匙串访问”（Keychain Access，用聚焦搜索能找到），菜单 钥匙串访问 > 证书助理 > 创建证书…（Keychain Access > Certificate Assistant > Create a Certificate…）。
-2. 名称（Name）填 `remote-ime`，身份类型（Identity Type）选“自签名根证书”（Self-Signed Root），证书类型（Certificate Type）选“代码签名”（Code Signing），再勾上“让我覆盖这些默认值”（Let me override defaults）。
-3. 接着的几页里把有效期（Validity Period）改成 3650 天，不改的话一年后就过期；钥匙串（Keychain）选“登录”（login）；其余不用改，一路继续到创建完。
-4. 重新 `./build.sh && ./install.sh`，输出里写“签名：证书 remote-ime”就对了。最后再删掉、重加一次权限（换了签名），以后重新编译就不用了。
+证书的私钥只在这台 Mac 的钥匙串里，不会进仓库。换一台 Mac 要在那台上照样建一个同名的。
+
+#### 1.3.1 加证书
+
+按 macOS 15 的英文界面写，括号里是中文界面的名字；没有在 Mac 上逐步核对过，对不上时以屏幕上的为准。
+
+1. 终端里 `open -a "Keychain Access"` 打开“钥匙串访问”。弹出窗口推荐用“密码”（Passwords）时，选 Open Keychain Access（打开钥匙串访问）。
+2. 菜单 Keychain Access > Certificate Assistant > Create a Certificate…（钥匙串访问 > 证书助理 > 创建证书…）。
+3. 填三项：
+   - Name（名称）：`remote-ime`，一个字都不能差；
+   - Identity Type（身份类型）：Self-Signed Root（自签名根证书）；
+   - Certificate Type（证书类型）：Code Signing（代码签名）。
+4. 勾上 Let me override defaults（让我覆盖这些默认值），Continue（继续），把 Validity Period (days)（有效期）改成 `3650`。不改的话一年后就过期。
+5. 后面几页不用改，一路 Continue；最后 Keychain（钥匙串）选 login（登录），点 Create（创建）。
+6. 重新 `./build.sh && ./install.sh`。钥匙串弹框问能不能用这个密钥时，输入登录密码，选 Always Allow（始终允许）。
+7. 换了签名，权限要最后再重加一次：在 System Settings > Privacy & Security（系统设置 > 隐私与安全性）的 Input Monitoring（输入监控）和 Accessibility（辅助功能；macOS 27 起的名字见 1.1 节）两个列表里，选中旧的 remote-ime 点 − 删掉，再点 + 加 `~/Library/Input Methods/RemoteIme.app`。选文件的窗口里按 ⇧⌘G 可以直接粘贴这个路径。
+
+以后重新编译就不用再动权限了。
+
+#### 1.3.2 验证签名是不是用了证书
+
+在 `clients/macos` 里，任选一种：
+
+- 看 `./build.sh` 的输出：写“签名：证书 remote-ime”就是用了证书，写“签名：临时签名”就是没用上。
+- 查编译出来的程序，应该输出 `Authority=remote-ime`；临时签名没有这一行：
+
+  ```sh
+  codesign -dvv build/RemoteIme.app 2>&1 | grep Authority
+  ```
+
+- 查已经装上的那一份：
+
+  ```sh
+  codesign -dvv ~/Library/Input\ Methods/RemoteIme.app 2>&1 | grep Authority
+  ```
+
+还是临时签名时，看证书在不在：
+
+```sh
+security find-identity -p codesigning
+```
+
+| 看到的 | 怎么办 |
+| --- | --- |
+| 没有 `"remote-ime"` 这一行 | 证书没建好，或者名字、类型选错了：照 1.3.1 节重建，类型要选 Code Signing |
+| 有，后面写着 `CSSMERR_TP_NOT_TRUSTED` | 自签名证书这样是正常的，不影响签名 |
+| 有，还是临时签名 | 多半是第 6 步的钥匙串弹框没允许：重新 `./build.sh`，选 Always Allow |
 
 证书名不是 `remote-ime` 的话，用环境变量 `REMOTE_IME_SIGN_IDENTITY` 指定。
 
