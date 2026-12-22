@@ -93,7 +93,7 @@ describe('移动或删除以后看光标左边', () => {
     const t = seg('wo5%x');
     assert.equal(op(t, 'deleteLeft').lang, 'zh');
     type(t, 'ni');
-    assert.equal(t.state().text, '我5%你');
+    assert.equal(t.state().text, '我 5% 你');
   });
 
   test('段首：中文开始的段是中文，反引号开始的是英文；Emacs 的 M-j 转来的算中文开始', () => {
@@ -151,13 +151,13 @@ describe('打字不改变中英文', () => {
     assert.equal(s.state().text, 'hello 你好，我');
     assert.equal(lang(s), 'zh');
     const e = seg('wo^ab3c,d');
-    assert.equal(e.state().text, '我ab3c,d');
+    assert.equal(e.state().text, '我 ab3c,d');
     assert.equal(lang(e), 'en');
   });
 
   test('中文状态下打大写字母、数字，接着还是中文', () => {
     const s = seg('woA3ni');
-    assert.equal(s.state().text, '我A3你');
+    assert.equal(s.state().text, '我 A3 你');
     assert.equal(lang(s), 'zh');
   });
 
@@ -219,7 +219,7 @@ describe('看得见候选就是选候选，看不见就是打字', () => {
     assert.equal(view(s), '我·|喜欢');
     s.key('2');
     s.key(' ');
-    assert.equal(s.state().text, '我2 喜欢');
+    assert.equal(s.state().text, '我 2 喜欢');
     st = op(s, 'toggleLang');
     assert.equal(st.lang, 'zh');
     assert.ok(st.candidates);
@@ -260,7 +260,7 @@ describe('重连后重建的段', () => {
     const r = rebuild(s);
     assert.equal(r.state().candidates, null);
     r.key('2');
-    assert.equal(r.state().text, '你2好');
+    assert.equal(r.state().text, '你 2 好');
   });
 });
 

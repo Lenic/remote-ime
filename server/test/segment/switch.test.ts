@@ -160,7 +160,7 @@ describe('第 8 节 段里切换中英时转换字母', () => {
     assert.equal(s.text, '我 nihk');
     assert.equal(s.lang, 'zh');
     type(seg, 'tmqi'); // 还原后可以接着打中文
-    assert.equal(seg.state().text, '我 nihk天气');
+    assert.equal(seg.state().text, '我 nihk 天气');
     assert.equal(toggle(seg).lang, 'en');
   });
 
@@ -190,7 +190,7 @@ describe('第 8 节 段里切换中英时转换字母', () => {
   });
 
   test('往左到空格、数字、符号、汉字的右边为止', () => {
-    for (const [s, want] of [['hello nihk', 'hello 你好'], ['3nihk', '3你好'], ['a-nihk', 'a-你好'], ['a/nihk', 'a/你好'], ["it's nihk", "it's 你好"]] as const) {
+    for (const [s, want] of [['hello nihk', 'hello 你好'], ['3nihk', '3 你好'], ['a-nihk', 'a-你好'], ['a/nihk', 'a/你好'], ["it's nihk", "it's 你好"]] as const) {
       assert.equal(toggle(english(s)).text, want);
     }
     assert.equal(toggle(english('nihk', 'wo')).text, '我你好');
@@ -247,9 +247,19 @@ describe('第 8 节 段里切换中英时转换字母', () => {
     }
   });
 
-  test('数字后面的 . , : 是数字的一部分，不转', () => {
+  test('数字后面的点不转；逗号、冒号右边也是数字才算数字的一部分，否则转', () => {
     assert.equal(toggle(english('3.')).text, '3.');
-    assert.equal(toggle(english('10:nihk')).text, '10:你好');
+    assert.equal(toggle(english('3.nihk')).text, '3. 你好');
+    const seg = english('10:nihk');
+    assert.equal(toggle(seg).text, '10：你好');
+    assert.equal(toggle(seg).text, '10:nihk'); // 再按一次还原
+    const t = english('10:');
+    assert.equal(toggle(t).text, '10：');
+    assert.equal(stateOf(type(t, '30')).text, '10:30'); // 接着打数字又是半角
+    const u = english('10:30');
+    u.op({ op: 'left' });
+    u.op({ op: 'left' });
+    assert.equal(toggle(u).text, '10:30');
   });
 
   test('括号和引号：左边有没配对的半角的另一半就不转', () => {

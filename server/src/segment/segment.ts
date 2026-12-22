@@ -19,7 +19,7 @@
 import type { Candidate, SentenceDecoder } from '../engine/decoder.ts';
 import { paginate, DEFAULT_PER_PAGE } from '../engine/pages.ts';
 import { splitKeys, takesSemicolon } from '../engine/shuangpin.ts';
-import { convertSymbol, DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isHalfWidthSymbol, isPunctKey } from './punct.ts';
+import { convertSymbol, DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isHalfWidthSymbol, isPunctKey, NUMBER_PUNCT, spaceAfterSymbol, spaceBeforeSymbol } from './punct.ts';
 
 export type Lang = 'zh' | 'en';
 
@@ -58,7 +58,10 @@ export interface SegmentState {
   lang: Lang;
   /** 光标在段尾、光标右边不是能出候选的汉字、或者正在打英文时为 null（候选条不显示） */
   candidates: CandidateBar | null;
-  /** 现在显示的整段文字，断线时客户端按它上屏（需求 5.6） */
+  /**
+   * 这一段现在按回车会上屏的文字：显示的文字加上自动加的中英间空格。
+   * 客户端自己上屏时用它（断线时按回车、macOS 上段失去焦点），和服务端提交、学习用的是同一份。
+   */
   text: string;
   /**
    * 英文段的引导符（配置 englishKey，默认反引号）：段里还什么都没有时显示它，打了第二个字符就没有了。
@@ -147,7 +150,12 @@ interface Syl {
   edited?: boolean;
 }
 interface Pending { kind: 'pending'; key: string }
-interface En { kind: 'en'; ch: string }
+interface En {
+  kind: 'en';
+  ch: string;
+  /** 中文状态下打的逗号、冒号，现在两边都是数字所以是半角；两边不都是数字时变回全角（fixNumberPunct） */
+  number?: true;
+}
 interface Punct { kind: 'punct'; ch: string }
 type Item = Syl | Pending | En | Punct;
 
@@ -191,8 +199,8 @@ function codeKey(it: Item): string | null {
   return it.kind === 'en' && /^[A-Za-z;]$/.test(it.ch) ? it.ch : null;
 }
 
-/** 这一项是不是数字（它后面的 . , : 是数字的一部分）。 */
-function afterDigit(it: Item | undefined): boolean {
+/** 这一项是不是数字。 */
+function isDigit(it: Item | undefined): boolean {
   return it?.kind === 'en' && /^[0-9]$/.test(it.ch);
 }
 
@@ -284,6 +292,10 @@ export class Segment {
     for (const id of [...ids].sort((a, b) => a - b)) seg.records.push({ id, displaced: new Map() });
     seg.nextLockId = Math.max(0, ...ids) + 1;
     seg.lang = r.lang;
+    // 副本里也没有逗号、冒号是在哪种状态下打的：在数字中间、那里按规则是中文，就当中文状态下打的
+    seg.items.forEach((it, i) => {
+      if (it.kind === 'en' && /^[,:]$/.test(it.ch) && seg.betweenDigits(i) && seg.langAt(i) === 'zh') it.number = true;
+    });
     // 按规则该是中文却是英文：断线前手动切过，正在打英文
     seg.typingEn = r.lang === 'en' && seg.langAt(seg.cursor) === 'zh';
     seg.changed();
@@ -304,7 +316,7 @@ export class Segment {
       cursor: this.cursor,
       lang: this.lang,
       candidates: this.candidateBar(),
-      text: units.map((u) => u.text).join(''),
+      text: this.commitText(units),
       ...(units.length === 0 && this.lang === 'en' ? { leader: this.opts.englishKey } : {}),
     };
   }
@@ -327,7 +339,12 @@ export class Segment {
       this.typeShuangpin(ch);
       return this.result();
     }
-    if (isPunctKey(ch) && !this.literalAfterDigit(ch)) return this.punct(ch);
+    if (ch === '.' && isDigit(this.items[this.cursor - 1])) {
+      this.insert({ kind: 'en', ch }); // 数字后面的点先按小数点输入（3.14、1.买菜）
+      return this.result();
+    }
+    if (ch === '.' && this.afterNumberDot()) this.items.splice(--this.cursor, 1); // 再按一次：换成句号
+    if (isPunctKey(ch)) return this.punct(ch);
     // 数字、大写字母（按住 Shift）、反引号和其他符号原样输入，不切换中英文
     this.insert({ kind: 'en', ch });
     return this.result();
@@ -387,7 +404,9 @@ export class Segment {
     if (this.closed) throw new SegmentClosedError();
   }
 
+  /** 段的内容变了（每次增删、替换项以后都要调）。 */
   private changed(): void {
+    this.fixNumberPunct();
     this.version++;
     this.page = 0;
     this.highlight = 0;
@@ -414,9 +433,29 @@ export class Segment {
     }
   }
 
-  /** 数字后面的 . , : 按字面输入（3.14、1,000、12:30），不出全角，也不提交（设计选择）。 */
-  private literalAfterDigit(ch: string): boolean {
-    return (ch === '.' || ch === ',' || ch === ':') && afterDigit(this.items[this.cursor - 1]);
+  /** 光标左边紧挨着的是不是数字后面的英文点（需求第 7 节）。 */
+  private afterNumberDot(): boolean {
+    const it = this.items[this.cursor - 1];
+    return it?.kind === 'en' && it.ch === '.' && isDigit(this.items[this.cursor - 2]);
+  }
+
+  private betweenDigits(i: number): boolean {
+    return isDigit(this.items[i - 1]) && isDigit(this.items[i + 1]);
+  }
+
+  /**
+   * 中文状态下打的逗号、冒号：左右都是数字时是数字的一部分，用半角（1,000、10:30），否则用全角（需求第 7 节）。
+   * 只看现在左右两边是什么，不管是打字、删除还是转换变成这样的；英文状态下打的不动。一个换一个，光标不用动。
+   */
+  private fixNumberPunct(): void {
+    this.items.forEach((it, i) => {
+      if (it.kind === 'punct') {
+        const half = NUMBER_PUNCT[it.ch];
+        if (half && this.betweenDigits(i)) this.items[i] = { kind: 'en', ch: half, number: true };
+      } else if (it.kind === 'en' && it.number && !this.betweenDigits(i)) {
+        this.items[i] = { kind: 'punct', ch: fullWidth(it.ch, [])! };
+      }
+    });
   }
 
   private punct(ch: string): SegmentResult {
@@ -457,7 +496,7 @@ export class Segment {
     while (p > 0) {
       const it = this.items[p - 1]!;
       if (it.kind !== 'en') return 'zh';
-      const skip = afterDigit(it) || isHalfWidthSymbol(it.ch) || (/^[.,:]$/.test(it.ch) && afterDigit(this.items[p - 2]));
+      const skip = isDigit(it) || isHalfWidthSymbol(it.ch) || (/^[.,:]$/.test(it.ch) && isDigit(this.items[p - 2]));
       if (!skip) return 'en';
       p--;
     }
@@ -495,9 +534,9 @@ export class Segment {
     if (pos < 0 || pos >= this.items.length) return this.result();
     this.items.splice(pos, 1);
     if (pos < this.cursor) this.cursor--;
+    this.changed();
     this.lang = this.langAt(this.cursor);
     if (this.lang === 'zh') this.typingEn = false; // 还是英文时接着打（改打错的字母），候选条不冒出来
-    this.changed();
     return this.items.length === 0 ? this.finishEmpty() : this.result();
   }
 
@@ -589,7 +628,8 @@ export class Segment {
     const it = this.items[pos - 1];
     if (it?.kind !== 'en') return null;
     const left = this.items.slice(0, pos - 1);
-    if (/^[.,:]$/.test(it.ch) && afterDigit(left.at(-1))) return null;
+    // 数字的一部分：小数点，左右都是数字的逗号、冒号
+    if (isDigit(left.at(-1)) && (it.ch === '.' || (/^[,:]$/.test(it.ch) && isDigit(this.items[pos])))) return null;
     const half = left.map((x) => (x.kind === 'en' ? x.ch : ' ')).join('');
     return convertSymbol(it.ch, half, left.flatMap((x) => (x.kind === 'punct' ? [x.ch] : [])));
   }
@@ -882,20 +922,19 @@ export class Segment {
  * 上屏后按退格撤回学习时，学习模块据此知道删掉了哪些单元（docs/architecture.md 第 3 节）。
  */
 export function committedText(units: readonly Unit[], autoSpace: boolean): { text: string; ends: number[] } {
+  const spaced = autoSpace ? autoSpaces(units) : new Set<number>();
   let out = '';
   let len = 0;
   const ends: number[] = [];
-  let prev: Unit | undefined;
-  for (const u of units) {
-    if (autoSpace && prev && needsSpace(prev, u)) {
+  units.forEach((u, i) => {
+    if (spaced.has(i)) {
       out += ' ';
       len++;
     }
     out += u.text;
     len += Array.from(u.text).length;
     ends.push(len);
-    prev = u;
-  }
+  });
   return { text: out, ends };
 }
 
@@ -908,9 +947,26 @@ function defined<T extends object>(o: T): Partial<T> {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
 
-/** 英文字母或数字和汉字挨着时，中间加一个 ASCII 空格。 */
-function needsSpace(a: Unit, b: Unit): boolean {
-  const isHan = (u: Unit) => u.kind === 'hanzi' && HAN.test(u.text);
-  const isAlnum = (u: Unit) => u.kind === 'en' && ALNUM.test(u.text);
-  return (isHan(a) && isAlnum(b)) || (isAlnum(a) && isHan(b));
+/**
+ * 哪些单元前面要自动加一个空格（需求第 8 节“自动加空格”）。
+ * 连着的半角字母、数字、符号是一串，里面至少有一个字母或数字才算；串的哪一头紧挨着汉字，那一头就加一个。
+ * 串的那一头是符号时，只有 spaceBeforeSymbol / spaceAfterSymbol 认的才加：“价格=5”“foo(你好)”不加。
+ * 全角标点不是汉字，空格把串断开，所以挨着标点不加，已经有空格也不再加。
+ */
+function autoSpaces(units: readonly Unit[]): Set<number> {
+  const at = new Set<number>();
+  const isHan = (u: Unit | undefined) => u?.kind === 'hanzi' && HAN.test(u.text);
+  const inRun = (u: Unit | undefined) => u?.kind === 'en' && (ALNUM.test(u.text) || SYMBOL.test(u.text));
+  for (let i = 0; i < units.length; i++) {
+    if (!inRun(units[i])) continue;
+    let end = i + 1;
+    while (inRun(units[end])) end++;
+    if (units.slice(i, end).some((u) => ALNUM.test(u.text))) {
+      const run = units.slice(i, end).map((u) => u.text).join('');
+      if (isHan(units[i - 1]) && (ALNUM.test(run[0]!) || spaceBeforeSymbol(run))) at.add(i);
+      if (isHan(units[end]) && (ALNUM.test(run.at(-1)!) || spaceAfterSymbol(run))) at.add(end);
+    }
+    i = end;
+  }
+  return at;
 }

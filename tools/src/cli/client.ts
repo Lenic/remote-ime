@@ -469,7 +469,7 @@ export class ImeClient {
       case 'seg':
         if (!seg) return ['没有段'];
         return [
-          `${seg.id} ${seg.state.lang === 'zh' ? '中文' : '英文'} 光标在第 ${seg.state.cursor} 个单元前  显示「${seg.state.text}」`,
+          `${seg.id} ${seg.state.lang === 'zh' ? '中文' : '英文'} 光标在第 ${seg.state.cursor} 个单元前  显示「${seg.state.units.map((u) => u.text).join('')}」`,
           seg.state.units.map(unitDetail).join(' ') || '（空）',
         ];
       case 'cand':
