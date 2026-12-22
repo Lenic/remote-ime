@@ -13,6 +13,42 @@ const en = (text = '', opts = {}) => {
 };
 const bar = (seg: Segment) => seg.state().candidates;
 
+describe('中文候选和英文候选之间切换', () => {
+  /** “GitL|喜”：左边是英文、右边是汉字，这时出中文候选（喜有 6 个同音字，两页）。 */
+  const between = () => {
+    const { seg } = en('GitL');
+    seg.op({ op: 'toggleLang' });
+    type(seg, 'xi');
+    seg.op({ op: 'left' });
+    assert.equal(view(seg), 'GitL|喜');
+    assert.equal(bar(seg)!.pages, 2);
+    return seg;
+  };
+  const toEnglish = (seg: Segment) => {
+    seg.op({ op: 'toggleLang' }); // 有大写字母，不转换，只切到中文
+    seg.op({ op: 'toggleLang' });
+    return bar(seg)!;
+  };
+
+  it('中文候选翻到第二页再切成英文：从第一页开始，不出错', () => {
+    const seg = between();
+    seg.op({ op: 'pageNext' });
+    const b = toEnglish(seg);
+    assert.deepEqual(b.items.map((i) => i.text), ['GitLab']);
+    assert.equal(b.page, 0);
+  });
+
+  it('中文候选里移动过的高亮不带到英文候选：空格还是空格', () => {
+    const seg = between();
+    seg.op({ op: 'candPrev' });
+    seg.op({ op: 'candNext' });
+    seg.op({ op: 'candPrev' });
+    assert.equal(toEnglish(seg).highlight, -1);
+    seg.key(' ');
+    assert.equal(view(seg), 'GitL |喜');
+  });
+});
+
 describe('英文候选什么时候出', () => {
   it('打到两个字母才出，默认没有高亮，打的原样不在里面', () => {
     const { seg } = en('w');

@@ -159,20 +159,25 @@ export class SentenceDecoder {
   insert(pos: number, pair: string): void {
     this.checkPos(pos, this.codes.length);
     this.codes.splice(pos, 0, pair);
-    this.spans = this.spans
-      .filter((s) => !(s.start < pos && pos < s.end))
-      .map((s) => (s.start >= pos ? { ...s, start: s.start + 1, end: s.end + 1 } : s));
-    this.invalidate(pos);
+    const from = this.dropLock((s) => s.start < pos && pos < s.end, pos);
+    this.spans = this.spans.map((s) => (s.start >= pos ? { ...s, start: s.start + 1, end: s.end + 1 } : s));
+    this.invalidate(from);
   }
 
   /** 删掉 pos 处的音节；包含它的锁定段解除，右边的锁定段跟着左移。 */
   remove(pos: number): void {
     this.checkPos(pos, this.codes.length - 1);
     this.codes.splice(pos, 1);
-    this.spans = this.spans
-      .filter((s) => !(s.start <= pos && pos < s.end))
-      .map((s) => (s.start > pos ? { ...s, start: s.start - 1, end: s.end - 1 } : s));
-    this.invalidate(pos);
+    const from = this.dropLock((s) => s.start <= pos && pos < s.end, pos);
+    this.spans = this.spans.map((s) => (s.start > pos ? { ...s, start: s.start - 1, end: s.end - 1 } : s));
+    this.invalidate(from);
+  }
+
+  /** 去掉 hit 的锁定段，返回要从哪里重算：锁着的时候这一段中间的位置都算成走不通，所以从它的开头算起。 */
+  private dropLock(hit: (s: Lock) => boolean, pos: number): number {
+    const from = Math.min(pos, ...this.spans.filter(hit).map((s) => s.start));
+    this.spans = this.spans.filter((s) => !hit(s));
+    return from;
   }
 
   /** 删掉段尾的音节。 */
@@ -187,10 +192,10 @@ export class SentenceDecoder {
     this.checkPos(end, this.codes.length);
     if (end <= start) throw new RangeError(`锁定范围为空：${start}..${end}`);
     if (charCount(text) !== end - start) throw new RangeError(`锁定的“${text}”有 ${charCount(text)} 个字，范围是 ${end - start} 个音节`);
-    this.spans = this.spans.filter((s) => s.end <= start || s.start >= end);
+    const from = this.dropLock((s) => s.end > start && s.start < end, start);
     this.spans.push({ start, end, text });
     this.spans.sort((a, b) => a.start - b.start);
-    this.invalidate(start);
+    this.invalidate(from);
   }
 
   /** 解除从 start 开始的锁定段。 */

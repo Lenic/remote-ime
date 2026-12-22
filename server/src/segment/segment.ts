@@ -623,6 +623,9 @@ export class Segment {
     const c = this.converted;
     this.converted = null;
     this.enBar = 'open';
+    // 换了语言，候选条就换了一个：翻到的页和移动过的高亮不能带过去
+    this.page = 0;
+    this.highlight = null;
     if (c) {
       this.items.splice(c.start, c.count, ...c.before);
       this.cursor = c.start + c.before.length;
