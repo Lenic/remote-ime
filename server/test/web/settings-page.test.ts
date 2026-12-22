@@ -39,8 +39,12 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
   const row = (label: string) => `[role=group][aria-label="${label}"]`;
   const field = (label: string) => `${row(label)} input`;
   const textOf = (selector: string) => `document.querySelector(${JSON.stringify(selector)})?.innerText`;
-  const click = (selector: string, text = '') =>
-    page.eval(`[...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.innerText.includes(${JSON.stringify(text)})).click()`);
+  // 等到要点的东西出现再点：配置推给客户端时，页面自己可能还没收到保存的回应、还没画出“恢复默认”
+  const click = async (selector: string, text = '') => {
+    const target = `[...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.innerText.includes(${JSON.stringify(text)}))`;
+    await page.waitFor(`!!${target}`);
+    await page.eval(`${target}.click()`);
+  };
   const saved = (label: string) => page.waitFor(`${textOf(row(label))}.includes('已保存')`);
   async function shots(name: string): Promise<void> {
     if (!shotDir) return;
@@ -77,6 +81,7 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await saved('中英文之间自动加空格');
     await click(field('打英文时出候选'));
     assert.equal((await pushed()).englishCandidates, false);
+    await saved('打英文时出候选');
 
     await click(`${row('候选条方向')} button`, '竖排');
     assert.equal((await pushed()).barOrientation, 'vertical');
