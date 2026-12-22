@@ -168,10 +168,10 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 ;;;; 配置的读法
 
 (defconst ime--default-config
-  '((doubleCancelMs . 500) (contextChars . 50) (separator . "·")
+  '((doubleCancelMs . 500) (contextChars . 50) (separator . "ˌ")
     (heartbeatMs . 5000) (heartbeatMisses . 2) (keyTimeoutMs . 1000)
     (englishKey . "`") (barOrientation . "horizontal") (undoWindowMs . 2000)
-    (keymap . ((right "M-f" "<right>") (left "M-b" "<left>") (start "C-a") (end "C-e")
+    (keymap . ((right "M-f" "<right>") (left "<left>") (wordLeft "M-b") (start "C-a") (end "C-e")
                (candNext "C-f" "<down>") (candPrev "C-b" "<up>")
                (pageNext "M-n" "<next>") (pagePrev "M-p" "<prior>")
                (space "SPC") (deleteLeft "DEL") (deleteRight "C-d") (deleteWord "M-S-d")
@@ -488,7 +488,8 @@ LEARNED-ID 是服务端已经学过的那段的 segId（seg.committed 时给）�
 ;;;; 显示：段画在光标处（overlay 的 before-string），不改 buffer
 
 (defun ime--segment-string (state)
-  "把段状态画成字符串：细/粗下划线、分隔符，光标所在的字带 `cursor' 属性。"
+  "把段状态画成字符串：细/粗下划线、分隔符，光标所在的字带 `cursor' 属性。
+段里还没有内容时画英文段的引导符（state 的 leader，反引号）：只是画出来，不算段的内容，不会上屏。"
   (let* ((units (alist-get 'units state))
          (cursor (or (alist-get 'cursor state) 0))
          (sep (ime--conf 'separator))
@@ -504,6 +505,8 @@ LEARNED-ID 是服务端已经学过的那段的 segId（seg.committed 时给）�
         (when (= i cursor) (put-text-property 0 1 'cursor 1 s))
         (push s parts))
       (setq i (1+ i)))
+    (when (and (null units) (alist-get 'leader state))
+      (push (propertize (copy-sequence (alist-get 'leader state)) 'face 'ime-segment-face) parts))
     (apply #'concat (nreverse parts))))
 
 (defun ime--refresh ()
@@ -909,7 +912,8 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
 ;;
 ;; 一个键管“变成另一种语言”，代替单按 Shift：
 ;;   这个 buffer 没开输入法  先打开；光标前有字母就转成一段，没有就只是打开
-;;   有段                    切换段里接下来的输入（toggleLang，段不断；由段内键位处理）
+;;   有段                    发 toggleLang（由段内键位处理，段不断）：段里是中文就切到英文；是英文就切到中文，
+;;                           光标左边紧挨着的字母（和一个英文标点）先转成中文，再按一次还原，都由服务端做
 ;;   光标前有字母            把它们转成一段（英文状态下也一样，需求第 8 节）
 ;;   光标前没有字母          把光标颜色反过来（`ime--flip-lang'）
 ;;   断开、正在连接          不起作用，只提示（需求第 9 节“Shift 切换无效”）

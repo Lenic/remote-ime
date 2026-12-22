@@ -4,7 +4,7 @@
 //
 //   音节   两个双拼键，显示成一个汉字（不合法的两键原样显示字母）；可以被锁定成某个字
 //   未完成 只敲了一个键，显示这个字母
-//   英文   一个原样的字符（英文状态下的字母、空格、符号，中文状态下的大写字母和数字）
+//   英文   一个原样的字符（英文状态下的字母、空格、符号，段尾按的空格，中文状态下的大写字母和数字）
 //   标点   中文状态下的全角标点
 //
 // 连续的音节是一个“中文串”，每个中文串由一个引擎的解码器整句解码；串的左侧上下文是
@@ -18,7 +18,8 @@
 
 import type { Candidate, SentenceDecoder } from '../engine/decoder.ts';
 import { paginate, DEFAULT_PER_PAGE } from '../engine/pages.ts';
-import { DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isPunctKey } from './punct.ts';
+import { splitKeys, takesSemicolon } from '../engine/shuangpin.ts';
+import { convertSymbol, DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isPunctKey } from './punct.ts';
 
 export type Lang = 'zh' | 'en';
 
@@ -59,17 +60,22 @@ export interface SegmentState {
   candidates: CandidateBar | null;
   /** 现在显示的整段文字，断线时客户端按它上屏（需求 5.6） */
   text: string;
+  /**
+   * 英文段的引导符（配置 englishKey，默认反引号）：段里还什么都没有时显示它，打了第二个字符就没有了。
+   * 只给客户端画，不是段的内容，不在 units 和 text 里，也永远不上屏（需求第 8 节）。
+   */
+  leader?: string;
 }
 
 export type SegmentResult =
   | { type: 'state'; state: SegmentState }
-  /** text 是上屏的文字（已加中英间空格、去掉末尾空格）；units 是提交时的段，第 5 个 PR 据此学习 */
+  /** text 是上屏的文字（已加中英间空格）；units 是上屏的那些单元（段尾按空格提交时不含最后那个空格），学习用 */
   | { type: 'committed'; text: string; units: Unit[] }
   | { type: 'cancelled' };
 
 /** 段内操作，对应需求 5.2 的按键（docs/architecture.md 第 3 节 seg.op）。 */
 export type SegmentOp =
-  | { op: 'right' } | { op: 'left' } | { op: 'start' } | { op: 'end' }
+  | { op: 'right' } | { op: 'left' } | { op: 'wordLeft' } | { op: 'start' } | { op: 'end' }
   | { op: 'candNext' } | { op: 'candPrev' } | { op: 'pageNext' } | { op: 'pagePrev' }
   | { op: 'space' }
   /** 选当前页第 index 个候选，从 1 开始（数字键） */
@@ -86,12 +92,15 @@ export interface SegmentOptions {
   autoSpace: boolean;
   /** 会提交整段的中文结束标点，默认 。？！…… */
   endPunct: readonly string[];
+  /** 开启英文段的键，段里还没有内容时当引导符显示 */
+  englishKey: string;
 }
 
 export const DEFAULT_SEGMENT_OPTIONS: Readonly<SegmentOptions> = {
   perPage: DEFAULT_PER_PAGE,
   autoSpace: true,
   endPunct: DEFAULT_END_PUNCT,
+  englishKey: '`',
 };
 
 /** 要从词库删除的词（M-S-d）。 */
@@ -116,7 +125,7 @@ export interface SegmentStart {
   lang?: Lang;
   /** 段左侧的上下文：光标前文字，读不到时是上次提交的那段 */
   context?: string;
-  /** 初始编码（Emacs 的 M-j）：按中文双拼键处理 */
+  /** 初始编码（Emacs 的 M-j）：按中文双拼键处理；分号只当音节的第二个键，不在第二位就原样留下 */
   keys?: string;
 }
 
@@ -174,6 +183,17 @@ interface Layout {
 const HAN = /\p{Script=Han}/u;
 const ALNUM = /^[A-Za-z0-9]$/;
 
+/** 能当双拼键转换的项（段里 toggleLang 用）：没打完的键、英文字母和分号；别的返回 null。 */
+function codeKey(it: Item): string | null {
+  if (it.kind === 'pending') return it.key;
+  return it.kind === 'en' && /^[A-Za-z;]$/.test(it.ch) ? it.ch : null;
+}
+
+/** 这一项是不是数字（它后面的 . , : 是数字的一部分）。 */
+function afterDigit(it: Item | undefined): boolean {
+  return it?.kind === 'en' && /^[0-9]$/.test(it.ch);
+}
+
 export class SegmentClosedError extends Error {
   constructor() {
     super('段已经提交或取消');
@@ -196,6 +216,8 @@ export class Segment {
   private page = 0;
   private highlight = 0;
   private closed = false;
+  /** 刚把字母转成中文：再按一次切换键时还原。按了别的键就清掉 */
+  private converted: { start: number; count: number; before: Item[] } | null = null;
 
   constructor(deps: SegmentDeps, start: SegmentStart = {}, opts: Partial<SegmentOptions> = {}) {
     this.deps = deps;
@@ -204,7 +226,8 @@ export class Segment {
     this.context = start.context ?? '';
     this.lang = 'zh';
     for (const ch of start.keys ?? '') {
-      if (/^[a-z]$/.test(ch)) this.typeShuangpin(ch);
+      if (/^[a-z]$/.test(ch) || (ch === ';' && this.items.at(-1)?.kind === 'pending')) this.typeShuangpin(ch);
+      else this.insert({ kind: 'en', ch });
     }
     this.lang = start.lang ?? 'zh';
   }
@@ -266,6 +289,7 @@ export class Segment {
       lang: this.lang,
       candidates: this.candidateBar(),
       text: units.map((u) => u.text).join(''),
+      ...(units.length === 0 && this.lang === 'en' ? { leader: this.opts.englishKey } : {}),
     };
   }
 
@@ -273,6 +297,7 @@ export class Segment {
   key(ch: string): SegmentResult {
     this.checkOpen();
     if (Array.from(ch).length !== 1) throw new RangeError(`一次只输入一个字符：${JSON.stringify(ch)}`);
+    this.converted = null;
     if (ch === ' ') return this.space();
     if (/^[\p{Cc}]$/u.test(ch)) return this.result(); // Tab、回车等控制字符不起作用（回车是 commit 操作）
     if (this.lang === 'en') {
@@ -296,11 +321,14 @@ export class Segment {
 
   op(o: SegmentOp): SegmentResult {
     this.checkOpen();
+    if (o.op !== 'toggleLang') this.converted = null;
     switch (o.op) {
       case 'right':
         return this.moveTo(this.cursor + 1);
       case 'left':
         return this.moveTo(this.cursor - 1);
+      case 'wordLeft':
+        return this.moveTo(this.wordLeftOf(this.cursor));
       case 'start':
         return this.moveTo(0);
       case 'end':
@@ -318,6 +346,8 @@ export class Segment {
       case 'pick':
         return this.pick(o.index);
       case 'deleteLeft':
+        // 段里什么都没有（只有引导符）：删掉引导符，段结束
+        if (this.items.length === 0) return this.finishEmpty();
         return this.deleteAt(this.cursor - 1);
       case 'deleteRight':
         return this.deleteAt(this.cursor);
@@ -331,8 +361,7 @@ export class Segment {
       case 'commit':
         return this.commit();
       case 'toggleLang':
-        this.lang = this.lang === 'zh' ? 'en' : 'zh';
-        return this.result();
+        return this.toggleLang();
       default:
         throw new RangeError(`不认识的段内操作：${JSON.stringify(o)}`);
     }
@@ -373,8 +402,7 @@ export class Segment {
 
   /** 数字后面的 . , : 按字面输入（3.14、1,000、12:30），不出全角，也不提交（设计选择）。 */
   private literalAfterDigit(ch: string): boolean {
-    const prev = this.items[this.cursor - 1];
-    return (ch === '.' || ch === ',' || ch === ':') && prev?.kind === 'en' && /^[0-9]$/.test(prev.ch);
+    return (ch === '.' || ch === ',' || ch === ':') && afterDigit(this.items[this.cursor - 1]);
   }
 
   private punct(ch: string): SegmentResult {
@@ -399,29 +427,125 @@ export class Segment {
     return this.result();
   }
 
+  /**
+   * M-b：往左到词首（需求 5.2）。光标在词中间时先到这个词的词首，已经在词首就到左边那个词的词首。
+   * 词按显示的分词（分隔符）算；一串连着的英文字符（不含空格）算一个词，没打完的键自己算一个；
+   * 标点和空格跳过，不停在它们前面（那里没有候选可改，设计选择）。
+   */
+  private wordLeftOf(pos: number): number {
+    const gap = (it: Item) => it.kind === 'punct' || (it.kind === 'en' && it.ch === ' ');
+    let p = pos;
+    while (p > 0 && gap(this.items[p - 1]!)) p--;
+    if (p === 0) return 0;
+    const it = this.items[p - 1]!;
+    if (it.kind === 'syl') return this.layout().word[p - 1]![0];
+    if (it.kind === 'pending') return p - 1;
+    while (p > 0 && this.items[p - 1]!.kind === 'en' && !gap(this.items[p - 1]!)) p--;
+    return p;
+  }
+
+  /** 段里没有内容了：段结束，没有东西上屏（设计选择）。 */
+  private finishEmpty(): SegmentResult {
+    this.closed = true;
+    return { type: 'cancelled' };
+  }
+
   private deleteAt(pos: number): SegmentResult {
     if (pos < 0 || pos >= this.items.length) return this.result();
     this.items.splice(pos, 1);
     if (pos < this.cursor) this.cursor--;
     this.changed();
-    if (this.items.length === 0) {
-      // 删空了：段结束，没有东西上屏（设计选择）
-      this.closed = true;
-      return { type: 'cancelled' };
+    return this.items.length === 0 ? this.finishEmpty() : this.result();
+  }
+
+  /**
+   * 空格（需求 5.3）：候选条显示时选高亮的候选。在段尾是输入一个空格，这一段接下来打的是英文；
+   * 段尾已经是空格时才提交，最后这个空格不上屏。
+   */
+  private space(): SegmentResult {
+    if (this.candidateBar()) return this.pick(this.highlight + 1);
+    if (this.cursor < this.items.length && this.lang === 'zh') {
+      return this.moveTo(this.cursor + 1); // 光标右边是标点或英文：跳过它（设计选择）
+    }
+    if (this.cursor === this.items.length) {
+      const last = this.items[this.cursor - 1];
+      if (last?.kind === 'en' && last.ch === ' ') return this.commit(true);
+      this.lang = 'en';
+    }
+    this.insert({ kind: 'en', ch: ' ' });
+    return this.result();
+  }
+
+  // ---------- 切换中英和转换（需求第 8 节） ----------
+
+  /**
+   * 段里切换中英（macOS 单按 Shift、Emacs 的 M-j）：
+   *   中文 → 英文   只切换
+   *   英文 → 中文   光标左边紧挨着双拼字母或英文标点时，先把它们转成中文；不看它们当初是怎么打进来的
+   *   刚转换完      还原成字母，留在中文状态，可以接着打中文
+   */
+  private toggleLang(): SegmentResult {
+    const c = this.converted;
+    this.converted = null;
+    if (c) {
+      this.items.splice(c.start, c.count, ...c.before);
+      this.cursor = c.start + c.before.length;
+      this.changed();
+    } else if (this.lang === 'zh') {
+      this.lang = 'en';
+    } else {
+      this.lang = 'zh';
+      this.convertBeforeCursor();
     }
     return this.result();
   }
 
-  private space(): SegmentResult {
-    if (this.candidateBar()) return this.pick(this.highlight + 1);
-    if (this.lang === 'zh') {
-      if (this.cursor === this.items.length) return this.commit();
-      return this.moveTo(this.cursor + 1); // 光标右边是标点或英文：跳过它（设计选择）
+  /**
+   * 把光标左边的双拼字母转成中文，结果和在中文状态下打同样的键一样。
+   * 范围：往左到段首，或者第一个空格、汉字、数字、标点、别的符号的右边。从范围的左边起两键一组：
+   * 分号只有是一组的第二个键、而且这一组是合法音节（t; 是 ting）时才算编码，否则是普通的英文分号，范围从它右边重新算起；
+   * 不合法的一组原样显示，最后单独一个键是没打完的键。范围里有大写字母时当英文单词，不转换。
+   * 范围左边紧挨着（没有字母时就是光标左边紧挨着）一个英文标点时，多转这一个字符：react, → react，。
+   * 转出来的句号、问号、叹号不提交整段，转错了还能再按一次还原。
+   */
+  private convertBeforeCursor(): void {
+    let start = this.cursor;
+    while (start > 0 && codeKey(this.items[start - 1]!) !== null) start--;
+    const run = this.items.slice(start, this.cursor).map((it) => codeKey(it)!);
+    let from = 0;
+    for (let i = 0; i < run.length; ) {
+      if (run[i] === ';') from = ++i;
+      else if (run[i + 1] === ';' && !takesSemicolon(run[i]!)) from = i += 2;
+      else i += 2;
     }
-    const last = this.items[this.cursor - 1];
-    if (this.cursor === this.items.length && last?.kind === 'en' && last.ch === ' ') return this.commit();
-    this.insert({ kind: 'en', ch: ' ' });
-    return this.result();
+    start += from;
+    const keys = run.slice(from).join('');
+    if (/[A-Z]/.test(keys)) return;
+    const after: Item[] = [];
+    const punct = this.punctBefore(start);
+    if (punct) {
+      start--;
+      after.push({ kind: 'punct', ch: punct });
+    }
+    const before = this.items.slice(start, this.cursor);
+    if (!before.some((it) => it.kind === 'en')) return;
+    const { pairs, pending } = splitKeys(keys);
+    for (const pair of pairs) after.push({ kind: 'syl', pair });
+    if (pending) after.push({ kind: 'pending', key: pending });
+    this.items.splice(start, before.length, ...after);
+    this.cursor = start + after.length;
+    this.converted = { start, count: after.length, before };
+    this.changed();
+  }
+
+  /** pos 左边紧挨着的英文标点转成的全角标点；不是英文标点、不该转（如 3.14 里的点）时返回 null。 */
+  private punctBefore(pos: number): string | null {
+    const it = this.items[pos - 1];
+    if (it?.kind !== 'en') return null;
+    const left = this.items.slice(0, pos - 1);
+    if (/^[.,:]$/.test(it.ch) && afterDigit(left.at(-1))) return null;
+    const half = left.map((x) => (x.kind === 'en' ? x.ch : ' ')).join('');
+    return convertSymbol(it.ch, half, left.flatMap((x) => (x.kind === 'punct' ? [x.ch] : [])));
   }
 
   // ---------- 解码和排版 ----------
@@ -693,8 +817,10 @@ export class Segment {
 
   // ---------- 提交（需求 5.3、第 8 节，架构 4.4） ----------
 
-  private commit(): SegmentResult {
+  /** 提交整段。dropSpace：段尾按空格提交，最后那个空格不上屏；别的提交（回车、结束标点）照显示的上屏。 */
+  private commit(dropSpace = false): SegmentResult {
     const units = this.units();
+    if (dropSpace) units.pop();
     this.closed = true;
     return { type: 'committed', text: this.commitText(units), units };
   }
@@ -705,8 +831,7 @@ export class Segment {
 }
 
 /**
- * 提交时上屏的文字（已加中英间空格、去掉末尾空格），以及每个单元在这段文字里结束的位置
- * （按 Unicode 码点数；末尾去掉的空格单元结束位置超出 text 的长度）。
+ * 提交时上屏的文字（已加中英间空格），以及每个单元在这段文字里结束的位置（按 Unicode 码点数）。
  * 上屏后按退格撤回学习时，学习模块据此知道删掉了哪些单元（docs/architecture.md 第 3 节）。
  */
 export function committedText(units: readonly Unit[], autoSpace: boolean): { text: string; ends: number[] } {
@@ -724,7 +849,7 @@ export function committedText(units: readonly Unit[], autoSpace: boolean): { tex
     ends.push(len);
     prev = u;
   }
-  return { text: out.replace(/ +$/, ''), ends };
+  return { text: out, ends };
 }
 
 /** 锁定成 ch 的字算不算改过：锁定前显示的不是它，或者它本来就是改过之后锁定的同一个字。 */

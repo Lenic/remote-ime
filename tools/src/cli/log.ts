@@ -6,7 +6,7 @@ import type { CandidateBar, SegmentState, Unit } from '../../../server/src/segme
 /** 光标前文字在日志里最多显示几个字（再多就只留最后这么多）。 */
 const CONTEXT_SHOWN = 10;
 
-/** 段的一行画法：词间 ·，光标 |，同一次选择锁定的字用方括号括在一起，如 张三·[丰]|。 */
+/** 段的一行画法（日志里词间固定写 ·，不看配置 separator）：词间 ·，光标 |，同一次选择锁定的字用方括号括在一起，如 张三·[丰]|。 */
 export function segLine(state: SegmentState): string {
   let s = '';
   const units = state.units;
@@ -20,6 +20,7 @@ export function segLine(state: SegmentState): string {
     s += u.text;
     if (locked && (next === undefined || next.lockId !== u.lockId || next.lockStart)) s += ']';
   });
+  s += state.leader ?? '';
   if (state.cursor >= units.length) s += '|';
   return s + (state.lang === 'en' ? '  (英)' : '');
 }

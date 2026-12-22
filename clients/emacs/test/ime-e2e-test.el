@@ -80,7 +80,7 @@
     (should (ime-e2e--wait #'ime-e2e--idle-p 5))
     (ime-e2e--press "h k")
     (should (equal (ime-e2e--shown) "你好"))
-    (ime-e2e--press "SPC")
+    (ime-e2e--press "SPC SPC")
     (should (equal (buffer-string) "你好"))))
 
 (ert-deftest ime-e2e-offline-enter-commits-shown-text ()
@@ -99,8 +99,11 @@
   (ime-e2e--with
     (ime-e2e--press "w o x i h r")
     (should-not ime--shown-candidates)
-    ;; 左移一个字：minibuffer 里出候选，编码里画光标
+    ;; M-b 左移一个词，← 左移一个字
     (ime-e2e--press "M-b")
+    (should (string-prefix-p "[wo | xi hr]" (substring-no-properties ime--shown-candidates)))
+    (ime-e2e--press "C-e <left>")
+    ;; 左移一个字：minibuffer 里出候选，编码里画光标
     (should (string-prefix-p "[wo xi | hr]" (substring-no-properties ime--shown-candidates)))
     (let* ((items (alist-get 'items (alist-get 'candidates (plist-get ime--seg :state))))
            (k (cl-position "换" items :key (lambda (i) (alist-get 'text i)) :test #'equal)))
@@ -123,7 +126,7 @@
       (ime-e2e--press "M-j")
       (should (equal (ime-e2e--shown) "你好"))
       (should (equal (buffer-string) ""))
-      (ime-e2e--press "SPC")
+      (ime-e2e--press "SPC SPC")
       (should (equal (buffer-string) "你好"))
       ;; 汉字后面接着是中文
       (ime-e2e--press "w o")
@@ -139,12 +142,19 @@
       (should (eq ime--lang 'zh))
       (ime-e2e--press "w o")
       (should (equal (ime-e2e--shown) "我"))
-      ;; 段里 M-j 切换段里接下来的输入，段不断
+      ;; 段里 M-j 切换段里接下来的输入，段不断；英文后面是空格时切回中文不转换
       (ime-e2e--press "M-j")
       (should (equal (alist-get 'lang (plist-get ime--seg :state)) "en"))
-      (ime-e2e--press "o k")
-      (should (string-suffix-p "ok" (ime-e2e--shown)))
+      (ime-e2e--press "o k SPC")
+      (should (string-suffix-p "ok " (ime-e2e--shown)))
       (ime-e2e--press "M-j")
+      (should (equal (alist-get 'lang (plist-get ime--seg :state)) "zh"))
+      (should (string-suffix-p "ok " (ime-e2e--shown)))
+      ;; 光标左边紧挨着字母：M-j 转成中文，再按一次还原，留在中文
+      (ime-e2e--press "M-j n i h k M-j")
+      (should (string-suffix-p "ok 你好" (ime-e2e--shown)))
+      (ime-e2e--press "M-j")
+      (should (string-suffix-p "ok nihk" (ime-e2e--shown)))
       (should (equal (alist-get 'lang (plist-get ime--seg :state)) "zh"))
       (ime-e2e--press "RET")
       (should-not ime--seg)

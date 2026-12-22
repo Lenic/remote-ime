@@ -33,7 +33,7 @@
 (defconst ime-test--config
   '((autoSpace . t) (doubleCancelMs . 500) (contextChars . 5) (separator . "·")
     (heartbeatMs . 5000) (heartbeatMisses . 2) (keyTimeoutMs . 1000) (englishKey . "`")
-    (keymap . ((right . ["M-f" "<right>"]) (left . ["M-b" "<left>"]) (start . ["C-a"]) (end . ["C-e"])
+    (keymap . ((right . ["M-f" "<right>"]) (left . ["<left>"]) (wordLeft . ["M-b"]) (start . ["C-a"]) (end . ["C-e"])
                (candNext . ["C-f" "<down>"]) (candPrev . ["C-b" "<up>"])
                (pageNext . ["M-n" "<next>"]) (pagePrev . ["M-p" "<prior>"])
                (space . ["SPC"]) (deleteLeft . ["DEL"]) (deleteRight . ["C-d"]) (deleteWord . ["M-S-d"])
@@ -86,7 +86,8 @@
                       (segId . ,(plist-get ime--seg :id))
                       (state . ((units . ,(vconcat (or (alist-get 'units fields) [])))
                                 (cursor . ,(or (alist-get 'cursor fields) 0))
-                                (lang . "zh") (candidates . :null)
+                                (lang . ,(or (alist-get 'lang fields) "zh")) (candidates . :null)
+                                ,@(when (alist-get 'leader fields) `((leader . ,(alist-get 'leader fields))))
                                 (text . ,(or (alist-get 'text fields) "")))))))
 
 (defun ime-test--hz (text keys &rest more)
@@ -252,6 +253,43 @@
     (let ((s (overlay-get ime--overlay 'before-string)))
       (should-not (text-property-any 0 (length s) 'cursor 1 s)))))
 
+(ert-deftest ime-test-leader-shown-until-second-char ()
+  "反引号开的英文段：段里还没有内容时画引导符，打了第二个字符就不画，断线时回车也不会上屏。"
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?`)
+    (ime-test--state '(lang . "en") '(leader . "`"))
+    (should (equal (substring-no-properties (overlay-get ime--overlay 'before-string)) "`"))
+    (ime-test--key "a")
+    (ime-test--state '(units . [((kind . "en") (text . "a"))]) '(cursor . 1) '(lang . "en") '(text . "a"))
+    (should (equal (substring-no-properties (overlay-get ime--overlay 'before-string)) "a")))
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?`)
+    (ime-test--state '(lang . "en") '(leader . "`"))
+    (ime--go-offline nil)
+    (ime-test--key "RET")
+    (should-not ime--seg)
+    (should (equal (buffer-string) ""))))
+
+(ert-deftest ime-test-space-switches-cursor-color ()
+  "段尾空格以后这一段是英文：光标变蓝，段上屏后回到绿。"
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+    (should (equal (ime--indicator-color) ime-cursor-color-chinese))
+    (ime-test--key "SPC")
+    (should (equal (alist-get 'op (ime-test--last)) "space"))
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo") ((kind . "en") (text . " "))])
+                     '(cursor . 2) '(lang . "en") '(text . "我 "))
+    (should (equal (ime--indicator-color) ime-cursor-color-english))
+    (ime-test--key "RET")
+    (ime-test--server `((type . "seg.committed") (seq . ,(ime-test--last-seq))
+                        (segId . ,(plist-get ime--seg :id)) (text . "我 ")))
+    (should (equal (buffer-string) "我 "))
+    (should (equal (ime--indicator-color) ime-cursor-color-chinese))))
+
 ;;;; 段内按键
 
 (ert-deftest ime-test-keymap-ops ()
@@ -259,7 +297,7 @@
     (ime-test--login)
     (ime-test--type ?w)
     (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
-    (dolist (case '(("M-f" . "right") ("<right>" . "right") ("M-b" . "left") ("C-a" . "start")
+    (dolist (case '(("M-f" . "right") ("<right>" . "right") ("M-b" . "wordLeft") ("<left>" . "left") ("C-a" . "start")
                     ("C-e" . "end") ("C-f" . "candNext") ("<up>" . "candPrev") ("M-n" . "pageNext")
                     ("<prior>" . "pagePrev") ("SPC" . "space") ("DEL" . "deleteLeft")
                     ("<backspace>" . "deleteLeft") ("C-d" . "deleteRight") ("M-S-d" . "deleteWord")

@@ -122,9 +122,10 @@ describe('5.3 空格、数字、回车', () => {
     assert.deepEqual(seg.state().units.map((u) => [u.kind, u.text]), [['hanzi', '我'], ['en', '3']]);
   });
 
-  test('光标在段尾时按 Space 提交整段', () => {
+  test('光标在段尾时按 Space 先输入空格，再按一次才提交，最后这个空格不上屏', () => {
     const { seg } = make();
     type(seg, 'woxihr');
+    assert.equal(stateOf(seg.key(' ')).text, '我喜欢 ');
     const r = seg.key(' ');
     assert.equal(r.type, 'committed');
     assert.equal(r.type === 'committed' && r.text, '我喜欢');

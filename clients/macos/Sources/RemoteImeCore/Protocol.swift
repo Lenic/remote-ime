@@ -70,13 +70,17 @@ public struct SegmentState: Codable, Equatable, Sendable {
     public var lang: Lang
     public var candidates: CandidateBar?
     public var text: String
+    /// 英文段的引导符（反引号）：段里还没有内容时画它，不是段的内容，不上屏
+    public var leader: String?
 
-    public init(units: [Unit] = [], cursor: Int = 0, lang: Lang = .zh, candidates: CandidateBar? = nil, text: String = "") {
+    public init(units: [Unit] = [], cursor: Int = 0, lang: Lang = .zh, candidates: CandidateBar? = nil, text: String = "",
+                leader: String? = nil) {
         self.units = units
         self.cursor = cursor
         self.lang = lang
         self.candidates = candidates
         self.text = text
+        self.leader = leader
     }
 }
 
@@ -91,7 +95,9 @@ public struct Config: Decodable, Equatable, Sendable {
     /// macOS 其他应用里 M- 对应的键：command 或 option
     public var macosMeta = "command"
     public var perPage = 5
-    public var separator = "·"
+    public var separator = "ˌ"
+    /// 锁定的词前后加的一对符号 [左, 右]
+    public var lockMarks = ["‹", "›"]
     public var heartbeatMs = 5000
     public var heartbeatMisses = 2
     public var keyTimeoutMs = 1000
@@ -104,7 +110,8 @@ public struct Config: Decodable, Equatable, Sendable {
 
     public static let defaultKeymap: [String: [String]] = [
         "right": ["M-f", "<right>"],
-        "left": ["M-b", "<left>"],
+        "left": ["<left>"],
+        "wordLeft": ["M-b"],
         "start": ["C-a"],
         "end": ["C-e"],
         "candNext": ["C-f", "<down>"],
@@ -127,7 +134,7 @@ public struct Config: Decodable, Equatable, Sendable {
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case autoSpace, barOrientation, englishKey, endPunct, doubleCancelMs, contextChars, macosMeta, perPage, separator
+        case autoSpace, barOrientation, englishKey, endPunct, doubleCancelMs, contextChars, macosMeta, perPage, separator, lockMarks
         case heartbeatMs, heartbeatMisses, keyTimeoutMs, undoWindowMs, lastCommitTtlMs, panelApps, keymap
     }
 
@@ -144,6 +151,8 @@ public struct Config: Decodable, Equatable, Sendable {
         macosMeta = v(.macosMeta, d.macosMeta)
         perPage = v(.perPage, d.perPage)
         separator = v(.separator, d.separator)
+        let marks = v(.lockMarks, d.lockMarks)
+        lockMarks = marks.count == 2 ? marks : d.lockMarks
         heartbeatMs = v(.heartbeatMs, d.heartbeatMs)
         heartbeatMisses = v(.heartbeatMisses, d.heartbeatMisses)
         keyTimeoutMs = v(.keyTimeoutMs, d.keyTimeoutMs)

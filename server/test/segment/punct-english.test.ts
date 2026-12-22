@@ -88,10 +88,10 @@ describe('第 8 节 中英文混输', () => {
     type(seg, 'wo');
     seg.op({ op: 'toggleLang' });
     assert.equal(seg.state().lang, 'en');
-    type(seg, 'hi');
+    type(seg, 'hi ');
     seg.op({ op: 'toggleLang' });
     type(seg, 'ni');
-    assert.deepEqual(seg.state().units.map((u) => u.kind), ['hanzi', 'en', 'en', 'hanzi']);
+    assert.deepEqual(seg.state().units.map((u) => u.kind), ['hanzi', 'en', 'en', 'en', 'hanzi']);
     assert.equal(committed(seg.op({ op: 'commit' })), '我 hi 你');
   });
 
@@ -99,10 +99,10 @@ describe('第 8 节 中英文混输', () => {
     const { seg } = make({}, { autoSpace: false });
     type(seg, 'wo');
     seg.op({ op: 'toggleLang' });
-    type(seg, 'hi');
+    type(seg, 'Hi'); // 有大写字母，切回中文时不转换
     seg.op({ op: 'toggleLang' });
     type(seg, 'ni');
-    assert.equal(committed(seg.op({ op: 'commit' })), '我hi你');
+    assert.equal(committed(seg.op({ op: 'commit' })), '我Hi你');
     const b = make({ lang: 'en' });
     type(b.seg, 'hi ');
     b.seg.op({ op: 'toggleLang' });
@@ -132,12 +132,12 @@ describe('第 8 节 中英文混输', () => {
     assert.equal(committed(seg.key(' ')), 'hi');
   });
 
-  test('英文状态下 Enter 提交，也去掉末尾空格', () => {
+  test('Enter 照显示的上屏，末尾的空格也带上', () => {
     const { seg } = make({ lang: 'en' });
     type(seg, 'a b');
     seg.op({ op: 'end' });
     seg.key(' ');
-    assert.equal(committed(seg.op({ op: 'commit' })), 'a b');
+    assert.equal(committed(seg.op({ op: 'commit' })), 'a b ');
   });
 
   test('英文状态下段中间按 Space：右边是汉字（有候选条）就选候选，否则插一个空格', () => {

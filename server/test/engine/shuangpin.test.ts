@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { encodeSyllable, isShuangpinKey, PairTable, splitKeys } from '../../src/engine/shuangpin.ts';
+import { encodeSyllable, isShuangpinKey, PairTable, splitKeys, takesSemicolon } from '../../src/engine/shuangpin.ts';
 
 test('全拼音节转微软双拼两键', () => {
   const cases: [string, string][] = [
@@ -45,4 +45,14 @@ test('双拼键是字母和分号', () => {
   assert.ok(isShuangpinKey(';'));
   assert.ok(!isShuangpinKey('A'));
   assert.ok(!isShuangpinKey('1'));
+});
+
+test('分号只能跟在能拼 ing 的声母后面', () => {
+  for (const c of 'abcdefghijklmnopqrstuvwxyz') {
+    const ini = { v: 'zh', i: 'ch', u: 'sh' }[c] ?? c;
+    const real = ['b', 'p', 'm', 'd', 't', 'n', 'l', 'j', 'q', 'x', 'y'].includes(ini);
+    assert.equal(takesSemicolon(c), real, c);
+    if (real) assert.equal(encodeSyllable(`${ini}ing`), `${c};`);
+  }
+  assert.equal(takesSemicolon(''), false);
 });

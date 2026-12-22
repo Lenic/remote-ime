@@ -10,7 +10,8 @@
 //   计时    连按两次 C-g / Esc（doubleCancelMs）在客户端算，按截下那一刻的时间
 //   心跳    每 heartbeatMs 发 ping，连续 heartbeatMisses 次没回、或者按了键 keyTimeoutMs 还没回复，就判定断开
 //   中英    没有段时的中英状态按应用记（app.focus 问服务端这个应用进入时是什么，单按 Shift 切换时 app.lang 告诉它）；
-//           段里单按 Shift 只切这一段（seg.op toggleLang），不改应用的状态
+//           段里单按 Shift 只切这一段（seg.op toggleLang，光标左边的字母要不要转成中文由服务端定），不改应用的状态；
+//           段尾空格会让服务端把这一段切成英文，这两种都按回复里的语言在光标旁提示
 //   上下文  开段时读不到光标前文字，就发 lastCommit：上次提交的那段还有几个字在光标前（只按过 ← → 和段尾的退格时还算数，
 //           点了鼠标、按了别的键、换了应用就不算了，docs/architecture.md 6.2）
 //   撤回    上屏后 undoWindowMs 内连按退格，发 commit.undo 告诉服务端从末尾删了几个字（撤掉那部分学习）
@@ -124,6 +125,8 @@ public final class ImeClient {
         var at: TimeInterval
         /// 是不是按键（只有按键按 keyTimeoutMs 判断断开）
         var key: Bool
+        /// 段里单按 Shift：回复回来时不管语言变没变都提示一下
+        var toggle = false
     }
 
     private let makeTransport: () -> Transport
@@ -363,16 +366,19 @@ public final class ImeClient {
             break
         }
         guard let s = m.seq, let p = pending, s == p.seq else { return } // 过期的回复丢掉
+        let toggled = p.toggle
         pending = nil
         resuming = false
         switch m {
         case let .segState(_, segId, state):
             if seg?.id == segId {
-                let langChanged = seg!.state.lang != state.lang && !seg!.state.units.isEmpty
+                let langChanged = seg!.state.lang != state.lang
                 seg!.state = state
                 if langChanged { changed() }
                 seg!.resumed = false
                 seg!.owner?.show(state, config: config)
+                // 段的语言变了（单按 Shift、段尾空格后开始打英文）：先画段再提示，提示放在新的光标旁
+                if langChanged || toggled { onHint?(state.lang, link) }
             }
         case let .segCommitted(_, segId, text):
             if let cur = seg, cur.id == segId {
@@ -541,9 +547,8 @@ public final class ImeClient {
         }
         if let cur = seg {
             queue.append(.toggleSeg(segId: cur.id))
+            // 切成什么由服务端定（刚转成中文时再按是还原字母、仍是中文），回复回来再提示
             drain()
-            // 段的语言等服务端回了再变；先按切过去的提示
-            onHint?(cur.state.lang == .zh ? .en : .zh, link)
             return
         }
         mode = mode == .zh ? .en : .zh
@@ -628,7 +633,10 @@ public final class ImeClient {
             case let .detachedCommit(segId):
                 if online { request(.segOp(segId: segId, op: "commit", index: nil), key: false) }
             case let .toggleSeg(segId):
-                if online, seg?.id == segId, seg!.started { request(.segOp(segId: segId, op: "toggleLang", index: nil), key: true) }
+                if online, seg?.id == segId, seg!.started {
+                    request(.segOp(segId: segId, op: "toggleLang", index: nil), key: true)
+                    pending?.toggle = true
+                }
             case let .appFocus(app):
                 if online { request(.appFocus(app: app), key: false) }
             case let .appLang(app, lang):
@@ -693,7 +701,13 @@ public final class ImeClient {
     private func shownText(_ s: Seg) -> String {
         if !s.state.units.isEmpty { return s.state.text }
         var text = s.keys ?? ""
+        // 英文段还没发开段的消息：排在最前面的是开启键（反引号），只是引导符，不上屏
+        var skipLeader = s.lang == .en && !s.started
         for case let .key(p, id, _, _) in queue where id == s.id {
+            if skipLeader {
+                skipLeader = false
+                continue
+            }
             if let ch = p.printable, p.mods.isSubset(of: ["S"]) { text += ch }
         }
         return text

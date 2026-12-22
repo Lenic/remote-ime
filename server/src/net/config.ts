@@ -18,13 +18,14 @@ import { MAX_CONTEXT_CHARS } from './protocol.ts';
  * 数字键选候选、连按两次取消（cancel）、单按 Shift 切换中英（toggleLang）是固定的，不在表里配：
  * 数字键原样用 seg.key 发，服务端在出候选条时当选择；连按两次 undoLock 的键在 doubleCancelMs 内就发 cancel。
  */
-export type Keymap = Partial<Record<'right' | 'left' | 'start' | 'end' | 'candNext' | 'candPrev' | 'pageNext' | 'pagePrev'
+export type Keymap = Partial<Record<'right' | 'left' | 'wordLeft' | 'start' | 'end' | 'candNext' | 'candPrev' | 'pageNext' | 'pagePrev'
   | 'space' | 'deleteLeft' | 'deleteRight' | 'deleteWord' | 'undoLock' | 'commit', string[]>>;
 
 /** 默认键位表，按需求 5.2；不带修饰键的 ← → ↑ ↓ PageUp PageDown 是备用键（架构第 2 节）。 */
 export const DEFAULT_KEYMAP: Readonly<Required<Keymap>> = {
   right: ['M-f', '<right>'],
-  left: ['M-b', '<left>'],
+  left: ['<left>'],
+  wordLeft: ['M-b'],
   start: ['C-a'],
   end: ['C-e'],
   candNext: ['C-f', '<down>'],
@@ -58,6 +59,8 @@ export interface Config {
   perPage: number;
   /** 段内词间分隔符 */
   separator: string;
+  /** macOS：锁定的词前后加的一对符号 [左, 右]，各一个字符 */
+  lockMarks: [string, string];
   /** 客户端发心跳的间隔（毫秒） */
   heartbeatMs: number;
   /** 连续几次心跳没回就判定断开 */
@@ -91,7 +94,8 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
   contextChars: 50,
   macosMeta: 'command',
   perPage: DEFAULT_PER_PAGE,
-  separator: '·',
+  separator: 'ˌ', // U+02CC，画在两个字之间靠下的位置，比中点窄
+  lockMarks: ['‹', '›'], // U+2039、U+203A，窄，平时很少有人打
   heartbeatMs: 5000,
   heartbeatMisses: 2,
   keyTimeoutMs: 1000,
@@ -116,6 +120,7 @@ const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   macosMeta: (v) => v === 'command' || v === 'option',
   perPage: intIn(MIN_PER_PAGE, MAX_PER_PAGE),
   separator: oneChar,
+  lockMarks: (v) => Array.isArray(v) && v.length === 2 && v.every(oneChar),
   heartbeatMs: intIn(1000, 60_000),
   heartbeatMisses: intIn(1, 10),
   keyTimeoutMs: intIn(200, 10_000),
@@ -147,7 +152,7 @@ export function mergeConfig(patch: ConfigPatch): Config {
 
 /** 段状态机用到的那几项。 */
 export function segmentOptions(c: Config): SegmentOptions {
-  return { perPage: c.perPage, autoSpace: c.autoSpace, endPunct: c.endPunct };
+  return { perPage: c.perPage, autoSpace: c.autoSpace, endPunct: c.endPunct, englishKey: c.englishKey };
 }
 
 /** 配置存在 user.db 的 setting 表里；改了以后 changes 发出新配置。 */

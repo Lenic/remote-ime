@@ -86,7 +86,7 @@ final class FakeOwner: SegmentOwner {
 
     func contextBefore(max: Int) -> String? { context.map { String($0.suffix(max)) } }
     func show(_ state: SegmentState, config: Config) {
-        marked = Display.marked(state, separator: config.separator).text
+        marked = Display.marked(state, config: config).text
         shown = state.text
         events.append("show \(marked!)")
     }
@@ -111,7 +111,7 @@ func hz(_ text: String, _ keys: String, lock: Int? = nil) -> [String: Any] {
 }
 
 func stateMsg(_ seq: Int, _ segId: String, _ units: [[String: Any]], cursor: Int? = nil, candidates: [String]? = nil,
-              lang: String = "zh") -> [String: Any] {
+              lang: String = "zh", leader: String? = nil) -> [String: Any] {
     let text = units.map { $0["text"] as! String }.joined()
     var state: [String: Any] = ["units": units, "cursor": cursor ?? units.count, "lang": lang, "text": text]
     if let c = candidates {
@@ -119,6 +119,7 @@ func stateMsg(_ seq: Int, _ segId: String, _ units: [[String: Any]], cursor: Int
     } else {
         state["candidates"] = NSNull()
     }
+    if let l = leader { state["leader"] = l }
     return ["type": "seg.state", "seq": seq, "segId": segId, "state": state]
 }
 
