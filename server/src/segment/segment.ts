@@ -19,7 +19,7 @@
 import type { Candidate, SentenceDecoder } from '../engine/decoder.ts';
 import { paginate, DEFAULT_PER_PAGE } from '../engine/pages.ts';
 import { splitKeys, takesSemicolon } from '../engine/shuangpin.ts';
-import { convertSymbol, DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isPunctKey } from './punct.ts';
+import { convertSymbol, DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isHalfWidthSymbol, isPunctKey } from './punct.ts';
 
 export type Lang = 'zh' | 'en';
 
@@ -182,6 +182,8 @@ interface Layout {
 
 const HAN = /\p{Script=Han}/u;
 const ALNUM = /^[A-Za-z0-9]$/;
+/** ASCII 的符号（不是字母、数字、空格）。 */
+const SYMBOL = /^[!-/:-@[-`{-~]$/;
 
 /** 能当双拼键转换的项（段里 toggleLang 用）：没打完的键、英文字母和分号；别的返回 null。 */
 function codeKey(it: Item): string | null {
@@ -447,16 +449,16 @@ export class Segment {
   // ---------- 中英文跟着光标走（需求第 8 节，架构 2.3） ----------
 
   /**
-   * 光标停在 pos 时接下来打什么：左边是汉字、全角标点、没打完的双拼键是中文，英文字母、空格、半角符号是英文；
-   * 数字（含 3.14、10:30 里的点和冒号）整个跳过，看它前面；段首看这一段是怎么开始的。
+   * 光标停在 pos 时接下来打什么：左边是汉字、全角标点、没打完的双拼键是中文，英文字母、空格、别的半角符号是英文；
+   * 数字（含 3.14、10:30 里的点和冒号）和中文里也用半角的符号（5%、3-5）跳过，看它们前面；段首看这一段是怎么开始的。
    */
   private langAt(pos: number): Lang {
     let p = pos;
     while (p > 0) {
       const it = this.items[p - 1]!;
       if (it.kind !== 'en') return 'zh';
-      const inNumber = afterDigit(it) || (/^[.,:]$/.test(it.ch) && afterDigit(this.items[p - 2]));
-      if (!inNumber) return 'en';
+      const skip = afterDigit(it) || isHalfWidthSymbol(it.ch) || (/^[.,:]$/.test(it.ch) && afterDigit(this.items[p - 2]));
+      if (!skip) return 'en';
       p--;
     }
     return this.startLang;
@@ -465,18 +467,22 @@ export class Segment {
   /**
    * M-b：往左到词首（需求 5.2）。光标在词中间时先到这个词的词首，已经在词首就到左边那个词的词首。
    * 词按显示的分词（分隔符）算；一串连着的英文字符（不含空格）算一个词，没打完的键自己算一个；
-   * 标点和空格跳过，不停在它们前面（那里没有候选可改，设计选择）。
+   * 标点、空格和只有半角符号的一串（“你-我”的 -）跳过，不停在它们前面（那里没有候选可改，设计选择）。
    */
   private wordLeftOf(pos: number): number {
     const gap = (it: Item) => it.kind === 'punct' || (it.kind === 'en' && it.ch === ' ');
     let p = pos;
-    while (p > 0 && gap(this.items[p - 1]!)) p--;
-    if (p === 0) return 0;
-    const it = this.items[p - 1]!;
-    if (it.kind === 'syl') return this.layout().word[p - 1]![0];
-    if (it.kind === 'pending') return p - 1;
-    while (p > 0 && this.items[p - 1]!.kind === 'en' && !gap(this.items[p - 1]!)) p--;
-    return p;
+    for (;;) {
+      while (p > 0 && gap(this.items[p - 1]!)) p--;
+      if (p === 0) return 0;
+      const it = this.items[p - 1]!;
+      if (it.kind === 'syl') return this.layout().word[p - 1]![0];
+      if (it.kind === 'pending') return p - 1;
+      let start = p;
+      while (start > 0 && this.items[start - 1]!.kind === 'en' && !gap(this.items[start - 1]!)) start--;
+      if (this.items.slice(start, p).some((x) => x.kind === 'en' && !SYMBOL.test(x.ch))) return start;
+      p = start;
+    }
   }
 
   /** 段里没有内容了：段结束，没有东西上屏（设计选择）。 */

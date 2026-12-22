@@ -124,6 +124,24 @@ final class ImeClientTests: XCTestCase {
         t.reply(stateMsg(t.lastSeq, "s3", []))
         t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s3", "text": "。"])
 
+        // 中文状态下也是半角的符号：没有段时直接给应用，不开段（行首的 - 清单、# 标题）
+        let n = t.sent.count
+        owner.context = ""
+        for ch in ["-", "*", "#", "+", "=", "%", "&", "@", "|", "~"] {
+            XCTAssertFalse(client.handle(KeyInput(keyCode: 27, characters: ch, mods: []), owner: owner), ch)
+            XCTAssertFalse(client.handle(KeyInput(keyCode: 27, characters: ch, mods: [.shift]), owner: owner), ch)
+        }
+        XCTAssertFalse(client.hasSegment)
+        XCTAssertEqual(t.sent.count, n)
+        // 有段时照样截下，交给服务端
+        XCTAssertTrue(press("n"))
+        t.reply(stateMsg(t.lastSeq, "s4", [["kind": "pending", "text": "n"]]))
+        XCTAssertTrue(client.handle(KeyInput(keyCode: 27, characters: "-", mods: []), owner: owner))
+        XCTAssertEqual(t.last["key"] as? String, "-")
+        t.reply(stateMsg(t.lastSeq, "s4", [["kind": "pending", "text": "n"], ["kind": "en", "text": "-"]]))
+        press("RET")
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s4", "text": "n-"])
+
         // 反斜杠不是标点；英文状态下标点都给应用
         XCTAssertFalse(client.handle(KeyInput(keyCode: 42, characters: "\\", mods: []), owner: owner))
         client.mode = .en

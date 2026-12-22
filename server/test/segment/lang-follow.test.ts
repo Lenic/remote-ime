@@ -83,6 +83,19 @@ describe('移动或删除以后看光标左边', () => {
     assert.equal(at(seg('wo^a.b'), 3), 'en');
   });
 
+  test('中文里也用半角的符号和数字一样跳过：5%、3-5 后面还是中文，c++ 后面还是英文', () => {
+    for (const [s, want] of [['wo5%', 'zh'], ['wo3-5', 'zh'], ['wo-', 'zh'], ['wo^c++', 'en'], ['wo ok-', 'en'], ['wo -', 'en'], ['wo^a/b/', 'en'], ['wo^x_', 'en']] as const) {
+      const g = seg(s);
+      op(g, 'left', 'end');
+      assert.equal(lang(g), want, s);
+    }
+    // 打错一个字母马上删掉，还能接着打中文
+    const t = seg('wo5%x');
+    assert.equal(op(t, 'deleteLeft').lang, 'zh');
+    type(t, 'ni');
+    assert.equal(t.state().text, '我5%你');
+  });
+
   test('段首：中文开始的段是中文，反引号开始的是英文；Emacs 的 M-j 转来的算中文开始', () => {
     assert.equal(op(seg('nihk'), 'start').lang, 'zh');
     assert.equal(op(seg('nihk', { keys: 'wo' }), 'start').lang, 'zh');
@@ -256,13 +269,13 @@ test('随机按键：规则处处成立', () => {
   const expected = (s: SegmentState, start: Lang): Lang => {
     const left = s.units.slice(0, s.cursor);
     let text = left.map((u) => (u.kind === 'en' ? u.text : '中')).join('');
-    text = text.replace(/([0-9][.,:]?)+$/, '');
+    text = text.replace(/([0-9][.,:]?|[-*#+=%&@|~])+$/, '');
     const last = text.at(-1);
     return last === undefined ? start : last === '中' ? 'zh' : 'en';
   };
   let x = 20261222;
   const rnd = (n: number) => Math.floor(((x = (x * 48271) % 2147483647) / 2147483647) * n);
-  const keys = ['wo', 'xi', 'hr', 'ni', 'hk', 'nihk', 'xihr', 'w', ' ', ',', '1', '2', '3', 'A', '-', '.'];
+  const keys = ['wo', 'xi', '%', '/', 'hr', 'ni', 'hk', 'nihk', 'xihr', 'w', ' ', ',', '1', '2', '3', 'A', '-', '.'];
   const moves = ['left', 'right', 'wordLeft', 'start', 'end', 'deleteLeft', 'deleteRight'] as const;
   let checked = 0;
   let picked = 0;
