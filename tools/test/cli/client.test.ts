@@ -92,6 +92,8 @@ describe('命令行模拟客户端', () => {
       assert.equal(view(c), '|好·我');
       await press(c, 'C-e', 'DEL');
       assert.equal(view(c), '好|');
+      await press(c, 'SPC'); // 段尾第一个空格留在段里，第二个才提交
+      assert.equal(view(c), '好 |');
       await press(c, 'SPC');
       assert.equal(c.doc, '好');
     } finally {
@@ -118,7 +120,10 @@ describe('命令行模拟客户端', () => {
   test('反引号开英文段：空格照打，第二个空格提交；M-j 把左边的字母转成一段', async () => {
     const c = await connected();
     try {
-      await press(c, '`', ...keys('Hi'), 'SPC');
+      await press(c, '`');
+      assert.equal(view(c), '`|'); // 引导符：打了第二个字符就没有了
+      await press(c, ...keys('Hi'), 'SPC');
+      assert.equal(view(c), 'Hi |');
       assert.equal(c.seg?.state.lang, 'en');
       await press(c, 'SPC');
       assert.equal(c.doc, 'Hi');
@@ -127,6 +132,37 @@ describe('命令行模拟客户端', () => {
       assert.equal(c.doc, 'Hi ');
       await press(c, 'RET');
       assert.equal(c.doc, 'Hi 你好我');
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('段尾空格后打的是英文；C-\\ 把光标左边的字母和一个英文标点转成中文，再按还原；提交后回到中文', async () => {
+    const c = await connected();
+    try {
+      await press(c, ...keys('wo'), 'SPC', ...keys('ok,nihk'));
+      assert.equal(view(c), '我 ok,nihk|');
+      await press(c, 'C-\\');
+      assert.equal(c.seg!.state.text, '我 ok，你好');
+      assert.equal(c.seg!.state.lang, 'zh');
+      await press(c, 'C-\\');
+      assert.equal(view(c), '我 ok,nihk|');
+      await press(c, 'C-\\', 'C-\\', 'RET'); // 切到英文，再转一次
+      assert.equal(c.doc, '我 ok，你好');
+      assert.equal(c.mode, 'zh');
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('M-b 左移一个词，← 左移一个字', async () => {
+    const c = await connected();
+    try {
+      await press(c, ...keys('wonihk'), 'M-b');
+      assert.equal(view(c), '我·|你好');
+      await press(c, '<right>', '<right>', '<left>');
+      assert.equal(view(c), '我·你|好');
+      await press(c, 'C-g', 'C-g');
     } finally {
       c.stop();
     }

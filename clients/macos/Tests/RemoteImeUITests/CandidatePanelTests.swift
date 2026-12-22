@@ -96,6 +96,6 @@ final class SegmentInPanelTests: XCTestCase {
         var html: String?
         panel.evaluate("document.querySelector('.seg').innerHTML") { r, _ in html = r as? String }
         while html == nil && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-        XCTAssertEqual(html, #"<span class="lk">你</span><span class="ul sep">·</span><span class="caret"></span><span class="ul">好</span>"#)
+        XCTAssertEqual(html, #"<span class="lk">你</span><span class="ul sep">ˌ</span><span class="caret"></span><span class="ul">好</span>"#)
     }
 }

@@ -85,18 +85,18 @@ describe('架构第 8 节 user.db', () => {
       const h = make(new UserStore(path));
       const { text } = h.commit('wo', (s) => {
         s.op({ op: 'toggleLang' });
-        type(s, 'secret');
+        type(s, 'Secret');
         s.op({ op: 'toggleLang' });
         type(s, 'xihrtmqi,');
       });
-      assert.equal(text, '我 secret 喜欢天气，');
+      assert.equal(text, '我 Secret 喜欢天气，');
       h.store.close();
       const db = new DatabaseSync(path, { readOnly: true });
       const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((t) => t.name);
       db.close();
       assert.deepEqual(tables, ['app', 'hidden', 'meta', 'pair', 'setting', 'word']);
       const texts = allText(path);
-      assert.ok(!texts.some((t) => t.includes('secret') || t.includes('，') || t.includes('喜欢天气') || t.includes(text)));
+      assert.ok(!texts.some((t) => t.includes('Secret') || t.includes('，') || t.includes('喜欢天气') || t.includes(text)));
     });
   });
 

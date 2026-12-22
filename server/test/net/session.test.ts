@@ -66,6 +66,24 @@ describe('会话', () => {
     assert.equal(s.openSegments, 1);
   });
 
+  test('反引号开的英文段带引导符（配置 englishKey），重建后还在；段尾空格提交时上屏文字和学习都不含它', () => {
+    tc.config.set({ englishKey: '\\' });
+    try {
+      const send = driver(make());
+      assert.equal(stateOf(send({ type: 'seg.start', segId: 'l', lang: 'en' })).leader, '\\');
+      assert.equal(stateOf(send({ type: 'seg.resume', segId: 'l', lang: 'en', cursor: 0, units: [] })).leader, '\\');
+      assert.equal(stateOf(typeKeys(send, 'l', 'hi ')).leader, undefined);
+      const r = send({ type: 'seg.op', segId: 'l', op: 'space' });
+      assert.equal(r.type === 'seg.committed' && r.text, 'hi');
+      // 只有引导符时回车：没有东西上屏
+      send({ type: 'seg.start', segId: 'l2', lang: 'en' });
+      const e = send({ type: 'seg.op', segId: 'l2', op: 'commit' });
+      assert.equal(e.type === 'seg.committed' && e.text, '');
+    } finally {
+      tc.config.reset();
+    }
+  });
+
   test('提交时学习；上屏后退格撤回学习只认最近一次提交的那段', () => {
     const send = driver(make());
     const count = () => tc.core.store.word('xi huan', '喜欢')?.count ?? 0;

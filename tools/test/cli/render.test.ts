@@ -37,6 +37,14 @@ test('段：锁定的字粗下划线，分隔符在光标左边', () => {
   assert.equal(segmentText({ ...state, cursor: 3 }), '[张][三]·丰|');
 });
 
+test('英文段的引导符：段里还没有内容时画，光标在它后面', () => {
+  const empty: SegmentState = { units: [], cursor: 0, lang: 'en', candidates: null, text: '', leader: '`' };
+  assert.equal(segmentText(empty), '`|');
+  const { cells, cursorCell } = segmentCells(empty, 'ˌ');
+  assert.deepEqual(cells.map((c) => c.ch), ['`']);
+  assert.equal(cursorCell, 1);
+});
+
 test('候选条：页内序号、高亮反色、页码；竖排一行一个', () => {
   const [line] = candidateLines(state, false);
   assert.equal(strip(line!), '1.丰  2.风  1/2');
@@ -60,9 +68,9 @@ test('整屏：状态、文档接上段、候选条、说明，光标放在段�
   const text = strip(screen);
   assert.match(text, /\[中\] 已连接/);
   assert.match(text, /第一行/);
-  assert.match(text, /前面张三·丰/);
+  assert.match(text, /前面张三ˌ丰/);
   assert.match(text, /1\.丰  2\.风/);
-  // 文档从第 4 行开始，段在第 5 行；“前面张三·”占 9 列，光标在第 10 列
+  // 文档从第 4 行开始，段在第 5 行；“前面张三ˌ”占 9 列，光标在第 10 列
   assert.match(screen, /\x1b\[5;10H$/);
 });
 
@@ -72,8 +80,8 @@ test('整屏：文档光标在中间时段画在光标处，后面的文字接�
   setDoc(c, '前面后面', 2);
   c.seg = { id: 's1', state: { ...state, cursor: 3 } };
   const screen = renderScreen(c, 'ws://x', 80, 24);
-  assert.match(strip(screen), /前面张三·丰后面/);
-  // “前面张三·丰”占 11 列，光标在段尾，第 12 列；文档在第 4 行
+  assert.match(strip(screen), /前面张三ˌ丰后面/);
+  // “前面张三ˌ丰”占 11 列，光标在段尾，第 12 列；文档在第 4 行
   assert.match(screen, /\x1b\[4;12H$/);
   // 没有段时光标在文档光标处
   c.seg = null;

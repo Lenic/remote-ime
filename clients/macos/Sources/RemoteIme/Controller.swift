@@ -113,10 +113,10 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
             }
             return
         }
-        let m = Display.marked(state, separator: config.separator, style: Settings.lockStyle)
+        let m = Display.marked(state, config: config, style: Settings.lockStyle)
         let s = NSMutableAttributedString(string: m.text)
         for (i, r) in m.runs.enumerated() {
-            // 自己指定下划线（第 0 步画法 1）；粗线会让很多应用藏起光标，默认只用细线，锁定的词用〔〕标（Display.swift）
+            // 自己指定下划线（第 0 步画法 1）；粗线会让很多应用藏起光标，默认只用细线，锁定的词用一对符号标（Display.swift）
             let style: NSUnderlineStyle
             switch r.underline {
             case .none: style = []

@@ -134,7 +134,7 @@ final class ImeClientTests: XCTestCase {
         connect()
         press("n")
         t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
-        let cases: [(String, String)] = [("M-f", "right"), ("M-b", "left"), ("<left>", "left"), ("C-a", "start"),
+        let cases: [(String, String)] = [("M-f", "right"), ("M-b", "wordLeft"), ("<left>", "left"), ("C-a", "start"),
                                          ("C-f", "candNext"), ("M-n", "pageNext"), ("SPC", "space"), ("DEL", "deleteLeft"),
                                          ("C-d", "deleteRight")]
         for (k, op) in cases {
@@ -365,7 +365,7 @@ final class InterceptedKeyTests: XCTestCase {
         client.metaOverride = nil
         XCTAssertEqual(client.meta, .command)
         XCTAssertTrue(client.handleIntercepted(KeyInput(keyCode: 11, characters: "b", mods: [.command])))
-        XCTAssertEqual(t.last["op"] as? String, "left")
+        XCTAssertEqual(t.last["op"] as? String, "wordLeft")
         t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
         // ⌘ 是 M- 时 ⌥ 组合键段里不起作用，但还是吃掉
         let sent = t.sent.count
@@ -456,13 +456,72 @@ final class LangTests: XCTestCase {
         XCTAssertEqual(t.last["type"] as? String, "seg.start")
         t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
         XCTAssertEqual(t.last["op"] as? String, "toggleLang")
-        XCTAssertEqual(hints.last, "en")
+        XCTAssertEqual(hints.last, "zh", "切成什么听服务端的，回复回来才提示")
         t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "n"]], lang: "en"))
+        XCTAssertEqual(hints.last, "en")
         XCTAssertEqual(client.shownLang, .en)
         XCTAssertEqual(client.mode, .zh, "段里切换不改应用的状态")
         press("RET")
         t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s1", "text": "n"])
         XCTAssertEqual(client.shownLang, .zh)
+    }
+
+    /// 段尾空格后这一段是英文：提示一下“英”；单按 Shift 转成中文、再按还原字母（仍是中文），每次都提示一次。
+    func testHintFollowsSegmentLang() {
+        login()
+        client.focus(app: "a")
+        t.reply(["type": "app.lang", "seq": t.lastSeq, "app": "a", "lang": "zh"])
+        press("w")
+        t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "w"]]))
+        hints = []
+        press("o")
+        t.reply(stateMsg(t.lastSeq, "s1", [hz("我", "wo")]))
+        XCTAssertEqual(hints, [], "语言没变不提示")
+        press("SPC")
+        XCTAssertEqual(t.last["op"] as? String, "space")
+        let space: [[String: Any]] = [hz("我", "wo"), ["kind": "en", "text": " "]]
+        t.reply(stateMsg(t.lastSeq, "s1", space, lang: "en"))
+        XCTAssertEqual(hints, ["en"])
+        XCTAssertEqual(client.shownLang, .en)
+        press("n")
+        t.reply(stateMsg(t.lastSeq, "s1", space + [["kind": "en", "text": "n"]], lang: "en"))
+        press("i")
+        t.reply(stateMsg(t.lastSeq, "s1", space + [["kind": "en", "text": "n"], ["kind": "en", "text": "i"]], lang: "en"))
+        client.toggleLang()
+        t.reply(stateMsg(t.lastSeq, "s1", space + [hz("你", "ni")]))
+        XCTAssertEqual(hints, ["en", "zh"])
+        client.toggleLang()
+        t.reply(stateMsg(t.lastSeq, "s1", space + [["kind": "en", "text": "n"], ["kind": "en", "text": "i"]]))
+        XCTAssertEqual(hints, ["en", "zh", "zh"])
+        press("RET")
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s1", "text": "我 ni"])
+        XCTAssertEqual(client.shownLang, .zh, "上屏后回到应用的状态")
+        XCTAssertEqual(hints.count, 3, "段结束不提示")
+    }
+
+    /// 反引号引导符：段里没有内容时画出来，失焦或断线时按回车都不上屏。
+    func testLeaderIsShownButNeverCommitted() {
+        login()
+        press("`")
+        // 开段的回复还没回来就失焦：没有东西上屏
+        client.commitComposition(owner: owner)
+        XCTAssertEqual(owner.doc, "")
+        t.reply(stateMsg(t.lastSeq, "s1", [], lang: "en", leader: "`"))
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s1", "text": ""])
+        press("`")
+        t.reply(stateMsg(t.lastSeq, "s2", [], lang: "en", leader: "`"))
+        XCTAssertEqual(owner.marked, "`")
+        press("a")
+        t.reply(stateMsg(t.lastSeq, "s2", [["kind": "en", "text": "a"]], lang: "en"))
+        XCTAssertEqual(owner.marked, "a")
+        press("RET")
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s2", "text": "a"])
+        press("`")
+        t.reply(stateMsg(t.lastSeq, "s3", [], lang: "en", leader: "`"))
+        t.drop()
+        press("RET")
+        XCTAssertFalse(client.hasSegment)
+        XCTAssertEqual(owner.doc, "a")
     }
 
     func testToggleOffline() {
@@ -610,11 +669,18 @@ final class SegmentPayloadTests: XCTestCase {
         XCTAssertNil(o["candidates"])
         let seg = try XCTUnwrap(o["segment"] as? [String: Any])
         XCTAssertEqual(seg["cursor"] as? Int, 1)
-        XCTAssertEqual(seg["separator"] as? String, "·")
+        XCTAssertEqual(seg["separator"] as? String, "ˌ")
         let units = try XCTUnwrap(seg["units"] as? [[String: Any]])
         XCTAssertEqual(units[0]["locked"] as? Bool, true)
         XCTAssertNil(units[0]["sep"])
         XCTAssertEqual(units[1]["sep"] as? Bool, true)
         XCTAssertNil(units[1]["locked"])
+
+        // 英文段的引导符当一个单元画，光标在后面
+        let empty = try XCTUnwrap(Display.barPayload(SegmentState(lang: .en, leader: "`"), config: Config(), withSegment: true))
+        let e = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(empty.utf8)) as? [String: Any])
+        let s = try XCTUnwrap(e["segment"] as? [String: Any])
+        XCTAssertEqual((s["units"] as? [[String: Any]])?.first?["text"] as? String, "`")
+        XCTAssertEqual(s["cursor"] as? Int, 1)
     }
 }

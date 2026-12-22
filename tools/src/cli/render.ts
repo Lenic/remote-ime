@@ -1,7 +1,7 @@
 // 命令行模拟客户端的画面：一屏重画。和真实客户端的显示约定一致（docs/architecture.md 第 3 节）：
 //
 //   没锁定的字细下划线，锁定的字粗下划线（终端里分不出粗细，用加粗 + 下划线代替）
-//   词间画分隔符（配置 separator，默认中点），光标和分隔符在同一位置时光标画在分隔符右边
+//   词间画分隔符（配置 separator，默认 ˌ），光标和分隔符在同一位置时光标画在分隔符右边
 //   光标在段尾时不出中文候选条；高亮的候选反色
 //   状态颜色和 Emacs 的光标颜色一样：中文绿、英文蓝、断开红
 //   文档下面是日志（每个操作一行，查询结果也在这里），再下面是候选条和按键说明
@@ -52,11 +52,13 @@ export function segmentCells(state: SegmentState, separator: string): { cells: C
     const sgr = u.lockId !== undefined ? style.thick : style.thin;
     for (const ch of Array.from(u.text)) cells.push({ ch, sgr });
   });
+  // 英文段的引导符：段里还没有内容时画它，光标在它后面
+  for (const ch of Array.from(state.leader ?? '')) cells.push({ ch, sgr: style.dim });
   if (state.cursor >= state.units.length) cursorCell = cells.length;
   return { cells, cursorCell };
 }
 
-/** 段的纯文字画法（测试和日志用）：分隔符照画，光标是 |，锁定的字加方括号。 */
+/** 段的纯文字画法（测试和日志用）：分隔符固定写成 ·（不看配置），光标是 |，锁定的字加方括号。 */
 export function segmentText(state: SegmentState, separator = '·'): string {
   let s = '';
   state.units.forEach((u, i) => {
@@ -64,6 +66,7 @@ export function segmentText(state: SegmentState, separator = '·'): string {
     if (i === state.cursor) s += '|';
     s += u.lockId !== undefined ? `[${u.text}]` : u.text;
   });
+  s += state.leader ?? '';
   if (state.cursor >= state.units.length) s += '|';
   return s;
 }
@@ -83,8 +86,8 @@ export function candidateLines(state: SegmentState, vertical: boolean): string[]
 export const HELP = [
   '中文打字母开段  ` 英文段  M-j 转光标前的字母  C-\\ 切换中英  C-o 切换应用  C-q 查询  C-c 退出',
   '没有段时是文档的键：←→ C-b/C-f  C-a/C-e Home/End  退格 C-d Delete  回车换行',
-  '段内：M-f/M-b ←→ 移字  C-a/C-e 段首段尾  C-f/C-b ↑↓ 高亮  M-n/M-p PgDn/PgUp 翻页',
-  '      空格或数字选  回车提交  退格/C-d 删字  M-S-d 或 Shift+Delete 删词  C-g/Esc 撤销锁定',
+  '段内：M-f →/← 右/左移一字  M-b 左移一词  C-a/C-e 段首段尾  C-f/C-b ↑↓ 高亮  M-n/M-p PgDn/PgUp 翻页',
+  '      空格或数字选  段尾空格后打英文，再按空格提交  回车提交  退格/C-d 删字  M-S-d 或 Shift+Delete 删词  C-g/Esc 撤销锁定',
   '      连按两次 C-g 取消整段；断线时只有回车（按显示的上屏）和 C-g（取消）；M- 要 Option 当 Meta',
 ];
 

@@ -157,7 +157,7 @@ export interface SegStateMsg {
   state: SegmentState;
 }
 
-/** 段已提交：要上屏的最终文字（已加好中英间空格、去掉末尾空格）。 */
+/** 段已提交：要上屏的最终文字（已加好中英间空格；段尾按空格提交时不含最后那个空格）。 */
 export interface SegCommittedMsg {
   type: 'seg.committed';
   seq: number;
@@ -228,7 +228,7 @@ export type ServerMessage =
 // ---------- 检查收到的消息 ----------
 
 export const SEGMENT_OPS: ReadonlySet<SegmentOpName> = new Set<SegmentOpName>([
-  'right', 'left', 'start', 'end', 'candNext', 'candPrev', 'pageNext', 'pagePrev', 'space', 'pick',
+  'right', 'left', 'wordLeft', 'start', 'end', 'candNext', 'candPrev', 'pageNext', 'pagePrev', 'space', 'pick',
   'deleteLeft', 'deleteRight', 'deleteWord', 'undoLock', 'cancel', 'commit', 'toggleLang',
 ]);
 

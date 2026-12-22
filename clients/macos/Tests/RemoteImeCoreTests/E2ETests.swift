@@ -46,7 +46,7 @@ final class E2ETests: XCTestCase {
         press("w o x i h r")
         XCTAssertEqual(owner.shown, "我喜欢")
         // 应用里画的段带词间分隔符
-        XCTAssertEqual(owner.marked?.replacingOccurrences(of: "·", with: ""), "我喜欢")
+        XCTAssertEqual(owner.marked?.replacingOccurrences(of: "ˌ", with: ""), "我喜欢")
         press("RET")
         XCTAssertEqual(owner.doc, "我喜欢")
         XCTAssertFalse(client.hasSegment)
@@ -68,6 +68,8 @@ final class E2ETests: XCTestCase {
         wait("重连", 5) { client.link == .online && client.idle }
         press("h k")
         XCTAssertEqual(owner.shown, "你好")
+        press("SPC") // 段尾第一个空格留在段里，第二个才提交
+        XCTAssertEqual(owner.shown, "你好 ")
         press("SPC")
         XCTAssertEqual(owner.doc, "我喜欢你好")
 
@@ -89,9 +91,23 @@ final class E2ETests: XCTestCase {
 
         // 英文段
         press("`")
+        XCTAssertEqual(owner.marked, "`")
         press("A b")
         press("SPC SPC")
         XCTAssertEqual(owner.doc, "我喜欢你好我x你好Ab")
+
+        // 段尾空格后打英文，单按 Shift 把光标左边的字母和一个英文标点转成中文，再按还原
+        press("w o SPC o k , n i h k")
+        client.toggleLang()
+        wait("转换") { client.idle }
+        XCTAssertEqual(owner.shown, "我 ok，你好")
+        client.toggleLang()
+        wait("还原") { client.idle }
+        XCTAssertEqual(owner.shown, "我 ok,nihk")
+        XCTAssertEqual(client.shownLang, .zh)
+        press("M-b") // 按词左移
+        XCTAssertEqual(client.segmentState?.cursor, 2)
+        press("C-g C-g")
         client.stop()
     }
 }

@@ -80,7 +80,7 @@ describe('需求第 10 节 词间搭配', () => {
     const h = make();
     h.commit('wo,xihr', (s) => {
       s.op({ op: 'toggleLang' });
-      type(s, 'ok');
+      type(s, 'ok '); // 英文后面先打空格再切回中文，英文不会被转换
       s.op({ op: 'toggleLang' });
       type(s, 'tmqi');
     });
@@ -373,11 +373,11 @@ describe('架构第 3 节 上屏后按退格撤回学习', () => {
     const h = make();
     const { text, receipt } = h.commit('wo', (s) => {
       s.op({ op: 'toggleLang' });
-      type(s, 'ok');
+      type(s, 'OK'); // 有大写字母，切回中文时不转换
       s.op({ op: 'toggleLang' });
       type(s, 'xihrtmqi,');
     });
-    assert.equal(text, '我 ok 喜欢天气，');
+    assert.equal(text, '我 OK 喜欢天气，');
     h.learner.undo(receipt, 1); // 删掉“，”
     assert.deepEqual(rows(h.store).map((r) => r[1]), ['天气', '我', '喜欢']);
     h.learner.undo(receipt, 3); // 再删“天气”

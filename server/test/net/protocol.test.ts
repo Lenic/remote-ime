@@ -127,7 +127,8 @@ describe('配置', () => {
     assert.equal(c.contextChars, 50);
     assert.equal(c.macosMeta, 'command');
     assert.equal(c.perPage, 5);
-    assert.equal(c.separator, '·');
+    assert.equal(c.separator, 'ˌ');
+    assert.deepEqual(c.lockMarks, ['‹', '›']);
     assert.equal(c.heartbeatMs, 5000);
     assert.equal(c.heartbeatMisses, 2);
     assert.equal(c.keyTimeoutMs, 1000);
@@ -136,6 +137,8 @@ describe('配置', () => {
     assert.ok(c.panelApps.includes('com.mitchellh.ghostty'));
     assert.ok(c.panelApps.includes('com.apple.Terminal'));
     assert.deepEqual(c.keymap.deleteWord, ['M-S-d']);
+    assert.deepEqual(c.keymap.wordLeft, ['M-b']); // 按词左移；一个字一个字左移用 ←
+    assert.deepEqual(c.keymap.left, ['<left>']);
     assert.deepEqual(c.keymap.undoLock, ['C-g', '<escape>']);
   });
 
@@ -158,6 +161,8 @@ describe('配置', () => {
     assert.throws(() => cs.set({ nope: 1 } as never), /不认识的配置项/);
     assert.throws(() => checkConfig({ keymap: { fly: ['x'] } as never }), /keymap/);
     assert.throws(() => checkConfig({ separator: '··' }), /separator/);
+    checkConfig({ lockMarks: ['[', ']'] });
+    for (const bad of [['‹'], ['‹', ''], ['<<', '>>'], '‹›']) assert.throws(() => checkConfig({ lockMarks: bad as never }), /lockMarks/);
     assert.throws(() => checkConfig({ panelApps: ['ok', ''] }), /panelApps/);
     cs.set({ panelApps: ['com.example.term'] }); // 设置页（第 4 步）改应用名单
     assert.deepEqual(cs.get().panelApps, ['com.example.term']);

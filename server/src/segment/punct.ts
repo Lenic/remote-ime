@@ -43,6 +43,31 @@ export function fullWidth(ch: string, before: readonly string[]): string | null 
   return depth > 0 ? close : open;
 }
 
+/**
+ * 段里切换中英时能跟着转成全角的英文符号：在中文里当标点用的那些。
+ * - / + * # % _ 这类虽然在 TABLE 里也有全角，但英文里多半是词的一部分（c++、a/b、100%），不转。
+ */
+const CONVERTIBLE = new Set([...',.?!:;^~\'"()<>[]{}']);
+const HALF_OPEN: Readonly<Record<string, string>> = { ')': '(', '>': '<', ']': '[', '}': '{' };
+
+/**
+ * 段里切换中英时，英文符号 ch 转成的全角标点；不转的返回 null。half 是它左边段里的英文字符，full 是左边的全角标点。
+ * 右括号、引号在左边有没配对的半角的另一半时不转，免得一半全角一半半角（foo() 不变成 foo(）），设计选择。
+ */
+export function convertSymbol(ch: string, half: string, full: readonly string[]): string | null {
+  if (!CONVERTIBLE.has(ch)) return null;
+  const open = HALF_OPEN[ch];
+  if (open) {
+    let depth = 0;
+    for (const c of half) {
+      if (c === open) depth++;
+      else if (c === ch && depth > 0) depth--;
+    }
+    if (depth > 0) return null;
+  } else if ((ch === '"' || ch === "'") && half.split(ch).length % 2 === 0) return null;
+  return fullWidth(ch, full);
+}
+
 /** 段里的标点有没有没配对的左半边（引号或括号还没闭合）。 */
 export function hasUnclosed(puncts: readonly string[]): boolean {
   const depth = new Map<string, number>();

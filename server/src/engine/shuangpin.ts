@@ -35,6 +35,11 @@ export function isShuangpinKey(ch: string): boolean {
   return /^[a-z;]$/.test(ch);
 }
 
+/** first 后面跟分号是不是合法的音节（ing）：bing ping ming ding ting ning ling jing qing xing ying。 */
+export function takesSemicolon(first: string): boolean {
+  return first.length === 1 && 'bpmdtnljqxy'.includes(first);
+}
+
 /** 全拼音节（无调，ü 记 v）→ 微软双拼两键；不认识的音节返回 null。 */
 export function encodeSyllable(py: string): string | null {
   const zero = ZERO_INITIAL[py];

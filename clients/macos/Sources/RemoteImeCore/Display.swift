@@ -1,10 +1,10 @@
 // 段在应用里怎么画（docs/architecture.md 第 3 节“段的显示样式”）：用系统的 marked text。
-// 词间分隔符（配置 separator，默认中点）画在 sep 的单元前面，光标和分隔符在同一位置时，
+// 词间分隔符（配置 separator，默认 ˌ）画在 sep 的单元前面，光标和分隔符在同一位置时，
 // 光标画在分隔符右边（表示光标在下一个词的开头）。
 //
 // 锁定的字怎么标（LockStyle）：原来是没锁定细线、锁定粗线，真机上发现只要段里有粗线（或者段分成几节），
 // 应用就把光标藏起来（输入法的约定里粗线那节是“正在转换的一节”，代替光标）。所以默认改成整段一条细线、
-// 不分节，锁定的词用〔〕括起来；另两种留着在真机上对照（clients/macos/README.md 2 节）。
+// 不分节，锁定的词用一对符号（配置 lockMarks，默认 ‹›）括起来；另两种留着在真机上对照（clients/macos/README.md 2 节）。
 //
 // 这里只算文字、每一段用哪种下划线、光标在第几个 UTF-16 单位（NSRange 用的单位）；AppKit 的属性在外壳里加。
 
@@ -12,16 +12,14 @@ import Foundation
 
 /// 锁定的字在应用里怎么标。
 public enum LockStyle: String, CaseIterable, Sendable {
-    /// 整段细线、不分节，锁定的词用〔〕括起来（默认）
+    /// 整段细线、不分节，锁定的词用一对符号括起来（默认）
     case brackets
-    /// 整段前后加〔〕，没锁定的字不画线，锁定的字细线
+    /// 整段前后加这对符号，没锁定的字不画线，锁定的字细线
     case segment
     /// 原来的画法：没锁定细线、锁定粗线，按词分节（段里有粗线时很多应用不画光标）
     case thick
 
     public static let `default` = LockStyle.brackets
-    public static let open = "〔"
-    public static let close = "〕"
 }
 
 public struct MarkedText: Equatable, Sendable {
@@ -47,7 +45,15 @@ public struct MarkedText: Equatable, Sendable {
 }
 
 public enum Display {
-    public static func marked(_ state: SegmentState, separator: String, style: LockStyle = .default) -> MarkedText {
+    public static func marked(_ state: SegmentState, config: Config, style: LockStyle = .default) -> MarkedText {
+        let separator = config.separator
+        let (open, close) = (config.lockMarks[0], config.lockMarks[1])
+        // 英文段刚用反引号打开、还没有内容：只画引导符，光标在它后面
+        if state.units.isEmpty, let leader = state.leader {
+            let n = (leader as NSString).length
+            return MarkedText(text: leader, runs: [.init(location: 0, length: n, locked: false, underline: .thin)],
+                              cursor: n, clauses: false)
+        }
         var text = ""
         var runs: [MarkedText.Run] = []
         var cursor: Int?
@@ -78,23 +84,23 @@ public enum Display {
         }
 
         let units = state.units
-        if style == .segment && !units.isEmpty { append(LockStyle.open, key: nil) }
+        if style == .segment && !units.isEmpty { append(open, key: nil) }
         for (i, u) in units.enumerated() {
             let prev = i > 0 ? units[i - 1].lockId : nil
             let closes = style == .brackets && prev != nil && prev != u.lockId
             let opens = style == .brackets && u.lockId != nil && u.lockId != prev
-            // 前一个锁定词到这里结束：先收口（光标在它后面时画在〕右边）
-            if closes { append(LockStyle.close, key: prev) }
-            // 分隔符本身不属于哪个词，画没锁定的样子；挨着〔〕时不画（括号已经分开了）
+            // 前一个锁定词到这里结束：先收口（光标在它后面时画在右符号的右边）
+            if closes { append(close, key: prev) }
+            // 分隔符本身不属于哪个词，画没锁定的样子；挨着锁定的符号时不画（已经分开了，也省地方）
             if u.sep == true && !closes && !opens { append(separator, key: nil) }
             if i == state.cursor { cursor = pos }
-            if opens { append(LockStyle.open, key: u.lockId) }
+            if opens { append(open, key: u.lockId) }
             append(u.text, key: u.lockId)
         }
-        if style == .brackets, let last = units.last?.lockId { append(LockStyle.close, key: last) }
-        // 光标在段尾：画在最后的〕后面；整段括起来时画在结尾的〕前面
+        if style == .brackets, let last = units.last?.lockId { append(close, key: last) }
+        // 光标在段尾：画在最后的右符号后面；整段括起来时画在结尾的右符号前面
         let end = cursor ?? pos
-        if style == .segment && !units.isEmpty { append(LockStyle.close, key: nil) }
+        if style == .segment && !units.isEmpty { append(close, key: nil) }
         // brackets 整段同一种细线：并成一段，免得应用当成好几节
         if style == .brackets, !runs.isEmpty {
             runs = [.init(location: 0, length: pos, locked: runs.contains { $0.locked }, underline: .thin)]
@@ -125,14 +131,21 @@ extension Display {
             return nil
         }
         if withSegment {
+            var units = state.units.map { u -> [String: Any] in
+                var d: [String: Any] = ["text": u.text]
+                if u.locked { d["locked"] = true }
+                if u.sep == true { d["sep"] = true }
+                return d
+            }
+            var cursor = state.cursor
+            // 引导符当一个单元画，光标在它后面
+            if units.isEmpty, let leader = state.leader {
+                units = [["text": leader]]
+                cursor = 1
+            }
             o["segment"] = [
-                "units": state.units.map { u -> [String: Any] in
-                    var d: [String: Any] = ["text": u.text]
-                    if u.locked { d["locked"] = true }
-                    if u.sep == true { d["sep"] = true }
-                    return d
-                },
-                "cursor": state.cursor,
+                "units": units,
+                "cursor": cursor,
                 "separator": config.separator,
             ] as [String: Any]
         }
