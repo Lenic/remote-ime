@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 
 import { barHtml, escapeHtml, segmentHtml } from '../../web/bar-render.js';
+import { SETTINGS_PATH, WEB_FILES, WEB_PREFIX } from '../../src/net/index.ts';
 import { startTestServer, type TestServer } from './fixtures.ts';
 
 describe('网页', () => {
@@ -36,8 +37,30 @@ describe('网页', () => {
     assert.equal(await head.text(), '');
   });
 
+  test('设置页：每个文件都取得到，页面带内容安全策略，页面引用的文件都在白名单里', async () => {
+    for (const [name, { type }] of Object.entries(WEB_FILES)) {
+      const r = await fetch(`${base}${WEB_PREFIX}${name}`);
+      assert.equal(r.status, 200, name);
+      assert.equal(r.headers.get('content-type'), type, name);
+      const text = await r.text();
+      if (name.startsWith('vendor/')) continue;
+      // import 和 src、href 都是相对路径，指到的文件服务端都给；不引用外面的脚本，断网也能用
+      for (const [, ref] of text.matchAll(/(?:from |<script[^>]* src=|<link[^>]* href=)['"]([^'"]+)['"]/g)) {
+        if (ref!.startsWith('data:')) continue;
+        const target = new URL(ref!, `http://x${WEB_PREFIX}${name}`);
+        assert.equal(target.host, 'x', `${name} 引用了外面的 ${ref}`);
+        assert.ok(target.pathname.slice(WEB_PREFIX.length) in WEB_FILES, `${name} 引用的 ${ref} 不在白名单里`);
+      }
+    }
+    const page = await fetch(`${base}${SETTINGS_PATH}`);
+    const csp = page.headers.get('content-security-policy') ?? '';
+    assert.match(csp, /script-src 'self'/);
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.match(await (await fetch(`${base}/web/vendor/preact-htm.js`)).text(), /as html,/);
+  });
+
   test('只提供白名单里的文件', async () => {
-    for (const p of ['/web/', '/web/README.md', '/web/bar-render.d.ts', '/web/../package.json', '/web/%2e%2e/package.json', '/web/nope.html']) {
+    for (const p of ['/web/', '/web/settings/', '/web/settings/nope.js', '/web/vendor/package.json', '/web/README.md', '/web/bar-render.d.ts', '/web/../package.json', '/web/%2e%2e/package.json', '/web/nope.html']) {
       const r = await fetch(`${base}${p}`);
       // 路径里的 ../ 会被 fetch 规范化掉，变成 /package.json，那时回的是一行字，也不是文件内容
       assert.ok(r.status === 404 || !(await r.text()).includes('"name"'), p);

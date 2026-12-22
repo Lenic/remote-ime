@@ -263,6 +263,8 @@ final class BarPayloadTests: XCTestCase {
         XCTAssertEqual(Display.barPageURL(webSocket: URL(string: "wss://host:9/x?y=1")!)?.absoluteString,
                        "https://host:9/web/bar.html")
         XCTAssertNil(Display.barPageURL(webSocket: URL(string: "http://host")!))
+        XCTAssertEqual(Display.settingsPageURL(webSocket: URL(string: "ws://127.0.0.1:17321")!)?.absoluteString,
+                       "http://127.0.0.1:17321/web/settings.html")
     }
 }
 

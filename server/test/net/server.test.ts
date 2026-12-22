@@ -150,6 +150,21 @@ describe('WebSocket 服务器：配置推送、空闲断开、消息上限、日
     }
   });
 
+  test('连着的时候改心跳配置：按新的间隔重新计时', async () => {
+    const ts = await startTestServer();
+    try {
+      ts.config.set({ heartbeatMs: 1000, heartbeatMisses: 1 });
+      const s = await TestSocket.login(ts.url);
+      ts.config.set({ heartbeatMs: 1500 }); // 从 2 秒断开变成 3 秒
+      assert.equal((await s.next()).type, 'config');
+      const t0 = Date.now();
+      assert.equal((await s.closed).code, CLOSE_CODES.idle);
+      assert.ok(Date.now() - t0 >= 2700, `${Date.now() - t0}`);
+    } finally {
+      await ts.stop();
+    }
+  });
+
   test('单条消息超过 64 KB 断开连接', async () => {
     const ts = await startTestServer();
     try {

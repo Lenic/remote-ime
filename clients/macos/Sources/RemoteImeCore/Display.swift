@@ -153,15 +153,21 @@ extension Display {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// 候选条页面的地址：和 WebSocket 同一个主机和端口，ws 换成 http、wss 换成 https。
-    public static func barPageURL(webSocket url: URL) -> URL? {
+    /// 候选条页面的地址。
+    public static func barPageURL(webSocket url: URL) -> URL? { pageURL("/web/bar.html", webSocket: url) }
+
+    /// 设置页的地址，用浏览器打开。
+    public static func settingsPageURL(webSocket url: URL) -> URL? { pageURL("/web/settings.html", webSocket: url) }
+
+    /// 服务端上一个网页的地址：和 WebSocket 同一个主机和端口，ws 换成 http、wss 换成 https。
+    private static func pageURL(_ path: String, webSocket url: URL) -> URL? {
         guard var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         switch c.scheme?.lowercased() {
         case "ws": c.scheme = "http"
         case "wss": c.scheme = "https"
         default: return nil
         }
-        c.path = "/web/bar.html"
+        c.path = path
         c.query = nil
         c.fragment = nil
         return c.url

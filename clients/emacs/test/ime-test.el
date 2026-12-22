@@ -369,6 +369,32 @@
     (ime-test--key "C-j")
     (should (equal (alist-get 'op (ime-test--last)) "commit"))))
 
+(ert-deftest ime-test-config-push-restarts-heartbeat ()
+  "在设置页改了心跳间隔：马上按新的间隔计时，不用重新连接。"
+  (ime-test--with
+    (ime-test--login)
+    (let ((timer ime--heartbeat-timer)
+          (config (copy-tree ime-test--config)))
+      (setf (alist-get 'separator config) "/")
+      (ime-test--server `((type . "config") (config . ,config)))
+      (should (eq ime--heartbeat-timer timer)) ; 改别的不动心跳
+      (setf (alist-get 'heartbeatMs config) 20000)
+      (ime-test--server `((type . "config") (config . ,config)))
+      (should-not (eq ime--heartbeat-timer timer))
+      (should (= (timer--repeat-delay ime--heartbeat-timer) 20.0)))))
+
+(ert-deftest ime-test-open-settings ()
+  (let (opened)
+    (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (setq opened url))))
+      (let ((ime-server-url "ws://127.0.0.1:17321"))
+        (ime-open-settings)
+        (should (equal opened "http://127.0.0.1:17321/web/settings.html")))
+      (let ((ime-server-url "wss://host:9/x?y=1"))
+        (ime-open-settings)
+        (should (equal opened "https://host:9/web/settings.html")))
+      (let ((ime-server-url "http://host"))
+        (should-error (ime-open-settings) :type 'user-error)))))
+
 ;;;; 断线
 
 (ert-deftest ime-test-offline-enter-commits-copy ()

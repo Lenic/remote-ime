@@ -15,7 +15,7 @@ import { parseArgs } from 'node:util';
 import { openCore } from './core.ts';
 import { defaultDataDir } from './data-dir.ts';
 import { SYSDICT_FILE } from './engine/index.ts';
-import { ConfigStore, DEFAULT_HOST, DEFAULT_PORT, hasPassword, MIN_PASSWORD_LENGTH, setPassword, startServer } from './net/index.ts';
+import { ConfigStore, DEFAULT_HOST, DEFAULT_PORT, hasPassword, MIN_PASSWORD_LENGTH, setPassword, SETTINGS_PATH, startServer } from './net/index.ts';
 import { promptHidden } from './prompt.ts';
 
 const USAGE = `用法：pnpm server [--data-dir <目录>] [--host <地址>] [--port <端口>] [--set-password]`;
@@ -68,7 +68,9 @@ async function main(): Promise<void> {
     }
     const config = new ConfigStore(core.store);
     const server = await startServer({ core, config, host: values.host, port });
-    console.error(`[remote-ime] 已启动：ws://${server.host}:${server.port}，数据目录 ${dataDir}，加载 ${Math.round(performance.now() - t)} 毫秒`);
+    const at = `${server.host.includes(':') ? `[${server.host}]` : server.host}:${server.port}`;
+    console.error(`[remote-ime] 已启动：ws://${at}，数据目录 ${dataDir}，加载 ${Math.round(performance.now() - t)} 毫秒`);
+    console.error(`[remote-ime] 设置页：http://${at}${SETTINGS_PATH}`);
 
     let stopping = false;
     const stop = async () => {

@@ -1,8 +1,8 @@
-// 网页（docs/architecture.md 第 1、3 节）：和 WebSocket 共用一个端口，文件在 server/web/ 下。
-// 现在只有 macOS 客户端的候选条（bar.html 和它用的 bar-render.js）；设置页在第 4 步加。
+// 网页（docs/architecture.md 第 1、3 节）：和 WebSocket 共用一个端口，文件在 server/web/ 下：
+// macOS 客户端的候选条（bar.html 和它用的 bar-render.js）和设置页（settings.html 和 settings/ 下的文件）。
 //
 // 只提供白名单里的文件，不按路径去读磁盘，免得 ../ 这类路径读到别的文件。
-// 每次请求都重读文件（很小），改了页面刷新就生效；Cache-Control: no-cache 让 WebKit 每次加载都问一次。
+// 每次请求都重读文件（很小），改了页面刷新就生效；Cache-Control: no-cache 让浏览器每次加载都问一次。
 
 import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -10,21 +10,48 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 /** 网页的 URL 前缀：http://127.0.0.1:17321/web/bar.html */
 export const WEB_PREFIX = '/web/';
 
-/** 能提供的文件和类型。 */
-export const WEB_FILES: Readonly<Record<string, string>> = {
-  'bar.html': 'text/html; charset=utf-8',
-  'bar-render.js': 'text/javascript; charset=utf-8',
-};
+/** 设置页的路径。 */
+export const SETTINGS_PATH = `${WEB_PREFIX}settings.html`;
+
+const HTML = 'text/html; charset=utf-8';
+const JS = 'text/javascript; charset=utf-8';
+const CSS = 'text/css; charset=utf-8';
 
 const WEB_DIR = new URL('../../web/', import.meta.url);
+const local = (name: string) => new URL(name, WEB_DIR);
+
+/** 能提供的文件：URL 里的名字 → 类型和磁盘上的位置。 */
+export const WEB_FILES: Readonly<Record<string, { type: string; file: URL }>> = {
+  'bar.html': { type: HTML, file: local('bar.html') },
+  'bar-render.js': { type: JS, file: local('bar-render.js') },
+  'settings.html': { type: HTML, file: local('settings.html') },
+  'settings/style.css': { type: CSS, file: local('settings/style.css') },
+  'settings/app.js': { type: JS, file: local('settings/app.js') },
+  'settings/api.js': { type: JS, file: local('settings/api.js') },
+  'settings/login.js': { type: JS, file: local('settings/login.js') },
+  'settings/config.js': { type: JS, file: local('settings/config.js') },
+  'settings/fields.js': { type: JS, file: local('settings/fields.js') },
+  // Preact 和 htm 合在一起的一个文件，在 pnpm 装的 htm 包里，原样发给浏览器（server/web/README.md）
+  'vendor/preact-htm.js': { type: JS, file: new URL(import.meta.resolve('htm/preact/standalone')) },
+};
+
+/**
+ * 设置页的内容安全策略：脚本、样式、请求都只能是服务端自己的，不能被别的网页嵌进框里。
+ * 就算哪天页面里混进了别人的内容，也跑不了外来的脚本、发不出数据。
+ */
+const SETTINGS_HEADERS = {
+  'content-security-policy':
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'referrer-policy': 'no-referrer',
+};
 
 /** 处理一个 HTTP 请求；不是 /web/ 下的路径返回 false，交给别的处理。 */
 export async function serveWeb(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   const path = new URL(req.url ?? '/', 'http://x').pathname;
   if (!path.startsWith(WEB_PREFIX)) return false;
   const name = path.slice(WEB_PREFIX.length);
-  const type = Object.hasOwn(WEB_FILES, name) ? WEB_FILES[name] : undefined;
-  if (!type) {
+  const entry = Object.hasOwn(WEB_FILES, name) ? WEB_FILES[name] : undefined;
+  if (!entry) {
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
     res.end('没有这个页面\n');
     return true;
@@ -36,17 +63,18 @@ export async function serveWeb(req: IncomingMessage, res: ServerResponse): Promi
   }
   let body: Buffer;
   try {
-    body = await readFile(new URL(name, WEB_DIR));
+    body = await readFile(entry.file);
   } catch {
     res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
     res.end('读不到页面文件\n');
     return true;
   }
   res.writeHead(200, {
-    'content-type': type,
+    'content-type': entry.type,
     'content-length': body.length,
     'cache-control': 'no-cache',
     'x-content-type-options': 'nosniff',
+    ...(path === SETTINGS_PATH ? SETTINGS_HEADERS : {}),
   });
   res.end(req.method === 'HEAD' ? undefined : body);
   return true;

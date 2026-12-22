@@ -6,7 +6,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 状态 | 新版从头重写中：第 0 步原型、第 1 步服务端核心已完成；第 2 步 Emacs 客户端的代码已做完，等真机试用；第 3 步 macOS 客户端的代码已做完，等真机试用 |
+| 状态 | 新版从头重写中：第 0 步原型、第 1 步服务端核心已完成；第 2 步 Emacs 客户端已做完、在用；第 3 步 macOS 客户端已做完、在用；第 4 步做了设置页的登录和配置 |
 | 本文职责 | 总览、目录结构、开发命令、许可证和数据署名 |
 | 细节去向 | 需求、架构、实测报告见 [docs/](docs/README.md)；协作约定见 [CONTRIBUTING.md](CONTRIBUTING.md) |
 
@@ -27,6 +27,7 @@
 | 2026-12-21 | 状态改为 macOS 客户端做到第 3 个 PR |
 | 2026-12-21 | 状态改为 macOS 客户端做到第 4 个 PR |
 | 2026-12-21 | 状态改为 macOS 客户端做完；3.6 指向第一次真机试用的步骤 |
+| 2026-12-22 | 状态加上第 4 步；第 3 节加“设置页” |
 
 ## 目录
 
@@ -133,6 +134,14 @@ pnpm bench    # 起一个服务端，把评测的 311 句一个键一个键地�
 ### 3.6 macOS 客户端
 
 第一次在真机上试的步骤、编译安装和用法见 [clients/macos/README.md](clients/macos/README.md)：要 Xcode 或命令行工具，`clients/macos/build.sh` 编译、`install.sh` 装进 `~/Library/Input Methods`，先 `pnpm server`，再在输入法菜单里选 remote-ime、设好密码。在 macOS 上 `pnpm test` 会顺带跑它的 Swift 单元测试和连真服务端的端到端测试；CI 有一个单独的 macOS 任务。
+
+### 3.7 设置页
+
+服务端开着时，用浏览器打开 `http://127.0.0.1:17321/web/settings.html`（`pnpm server` 启动时会打印这个地址），用服务端密码登录。macOS 的输入法菜单里有“打开设置页”，Emacs 里是 `M-x ime-open-settings`。
+
+- **改配置**：改一项存一项，所有客户端马上生效，正在打的那一段不变。现在能改显示、输入、段里的按键和连接这几类；用户词库、每个应用的设置、导出导入在后面的 PR。
+- **改页面**：没有打包，改完存盘、刷新浏览器就能看到，见 [server/web/README.md](server/web/README.md)。
+- **测试**：`pnpm test` 会用本机的 Chrome（无界面、临时的用户目录）把页面点一遍，没装 Chrome 就跳过；`CHROME_PATH` 可以指定别的位置。
 
 ## 4. 许可证和数据署名
 

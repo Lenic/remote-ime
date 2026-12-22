@@ -1,5 +1,6 @@
 // 连接层（docs/architecture.md 第 1、3、6.3、7 节）：一个 HTTP 服务器、一个端口，WebSocket 升级在同一个端口上
-// （网页在 /web/ 下，见 web.ts）。RxJS 只用在这一层：
+// （网页在 /web/ 下，见 web.ts；设置页的接口在 /api/ 下，见 api.ts）。浏览器里别的网页发来的请求在这里先挡掉
+// （origin.ts）。RxJS 只用在这一层：
 //
 //   每个连接收到的帧是一个流：第一帧必须是 hello（helloTimeoutMs 内），之后 concatMap 按顺序交给 Session
 //   空闲超时：客户端每 heartbeatMs 发一次 ping，超过 heartbeatMs × (heartbeatMisses + 1) 什么都没收到就断开
@@ -8,15 +9,17 @@
 // 段状态机、引擎和学习是同步的，消息一到就算完回复，所以同一个连接上的回复和请求顺序一致。
 // 日志只记连接、登录、断开，不记任何按键和上屏文字。
 
-import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { concatMap, Observable, of, share, skip, Subscription, take, timeout } from 'rxjs';
+import { concatMap, distinctUntilChanged, map, Observable, of, share, skip, Subscription, switchMap, take, timeout } from 'rxjs';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 
 import type { Core } from '../core.ts';
+import { handleApi, WebSessions } from './api.ts';
 import { checkPassword, Lockout } from './auth.ts';
 import type { Config, ConfigStore } from './config.ts';
+import { checkHost, isLoopback } from './origin.ts';
 import {
   MAX_MESSAGE_BYTES, parseClientMessage, PROTOCOL_VERSION, ProtocolError,
   type HelloErrCode, type HelloMsg, type ServerMessage,
@@ -68,11 +71,6 @@ export interface ImeServer {
   close(): Promise<void>;
 }
 
-/** 只在本机的地址。别的地址要 TLS（第 4 步），现在不让监听。 */
-export function isLoopback(host: string): boolean {
-  return host === 'localhost' || host === '::1' || /^127\.\d+\.\d+\.\d+$/.test(host);
-}
-
 const send = (ws: WebSocket, m: ServerMessage) => {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m));
 };
@@ -87,19 +85,33 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
   const helloTimeoutMs = opts.helloTimeoutMs ?? HELLO_TIMEOUT_MS;
   const { core, config } = opts;
 
+  const sessions = new WebSessions(opts.now ? { now: opts.now } : {});
+  const api = { store: core.store, config, lockout, sessions, log, server: { name: SERVER_NAME, version: SERVER_VERSION } };
+  const text = (res: ServerResponse, status: number, line: string) => {
+    res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end(`${line}\n`);
+  };
   const http: Server = createServer((req, res) => {
-    // /web/ 下是网页（候选条；设置页在第 4 步），别的路径只回一行字
-    serveWeb(req, res).then((done) => {
-      if (done) return;
-      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end(`${SERVER_NAME} ${SERVER_VERSION}：WebSocket 协议版本 ${PROTOCOL_VERSION}\n`);
-    }, (err: unknown) => {
-      log(`网页出错：${err instanceof Error ? err.message : String(err)}`);
-      if (!res.headersSent) res.writeHead(500);
-      res.end();
-    });
+    const bad = checkHost(req);
+    if (bad) return text(res, 403, bad);
+    // /api/ 是设置页的接口，/web/ 下是网页（候选条、设置页），别的路径只回一行字
+    handleApi(req, res, api)
+      .then((done) => done || serveWeb(req, res))
+      .then((done) => {
+        if (!done) text(res, 200, `${SERVER_NAME} ${SERVER_VERSION}：WebSocket 协议版本 ${PROTOCOL_VERSION}`);
+      })
+      .catch((err: unknown) => {
+        log(`网页出错：${err instanceof Error ? err.message : String(err)}`);
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      });
   });
-  const wss = new WebSocketServer({ server: http, maxPayload: MAX_MESSAGE_BYTES });
+  const wss = new WebSocketServer({
+    server: http,
+    maxPayload: MAX_MESSAGE_BYTES,
+    // 浏览器发起的 WebSocket 一定带 Origin，各客户端都不带：带了就是网页，不让连，免得别的网页来试密码、把客户端也锁在外面
+    verifyClient: ({ req }: { req: IncomingMessage }) => !checkHost(req) && req.headers.origin === undefined,
+  });
   const live = new Set<{ ws: WebSocket; sub: Subscription; session: Session | null }>();
   let nextId = 1;
 
@@ -171,8 +183,13 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
       );
       // 空闲超时：心跳停了就断开（客户端那边按自己的规则判定断开、自动重连）
       const idleMs = (c: Config) => c.heartbeatMs * (c.heartbeatMisses + 1);
+      // 心跳的配置改了就按新的间隔重新计时，客户端收到推送也会跟着改
       conn.sub.add(
-        frames$.pipe(timeout({ each: idleMs(config.get()) })).subscribe({
+        config.changes.pipe(
+          map(idleMs),
+          distinctUntilChanged(),
+          switchMap((ms) => frames$.pipe(timeout({ each: ms }))),
+        ).subscribe({
           error: () => {
             log(`${who}超过 ${idleMs(config.get()) / 1000} 秒没有消息，断开`);
             ws.close(CLOSE_CODES.idle, 'idle');
