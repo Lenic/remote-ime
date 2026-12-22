@@ -504,7 +504,8 @@ public final class ImeClient {
         return nil
     }
 
-    /// 数字后面的 . , : 原样输入（3.14、1,000、10:30），和段里的规则一样（服务端 literalAfterDigit）。
+    /// 没有段时，数字后面的 . , : 原样输入（3.14、1,000、10:30），不开段。段里的规则更细（逗号、冒号看左右两边，
+    /// 句号再按一次换成“。”），但没有段时数字和标点已经进了应用，不一定改得回来（需求第 7 节）。
     /// 光标前读不到时，看上一个放给应用的键是不是数字。
     private func literalAfterDigit(_ press: KeyPress, owner: SegmentOwner) -> Bool {
         guard let ch = press.printable, [".", ",", ":"].contains(ch) else { return false }

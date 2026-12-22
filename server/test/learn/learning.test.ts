@@ -385,4 +385,16 @@ describe('架构第 3 节 上屏后按退格撤回学习', () => {
     h.learner.undo(receipt, 6); // 再删“喜欢”和它前面自动加的空格
     assert.deepEqual(rows(h.store).map((r) => r[1]), ['我']);
   });
+
+  test('数字和符号的一串两边都加了空格，退格数到哪里照样对得上', () => {
+    const h = make();
+    const { text, receipt } = h.commit('wo', (s) => type(s, '5%xihrtmqi'));
+    assert.equal(text, '我 5% 喜欢天气');
+    h.learner.undo(receipt, 2); // 删掉“天气”
+    assert.deepEqual(rows(h.store).map((r) => r[1]), ['我', '喜欢']);
+    h.learner.undo(receipt, 8); // 一直删到“我”后面的空格
+    assert.deepEqual(rows(h.store).map((r) => r[1]), ['我']);
+    h.learner.undo(receipt, 9);
+    assert.deepEqual(rows(h.store), []);
+  });
 });

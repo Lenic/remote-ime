@@ -83,12 +83,6 @@ describe('第 7 节 标点', () => {
     assert.equal(seg.state().text, '行；');
   });
 
-  test('数字后面的 . , : 按字面输入，不提交', () => {
-    const { seg } = make();
-    assert.equal(type(seg, 'wo3.14').type, 'state');
-    assert.equal(seg.state().text, '我3.14');
-  });
-
   test('全角表和配对检查', () => {
     assert.equal(fullWidth('a', []), null);
     assert.equal(fullWidth('"', ['“']), '”');

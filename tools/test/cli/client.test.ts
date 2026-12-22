@@ -170,7 +170,7 @@ describe('命令行模拟客户端', () => {
       assert.equal(c.seg!.state.lang, 'en');
       assert.equal(c.seg!.state.candidates, null);
       await press(c, '2', 'SPC');
-      assert.equal(c.seg!.state.text, '我2 喜欢 ');
+      assert.equal(c.seg!.state.text, '我 2 喜欢 ');
       await press(c, 'M-j');
       assert.equal(c.seg!.state.lang, 'zh');
       assert.ok(c.seg!.state.candidates);
