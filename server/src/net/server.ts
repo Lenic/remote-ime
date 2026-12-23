@@ -17,7 +17,7 @@ import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 
 import type { Core } from '../core.ts';
 import { handleApi, WebSessions } from './api.ts';
-import { checkPassword, Lockout } from './auth.ts';
+import { checkPassword, Lockout, passwordHash } from './auth.ts';
 import type { Config, ConfigStore } from './config.ts';
 import { checkHost, isLoopback } from './origin.ts';
 import {
@@ -85,7 +85,7 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
   const helloTimeoutMs = opts.helloTimeoutMs ?? HELLO_TIMEOUT_MS;
   const { core, config } = opts;
 
-  const sessions = new WebSessions(opts.now ? { now: opts.now } : {});
+  const sessions = new WebSessions({ password: () => passwordHash(core.store), ...(opts.now ? { now: opts.now } : {}) });
   const api = { store: core.store, config, lockout, sessions, log, server: { name: SERVER_NAME, version: SERVER_VERSION } };
   const text = (res: ServerResponse, status: number, line: string) => {
     res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
@@ -111,6 +111,10 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
     maxPayload: MAX_MESSAGE_BYTES,
     // 浏览器发起的 WebSocket 一定带 Origin，各客户端都不带：带了就是网页，不让连，免得别的网页来试密码、把客户端也锁在外面
     verifyClient: ({ req }: { req: IncomingMessage }) => !checkHost(req) && req.headers.origin === undefined,
+  });
+  // ws 会把 HTTP 服务器的错误再发一遍，没人接就让整个进程崩掉；监听失败由下面的 http.once('error') 报
+  wss.on('error', (err) => {
+    if (http.listening) log(`服务器出错：${err.message}`);
   });
   const live = new Set<{ ws: WebSocket; sub: Subscription; session: Session | null }>();
   let nextId = 1;
@@ -218,9 +222,12 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
     });
   });
 
-  await new Promise<void>((ok, fail) => {
+  await new Promise<void>((ok, reject) => {
+    const port = opts.port ?? DEFAULT_PORT;
+    const fail = (err: NodeJS.ErrnoException) =>
+      reject(err.code === 'EADDRINUSE' ? new Error(`端口 ${port} 已经有程序在用：多半是服务端已经在跑了；要换端口用 --port`, { cause: err }) : err);
     http.once('error', fail);
-    http.listen(opts.port ?? DEFAULT_PORT, host, () => {
+    http.listen(port, host, () => {
       http.off('error', fail);
       ok();
     });

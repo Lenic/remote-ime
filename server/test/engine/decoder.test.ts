@@ -113,6 +113,20 @@ describe('锁定', () => {
     assert.deepEqual(d.pairs, ['wo', 'xi']);
   });
 
+  test('锁定段因为删字、插键解除后，从它的开头重算，不留下锁着时的结果', () => {
+    const d = decoder('nihkwo');
+    d.lock({ start: 0, end: 2, text: '你好' });
+    d.decode();
+    d.remove(1); // 只剩 ni wo，词库里没有“你我”这个词：从中间断开的路要走得通
+    assert.equal(d.decode().text, '你我');
+
+    const e = decoder('nihk');
+    e.lock({ start: 0, end: 2, text: '你好' });
+    e.decode();
+    e.insert(1, 'wo');
+    assert.equal(e.decode().text, '你我好');
+  });
+
   test('锁定的字数和范围对不上就报错', () => {
     const d = decoder('woxihr');
     assert.throws(() => d.lock({ start: 1, end: 3, text: '西' }), RangeError);
@@ -128,11 +142,14 @@ describe('增量重算', () => {
     const table = { '我|喜欢': 3, '你|好': 2, '天|气': 4, '张|三': 1 };
     let seed = 12345;
     const rand = (n: number) => {
-      seed = (seed * 1103515245 + 12345) % 2147483648;
-      return seed % n;
+      // mulberry32：每一位都够随机。原来的线性同余取余数时只有低位在转，几种编辑总是按同样的顺序来，漏过了锁定段的错
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) % n;
     };
     const d = new SentenceDecoder(dict, new TableGrammar(table));
-    for (let step = 0; step < 400; step++) {
+    for (let step = 0; step < 2000; step++) {
       const n = d.pairs.length;
       const op = rand(7);
       if (op <= 1 || n === 0) d.push(pool[rand(pool.length)]!);

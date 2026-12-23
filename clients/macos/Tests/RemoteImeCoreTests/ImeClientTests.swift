@@ -375,6 +375,39 @@ final class ImeClientTests: XCTestCase {
         XCTAssertEqual(transports.count, 1, "密码错不自动重连")
     }
 
+    /// 输错太多次被暂时拒绝：过一会儿就好，照样自动重连。
+    func testLockedOutKeepsReconnecting() {
+        client.reconnect()
+        t.open()
+        t.reply(["type": "hello.err", "code": "locked_out", "message": "密码输错次数太多，请稍后再试"])
+        XCTAssertEqual(client.link, .offline)
+        XCTAssertTrue(client.offlineReason.contains("输错次数太多"))
+        XCTAssertTrue(transports[0].closed)
+        clock.advance(30)
+        XCTAssertGreaterThan(transports.count, 1)
+        t.open()
+        t.reply(["type": "hello.ok", "seq": t.lastSeq, "version": 2, "server": ["name": "remote-ime", "version": "0.2.0"],
+                 "config": ["perPage": 5]])
+        XCTAssertEqual(client.link, .online)
+        XCTAssertEqual(client.offlineReason, "")
+    }
+
+    /// 光标前的文字按 UTF-16 截断，开头剩半个 emoji 时照样能发出去。
+    func testContextWithHalfACharacter() throws {
+        let units: [UInt16] = [0xDE00, 0x6211] // 😀 的后一半，“我”
+        let s = NSString(characters: units, length: units.count) as String
+        let messages: [ClientMessage] = [
+            .segStart(segId: "s1", lang: nil, context: s, lastCommit: nil, keys: "w"),
+            .segResume(segId: "s1", state: SegmentState(lang: .zh), context: s),
+        ]
+        for m in messages {
+            let o = try JSONSerialization.jsonObject(with: Data(m.json(seq: 1).utf8)) as? [String: Any]
+            XCTAssertEqual(o?["type"] as? String, m.type)
+            XCTAssertEqual(o?["context"] as? String, "我")
+        }
+        XCTAssertEqual(ClientMessage.wellFormed("😀我a"), "😀我a")
+    }
+
     func testConfigPushRestartsTimers() {
         connect()
         t.reply(["type": "config", "config": ["heartbeatMs": 2000]])

@@ -17,7 +17,7 @@ const OPS = [
   ['space', '选中高亮的候选，没有就是空格'],
   ['deleteLeft', '删光标前一个字'],
   ['deleteRight', '删光标后一个字'],
-  ['deleteWord', '把高亮的候选从词库删掉'],
+  ['deleteWord', '把光标所在的词从词库删掉；打英文时删高亮的候选'],
   ['undoLock', '撤销锁定、收起英文候选，连按两次取消整段'],
   ['commit', '提交整段'],
   ['toggleLang', '段里切换中英文'],

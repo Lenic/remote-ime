@@ -620,6 +620,7 @@ export class ImeClient {
   private startSeg(start: { keys?: string; lang?: Lang; text?: string }, key: string): void {
     const id = `s${this.nextSegId++}`;
     const a = this.app;
+    const first = start.text ?? start.keys ?? '';
     let context: string | undefined;
     let lastCommit: number | undefined;
     if (this.opts.noContext) lastCommit = a.last?.keep || undefined;
@@ -627,10 +628,10 @@ export class ImeClient {
     a.last = null;
     this.seg = {
       id,
-      // 收进来的原文先放在副本里：回复回来之前断线也不会丢
+      // 打的第一个字母、收进来的原文先放在副本里：回复回来之前断线也不会丢
       state: {
-        units: Array.from(start.text ?? '', (ch) => ({ kind: 'en' as const, text: ch })),
-        cursor: start.text?.length ?? 0, lang: start.lang ?? 'zh', candidates: null, text: start.text ?? '',
+        units: Array.from(first, (ch) => ({ kind: start.keys ? 'pending' as const : 'en' as const, text: ch })),
+        cursor: first.length, lang: start.lang ?? 'zh', candidates: null, text: first,
       },
       ...(context !== undefined ? { context } : {}),
     };

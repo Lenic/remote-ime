@@ -422,6 +422,18 @@ describe('命令行模拟客户端', () => {
     }
   });
 
+  test('第一个字母的回复还没来就断线：副本里有它，回车上屏', async () => {
+    const c = await connected();
+    try {
+      c.key('w');
+      (c as unknown as { goOffline(why: string): void }).goOffline('测试');
+      c.key('RET');
+      assert.equal(c.doc, 'w');
+    } finally {
+      c.stop();
+    }
+  });
+
   test('配置推送：日志写出改了什么，心跳间隔变了就重开计时器', async () => {
     const c = await connected();
     try {

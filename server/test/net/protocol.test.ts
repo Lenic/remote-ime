@@ -162,6 +162,7 @@ describe('配置', () => {
     assert.equal(new ConfigStore(store).get().keymap.commit[1], 'C-j');
     assert.throws(() => cs.set({ perPage: 4 }), /perPage/);
     assert.throws(() => cs.set({ nope: 1 } as never), /不认识的配置项/);
+    assert.throws(() => cs.set({ constructor: 1 } as never), /不认识的配置项/); // 对象上本来就有的名字
     assert.throws(() => checkConfig({ keymap: { fly: ['x'] } as never }), /keymap/);
     assert.throws(() => checkConfig({ separator: '··' }), /separator/);
     checkConfig({ lockMarks: ['[', ']'] });

@@ -339,6 +339,22 @@ describe('断线重连：用客户端的副本重建这一段', () => {
     assert.equal(show(seg.state()), '我x|喜欢·你');
   });
 
+  test('锁定过一个词，再回到段首打新的一串：新打的字照常显示、上屏', () => {
+    // 段首多出一串后，原来给“你好”用的解码器改给新的一串用；它不能还记着“你好”锁着时的结果
+    const { seg } = make();
+    type(seg, 'OKnihk');
+    seg.op({ op: 'start' });
+    seg.op({ op: 'right' });
+    seg.op({ op: 'right' });
+    seg.key('1');
+    assert.equal(view(seg), 'OK[你好]|');
+    seg.op({ op: 'start' });
+    type(seg, 'niwo');
+    assert.equal(view(seg), '你·我|OK[你好]');
+    const r = seg.op({ op: 'commit' });
+    assert.equal(r.type === 'committed' && r.text, '你我 OK 你好');
+  });
+
   test('副本不对时报错', () => {
     const { deps } = make();
     assert.throws(() => Segment.resume(deps, { lang: 'zh', cursor: 0, units: [{ kind: 'hanzi', text: '我' }] }), RangeError);

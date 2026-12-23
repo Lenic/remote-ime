@@ -26,7 +26,12 @@ export function verifyPassword(password: string, stored: string): boolean {
 }
 
 export function hasPassword(store: UserStore): boolean {
-  return store.setting(SETTING_KEY) !== undefined;
+  return passwordHash(store) !== undefined;
+}
+
+/** 库里现在的哈希：改了密码它就变（设置页的登录据此作废）。 */
+export function passwordHash(store: UserStore): string | undefined {
+  return store.setting(SETTING_KEY);
 }
 
 /** 设定（或改）密码，只把哈希写进 user.db。 */

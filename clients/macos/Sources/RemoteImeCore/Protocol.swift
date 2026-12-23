@@ -286,7 +286,7 @@ public enum ClientMessage: Equatable {
         case let .segStart(segId, lang, context, lastCommit, keys):
             o["segId"] = segId
             if let lang = lang { o["lang"] = lang.rawValue }
-            if let context = context { o["context"] = context }
+            if let context = context { o["context"] = Self.wellFormed(context) }
             if let lastCommit = lastCommit { o["lastCommit"] = lastCommit }
             if let keys = keys { o["keys"] = keys }
         case let .segKey(segId, key):
@@ -300,7 +300,7 @@ public enum ClientMessage: Equatable {
             o["segId"] = segId
             o["lang"] = state.lang.rawValue
             o["cursor"] = state.cursor
-            if let context = context { o["context"] = context }
+            if let context = context { o["context"] = Self.wellFormed(context) }
             o["units"] = state.units.map { u -> [String: Any] in
                 var d: [String: Any] = ["kind": u.kind, "text": u.text]
                 if let keys = u.keys { d["keys"] = keys }
@@ -320,6 +320,12 @@ public enum ClientMessage: Equatable {
             break
         }
         return o
+    }
+
+    /// 去掉落单的半个字符：应用给的光标前文字按 UTF-16 数着截，开头可能正好切开一个 emoji 或扩展区汉字，
+    /// 带着半个字符转 JSON 可能失败，整条消息就发不出去。
+    static func wellFormed(_ s: String) -> String {
+        String(decoding: Array(s.utf16), as: UTF16.self).replacingOccurrences(of: "\u{FFFD}", with: "")
     }
 
     /// 一帧的文字。

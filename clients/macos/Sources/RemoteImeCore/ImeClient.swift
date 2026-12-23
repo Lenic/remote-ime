@@ -344,10 +344,14 @@ public final class ImeClient {
             drain()
             return
         case let .helloErr(code, message):
+            if code == "locked_out" {
+                // 过一会儿就好，照样自动重连：输错的可能是本机别的客户端或设置页
+                goOffline("密码输错次数太多，服务端暂时不让登录")
+                return
+            }
             stopped = true
             switch code {
             case "bad_password": notice = "密码不对：在输入法菜单里选“设置服务端…”"
-            case "locked_out": notice = "密码输错次数太多，服务端暂时不让登录，过一会儿再点“重新连接”"
             case "bad_version": notice = "和服务端的协议版本不一样，客户端和服务端要用同一版代码：\(message)"
             default: notice = "登录失败：\(message)"
             }

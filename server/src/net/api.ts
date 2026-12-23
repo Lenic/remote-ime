@@ -27,30 +27,33 @@ const MAX_BODY_BYTES = 64 * 1024;
 /** 最多同时有几个会话，再登录就去掉最早的。 */
 const MAX_SESSIONS = 50;
 
-/** 登录过的浏览器：随机的会话号 → 到期时间。 */
+/** 登录过的浏览器：随机的会话号 → 到期时间，和登录时密码的哈希（改了密码，以前的登录就作废）。 */
 export class WebSessions {
-  private readonly expires = new Map<string, number>();
+  private readonly sessions = new Map<string, { until: number; password: string | undefined }>();
   private readonly now: () => number;
+  private readonly password: () => string | undefined;
 
-  constructor(opts: { now?: () => number } = {}) {
+  constructor(opts: { now?: () => number; password?: () => string | undefined } = {}) {
     this.now = opts.now ?? Date.now;
+    this.password = opts.password ?? (() => undefined);
   }
 
   create(): string {
     const t = this.now();
-    for (const [id, until] of this.expires) if (until <= t) this.expires.delete(id);
-    while (this.expires.size >= MAX_SESSIONS) this.expires.delete(this.expires.keys().next().value!);
+    for (const [id, s] of this.sessions) if (s.until <= t) this.sessions.delete(id);
+    while (this.sessions.size >= MAX_SESSIONS) this.sessions.delete(this.sessions.keys().next().value!);
     const id = randomBytes(32).toString('base64url');
-    this.expires.set(id, t + SESSION_TTL_MS);
+    this.sessions.set(id, { until: t + SESSION_TTL_MS, password: this.password() });
     return id;
   }
 
   has(id: string | undefined): boolean {
-    return id !== undefined && (this.expires.get(id) ?? 0) > this.now();
+    const s = id === undefined ? undefined : this.sessions.get(id);
+    return s !== undefined && s.until > this.now() && s.password === this.password();
   }
 
   delete(id: string | undefined): void {
-    if (id !== undefined) this.expires.delete(id);
+    if (id !== undefined) this.sessions.delete(id);
   }
 }
 
