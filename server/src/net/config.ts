@@ -8,7 +8,7 @@
 import { BehaviorSubject, type Observable } from 'rxjs';
 
 import { DEFAULT_PER_PAGE, MAX_PER_PAGE, MIN_PER_PAGE } from '../engine/pages.ts';
-import type { UserStore } from '../learn/store.ts';
+import { CONFIG_SETTING, type UserStore } from '../learn/store.ts';
 import { DEFAULT_END_PUNCT } from '../segment/punct.ts';
 import type { SegmentOptions } from '../segment/segment.ts';
 import { MAX_CONTEXT_CHARS } from './protocol.ts';
@@ -157,8 +157,6 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
   keymap: structuredClone(DEFAULT_KEYMAP) as Required<Keymap>,
 };
 
-const SETTING_KEY = 'config';
-
 /** 数字配置项的范围 [最小, 最大]，都是整数。设置页的输入框也用这份（GET /api/config 一起下发）。 */
 export const CONFIG_LIMITS = {
   candidateDelayMs: [0, 3000],
@@ -283,6 +281,11 @@ export function mergeConfig(patch: ConfigPatch): Config {
   } as Config;
 }
 
+/** 局部配置换成存进 user.db 的样子。 */
+function toStored({ panelApps, ...rest }: ConfigPatch): Record<string, unknown> {
+  return structuredClone({ ...rest, ...(panelApps ? { panelApps: panelAppsChange(panelApps) } : {}) });
+}
+
 /** 段状态机用到的那几项。 */
 export function segmentOptions(c: Config): SegmentOptions {
   return {
@@ -299,29 +302,44 @@ export class ConfigStore {
 
   constructor(store: UserStore) {
     this.store = store;
-    this.patch = {};
-    const raw = store.setting(SETTING_KEY);
-    if (raw !== undefined) {
-      try {
-        const p = JSON.parse(raw) as ConfigPatch;
-        // 存着的配置里有不合法或不认识的项（比如以后去掉的配置）时只丢掉那一项
-        for (const [k, stored] of Object.entries(p)) {
-          const v: unknown = k === 'panelApps' && isPanelAppsChange(stored) ? applyPanelApps(stored) : stored;
-          try {
-            checkConfig({ [k]: v });
-            if (k === 'keymap') checkKeymap({}, v as Keymap);
-            (this.patch as Record<string, unknown>)[k] = v;
-          } catch {
-            console.error(`[remote-ime] 配置项 ${k} 不合法，已忽略`);
-          }
-        }
-        // 2026-12-23 之前存的是整份名单：趁自带的名单还没变过，换成只存增减
-        if (Array.isArray(p.panelApps)) this.save(this.patch);
-      } catch {
-        console.error('[remote-ime] user.db 里的配置不是合法的 JSON，已改用默认配置');
-      }
-    }
+    this.patch = this.read().patch;
     this.subject = new BehaviorSubject(mergeConfig(this.patch));
+  }
+
+  /** 从 user.db 读存着的配置；ignored 是丢掉了的项。 */
+  private read(): { patch: ConfigPatch; ignored: string[] } {
+    const patch: ConfigPatch = {};
+    const ignored: string[] = [];
+    const raw = this.store.setting(CONFIG_SETTING);
+    if (raw === undefined) return { patch, ignored };
+    try {
+      const p = JSON.parse(raw) as ConfigPatch;
+      // 存着的配置里有不合法或不认识的项（比如以后去掉的配置）时只丢掉那一项
+      for (const [k, stored] of Object.entries(p)) {
+        const v: unknown = k === 'panelApps' && isPanelAppsChange(stored) ? applyPanelApps(stored) : stored;
+        try {
+          checkConfig({ [k]: v });
+          if (k === 'keymap') checkKeymap({}, v as Keymap);
+          (patch as Record<string, unknown>)[k] = v;
+        } catch {
+          ignored.push(k);
+          console.error(`[remote-ime] 配置项 ${k} 不合法，已忽略`);
+        }
+      }
+      // 2026-12-23 之前存的是整份名单：趁自带的名单还没变过，换成只存增减
+      if (Array.isArray(p.panelApps)) this.save(patch);
+    } catch {
+      console.error('[remote-ime] user.db 里的配置不是合法的 JSON，已改用默认配置');
+    }
+    return { patch, ignored };
+  }
+
+  /** user.db 里的配置被整份换掉了（导入）：重读，推给订阅者。返回丢掉了的项。 */
+  reload(): string[] {
+    const { patch, ignored } = this.read();
+    this.patch = patch;
+    this.subject.next(mergeConfig(patch));
+    return ignored;
   }
 
   /** 现在的完整配置。 */
@@ -359,15 +377,19 @@ export class ConfigStore {
     return config;
   }
 
+  /** 存着的配置：只有改过的项，终端名单是增减。导出用。 */
+  stored(): Record<string, unknown> {
+    return toStored(this.patch);
+  }
+
   private save(patch: ConfigPatch): void {
-    const { panelApps, ...rest } = patch;
-    const stored = { ...rest, ...(panelApps ? { panelApps: panelAppsChange(panelApps) } : {}) };
-    this.store.setSetting(SETTING_KEY, Object.keys(stored).length ? JSON.stringify(stored) : undefined);
+    const stored = toStored(patch);
+    this.store.setSetting(CONFIG_SETTING, Object.keys(stored).length ? JSON.stringify(stored) : undefined);
   }
 
   /** 全部改回默认值。 */
   reset(): Config {
-    this.store.setSetting(SETTING_KEY, undefined);
+    this.store.setSetting(CONFIG_SETTING, undefined);
     this.patch = {};
     const config = mergeConfig({});
     this.subject.next(config);

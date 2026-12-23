@@ -64,6 +64,8 @@ export interface LearnReceipt {
   changes: Change[];
   /** 已经按删掉几个字重学过 */
   deleted: number;
+  /** 学的时候 store.generation 是几：之后导入过别的数据，就没有东西可撤了 */
+  readonly generation: number;
 }
 
 export interface LearnerOptions {
@@ -177,7 +179,7 @@ export class Learner {
    */
   learn(units: readonly Unit[], autoSpace = true, english = true): LearnReceipt {
     const { text, ends } = committedText(units, autoSpace);
-    const receipt: LearnReceipt = { units: units.map((u) => ({ ...u })), ends, length: Array.from(text).length, english, changes: [], deleted: 0 };
+    const receipt: LearnReceipt = { units: units.map((u) => ({ ...u })), ends, length: Array.from(text).length, english, changes: [], deleted: 0, generation: this.store.generation };
     receipt.changes = this.apply(receipt.units, english);
     return receipt;
   }
@@ -189,7 +191,7 @@ export class Learner {
    */
   undo(receipt: LearnReceipt, deleted: number): void {
     if (!Number.isInteger(deleted) || deleted < 0) throw new RangeError(`删掉的字数应是非负整数：${deleted}`);
-    if (deleted === receipt.deleted) return;
+    if (deleted === receipt.deleted || receipt.generation !== this.store.generation) return;
     this.revert(receipt.changes);
     receipt.deleted = deleted;
     const keep = receipt.length - deleted;

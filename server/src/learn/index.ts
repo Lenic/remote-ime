@@ -4,6 +4,7 @@
 //   lexicon.ts  叠在系统词库上的用户词库：隐藏、加分、自造词、搭配加分
 //   learner.ts  提交时学习、上屏后退格撤回学习、M-S-d 删词
 //   english.ts  英文候选的词：系统英文词表加打过的英文词
+//   words.ts    设置页的用户词库：查、删、恢复
 //   backup.ts   每日备份、导出、导入
 //   persist.ts  用 RxJS 安排批量写库和每日备份
 //
@@ -11,7 +12,7 @@
 
 export {
   backupFile, backupNow, dailyBackup, DEFAULT_BACKUP_KEEP_DAYS, EXPORT_FORMAT, EXPORT_VERSION, exportUserData,
-  hasBackup, importUserData, localDate, parseExport, pruneBackups, type ExportFile,
+  hasBackup, importUserData, localDate, parseExport, pruneBackups, type ExportFile, type ImportData,
 } from './backup.ts';
 export { analyze, Learner, MAX_NEW_WORD_CHARS, MIN_NEW_WORD_CHARS, type Analysis, type LearnerOptions, type LearnChange, type LearnReceipt, type LearnWord } from './learner.ts';
 export {
@@ -19,4 +20,5 @@ export {
 } from './lexicon.ts';
 export { EN_PINYIN, EnglishLexicon } from './english.ts';
 export { DEFAULT_BACKUP_CHECK_MS, DEFAULT_FLUSH_DELAY_MS, startPersistence, storeChanges, type PersistOptions } from './persist.ts';
-export { USERDB_SCHEMA_VERSION, UserStore, type AppMode, type AppRow, type HiddenWord, type UserData, type UserPair, type UserWord } from './store.ts';
+export { CONFIG_SETTING, USERDB_SCHEMA_VERSION, UserStore, type AppMode, type AppRow, type HiddenWord, type UserData, type UserPair, type UserSettings, type UserWord } from './store.ts';
+export { forgetWords, listWords, restoreWords, WORD_KINDS, WORD_SORTS, type WordKind, type WordPage, type WordQuery, type WordSort } from './words.ts';

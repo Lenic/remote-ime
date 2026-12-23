@@ -10,14 +10,22 @@
 //   GET    /api/sites                  { sites }：浏览器里切换过中英的网站，id 是域名
 //   PATCH  /api/sites    { id, mode }  改一个网站的，和应用一样
 //   DELETE /api/sites    { id }        忘掉一个网站；{ all: true } 忘掉全部
+//   GET    /api/words                  { counts, words }：用户词库的一页；?kind= 哪一类 &q= 搜索 &sort= &offset= &limit=
+//   DELETE /api/words    { words }     忘掉学到的几个词，每个是 { pinyin, text }；回 { count }
+//   DELETE /api/hidden   { words }     恢复几个用 M-S-d 删掉的系统词；回 { count }
+//   GET    /api/export                 下载用的整份用户数据；?sites=1 带上记下的网站
+//   POST   /api/import/check  导出文件  只检查，不改：{ exportedAt, file, now }，后两个是文件里、现在各有多少
+//   POST   /api/import        导出文件  先备份，再整份替换；回 { backup, ignored }：备份的位置，没用上的配置项
 //
 // 出错回 { error: 中文说明 }：401 没登录或密码不对，400 值不合法，403 不是设置页发来的，404 没有这个应用，429 密码输错太多次。
-// 日志只记登录和改了哪几项，不记密码和值。
+// 日志只记登录、改了哪几项、导入导出，不记密码、值和词。
 
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
-import { APP_MODES, type AppMode, type UserStore } from '../learn/store.ts';
+import { exportUserData, importUserData, parseExport, type ImportData } from '../learn/backup.ts';
+import { APP_MODES, type AppMode, type HiddenWord, type UserStore } from '../learn/store.ts';
+import { forgetWords, listWords, restoreWords, WORD_KINDS, WORD_SORTS } from '../learn/words.ts';
 import { checkPassword, type Lockout } from './auth.ts';
 import { BUILTIN_TERMINALS, CONFIG_LIMITS, DEFAULT_CONFIG, KeyConflictError, type ConfigPatch, type ConfigStore } from './config.ts';
 import { checkSameOrigin } from './origin.ts';
@@ -30,6 +38,12 @@ export const SESSION_TTL_MS = 7 * 24 * 3600_000;
 
 /** 请求正文的上限（字节）。 */
 const MAX_BODY_BYTES = 64 * 1024;
+
+/** 导入文件的上限：几十万个词和搭配也够了。 */
+const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
+
+/** 一页最多几个词，也是一次最多删几个。 */
+const MAX_WORDS = 200;
 
 /** 最多同时有几个会话，再登录就去掉最早的。 */
 const MAX_SESSIONS = 50;
@@ -67,6 +81,8 @@ export class WebSessions {
 export interface ApiDeps {
   store: UserStore;
   config: ConfigStore;
+  /** 导入前的备份放在哪 */
+  backupDir: string;
   /** 改了或删了一个应用、一个网站的设置：告诉它正在前台的客户端 */
   changed: (what: { app: string } | { site: string }) => void;
   /** 和 WebSocket 登录共用一份：两边加起来输错太多次就锁 */
@@ -74,6 +90,8 @@ export interface ApiDeps {
   sessions: WebSessions;
   log: (line: string) => void;
   server: { name: string; version: string };
+  /** 毫秒时间，测试用 */
+  now?: () => number;
 }
 
 class HttpError extends Error {
@@ -97,22 +115,22 @@ function setCookie(req: IncomingMessage, value: string, maxAgeSec: number): stri
   return `${cookieName(req)}=${value}; Path=${API_PREFIX}; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}`;
 }
 
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
-  if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, '正文应是 JSON');
+async function readJson(req: IncomingMessage, { max = MAX_BODY_BYTES, what = '正文' } = {}): Promise<Record<string, unknown>> {
+  if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, `${what}应是 JSON`);
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req as AsyncIterable<Buffer>) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) throw new HttpError(413, '正文太大');
+    if (size > max) throw new HttpError(413, `${what}太大`);
     chunks.push(chunk);
   }
   let v: unknown;
   try {
     v = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch {
-    throw new HttpError(400, '正文不是合法的 JSON');
+    throw new HttpError(400, `${what}不是合法的 JSON`);
   }
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new HttpError(400, '正文应是一个 JSON 对象');
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new HttpError(400, `${what}应是一个 JSON 对象`);
   return v as Record<string, unknown>;
 }
 
@@ -128,13 +146,13 @@ function send(res: ServerResponse, status: number, body: unknown, headers: Recor
 
 /** 处理一个请求；不是 /api/ 下的路径返回 false，交给别的处理。 */
 export async function handleApi(req: IncomingMessage, res: ServerResponse, deps: ApiDeps): Promise<boolean> {
-  const path = new URL(req.url ?? '/', 'http://x').pathname;
+  const { pathname: path, searchParams } = new URL(req.url ?? '/', 'http://x');
   if (!path.startsWith(API_PREFIX)) return false;
   try {
     // 先看是不是设置页发来的，再看密码：别的网页连“输错一次”都不能替你记上
     const bad = checkSameOrigin(req);
     if (bad) throw new HttpError(403, bad);
-    await route(`${req.method} ${path}`, req, res, deps);
+    await route(`${req.method} ${path}`, searchParams, req, res, deps);
   } catch (err) {
     if (err instanceof HttpError) {
       // 正文可能还没读完，回完就断开这个连接
@@ -146,7 +164,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, deps:
   return true;
 }
 
-async function route(what: string, req: IncomingMessage, res: ServerResponse, deps: ApiDeps): Promise<void> {
+async function route(what: string, params: URLSearchParams, req: IncomingMessage, res: ServerResponse, deps: ApiDeps): Promise<void> {
   const { config, sessions, store, log } = deps;
 
   if (what === 'POST /api/session') {
@@ -211,9 +229,86 @@ async function route(what: string, req: IncomingMessage, res: ServerResponse, de
       log(all === true ? '设置页删掉了全部网站的记录' : '设置页删了一个网站的记录');
       return send(res, 200, {});
     }
+    case 'GET /api/words':
+      return send(res, 200, listWords(store, {
+        kind: oneOf(WORD_KINDS, params.get('kind') ?? 'made', 'kind'),
+        q: params.get('q') ?? '',
+        sort: oneOf(WORD_SORTS, params.get('sort') ?? 'last', 'sort'),
+        offset: natural(params.get('offset') ?? '0', 'offset', Number.MAX_SAFE_INTEGER),
+        limit: natural(params.get('limit') ?? '20', 'limit', MAX_WORDS),
+      }));
+    case 'DELETE /api/words': {
+      const count = forgetWords(store, checkWords((await readJson(req)).words));
+      log(`设置页删了 ${count} 个用户词`);
+      return send(res, 200, { count });
+    }
+    case 'DELETE /api/hidden': {
+      const count = restoreWords(store, checkWords((await readJson(req)).words));
+      log(`设置页恢复了 ${count} 个删掉的系统词`);
+      return send(res, 200, { count });
+    }
+    case 'GET /api/export': {
+      const sites = params.get('sites') === '1';
+      log(`设置页导出了用户数据${sites ? '，带着网站' : ''}`);
+      return send(res, 200, exportUserData(store, new Date(deps.now?.() ?? Date.now()), { config: config.stored(), sites }));
+    }
+    case 'POST /api/import/check': {
+      const { data, exportedAt } = await readImport(req);
+      const now = { ...store.snapshot(), apps: store.apps(), sites: store.sites(), config: config.stored() };
+      return send(res, 200, { exportedAt, file: tally(data), now: tally(now) });
+    }
+    case 'POST /api/import': {
+      const { data } = await readImport(req);
+      let backup: string;
+      try {
+        backup = importUserData(store, data, deps.backupDir, new Date(deps.now?.() ?? Date.now()));
+      } catch (err) {
+        throw new HttpError(500, `没有导入，现在的数据没有变。原因：${err instanceof Error ? err.message : String(err)}`);
+      }
+      const ignored = data.config ? config.reload() : [];
+      log(`设置页导入了用户数据，导入前的备份是 ${backup}`);
+      return send(res, 200, { backup, ignored });
+    }
     default:
       throw new HttpError(404, '没有这个接口');
   }
+}
+
+/** 读导入文件，检查格式；文件里没有的那几类，结果里也没有。 */
+async function readImport(req: IncomingMessage): Promise<{ data: ImportData; exportedAt: string | null }> {
+  const json = await readJson(req, { max: MAX_IMPORT_BYTES, what: '文件' });
+  try {
+    return { data: parseExport(json), exportedAt: typeof json.exportedAt === 'string' ? json.exportedAt : null };
+  } catch (err) {
+    if (err instanceof TypeError) throw new HttpError(400, err.message);
+    throw err;
+  }
+}
+
+/** 每一类各有多少，给导入前的确认看；没有的那几类是 null。 */
+function tally(d: ImportData): Record<'words' | 'made' | 'pairs' | 'hidden', number> & Record<'apps' | 'sites' | 'config', number | null> {
+  return {
+    words: d.words.length, made: d.words.filter((w) => w.made).length, pairs: d.pairs.length, hidden: d.hidden.length,
+    apps: d.apps?.length ?? null, sites: d.sites?.length ?? null, config: d.config ? Object.keys(d.config).length : null,
+  };
+}
+
+function oneOf<T extends string>(all: readonly T[], v: string, what: string): T {
+  if (!(all as readonly string[]).includes(v)) throw new HttpError(400, `${what} 应是 ${all.join('、')} 之一`);
+  return v as T;
+}
+
+function natural(v: string, what: string, max: number): number {
+  const n = /^\d+$/.test(v) ? Number(v) : NaN;
+  if (!(n <= max)) throw new HttpError(400, `${what} 应是 0 到 ${max} 的整数`);
+  return n;
+}
+
+function checkWords(v: unknown): HiddenWord[] {
+  const ok = Array.isArray(v) && v.length <= MAX_WORDS
+    && v.every((w) => typeof w === 'object' && w !== null && typeof w.pinyin === 'string' && typeof w.text === 'string');
+  if (!ok) throw new HttpError(400, `words 应是 { pinyin, text } 的列表，一次最多 ${MAX_WORDS} 个`);
+  return v as HiddenWord[];
 }
 
 function checkMode(mode: unknown): AppMode {

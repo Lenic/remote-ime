@@ -38,6 +38,8 @@ export const WEB_FILES: Readonly<Record<string, { type: string; file: URL }>> = 
   'settings/api.js': { type: JS, file: local('settings/api.js') },
   'settings/login.js': { type: JS, file: local('settings/login.js') },
   'settings/apps.js': { type: JS, file: local('settings/apps.js') },
+  'settings/words.js': { type: JS, file: local('settings/words.js') },
+  'settings/transfer.js': { type: JS, file: local('settings/transfer.js') },
   'settings/config.js': { type: JS, file: local('settings/config.js') },
   'settings/fields.js': { type: JS, file: local('settings/fields.js') },
   // Preact 和 htm 合在一起的一个文件，在 pnpm 装的 htm 包里，原样发给浏览器（server/web/README.md）

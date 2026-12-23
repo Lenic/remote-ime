@@ -39,6 +39,8 @@ export interface Core {
   readonly store: UserStore;
   readonly lexicon: UserLexicon;
   readonly learner: Learner;
+  /** 备份放在哪：每日备份和导入前的备份 */
+  readonly backupDir: string;
   /** 开段用：解码器查叠了用户词库的词库，M-S-d 删进用户词库 */
   readonly segmentDeps: SegmentDeps;
   /** 学一段提交；回执只留在内存里，给上屏后退格撤回学习用 */
@@ -60,16 +62,18 @@ export function openCore(opts: CoreOptions): Core {
     throw err;
   }
   const learner = new Learner(engine.dict, store, { now });
+  const backupDir = join(opts.dataDir, BACKUP_DIR);
   let persist: Subscription | null = null;
   let closed = false;
   if (opts.persist !== false && store.path !== ':memory:') {
-    persist = startPersistence(store, { backupDir: join(opts.dataDir, BACKUP_DIR), ...opts.persist });
+    persist = startPersistence(store, { backupDir, ...opts.persist });
   }
   return {
     engine,
     store,
     lexicon,
     learner,
+    backupDir,
     segmentDeps: {
       createDecoder: () => engine.createDecoder(),
       deleteWord: (w) => learner.deleteWord(w),
