@@ -112,8 +112,17 @@ export class Session {
       }
       case 'app.focus':
         this.app = msg.app;
+        if (msg.site !== undefined) {
+          // 浏览器自己不存状态；以前按应用记下的那一行用不着了
+          core.store.deleteApp(msg.app);
+          return { type: 'app.lang', seq: msg.seq, app: msg.app, site: msg.site, lang: this.siteLang(msg.site) };
+        }
         return { type: 'app.lang', seq: msg.seq, app: msg.app, lang: this.enterLang(msg.app) };
       case 'app.lang': {
+        if (msg.site !== undefined) {
+          core.store.setSiteLang(msg.site, msg.lang);
+          return { type: 'ack', seq: msg.seq };
+        }
         const row = core.store.app(msg.app);
         core.store.putApp({ id: msg.app, mode: row?.mode ?? 'last', last: msg.lang });
         return { type: 'ack', seq: msg.seq };
@@ -134,6 +143,13 @@ export class Session {
     }
     if (row.mode === 'zh' || row.mode === 'en') return row.mode;
     return row.last ?? 'en';
+  }
+
+  /** 进入一个网站时的中英状态。没记过的是英文，而且不记下来：不然这张表就成了浏览记录。 */
+  private siteLang(site: string): Lang {
+    const row = this.deps.core.store.site(site);
+    if (!row) return 'en';
+    return row.mode === 'last' ? row.last ?? 'en' : row.mode;
   }
 
   private start(msg: SegStartMsg): ServerMessage {

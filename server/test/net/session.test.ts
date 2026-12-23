@@ -245,6 +245,26 @@ describe('会话', () => {
     assert.equal(tc.core.store.app('com.example.Term')?.mode, 'zh');
   });
 
+  test('浏览器里的网站：各记各的，几个浏览器共用；浏览器自己和没切换过的网站不留记录', () => {
+    const send = driver(make());
+    const { store } = tc.core;
+    store.putApp({ id: 'b1', mode: 'last', last: 'zh' }); // 以前按应用记的
+    const enter = (app: string, site: string) => (send({ type: 'app.focus', app, site }) as { lang: string }).lang;
+    assert.deepEqual(send({ type: 'app.focus', app: 'b1', site: 'zhihu.com' }), { type: 'app.lang', seq: 1, app: 'b1', site: 'zhihu.com', lang: 'en' });
+    assert.deepEqual(store.sites(), [], '只是去过，不记');
+    assert.equal(send({ type: 'app.lang', app: 'b1', site: 'zhihu.com', lang: 'zh' }).type, 'ack');
+    assert.equal(enter('b1', 'zhihu.com'), 'zh');
+    assert.equal(enter('b2', 'zhihu.com'), 'zh');
+    assert.equal(enter('b1', 'zhuanlan.zhihu.com'), 'en');
+    assert.equal(enter('b1', ''), 'en', '地址栏、没有域名的页面');
+    assert.equal(store.app('b1'), undefined);
+    // 设置页以后可以给网站定死一种：切换只改上次的状态
+    assert.deepEqual(store.sites(), [{ id: 'zhihu.com', mode: 'last', last: 'zh' }]);
+    // 切回英文：和没记过一样，删掉
+    send({ type: 'app.lang', app: 'b1', site: 'zhihu.com', lang: 'en' });
+    assert.deepEqual(store.sites(), []);
+  });
+
   test('seg.resume 用副本重建一段，锁定的词保留；副本不合法回 bad_resume', () => {
     const send = driver(make());
     send({ type: 'seg.start', segId: 'r', context: '' });

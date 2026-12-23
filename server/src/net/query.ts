@@ -74,7 +74,7 @@ export function runQuery(ctx: QueryContext, what: QueryKind, arg: string, seq: n
     case 'app': {
       const id = arg.trim();
       if (id) return { current: ctx.app, row: store.app(id) ?? null };
-      return { current: ctx.app, rows: store.apps() };
+      return { current: ctx.app, rows: store.apps(), sites: store.sites() };
     }
     case 'segs':
       return [...ctx.segs].map(([segId, s]) => ({ segId, state: s.state() }));

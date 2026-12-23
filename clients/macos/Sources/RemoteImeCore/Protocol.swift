@@ -186,7 +186,8 @@ public enum ServerMessage: Equatable {
     case segState(seq: Int, segId: String, state: SegmentState)
     case segCommitted(seq: Int, segId: String, text: String)
     case segCancelled(seq: Int, segId: String)
-    case appLang(seq: Int?, app: String, lang: Lang)
+    /// site 是浏览器里的域名；不是在说网站时没有
+    case appLang(seq: Int?, app: String, site: String?, lang: Lang)
     case config(Config)
     case pong(seq: Int)
     case ack(seq: Int)
@@ -201,7 +202,7 @@ public enum ServerMessage: Equatable {
         case .helloOk, .helloErr, .config: return nil
         case let .segState(seq, _, _), let .segCommitted(seq, _, _), let .segCancelled(seq, _): return seq
         case let .pong(seq), let .ack(seq), let .queryResult(seq): return seq
-        case let .appLang(seq, _, _), let .error(seq, _, _, _), let .unknown(_, seq): return seq
+        case let .appLang(seq, _, _, _), let .error(seq, _, _, _), let .unknown(_, seq): return seq
         }
     }
 
@@ -214,7 +215,7 @@ public enum ServerMessage: Equatable {
     private struct SegStateBody: Decodable { var segId: String; var state: SegmentState }
     private struct SegCommittedBody: Decodable { var segId: String; var text: String }
     private struct SegIdBody: Decodable { var segId: String }
-    private struct AppLangBody: Decodable { var app: String; var lang: Lang }
+    private struct AppLangBody: Decodable { var app: String; var site: String?; var lang: Lang }
     private struct ConfigBody: Decodable { var config: Config }
     private struct ErrorBody: Decodable { var segId: String?; var code: String; var message: String }
 
@@ -241,7 +242,7 @@ public enum ServerMessage: Equatable {
             return .segCancelled(seq: seq, segId: try dec.decode(SegIdBody.self, from: data).segId)
         case "app.lang":
             let m = try dec.decode(AppLangBody.self, from: data)
-            return .appLang(seq: head.seq, app: m.app, lang: m.lang)
+            return .appLang(seq: head.seq, app: m.app, site: m.site, lang: m.lang)
         case "config":
             return .config(try dec.decode(ConfigBody.self, from: data).config)
         case "pong":
@@ -269,8 +270,8 @@ public enum ClientMessage: Equatable {
     case segOp(segId: String, op: String, index: Int?, unseen: Bool = false)
     case segResume(segId: String, state: SegmentState, context: String?)
     case commitUndo(segId: String, deleted: Int)
-    case appFocus(app: String)
-    case appLang(app: String, lang: Lang)
+    case appFocus(app: String, site: String?)
+    case appLang(app: String, site: String?, lang: Lang)
     case ping
 
     public var type: String {
@@ -326,10 +327,12 @@ public enum ClientMessage: Equatable {
         case let .commitUndo(segId, deleted):
             o["segId"] = segId
             o["deleted"] = deleted
-        case let .appFocus(app):
+        case let .appFocus(app, site):
             o["app"] = app
-        case let .appLang(app, lang):
+            if let site = site { o["site"] = site }
+        case let .appLang(app, site, lang):
             o["app"] = app
+            if let site = site { o["site"] = site }
             o["lang"] = lang.rawValue
         case .ping:
             break

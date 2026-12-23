@@ -58,7 +58,7 @@ export const QUERY_HELP = [
   '  seg 段的每个单元  cand 整个候选条  locks 锁定的词（按先后）  ctx 下次开段发的上下文',
   '  config [项]  配置  link 连接  apps 模拟的应用',
   '  word <双拼编码|汉字> 词库里的这个词  learned 上次提交学了什么  stats 用户词库条数',
-  '  app [bundle id] 应用的中英设置  segs 服务端开着的段',
+  '  app [bundle id] 应用和网站的中英设置  segs 服务端开着的段',
 ];
 
 export type Link = 'connecting' | 'online' | 'offline';
@@ -71,7 +71,7 @@ export interface ClientOptions {
   password: string;
   /** 读不到光标前文字的模拟：不发 context，改发 lastCommit，让服务端用上次提交的那段 */
   noContext?: boolean;
-  /** 模拟的应用（macOS 的 bundle id）；给了就发 app.focus / app.lang，每个应用一份文档 */
+  /** 模拟的应用（macOS 的 bundle id，浏览器里的网站写成 bundle id@域名）；给了就发 app.focus / app.lang，每个应用一份文档 */
   apps?: string[];
   /** 毫秒时间，测试用 */
   now?: () => number;
@@ -92,6 +92,12 @@ interface Pending {
   key: boolean;
   /** 日志里这个请求写成什么（按了什么键、做了什么） */
   label: string;
+}
+
+/** --app 里写的一个应用：bundle id，浏览器里的网站是 bundle id@域名。 */
+function appAndSite(id: string): { app: string; site?: string } {
+  const at = id.indexOf('@');
+  return at < 0 ? { app: id } : { app: id.slice(0, at), site: id.slice(at + 1) };
 }
 
 /** 一个模拟的应用：自己的文档、光标（在第几个字前面）和中英状态。 */
@@ -453,7 +459,8 @@ export class ImeClient {
         break;
       case 'app.lang': {
         // app.focus 的回复：这个应用进入时的中英状态
-        const a = this.apps.find((x) => x.id === m.app);
+        const id = m.site === undefined ? m.app : `${m.app}@${m.site}`;
+        const a = this.apps.find((x) => x.id === id);
         if (a) a.mode = m.lang;
         this.log(`${label} → 进入时${m.lang === 'zh' ? '中文' : '英文'}`);
         break;
@@ -608,7 +615,7 @@ export class ImeClient {
   private handleKey(name: string): void {
     const online = this.online;
     if (name === FOCUS) {
-      if (online && this.appsOn) this.request({ type: 'app.focus', app: this.app.id }, false, `前台应用 ${this.app.id}`);
+      if (online && this.appsOn) this.request({ type: 'app.focus', ...appAndSite(this.app.id) }, false, `前台应用 ${this.app.id}`);
       return;
     }
     if (name === SWITCH_APP) return this.doSwitchApp();
@@ -633,7 +640,7 @@ export class ImeClient {
       }
       this.mode = this.mode === 'zh' ? 'en' : 'zh';
       const to = this.mode === 'zh' ? '中文' : '英文';
-      if (this.appsOn) this.request({ type: 'app.lang', app: this.app.id, lang: this.mode }, false, `${name} → ${to}（告诉服务端 ${this.app.id} 现在是${to}）`);
+      if (this.appsOn) this.request({ type: 'app.lang', ...appAndSite(this.app.id), lang: this.mode }, false, `${name} → ${to}（告诉服务端 ${this.app.id} 现在是${to}）`);
       else this.log(`${name} → ${to}`);
       return;
     }

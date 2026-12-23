@@ -87,3 +87,22 @@ jobs:
         env:
           # 缺 swift 时算失败，不跳过
           REMOTE_IME_MACOS_E2E: '1'
+
+  browsers:
+    name: 真的浏览器（按域名定中英）
+    # Intel 的机器：arm64 的常常排不上；系统是 macOS 15，也多试一个版本
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      # 不用装依赖：只用 Node 自带的和 swift
+      - name: 测试
+        run: node --test tools/test/macos-browsers.test.ts
+        env:
+          REMOTE_IME_MACOS_E2E: '1'

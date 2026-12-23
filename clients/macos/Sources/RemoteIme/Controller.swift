@@ -34,6 +34,7 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
         guard event.type == .keyDown else { return false }
         Ime.shared.keyTap.imeSawKey()
         Ime.shared.shiftTap.keyDown()
+        Ime.shared.pages.keyPressed()
         var mods: KeyMods = []
         if f.contains(.shift) { mods.insert(.shift) }
         if f.contains(.control) { mods.insert(.control) }
@@ -53,13 +54,17 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
         super.activateServer(sender)
         Ime.shared.activeController = self
         if let id = (sender as? IMKTextInput)?.bundleIdentifier() ?? textClient?.bundleIdentifier(), !id.isEmpty {
-            Ime.shared.client.focus(app: id)
+            Ime.shared.focus(app: id)
         }
     }
 
     override func deactivateServer(_ sender: Any!) {
         Ime.shared.client.commitComposition(owner: self)
-        if Ime.shared.activeController === self { Ime.shared.client.cancelHint() }
+        // 换文本框时，新的那个可能先激活，这时不算离开
+        if Ime.shared.activeController === self {
+            Ime.shared.client.cancelHint()
+            Ime.shared.pages.deactivate()
+        }
         Ime.shared.panel.hide()
         super.deactivateServer(sender)
     }

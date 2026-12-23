@@ -33,6 +33,8 @@ describe('协议消息', () => {
     assert.equal(parse({ type: 'seg.start', seq: 1, segId: 'a', lang: 'en', context: '', lastCommit: 3, keys: 'nihk', text: ',Ni ' }).type, 'seg.start');
     assert.equal(parse({ type: 'ping', seq: 9 }).type, 'ping');
     assert.equal(parse({ type: 'app.lang', seq: 9, app: 'x', lang: 'zh' }).type, 'app.lang');
+    assert.equal(parse({ type: 'app.focus', seq: 9, app: 'x', site: 'github.com' }).type, 'app.focus');
+    assert.equal(parse({ type: 'app.focus', seq: 9, app: 'x', site: '' }).type, 'app.focus');
   });
 
   test('不合法的消息：带上能认出的 seq 和 segId', () => {
@@ -58,6 +60,9 @@ describe('协议消息', () => {
     rejects({ type: 'hello', seq: 1, version: 2, client: {}, password: 'x' }, 'bad_message', /client/);
     rejects({ type: 'commit.undo', seq: 1, segId: 'a' }, 'bad_message', /deleted/);
     rejects({ type: 'app.focus', seq: 1, app: '' }, 'bad_message', /app/);
+    rejects({ type: 'app.lang', seq: 1, app: 'x', site: '', lang: 'zh' }, 'bad_message', /site/);
+    rejects({ type: 'app.lang', seq: 1, app: 'x', site: 'https://a.com/b', lang: 'zh' }, 'bad_message', /site/);
+    rejects({ type: 'app.lang', seq: 1, app: 'x', site: 'a.com' }, 'bad_message', /lang/);
     rejects({ type: 'query', seq: 1, what: 'drop' }, 'bad_message', /查询/);
     rejects({ type: 'query', seq: 1, what: 'word', arg: 3 }, 'bad_message', /arg/);
     assert.equal(parse({ type: 'query', seq: 1, what: 'word', arg: 'nihk' }).type, 'query');

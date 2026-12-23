@@ -104,19 +104,22 @@ export interface CommitUndoMsg {
   deleted: number;
 }
 
-/** macOS：前台应用换了，服务端回这个应用进入时的中英状态。 */
+/** macOS：前台应用换了，或者浏览器里换了网站，服务端回这个应用、这个网站进入时的中英状态。 */
 export interface AppFocusMsg {
   type: 'app.focus';
   seq: number;
   /** 应用标识：macOS 是 bundle id */
   app: string;
+  /** 浏览器才有：现在这个网页的域名，问的是这个网站的状态；不在哪个网站上（地址栏、新标签页）时是空串 */
+  site?: string;
 }
 
-/** 客户端告诉服务端这个应用现在的中英状态（切换时发），服务端记下给“记住上次状态”用。 */
+/** 客户端告诉服务端这个应用（有 site 时是这个网站）现在的中英状态（切换时发），服务端记下给“记住上次状态”用。 */
 export interface AppLangInMsg {
   type: 'app.lang';
   seq: number;
   app: string;
+  site?: string;
   lang: Lang;
 }
 
@@ -191,6 +194,8 @@ export interface AppLangOutMsg {
   type: 'app.lang';
   seq: number;
   app: string;
+  /** 问的是哪个网站，原样带回 */
+  site?: string;
   lang: Lang;
 }
 
@@ -345,11 +350,13 @@ export function parseClientMessage(raw: string): ClientMessage {
       if (!isNat(v.deleted)) bad('deleted 应是非负整数');
       break;
     case 'app.focus':
-      if (typeof v.app !== 'string' || !v.app || v.app.length > 256) bad('app 应是 1 到 256 个字符的字符串');
-      break;
     case 'app.lang':
       if (typeof v.app !== 'string' || !v.app || v.app.length > 256) bad('app 应是 1 到 256 个字符的字符串');
-      if (!isLang(v.lang)) bad("lang 应是 'zh' 或 'en'");
+      // 不在哪个网站上（空串）时没有状态可记，所以只有 app.focus 能带
+      if (v.site !== undefined && !(v.site === '' && v.type === 'app.focus') && (typeof v.site !== 'string' || !/^[^\s/]{1,253}$/.test(v.site))) {
+        bad('site 应是域名');
+      }
+      if (v.type === 'app.lang' && !isLang(v.lang)) bad("lang 应是 'zh' 或 'en'");
       break;
     case 'ping':
       break;

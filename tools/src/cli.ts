@@ -40,6 +40,7 @@ export function helpText(): string {
     `  --url <地址>         服务端地址，默认 ws://${DEFAULT_HOST}:${DEFAULT_PORT}`,
     '  --no-context         模拟读不到光标前文字：开段时不发光标前的文字，改发 lastCommit',
     '  --app <bundle id>    模拟 macOS 的一个应用，可以给几次；每个应用一份文档，C-o 切换，按应用记中英',
+    '                       浏览器里的网站写成 <bundle id>@<域名>，按域名记',
     '  --log-file <文件>    日志另写到这个文件（默认 ~/.config/remote-ime/logs/cli.log，满 5 MB 轮换，留 3 个旧的）',
     '  --no-log-file        不写日志文件',
     '  --keys "<按键>"      不进画面：按这串键，日志打到标准输出，执行 --query、打印文档后退出',

@@ -99,7 +99,7 @@ describe('架构第 8 节 user.db', () => {
       const db = new DatabaseSync(path, { readOnly: true });
       const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((t) => t.name);
       db.close();
-      assert.deepEqual(tables, ['app', 'hidden', 'meta', 'pair', 'setting', 'word']);
+      assert.deepEqual(tables, ['app', 'hidden', 'meta', 'pair', 'setting', 'site', 'word']);
       const texts = allText(path);
       assert.ok(!texts.some((t) => t.includes('，') || t.includes('喜欢天气') || t.includes(text)));
       assert.deepEqual(texts.filter((t) => /Secret|PLAN|Hidden/.test(t)).sort(), ['PLAN', 'Secret']);
@@ -156,6 +156,8 @@ describe('架构第 8 节 user.db', () => {
       store.setSetting('config', undefined);
       store.putApp({ id: 'b', mode: 'zh', last: null });
       store.putApp({ id: 'a', mode: 'last', last: 'en' });
+      store.setSiteLang('zhihu.com', 'zh');
+      store.setSiteLang('github.com', 'en');
       store.replaceAll({ words: [], pairs: [], hidden: [] });
       assert.deepEqual(store.apps().map((a) => a.id), ['a', 'b']);
       assert.equal(store.dirty, false);
@@ -165,6 +167,7 @@ describe('架构第 8 节 user.db', () => {
       assert.equal(again.setting('config'), undefined);
       assert.deepEqual(again.app('b'), { id: 'b', mode: 'zh', last: null });
       assert.equal(again.app('c'), undefined);
+      assert.deepEqual(again.sites(), [{ id: 'zhihu.com', mode: 'last', last: 'zh' }]);
       again.close();
     });
   });
