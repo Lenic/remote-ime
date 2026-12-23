@@ -193,9 +193,9 @@ describe('第 8 节 自动加空格', () => {
 
   test('一头是连接用的符号、括号的里面或引号：那一头不加', () => {
     const table: Record<string, string> = {
-      '价格=5元': '价格=5 元', '三-5天': '三-5 天', '3~五天': '3~五天', '数量*5': '数量*5', 'and/或': 'and/或', '我&me': '我&me',
+      '价格=5元': '价格=5 元', '3~五天': '3~五天', '数量*5': '数量*5', 'and/或': 'and/或', '我&me': '我&me',
       '文件.txt': '文件.txt', '你:ok': '你:ok', 'foo(你好)': 'foo(你好)', '用`npm`装': '用`npm`装', '他说"ok"了': '他说"ok"了',
-      '涨了+5%了': '涨了+5% 了', 'x=我': 'x=我',
+      'x=我': 'x=我',
     };
     for (const [s, want] of Object.entries(table)) assert.equal(spaced(s), want);
   });
@@ -204,6 +204,7 @@ describe('第 8 节 自动加空格', () => {
     const table: Record<string, string> = {
       '问题#1很多': '问题 #1 很多', '请@lenic看': '请 @lenic 看', '用C#写': '用 C# 写', '花了$5吗': '花了 $5 吗',
       '我(foo)你': '我 (foo) 你', '选[1]和': '选 [1] 和', '18+的': '18+ 的',
+      '三-5天': '三 -5 天', '3-五天': '3- 五天', '温度-5度': '温度 -5 度', '涨了+5%了': '涨了 +5% 了', '参数--help很长': '参数 --help 很长',
     };
     for (const [s, want] of Object.entries(table)) assert.equal(spaced(s), want);
   });

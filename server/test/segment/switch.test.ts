@@ -190,7 +190,7 @@ describe('第 8 节 段里切换中英时转换字母', () => {
   });
 
   test('往左到空格、数字、符号、汉字的右边为止', () => {
-    for (const [s, want] of [['hello nihk', 'hello 你好'], ['3nihk', '3 你好'], ['a-nihk', 'a-你好'], ['a/nihk', 'a/你好'], ["it's nihk", "it's 你好"]] as const) {
+    for (const [s, want] of [['hello nihk', 'hello 你好'], ['3nihk', '3 你好'], ['a-nihk', 'a- 你好'], ['a/nihk', 'a/你好'], ["it's nihk", "it's 你好"]] as const) {
       assert.equal(toggle(english(s)).text, want);
     }
     assert.equal(toggle(english('nihk', 'wo')).text, '我你好');
