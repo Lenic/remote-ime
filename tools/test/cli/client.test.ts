@@ -625,6 +625,23 @@ describe('命令行模拟客户端', () => {
     }
   });
 
+  test('模拟浏览器里的网站（bundle id@域名）：按域名记，不改应用的状态', async () => {
+    const [a, b] = ['com.example.cli-web@zh.example.com', 'com.example.cli-web'];
+    const c = await connected({ apps: [a, b] });
+    try {
+      assert.equal(c.mode, 'en');
+      await press(c, 'C-\\');
+      await until(() => tc.core.store.site('zh.example.com')?.last === 'zh');
+      c.switchApp();
+      await until(() => c.idle && c.app.id === b);
+      assert.equal(c.mode, 'en');
+      c.switchApp();
+      await logged(c, /前台应用 com\.example\.cli-web@zh\.example\.com → 进入时中文/);
+    } finally {
+      c.stop();
+    }
+  });
+
   test('Shift+Delete 是 M-S-d 的备用键：把高亮的词从词库删掉', async () => {
     const c = await connected();
     try {

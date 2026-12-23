@@ -61,7 +61,8 @@ jobs:
 
   macos:
     name: macOS 客户端
-    runs-on: macos-latest
+    # Intel 的机器：arm64 的常常排不上，等 15 分钟就被 GitHub 取消
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v5
 
@@ -86,4 +87,23 @@ jobs:
         run: node --test tools/test/macos.test.ts tools/test/macos-settings.test.ts
         env:
           # 缺 swift 时算失败，不跳过
+          REMOTE_IME_MACOS_E2E: '1'
+
+  browsers:
+    name: 真的浏览器（按域名定中英）
+    # 用 Intel 的机器，原因同上
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      # 不用装依赖：只用 Node 自带的和 swift
+      - name: 测试
+        run: node --test tools/test/macos-browsers.test.ts
+        env:
           REMOTE_IME_MACOS_E2E: '1'

@@ -15,6 +15,9 @@
 //   中英    没有段时的中英状态按应用记（app.focus 问服务端这个应用进入时是什么，单按 Shift 切换时 app.lang 告诉它）；
 //           段里单按 Shift、或者按键位表里 toggleLang 的键（默认 M-j）只切这一段（seg.op toggleLang，光标左边的字母
 //           要不要转成中文由服务端定），不改应用的状态；段的语言还会跟着光标走，全由服务端定，这里照回复里的显示
+//   网站    浏览器里按域名记，不按应用（focus(page:in:)，外壳读到了就告诉这里）；地址栏、没有域名的页面、
+//           读不到网址时从英文开始，切了只管这一会儿，不记。
+//           还没读到时先用这个浏览器上次在的网站，这时按 Shift 切换，等知道是哪个网站再记到它名下
 //   提示    “现在打字母会是什么”（shownLang）变了就在光标旁提示：手动切换马上提示；移动、删除、段尾空格、段开始和结束
 //           带来的变化先等 hintDelay，这期间又变回去就不提示，连着移动时不会一路闪
 //   上下文  开段时读不到光标前文字，就发 lastCommit：上次提交的那段还有几个字在光标前（只按过 ← → 和段尾的退格时还算数，
@@ -77,11 +80,59 @@ public final class ImeClient {
     /// 还不知道前台应用时的中英状态
     private var globalMode: Lang = .zh
 
-    /// 没有段时的中英状态：前台应用的；服务端还没回这个应用的状态时按“第一次进入是英文”。
-    public var mode: Lang {
-        get { currentApp.map { appModes[$0] ?? .en } ?? globalMode }
-        set {
-            if let a = currentApp { appModes[a] = newValue } else { globalMode = newValue }
+    /// 没有段时的中英状态按什么记
+    private enum Spot: Equatable {
+        /// 不是浏览器：按应用记
+        case app
+        /// 浏览器里的网站：按域名记
+        case site(String)
+        /// 浏览器里的地址栏，和没有域名、读不到网址的页面：进来时是英文，切了不记
+        case addressBar, plain
+    }
+
+    /// 每个浏览器现在（或者离开时）在哪
+    private var spots: [String: Spot] = [:]
+    /// 每个域名的中英状态，几个浏览器共用（服务端为准）
+    private var siteModes: [String: Lang] = [:]
+    /// 地址栏和没有域名的页面现在的，换个地方就回到英文
+    private var plainMode: Lang = .en
+    /// 外壳正在读现在是哪个网站，spots 里的可能已经不对了
+    private var readingPage = false
+    /// 正在读的时候按了切换键：想要的语言，知道是哪个网站后记到它名下
+    private var wanted: Lang?
+    /// 进了浏览器，等知道是哪个网站再提示中英
+    private var hintAfterPage = false
+
+    private var spot: Spot { currentApp.flatMap { spots[$0] } ?? .app }
+
+    /// 没有段时的中英状态：前台应用的，浏览器里是现在这个网站的；服务端还没回时按“第一次进入是英文”。
+    public internal(set) var mode: Lang {
+        get {
+            if let w = wanted { return w }
+            switch spot {
+            case .app: return currentApp.map { appModes[$0] ?? .en } ?? globalMode
+            case let .site(host): return siteModes[host] ?? .en
+            case .addressBar, .plain: return plainMode
+            }
+        }
+        set { setMode(newValue) }
+    }
+
+    /// 切成 lang，记下来的那些告诉服务端。
+    private func setMode(_ lang: Lang) {
+        switch spot {
+        case .app:
+            guard let app = currentApp else {
+                globalMode = lang
+                return
+            }
+            appModes[app] = lang
+            queue.append(.appLang(app, site: nil, lang))
+        case let .site(host):
+            siteModes[host] = lang
+            queue.append(.appLang(currentApp!, site: host, lang))
+        case .addressBar, .plain:
+            plainMode = lang
         }
     }
 
@@ -137,10 +188,10 @@ public final class ImeClient {
         case detachedCommit(segId: String)
         /// 段里单按 Shift
         case toggleSeg(segId: String)
-        /// 问服务端这个应用进入时是中文还是英文
-        case appFocus(String)
-        /// 告诉服务端这个应用现在是中文还是英文
-        case appLang(String, Lang)
+        /// 问服务端这个应用（浏览器里的这个网站）进入时是中文还是英文。site 是空串：在浏览器里，但不在哪个网站上
+        case appFocus(String, site: String?)
+        /// 告诉服务端这个应用（这个网站）现在是中文还是英文
+        case appLang(String, site: String?, Lang)
         /// 上屏后按退格撤回学习
         case commitUndo(segId: String, deleted: Int)
     }
@@ -359,7 +410,7 @@ public final class ImeClient {
             changed()
             hintNow()
             // 连上后先告诉服务端前台是哪个应用（重连后服务端那边的连接是新的）
-            if let app = currentApp { queue.insert(.appFocus(app), at: 0) }
+            if let app = currentApp { queue.insert(focusAction(app), at: 0) }
             // 重连：把副本发回去接着编辑；开段的消息还没发出去的段按正常开段（排着的键里）；
             // 开段的回复没等到就断了的段（还没有任何单元）：服务端那边没有它，重新开
             if let s = seg, s.started {
@@ -429,8 +480,18 @@ public final class ImeClient {
             }
         case let .error(_, segId, code, message):
             onError(code: code, message: message, segId: segId)
-        case let .appLang(_, app, lang):
-            // app.focus 的回复：这个应用进入时的中英状态
+        case let .appLang(_, app, site, lang):
+            // app.focus 的回复：这个应用、这个网站进入时的中英状态。问了以后又按了切换键的，以按的为准
+            let toggled = queue.contains {
+                if case let .appLang(a, s, _) = $0 { return s == site && (s != nil || a == app) }
+                return false
+            }
+            if toggled { break }
+            if let site = site {
+                // 变了由 drain() 末尾的 langMayHaveChanged() 提示
+                siteModes[site] = lang
+                break
+            }
             let before = appModes[app]
             appModes[app] = lang
             if app == currentApp && before != lang {
@@ -606,18 +667,73 @@ public final class ImeClient {
     // MARK: - 中英文
 
     /// 前台应用换了（外壳在输入法激活、应用切换时调）：按本地记的状态先显示，再问服务端。
-    public func focus(app: String) {
+    /// browser：是浏览器，外壳接着会去读是哪个网站，用 focus(page:in:) 告诉这里。
+    public func focus(app: String, browser: Bool = false) {
         guard app != currentApp else { return }
         currentApp = app
+        if browser && spots[app] == nil { spots[app] = .plain }
+        plainMode = .en
+        readingPage = false
+        wanted = nil
+        hintAfterPage = browser
         // 换了应用：上次提交的那段不再当上下文，也不再撤回学习
         lastCommit = nil
         undo = nil
         if online {
-            queue.append(.appFocus(app))
+            queue.append(focusAction(app))
             drain()
         }
         changed()
-        if seg == nil { hintNow() }
+        if seg == nil && !browser { hintNow() }
+    }
+
+    /// 问服务端前台应用的状态；浏览器里问的是网站的（刚进来时先当还在离开时那个网站上）。
+    private func focusAction(_ app: String) -> Action {
+        switch spot {
+        case .app: return .appFocus(app, site: nil)
+        case let .site(host): return .appFocus(app, site: host)
+        case .addressBar, .plain: return .appFocus(app, site: "")
+        }
+    }
+
+    /// 外壳开始读浏览器现在在哪个网站上，读完一定会调 focus(page:in:)。
+    public func readingPage(in app: String) {
+        if app == currentApp { readingPage = true }
+    }
+
+    /// 读到了浏览器现在在哪个网站上。读的时候换了应用的话不管。
+    public func focus(page: PageFocus, in app: String) {
+        guard app == currentApp else { return }
+        readingPage = false
+        let old = spot
+        switch page {
+        case let .site(host): spots[app] = .site(host)
+        case .addressBar: spots[app] = .addressBar
+        case .noSite, .denied: spots[app] = .plain
+        case .elsewhere, .noAnswer: break // 看不出来：照旧
+        }
+        if spot != old {
+            // 换了标签页或地方：上次提交的那段不在光标前了
+            lastCommit = nil
+            undo = nil
+            plainMode = .en
+            if online, case let .site(host) = spot { queue.append(.appFocus(app, site: host)) }
+        }
+        if let w = wanted {
+            wanted = nil
+            if online { setMode(w) }
+        }
+        drain()
+        if hintAfterPage {
+            // 刚进浏览器：和换应用一样提示一下。稍等一下服务端说的这个网站的状态，免得先闪一个“英”
+            hintAfterPage = false
+            hintTimer?.cancel()
+            hintTimer = scheduler.after(options.hintDelay) { [weak self] in
+                guard let self = self, self.seg == nil else { return }
+                self.hintNow()
+            }
+        }
+        changed()
     }
 
     /// 现在打字母会是什么可能变了：变了就更新菜单栏图标，过一小会儿还没变回去再提示。
@@ -667,11 +783,9 @@ public final class ImeClient {
             drain()
             return
         }
-        mode = mode == .zh ? .en : .zh
-        if let app = currentApp {
-            queue.append(.appLang(app, mode))
-            drain()
-        }
+        let lang: Lang = mode == .zh ? .en : .zh
+        if readingPage { wanted = lang } else { setMode(lang) }
+        drain()
         changed()
         hintNow()
     }
@@ -760,10 +874,10 @@ public final class ImeClient {
                     request(.segOp(segId: segId, op: "toggleLang", index: nil), key: true)
                     pending?.toggle = true
                 }
-            case let .appFocus(app):
-                if online { request(.appFocus(app: app), key: false) }
-            case let .appLang(app, lang):
-                if online { request(.appLang(app: app, lang: lang), key: false) }
+            case let .appFocus(app, site):
+                if online { request(.appFocus(app: app, site: site), key: false) }
+            case let .appLang(app, site, lang):
+                if online { request(.appLang(app: app, site: site, lang: lang), key: false) }
             case let .commitUndo(segId, deleted):
                 if online { request(.commitUndo(segId: segId, deleted: deleted), key: false) }
             }

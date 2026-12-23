@@ -7,6 +7,7 @@
 //   hidden  M-S-d 删掉的系统词（读音 + 词）
 //   setting 服务端设置：密码的 scrypt 哈希、配置（第 6 个 PR 加，直接写库，不走批量写回）
 //   app     每个应用进入时的中英设置和上次的状态（第 6 个 PR 加，直接写库）
+//   site    浏览器里每个网站的，和 app 一样；只记切换过的，切回英文就删掉
 //
 // 数据不多（几千到几万行），打开时整份读进内存，查词只查内存；改动先改内存、记下哪些行脏了，
 // flush() 在一个事务里写回。什么时候 flush 由 persist.ts 用 RxJS 安排（批量写库），关闭时也会写。
@@ -31,7 +32,7 @@ export const USERDB_SCHEMA_VERSION = 2;
 /** 每个应用进入时的中英设置：记住上次（默认）、默认中文、默认英文（docs/architecture.md 6.1）。 */
 export type AppMode = 'last' | 'zh' | 'en';
 
-/** app 表里的一行。 */
+/** app 表里的一行；site 表也一样，id 是域名。 */
 export interface AppRow {
   /** 应用标识：macOS 是 bundle id */
   id: string;
@@ -119,6 +120,7 @@ export class UserStore {
         CREATE TABLE IF NOT EXISTS hidden (pinyin TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (pinyin, text)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS app (id TEXT PRIMARY KEY, mode TEXT NOT NULL, last TEXT) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS site (id TEXT PRIMARY KEY, mode TEXT NOT NULL, last TEXT) WITHOUT ROWID;
       `);
       const v = this.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string } | undefined;
       if (!v) this.db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', ?)").run(String(USERDB_SCHEMA_VERSION));
@@ -343,7 +345,11 @@ export class UserStore {
 
   /** 一个应用的设置；没记过是 undefined。 */
   app(id: string): AppRow | undefined {
-    const r = this.db.prepare('SELECT id, mode, last FROM app WHERE id = ?').get(id) as { id: string; mode: string; last: string | null } | undefined;
+    return this.modeRow('app', id);
+  }
+
+  private modeRow(table: 'app' | 'site', id: string): AppRow | undefined {
+    const r = this.db.prepare(`SELECT id, mode, last FROM ${table} WHERE id = ?`).get(id) as { id: string; mode: string; last: string | null } | undefined;
     if (!r) return undefined;
     const mode: AppMode = r.mode === 'zh' || r.mode === 'en' ? r.mode : 'last';
     return { id: r.id, mode, last: r.last === 'zh' || r.last === 'en' ? r.last : null };
@@ -352,6 +358,27 @@ export class UserStore {
   /** 记过的全部应用，按标识排（设置页用）。 */
   apps(): AppRow[] {
     return (this.db.prepare('SELECT id FROM app ORDER BY id').all() as { id: string }[]).map((r) => this.app(r.id)!);
+  }
+
+  deleteApp(id: string): void {
+    this.db.prepare('DELETE FROM app WHERE id = ?').run(id);
+  }
+
+  /** 一个网站（域名）的设置；没记过是 undefined。 */
+  site(id: string): AppRow | undefined {
+    return this.modeRow('site', id);
+  }
+
+  /** 记过的全部网站，按域名排。 */
+  sites(): AppRow[] {
+    return (this.db.prepare('SELECT id FROM site ORDER BY id').all() as { id: string }[]).map((r) => this.site(r.id)!);
+  }
+
+  /** 在一个网站上切换了中英。没有另外设置的网站切回英文就删掉这一行：没记过的本来就是英文，不多留一条去过哪里。 */
+  setSiteLang(id: string, last: 'zh' | 'en'): void {
+    const mode = this.site(id)?.mode ?? 'last';
+    if (mode === 'last' && last === 'en') this.db.prepare('DELETE FROM site WHERE id = ?').run(id);
+    else this.db.prepare('INSERT OR REPLACE INTO site (id, mode, last) VALUES (?, ?, ?)').run(id, mode, last);
   }
 
   putApp(row: AppRow): void {

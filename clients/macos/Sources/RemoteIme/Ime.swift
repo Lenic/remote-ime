@@ -1,6 +1,7 @@
 // 整个输入法进程只有一条到服务端的连接、一个客户端状态机（所有文本框共用），放在这里。
 
 import Cocoa
+import RemoteImeAX
 import RemoteImeCore
 import RemoteImeUI
 
@@ -14,6 +15,11 @@ final class Ime {
     let keyTap = KeyTap()
     /// 认单按 Shift
     var shiftTap = ShiftTap()
+    /// 浏览器里现在在哪个网站上：什么时候读、怎么读
+    let pages: PageTracker
+    private let browserPages: BrowserPages
+    /// 最近一次读到的（输入法菜单里写出来）；前台不是浏览器时是 nil
+    private var page: PageFocus?
     /// 光标旁的中英提示
     let hint = HintPanel()
     /// 菜单栏图标：中、英，断开时红色带 ×
@@ -35,6 +41,9 @@ final class Ime {
             },
             password: { Settings.password }
         )
+        let browser = BrowserPages()
+        browserPages = browser
+        pages = PageTracker { _, pid, done in browser.read(pid: pid, done) }
     }
 
     func start() {
@@ -50,6 +59,12 @@ final class Ime {
                            above: self.client.hasSegment, avoiding: self.panel.occupied)
             self.updateStatusItem()
         }
+        pages.onStart = { [weak self] in self?.client.readingPage(in: $0) }
+        pages.onResult = { [weak self] app, focus in
+            self?.page = focus
+            self?.client.focus(page: focus, in: app)
+        }
+        browserPages.onChange = { [weak self] in self?.pages.changed() }
         // 点了鼠标：光标可能挪到别处了，上次提交的那段不再当上下文（全局监听，不要权限；第 0 步实测每个应用都记得到）
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
             self?.client.cursorMoved()
@@ -70,6 +85,25 @@ final class Ime {
         if !KeyTap.access.all { KeyTap.requestPermission() }
         keyTap.start()
         client.reconnect()
+    }
+
+    /// 输入法在这个应用里激活了；是浏览器的话，去读现在是哪个网站。
+    func focus(app: String) {
+        guard PageFinder.browsers.contains(app), let pid = Ime.pid(of: app) else {
+            client.focus(app: app)
+            if page != nil { browserPages.stop() }
+            pages.leave()
+            page = nil
+            return
+        }
+        client.focus(app: app, browser: true)
+        pages.activate(app: app, pid: pid)
+    }
+
+    /// 同一个 bundle id 开着几份时，要前台那一份。
+    private static func pid(of app: String) -> pid_t? {
+        if let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == app { return front.processIdentifier }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: app).first?.processIdentifier
     }
 
     /// 连上服务端以后加载候选条页面。页面没变、已经加载好时什么也不做；服务端更新了页面、或者上次没加载成功，就重新加载。
@@ -114,6 +148,7 @@ final class Ime {
         lines.append(keyTapLine)
         if let help = keyTapHelp { lines.append(help) }
         lines += ["现在：\(Ime.label(client.shownLang, client.link))"]
+        if let page = page { lines.append(PageFinder.menuLine(page)) }
         for line in lines {
             let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")
             item.isEnabled = false

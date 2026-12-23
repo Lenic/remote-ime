@@ -518,6 +518,166 @@ final class LangTests: XCTestCase {
         XCTAssertEqual(client.mode, .en)
     }
 
+    private let chrome = "com.google.Chrome"
+
+    /// 扮演服务端回 app.focus，顺便核对问的是什么。
+    private func answerFocus(_ site: String, _ lang: String, line: UInt = #line) {
+        XCTAssertEqual(t.last["type"] as? String, "app.focus", line: line)
+        XCTAssertEqual(t.last["site"] as? String, site, line: line)
+        t.reply(["type": "app.lang", "seq": t.lastSeq, "app": t.last["app"]!, "site": site, "lang": lang])
+    }
+
+    /// 读到了现在在哪。
+    private func page(_ p: PageFocus) {
+        client.readingPage(in: chrome)
+        client.focus(page: p, in: chrome)
+    }
+
+    func testPerSiteMode() {
+        login()
+        client.focus(app: chrome, browser: true)
+        answerFocus("", "en")
+        XCTAssertEqual(client.mode, .en, "浏览器默认英文")
+        XCTAssertEqual(hints, ["zh"], "等知道是哪个网站再提示")
+        page(.site("github.com"))
+        XCTAssertEqual(client.mode, .en, "第一次去的网站是英文")
+        answerFocus("github.com", "en")
+        clock.advance(0.2)
+        XCTAssertEqual(hints, ["zh", "en"])
+        page(.site("zhihu.com"))
+        answerFocus("zhihu.com", "zh")
+        XCTAssertEqual(client.mode, .zh)
+        clock.advance(0.2)
+        XCTAssertEqual(hints, ["zh", "en", "zh"])
+        // 切换只记到这个网站名下
+        client.toggleLang()
+        XCTAssertEqual(t.last["type"] as? String, "app.lang")
+        XCTAssertEqual(t.last["site"] as? String, "zhihu.com")
+        XCTAssertEqual(t.last["lang"] as? String, "en")
+        t.reply(["type": "ack", "seq": t.lastSeq])
+        page(.site("github.com"))
+        answerFocus("github.com", "en")
+        // 回到去过的网站：本地记着，不等服务端；服务端说的为准（设置页里可能改过）
+        page(.site("zhihu.com"))
+        XCTAssertEqual(client.mode, .en)
+        answerFocus("zhihu.com", "zh")
+        XCTAssertEqual(client.mode, .zh)
+        // 看不出来、没回应：照旧
+        for p in [PageFocus.elsewhere, .noAnswer, .site("zhihu.com")] {
+            let n = t.sent.count
+            page(p)
+            XCTAssertEqual(client.mode, .zh)
+            XCTAssertEqual(t.sent.count, n)
+        }
+    }
+
+    /// 地址栏、没有域名的页面、没权限读网址：从英文开始，能切，不记。
+    func testPlacesWithoutSiteStartInEnglish() {
+        login()
+        client.focus(app: chrome, browser: true)
+        answerFocus("", "en")
+        page(.site("a.com"))
+        answerFocus("a.com", "zh")
+        for place in [PageFocus.addressBar, .noSite, .denied] {
+            let n = t.sent.count
+            page(place)
+            XCTAssertEqual(client.mode, .en)
+            client.toggleLang()
+            XCTAssertEqual(client.mode, .zh, "要搜中文时能切")
+            page(place)
+            XCTAssertEqual(client.mode, .zh, "还在这里")
+            page(.elsewhere)
+            XCTAssertEqual(client.mode, .zh)
+            XCTAssertEqual(t.sent.count, n, "不记")
+            page(.site("a.com"))
+            answerFocus("a.com", "zh")
+            page(place)
+            XCTAssertEqual(client.mode, .en, "下次进来又是英文")
+            page(.site("a.com"))
+            answerFocus("a.com", "zh")
+        }
+        // 换了应用再回来也从英文开始
+        page(.denied)
+        client.toggleLang()
+        client.focus(app: "com.apple.TextEdit")
+        t.reply(["type": "app.lang", "seq": t.lastSeq, "app": "com.apple.TextEdit", "lang": "en"])
+        client.focus(app: chrome, browser: true)
+        XCTAssertEqual(client.mode, .en)
+        answerFocus("", "en")
+    }
+
+    /// 刚换标签页、还没读到是哪个网站就按了切换键：不能记到上一个网站名下。
+    func testToggleWhileReadingPage() {
+        login()
+        client.focus(app: chrome, browser: true)
+        answerFocus("", "en")
+        page(.site("a.com"))
+        answerFocus("a.com", "zh")
+        client.readingPage(in: chrome)
+        let n = t.sent.count
+        client.toggleLang()
+        XCTAssertEqual(client.mode, .en, "马上按想要的显示")
+        XCTAssertEqual(t.sent.count, n, "先不记")
+        client.focus(page: .site("b.com"), in: chrome)
+        XCTAssertEqual(client.mode, .en)
+        // 先问的那条回来说是中文，也以按的为准
+        answerFocus("b.com", "zh")
+        XCTAssertEqual(client.mode, .en)
+        XCTAssertEqual(t.last["site"] as? String, "b.com")
+        XCTAssertEqual(t.last["lang"] as? String, "en")
+        t.reply(["type": "ack", "seq": t.lastSeq])
+        page(.site("a.com"))
+        XCTAssertEqual(client.mode, .zh, "上一个网站没被改")
+    }
+
+    /// 换网站时开着的段不受影响；结束后是新网站的状态。换了应用后来晚的结果不管。
+    func testSiteChangeWithOpenSegmentAndLateAnswer() {
+        login()
+        client.focus(app: chrome, browser: true)
+        answerFocus("", "en")
+        page(.site("a.com"))
+        answerFocus("a.com", "zh")
+        clock.advance(0.2)
+        hints = []
+        XCTAssertTrue(client.handle(key("n"), owner: owner))
+        t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
+        page(.site("b.com"))
+        answerFocus("b.com", "en")
+        clock.advance(0.2)
+        XCTAssertEqual(client.shownLang, .zh)
+        XCTAssertEqual(hints, [])
+        XCTAssertTrue(client.handle(key("RET"), owner: owner))
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s1", "text": "n"])
+        XCTAssertEqual(client.shownLang, .en)
+        clock.advance(0.2)
+        XCTAssertEqual(hints, ["en"])
+        client.focus(app: "com.apple.TextEdit")
+        t.reply(["type": "app.lang", "seq": t.lastSeq, "app": "com.apple.TextEdit", "lang": "zh"])
+        let n = t.sent.count
+        client.focus(page: .site("late.com"), in: chrome)
+        XCTAssertEqual(client.mode, .zh)
+        XCTAssertEqual(t.sent.count, n)
+        // 回到浏览器：读到之前先用离开时那个网站的，也再问一次
+        client.focus(app: chrome, browser: true)
+        XCTAssertEqual(client.mode, .en)
+        answerFocus("b.com", "zh")
+        XCTAssertEqual(client.mode, .zh)
+    }
+
+    func testReconnectRefocusesSite() {
+        login()
+        client.focus(app: chrome, browser: true)
+        answerFocus("", "en")
+        page(.site("a.com"))
+        answerFocus("a.com", "zh")
+        t.drop()
+        clock.advance(0.5)
+        t.open()
+        t.reply(["type": "hello.ok", "seq": t.lastSeq, "version": 2, "server": ["name": "x", "version": "1"], "config": [String: Any]()])
+        answerFocus("a.com", "zh")
+        XCTAssertEqual(client.mode, .zh)
+    }
+
     func testReconnectRefocuses() {
         login()
         client.focus(app: "a")

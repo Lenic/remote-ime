@@ -33,6 +33,7 @@ remote-ime 的 macOS 客户端：Swift 写的 IMK 输入法，连服务端，截
 | 2026-12-23 | 在段尾打中文时边打边出候选，数字直接选 |
 | 2026-12-23 | 边打边出的候选停下打字 0.5 秒才显示，没显示时数字就是数字 |
 | 2026-12-23 | 候选条换成 macOS 27 的样子，可以在设置页换回“简洁” |
+| 2026-12-23 | 浏览器里按域名记中英 |
 
 ## 目录
 
@@ -82,7 +83,7 @@ cd clients/macos
 M- 要用 ⌘，得在有段时把 ⌘ 组合键先截下来，不让应用的菜单拿走（第 0 步实测）。这要两个权限，都在 系统设置 > 隐私与安全性（System Settings > Privacy & Security）里：
 
 - **输入监控**（Input Monitoring）；
-- **辅助功能**（Accessibility），macOS 15 等旧系统里叫这个；macOS 27.0–27.2 改名叫 **Device Control and Data Access**，27.3 起叫 **System & App Protection Override**（27.3 里另有一个新的“辅助功能”分类，不是这里要的）。
+- **辅助功能**（Accessibility；浏览器里按域名定中英也靠它读网址），macOS 15 等旧系统里叫这个；macOS 27.0–27.2 改名叫 **Device Control and Data Access**，27.3 起叫 **System & App Protection Override**（27.3 里另有一个新的“辅助功能”分类，不是这里要的）。
 
 输入法第一次启动时会向系统申请，系统弹框后按提示去打开 remote-ime 的开关；没弹框就在输入法菜单里选“申请键盘拦截权限…”（会打开缺的那一页），或者在上面两个列表里点 +，选 `~/Library/Input Methods/RemoteIme.app`。给了权限几秒内拦截就开；输入法菜单第二行写着拦截开没开、M- 现在是哪个键。没有权限时 M- 自动改用 ⌥，照样能用。
 
@@ -216,6 +217,9 @@ security find-identity -p codesigning
 - **候选条**：光标离开段尾（⌘B、←）后，光标处那个字的下面浮出候选条（服务端提供的网页），不止一页时最后写页码；回到段尾就收起。样子在设置页的“候选条的皮肤”里选，默认照 macOS 27 自带的输入法。⌃F/⌃B（或 ↓ ↑）移高亮，⌘N/⌘P（或 PageDown/PageUp）翻页，空格或数字选。候选条不能用鼠标点。服务端配置 `barOrientation` 是 vertical 时竖排。
 - **英文候选**：在段里打英文时，打到两个字母起有候选，同样停下打字才显示，默认没有高亮，所以空格还是空格。数字直接选，或者 ⌃F 移到某个候选再按空格。候选条对着正在打的那个词的词头，接着打字时不动。⌃G 或 Esc 先取消高亮、再收起候选；`mp3` 这样带数字的词一口气打完就行，候选已经显示出来时先收起再打数字。规则见需求第 8 节，设置页可以关掉。
 - **点了别处、换了应用**：按现在显示的文字上屏，服务端照常学习。
+- **浏览器里按域名记中英**：每个网站各记各的，第一次去是英文，单按 Shift 切过就记住。地址栏、没有域名的页面总是从英文开始，能切但不记。规则见需求第 8 节。输入法菜单里“网站：…”那一行写着认出来的是哪个网站：
+  - 写着“没有辅助功能权限”时，照 1.1 节给权限；没给之前浏览器里默认英文，切了也不记；
+  - 没有这一行，说明这个浏览器不在名单里（`Sources/RemoteImeCore/PageFinder.swift` 的 `browsers`）。
 - **连接状态**：输入法菜单第一行写着连上没有和最近的提示；“重新连接”马上重连。断线后按 0.5、1、2、4、8 秒的间隔自动重连。密码不对或没设时不自动重连，设好后马上连。
 - **设置页**：输入法菜单（和菜单栏“中/英”的菜单）里选“打开设置页”，用默认浏览器打开服务端的设置页，用服务端密码登录后改配置，改完马上生效。它和“设置服务端…”是两回事：后者只管这台 Mac 连哪个服务端、用什么密码。
 - **断线时**：没有段时按键原样当英文给应用；有段时段留着，回车按显示的文字上屏，按一次 ⌃G 或 Esc 丢掉，别的键不起作用；重连后接着编辑。
@@ -236,12 +240,13 @@ security find-identity -p codesigning
 
 ## 4. 代码
 
-一个 Swift 包（`Package.swift`），三个模块：
+一个 Swift 包（`Package.swift`），四个模块：
 
 | 模块 | 内容 |
 | --- | --- |
-| `Sources/RemoteImeCore` | 只用 Foundation，不碰 AppKit：协议（`Protocol.swift`）、按键名和键位表比较（`KeyName.swift`）、段怎么画（`Display.swift`）、客户端状态机（`ImeClient.swift`，照命令行模拟客户端的分工）、边打边出的候选什么时候显示（`BarPause.swift`）、WebSocket 连接和计时器（`Runtime.swift`）、密码怎么存（`PasswordDefaults.swift`）、键盘拦截收不收得到键（`TapHealth.swift`） |
+| `Sources/RemoteImeCore` | 只用 Foundation，不碰 AppKit：协议（`Protocol.swift`）、按键名和键位表比较（`KeyName.swift`）、段怎么画（`Display.swift`）、客户端状态机（`ImeClient.swift`，照命令行模拟客户端的分工）、边打边出的候选什么时候显示（`BarPause.swift`）、WebSocket 连接和计时器（`Runtime.swift`）、密码怎么存（`PasswordDefaults.swift`）、键盘拦截收不收得到键（`TapHealth.swift`）、浏览器里现在在哪个网站上（`PageFinder.swift`、`PageTracker.swift`） |
 | `Sources/RemoteImeUI` | 浮在应用上面的窗口：候选条面板（`CandidatePanel.swift`，页面是服务端的 `server/web/bar.html`）、光标旁的中英提示（`HintPanel.swift`）、应用报的位置能不能用（`LineRect.swift`）、“设置服务端…”的窗口（`SettingsPanel.swift`） |
+| `Sources/RemoteImeAX` | 用系统的辅助功能接口读浏览器（`BrowserPages.swift`） |
 | `Sources/RemoteIme` | 输入法本身：IMK 输入控制器（`Controller.swift`）、键盘拦截（`KeyTap.swift`）、共用的连接（`Ime.swift`）、偏好设置（`Settings.swift`）、启动和命令行参数（`main.swift`） |
 
 键盘拦截分两处：开关和截键在 `RemoteIme/KeyTap.swift`；缺哪个权限、什么时候试着开、什么算被收回在 `RemoteImeCore/TapAccess.swift`，不碰系统接口，方便测。
@@ -257,6 +262,7 @@ security find-identity -p codesigning
 - **终端里不漏键**（`TerminalTests`）：假终端照 Ghostty 和 iTerm2 的规则收键，看打字、上屏、取消、标点、断线重连、失焦时有没有键漏进命令行、中文是不是只进去一次。真的终端要在 Mac 上试。
 - **密码**：一个地址一个、改一个不动另一个，有单元测试。`tools/test/macos-settings.test.ts` 用编译好的程序试 `--set-password`：重新签名后照样读得到、文件只有自己能读、程序里没有钥匙串调用。会改偏好设置，所以只在 CI 上跑。
 - **中英文**：单按 Shift 的认法、按应用记中英（`app.focus` / `app.lang`）、段里切换、断线时切换不起作用、什么时候提示，都有单元测试。
+- **浏览器里的网站**：怎么认、什么时候读、状态怎么跟着变，有单元测试（`PageTests`、`ImeClientTests`）。`tools/test/macos-browsers.test.ts` 在 CI 上开真的 Safari、Chrome、Edge、Firefox，试打开网站、换标签页、进地址栏。名单里别的浏览器（Arc、Brave、Vivaldi、Opera、Zen 等）没有试过。
 - **候选条和提示**：`Tests/RemoteImeUITests` 用真的 WebKit 从这个服务端加载候选条页面，交一份候选进去，看画出来的候选、高亮、页码、竖排和回报的大小，换了皮肤以后面板给阴影留的空白、和光标的对齐；终端里段画在悬浮条里（粗细线、分隔符、光标）；光标旁的提示显示后会淡出；应用给不出位置时放在鼠标旁边、不跑到屏幕左下角。
 
 也可以单独跑单元测试：`cd clients/macos && swift test`（没有服务端的环境变量时端到端测试跳过）。
