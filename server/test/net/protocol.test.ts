@@ -127,6 +127,7 @@ describe('配置', () => {
     const c = DEFAULT_CONFIG;
     assert.equal(c.autoSpace, true);
     assert.equal(c.barOrientation, 'horizontal');
+    assert.equal(c.barSkin, 'macos');
     assert.equal(c.englishKey, '`');
     assert.deepEqual(c.endPunct, ['。', '？', '！', '……']);
     assert.equal(c.doubleCancelMs, 500);

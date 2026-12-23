@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 
 import { barHtml, escapeHtml, segmentHtml } from '../../web/bar-render.js';
-import { SETTINGS_PATH, WEB_FILES, WEB_PREFIX } from '../../src/net/index.ts';
+import { BAR_SKINS, SETTINGS_PATH, WEB_FILES, WEB_PREFIX } from '../../src/net/index.ts';
 import { startTestServer, type TestServer } from './fixtures.ts';
 
 describe('网页', () => {
@@ -59,8 +59,19 @@ describe('网页', () => {
     assert.match(await (await fetch(`${base}/web/vendor/preact-htm.js`)).text(), /as html,/);
   });
 
+  test('每套皮肤：有样式文件，候选条页面加载它，设置页里选得到', async () => {
+    const bar = await (await fetch(`${base}/web/bar.html`)).text();
+    const settings = await (await fetch(`${base}/web/settings/config.js`)).text();
+    for (const skin of BAR_SKINS) {
+      assert.ok(`skins/${skin}.css` in WEB_FILES, skin);
+      assert.ok(bar.includes(`<link rel="stylesheet" href="skins/${skin}.css" data-skin="${skin}">`), skin);
+      assert.ok(settings.includes(`['${skin}', '`), skin);
+    }
+    assert.equal(bar.match(/data-skin="/g)?.length, BAR_SKINS.length);
+  });
+
   test('只提供白名单里的文件', async () => {
-    for (const p of ['/web/', '/web/settings/', '/web/settings/nope.js', '/web/vendor/package.json', '/web/README.md', '/web/bar-render.d.ts', '/web/../package.json', '/web/%2e%2e/package.json', '/web/nope.html']) {
+    for (const p of ['/web/', '/web/settings/', '/web/settings/nope.js', '/web/skins/nope.css', '/web/vendor/package.json', '/web/README.md', '/web/bar-render.d.ts', '/web/../package.json', '/web/%2e%2e/package.json', '/web/nope.html']) {
       const r = await fetch(`${base}${p}`);
       // 路径里的 ../ 会被 fetch 规范化掉，变成 /package.json，那时回的是一行字，也不是文件内容
       assert.ok(r.status === 404 || !(await r.text()).includes('"name"'), p);
@@ -85,8 +96,9 @@ describe('候选条的画法', () => {
     const h = barHtml(bar(3, 1));
     assert.equal(
       h,
-      '<div class="bar horizontal"><span class="cand"><span class="n">1</span>候0</span>'
-        + '<span class="cand hl"><span class="n">2</span>候1</span><span class="cand"><span class="n">3</span>候2</span></div>',
+      '<div class="bar horizontal"><span class="cand"><span class="n">1</span><span class="t" data-t="候0">候0</span></span>'
+        + '<span class="cand hl"><span class="n">2</span><span class="t" data-t="候1">候1</span></span>'
+        + '<span class="cand"><span class="n">3</span><span class="t" data-t="候2">候2</span></span></div>',
     );
   });
 
@@ -103,7 +115,7 @@ describe('候选条的画法', () => {
 
   test('候选里的文字转义', () => {
     assert.equal(escapeHtml(`<a href="x">&'`), '&lt;a href=&quot;x&quot;&gt;&amp;&#39;');
-    assert.match(barHtml({ items: [{ text: '<b>' }], page: 0, pages: 1, highlight: 0 }), /&lt;b&gt;/);
+    assert.match(barHtml({ items: [{ text: '<b>' }], page: 0, pages: 1, highlight: 0 }), /data-t="&lt;b&gt;">&lt;b&gt;</);
   });
 
   test('终端里的段：粗细下划线、分隔符、光标在分隔符右边', () => {

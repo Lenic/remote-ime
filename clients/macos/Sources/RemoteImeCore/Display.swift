@@ -153,6 +153,7 @@ extension Display {
             "orientation": config.barOrientation == "vertical" ? "vertical" : "horizontal",
             "id": id,
         ]
+        if !config.barSkin.isEmpty { o["skin"] = config.barSkin }
         if let bar = state.candidates, !bar.items.isEmpty {
             o["candidates"] = [
                 "items": bar.items.map { ["text": $0.text] },

@@ -1008,6 +1008,11 @@ final class SegmentPayloadTests: XCTestCase {
         let seg = try XCTUnwrap(o["segment"] as? [String: Any])
         XCTAssertEqual(seg["cursor"] as? Int, 1)
         XCTAssertEqual(seg["separator"] as? String, "ˌ")
+        XCTAssertNil(o["skin"], "旧服务端没有皮肤这一项：不交给页面")
+        var config = Config()
+        config.barSkin = "macos"
+        let skinned = try XCTUnwrap(Display.barPayload(state, config: config, withSegment: true))
+        XCTAssertEqual((try JSONSerialization.jsonObject(with: Data(skinned.utf8)) as? [String: Any])?["skin"] as? String, "macos")
         let units = try XCTUnwrap(seg["units"] as? [[String: Any]])
         XCTAssertEqual(units[0]["locked"] as? Bool, true)
         XCTAssertNil(units[0]["sep"])

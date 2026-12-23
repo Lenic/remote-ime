@@ -5,35 +5,28 @@
 <title>remote-ime 候选条</title>
 <!--
   候选条（docs/architecture.md 第 1 节）：macOS 客户端在浮动面板的 WKWebView 里加载一次后常驻。
-  外壳调 remoteIme.render({ candidates, orientation, segment }) 交候选进来（终端里还有 segment：段画在这里），页面画完后通过
-  webkit.messageHandlers.remoteIme 回报：ready（可以画了）、size（候选条的宽高，外壳据此调面板大小）、
-  shown（画完了，下一帧已经显示）。页面自己不连服务端。
+  外壳调 remoteIme.render({ candidates, orientation, segment, skin }) 交候选进来（终端里还有 segment：段画在这里），页面画完后通过
+  webkit.messageHandlers.remoteIme 回报：ready（可以画了）、size（页面的宽高，外壳据此调面板大小；margin 是四边留给
+  阴影的空白，外壳摆位置时要扣掉）、shown（画完了，下一帧已经显示）。页面自己不连服务端。
 -->
 <style>
+  /* 这里只管排法，样子（颜色、圆角、间距、字重）都在皮肤里：skins/<名字>.css，怎么加见 README.md 第 5 节 */
   :root { color-scheme: light dark; }
   html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
   body { font: 16px -apple-system, "PingFang SC", sans-serif; }
   #wrap { display: inline-block; padding: 1px; }
-  .box {
-    display: inline-flex; flex-direction: column; gap: 4px;
-    padding: 5px 10px; border-radius: 8px;
-    background: Canvas; color: CanvasText;
-    border: 1px solid color-mix(in srgb, CanvasText 20%, transparent);
-    box-shadow: 0 2px 8px color-mix(in srgb, CanvasText 18%, transparent);
-  }
-  .bar { display: inline-flex; gap: 12px; align-items: baseline; white-space: nowrap; }
+  .box { display: inline-flex; flex-direction: column; }
+  .bar { display: inline-flex; white-space: nowrap; }
+  .bar.vertical { flex-direction: column; }
   .seg { white-space: pre; }
   .seg .ul { text-decoration: underline 1px; text-underline-offset: 3px; }
   .seg .lk { text-decoration: underline 3px; text-underline-offset: 3px; }
   .seg .sep { opacity: .6; }
-  .caret { display: inline-block; width: 2px; height: 1.1em; margin: 0 -1px; vertical-align: text-bottom; background: Highlight; }
-  .bar.vertical { flex-direction: column; align-items: stretch; gap: 2px; }
-  .cand { padding: 0 4px; border-radius: 4px; }
-  .cand.hl { background: Highlight; color: HighlightText; }
-  .n { opacity: .55; margin-right: 3px; font-size: 13px; }
-  .hl .n { opacity: .8; }
-  .page { opacity: .5; font-size: 12px; margin-left: 2px; }
+  .caret { display: inline-block; width: 2px; height: 1.1em; margin: 0 -1px; vertical-align: text-bottom; }
 </style>
+<!-- 每套皮肤一行，都先加载好，换的时候只切换用哪一份，不会闪 -->
+<link rel="stylesheet" href="skins/macos.css" data-skin="macos">
+<link rel="stylesheet" href="skins/plain.css" data-skin="plain">
 </head>
 <body>
 <div id="wrap"></div>
@@ -42,14 +35,27 @@
 
   const post = (m) => window.webkit?.messageHandlers?.remoteIme?.postMessage(m);
   const wrap = document.getElementById('wrap');
+  const sheets = [...document.querySelectorAll('link[data-skin]')];
+  /** 四边给阴影留的空白（像素），皮肤的阴影不能伸得比这远 */
+  const MARGIN = 16;
+
+  /** 换皮肤；不认识的名字用简洁的 */
+  function useSkin(name) {
+    const skin = sheets.some((l) => l.dataset.skin === name) ? name : 'plain';
+    for (const l of sheets) if (l.sheet) l.sheet.disabled = l.dataset.skin !== skin;
+  }
 
   window.remoteIme = {
-    /** @param {{ candidates: object | null, orientation?: string, id?: number }} p */
+    /** @param {{ candidates: object | null, orientation?: string, segment?: object, skin?: string, id?: number }} p */
     render(p) {
+      useSkin(p.skin);
+      // 旧客户端不交 skin，也不认 margin：照旧不留空白，不然候选条会离光标远一截
+      const margin = p.skin ? MARGIN : 0;
+      wrap.style.padding = margin ? `${margin}px` : '';
       const inner = (p.segment ? segmentHtml(p.segment) : '') + (p.candidates ? barHtml(p.candidates, p.orientation) : '');
       wrap.innerHTML = inner ? `<div class="box">${inner}</div>` : '';
       const r = wrap.getBoundingClientRect();
-      post({ type: 'size', w: Math.ceil(r.width), h: Math.ceil(r.height), id: p.id ?? 0 });
+      post({ type: 'size', w: Math.ceil(r.width), h: Math.ceil(r.height), margin, id: p.id ?? 0 });
       requestAnimationFrame(() => requestAnimationFrame(() => post({ type: 'shown', id: p.id ?? 0 })));
     },
     /** 测试用：现在画着的候选（文字）和高亮的是第几个 */
@@ -58,7 +64,9 @@
       return { items: items.map((e) => e.lastChild?.textContent ?? ''), highlight: items.findIndex((e) => e.classList.contains('hl')) };
     },
   };
-  post({ type: 'ready' });
+  // load 在皮肤都加载好以后才来，这时才能画
+  if (document.readyState === 'complete') post({ type: 'ready' });
+  else window.addEventListener('load', () => post({ type: 'ready' }), { once: true });
 </script>
 </body>
 </html>

@@ -1,0 +1,68 @@
+/*
+  macOS：照 macOS 27 自带输入法的候选条做（2026-12-23，Lenic 给的浅色、深色截图，尺寸和颜色按截图量）。
+  和系统不同的地方是有意的：序号更大、更深（段尾默认没有高亮，靠数字选）；右边放页码，不放展开箭头。
+*/
+
+:root {
+  --bg: #eee;
+  --edge: #a5a5a5;
+  --shine: #f3f3f3;
+  --text: #242424;
+  --number: #6a6a6a;
+  --divider: #d9d9d9;
+  --shadow: rgb(0 0 0 / 20%);
+  --blue: #1e6bfc;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #303030;
+    --edge: #050505;
+    --shine: #414141;
+    --text: #e0e0e0;
+    --number: #a6a6a6;
+    --divider: #484848;
+    --shadow: rgb(0 0 0 / 45%);
+  }
+}
+
+/* 一行时高 30，圆角 15 正好是胶囊；竖排、终端里有两行时就是圆角方块。里面的高亮圆角 12，和外框同心 */
+.box {
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--edge);
+  border-radius: 15px;
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--shine), 0 3px 12px var(--shadow);
+}
+.bar { gap: 4px; align-items: center; }
+.bar.vertical { align-items: stretch; gap: 2px; }
+.seg { padding: 0 9px; line-height: 24px; }
+.caret { background: var(--blue); }
+
+.cand {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 7px 0 6px;
+  border-radius: 12px;
+  font-weight: 500;
+}
+.cand.hl { background: var(--blue); color: #fff; font-weight: 600; }
+.n { margin-right: 4px; color: var(--number); font-size: 11px; font-weight: 500; }
+.hl .n { color: inherit; }
+
+/* 高亮的字加粗，英文加粗会变宽：先按加粗的宽度占好位置，移动高亮时后面的候选不会跟着挪 */
+.t { display: inline-grid; }
+.t::after { content: attr(data-t); height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+
+.page {
+  margin-left: 4px;
+  padding: 0 9px 0 8px;
+  border-left: 1px solid var(--divider);
+  color: var(--number);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+}
+.vertical .page { margin: 0; border: 0; text-align: right; }

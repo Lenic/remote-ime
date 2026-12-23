@@ -42,6 +42,9 @@ export const DEFAULT_KEYMAP: Readonly<Required<Keymap>> = {
   toggleLang: ['M-j'],
 };
 
+/** 候选条的皮肤：每个名字一个样式文件 server/web/skins/<名字>.css（怎么加见 server/web/README.md 第 5 节）。 */
+export const BAR_SKINS = ['macos', 'plain'] as const;
+
 export interface Config {
   /** 提交时英文和中文之间自动加空格 */
   autoSpace: boolean;
@@ -58,6 +61,8 @@ export interface Config {
   candidateDelayMs: number;
   /** 候选条方向 */
   barOrientation: 'horizontal' | 'vertical';
+  /** 候选条的皮肤（只有 macOS 客户端用） */
+  barSkin: (typeof BAR_SKINS)[number];
   /** 开启英文段的键 */
   englishKey: string;
   /** 会提交整段的中文结束标点 */
@@ -105,6 +110,7 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
   emojiCandidates: true,
   candidateDelayMs: 500,
   barOrientation: 'horizontal',
+  barSkin: 'macos',
   englishKey: '`',
   endPunct: [...DEFAULT_END_PUNCT],
   doubleCancelMs: 500,
@@ -149,6 +155,7 @@ const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   emojiCandidates: (v) => typeof v === 'boolean',
   candidateDelayMs: inLimits('candidateDelayMs'),
   barOrientation: (v) => v === 'horizontal' || v === 'vertical',
+  barSkin: (v) => (BAR_SKINS as readonly unknown[]).includes(v),
   // 字母、数字、空格当了开启键就打不出来了
   englishKey: (v) => typeof v === 'string' && /^[!-/:-@[-`{-~]$/.test(v),
   endPunct: (v) => Array.isArray(v) && v.every((p) => typeof p === 'string' && p.length > 0 && p.length <= 4),

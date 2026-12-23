@@ -91,6 +91,8 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
 
     await click(`${row('候选条方向')} button`, '竖排');
     assert.equal((await pushed()).barOrientation, 'vertical');
+    await click(`${row('候选条的皮肤')} button`, '简洁');
+    assert.equal((await pushed()).barSkin, 'plain');
 
     await click(`${row('打了就提交整段的标点')} button`, '；');
     assert.deepEqual((await pushed()).endPunct, ['。', '？', '！', '……', '；']);

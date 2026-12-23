@@ -11,13 +11,14 @@ export function escapeHtml(t) {
 
 /**
  * 候选条的 HTML：页内序号从 1 开始，高亮的候选加 class hl；不止一页时最后写页码。
+ * 候选的字在 data-t 里再放一份，给皮肤占加粗的宽度用（skins/macos.css）。
  * @param {{ items: { text: string, kind?: string }[], page: number, pages: number, highlight: number }} bar
  * @param {'horizontal' | 'vertical'} [orientation]
  * @returns {string}
  */
 export function barHtml(bar, orientation = 'horizontal') {
   const items = bar.items
-    .map((it, i) => `<span class="cand${i === bar.highlight ? ' hl' : ''}"><span class="n">${i + 1}</span>${escapeHtml(it.text)}</span>`)
+    .map((it, i) => `<span class="cand${i === bar.highlight ? ' hl' : ''}"><span class="n">${i + 1}</span><span class="t" data-t="${escapeHtml(it.text)}">${escapeHtml(it.text)}</span></span>`)
     .join('');
   const pager = bar.pages > 1 ? `<span class="page">${bar.page + 1}/${bar.pages}</span>` : '';
   const dir = orientation === 'vertical' ? 'vertical' : 'horizontal';
