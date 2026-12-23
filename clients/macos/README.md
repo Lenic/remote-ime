@@ -36,6 +36,7 @@ remote-ime 的 macOS 客户端：Swift 写的 IMK 输入法，连服务端，截
 | 2026-12-23 | 浏览器里按域名记中英 |
 | 2026-12-23 | 设置页能改每个应用、每个网站的中英状态和终端名单；应用的名字随 `app.focus` 告诉服务端 |
 | 2026-12-23 | 换上自己的图标（并排两个键，左空右实；Lenic 选的）；加 1.6 节：换图标后要注销一次，怎么改图标 |
+| 2026-12-23 | 候选条加液态玻璃皮肤：第 2 节写怎么选、边缘的亮光怎么开；第 5 节写怎么量它的开销 |
 
 ## 目录
 
@@ -236,6 +237,13 @@ node tools/src/macos-icon.ts   # 重新生成上面两个文件，一起提交
   - `defaults delete com.github.lenic.inputmethod.RemoteIme lockStyle`：回到默认
 - **段尾的中文候选**：在段尾打中文时，停下打字 0.5 秒出候选（设置页里能改，0 是一直显示），接着打就收起。默认没有高亮，数字直接选，不选就和没有它一样；没显示时数字就是数字。等不及就按 ⌃F，马上显示并高亮第一个；⌃G 收起，后面就能接着打数字。候选条对着显示的最后一个词的词首。
 - **候选条**：光标离开段尾（⌘B、←）后，光标处那个字的下面浮出候选条（服务端提供的网页），不止一页时最后写页码；回到段尾就收起。样子在设置页的“候选条的皮肤”里选，默认照 macOS 27 自带的输入法。⌃F/⌃B（或 ↓ ↑）移高亮，⌘N/⌘P（或 PageDown/PageUp）翻页，空格或数字选。候选条不能用鼠标点。服务端配置 `barOrientation` 是 vertical 时竖排。
+- **液态玻璃**：设置页的“候选条的皮肤”里选，要 macOS 26 以上，而且编译用的是 Xcode 26 以上（或同版本的命令行工具，`swift --version` 是 6.2 以上）。用不了时，或者系统设置里开着“减弱透明度”（Reduce Transparency），候选条是 macOS 那套的样子。
+  - **边缘的亮光**：候选条不能抢走输入焦点，系统给没有焦点的窗口画的玻璃像磨砂的，背后糊成一片。想要和当前窗口一样、更透、边缘有亮光的玻璃，打开下面的开关，再切到别的输入法、`pkill -x RemoteIme`、切回来。它用了苹果没有公开的接口，默认关着：系统更新以后可能失效或者样子不对，关掉就回到普通的玻璃。
+
+    ```sh
+    defaults write com.github.lenic.inputmethod.RemoteIme activeGlass -bool YES   # 关掉：把 YES 换成 NO
+    ```
+
 - **英文候选**：在段里打英文时，打到两个字母起有候选，同样停下打字才显示，默认没有高亮，所以空格还是空格。数字直接选，或者 ⌃F 移到某个候选再按空格。候选条对着正在打的那个词的词头，接着打字时不动。⌃G 或 Esc 先取消高亮、再收起候选；`mp3` 这样带数字的词一口气打完就行，候选已经显示出来时先收起再打数字。规则见需求第 8 节，设置页可以关掉。
 - **点了别处、换了应用**：按现在显示的文字上屏，服务端照常学习。
 - **浏览器里按域名记中英**：每个网站各记各的，第一次去是英文，单按 Shift 切过就记住，在设置页里能改成每次都从中文或英文开始，也能删掉。地址栏、没有域名的页面总是从英文开始，能切但不记。规则见需求第 8 节。输入法菜单里“网站：…”那一行写着认出来的是哪个网站：
@@ -266,9 +274,9 @@ node tools/src/macos-icon.ts   # 重新生成上面两个文件，一起提交
 | 模块 | 内容 |
 | --- | --- |
 | `Sources/RemoteImeCore` | 只用 Foundation，不碰 AppKit：协议（`Protocol.swift`）、按键名和键位表比较（`KeyName.swift`）、段怎么画（`Display.swift`）、客户端状态机（`ImeClient.swift`，照命令行模拟客户端的分工）、边打边出的候选什么时候显示（`BarPause.swift`）、WebSocket 连接和计时器（`Runtime.swift`）、密码怎么存（`PasswordDefaults.swift`）、键盘拦截收不收得到键（`TapHealth.swift`）、浏览器里现在在哪个网站上（`PageFinder.swift`、`PageTracker.swift`） |
-| `Sources/RemoteImeUI` | 浮在应用上面的窗口：候选条面板（`CandidatePanel.swift`，页面是服务端的 `server/web/bar.html`）、光标旁的中英提示（`HintPanel.swift`）、应用报的位置能不能用（`LineRect.swift`）、“设置服务端…”的窗口（`SettingsPanel.swift`） |
+| `Sources/RemoteImeUI` | 浮在应用上面的窗口：候选条面板（`CandidatePanel.swift`，页面是服务端的 `server/web/bar.html`）、垫在它底下的液态玻璃（`BarGlass.swift`）、光标旁的中英提示（`HintPanel.swift`）、应用报的位置能不能用（`LineRect.swift`）、“设置服务端…”的窗口（`SettingsPanel.swift`） |
 | `Sources/RemoteImeAX` | 用系统的辅助功能接口读浏览器（`BrowserPages.swift`） |
-| `Sources/RemoteIme` | 输入法本身：IMK 输入控制器（`Controller.swift`）、键盘拦截（`KeyTap.swift`）、共用的连接（`Ime.swift`）、偏好设置（`Settings.swift`）、启动和命令行参数（`main.swift`） |
+| `Sources/RemoteIme` | 输入法本身：IMK 输入控制器（`Controller.swift`）、键盘拦截（`KeyTap.swift`）、共用的连接（`Ime.swift`）、偏好设置（`Settings.swift`）、量候选条的开销（`BarTest.swift`）、启动和命令行参数（`main.swift`） |
 
 键盘拦截分两处：开关和截键在 `RemoteIme/KeyTap.swift`；缺哪个权限、什么时候试着开、什么算被收回在 `RemoteImeCore/TapAccess.swift`，不碰系统接口，方便测。
 
@@ -284,9 +292,19 @@ node tools/src/macos-icon.ts   # 重新生成上面两个文件，一起提交
 - **密码**：一个地址一个、改一个不动另一个，有单元测试。`tools/test/macos-settings.test.ts` 用编译好的程序试 `--set-password`：重新签名后照样读得到、文件只有自己能读、程序里没有钥匙串调用。会改偏好设置，所以只在 CI 上跑。
 - **中英文**：单按 Shift 的认法、按应用记中英（`app.focus` / `app.lang`）、段里切换、断线时切换不起作用、什么时候提示，都有单元测试。
 - **浏览器里的网站**：怎么认、什么时候读、状态怎么跟着变，有单元测试（`PageTests`、`ImeClientTests`）。`tools/test/macos-browsers.test.ts` 在 CI 上开真的 Safari、Chrome、Edge、Firefox，试打开网站、换标签页、进地址栏。名单里别的浏览器（Arc、Brave、Vivaldi、Opera、Zen 等）没有试过。
-- **图标**：`IconTests` 用系统的画法把菜单栏图标按 1x、2x 画在浅色和深色底上，看两个键分不分得开；CI 上画出来的图在 Artifacts 的 `macos-icons` 里。`tools/test/macos-icon.test.ts` 查两个文件和脚本画的一致、`Info.plist` 指的文件都打进了 .app。
+- **图标**：`IconTests` 用系统的画法把菜单栏图标按 1x、2x 画在浅色和深色底上，看两个键分不分得开；CI 上画出来的图在 Artifacts 的 `macos-icons-…` 里。`tools/test/macos-icon.test.ts` 查两个文件和脚本画的一致、`Info.plist` 指的文件都打进了 .app。
 - **候选条和提示**：`Tests/RemoteImeUITests` 用真的 WebKit 从这个服务端加载候选条页面，交一份候选进去，看画出来的候选、高亮、页码、竖排和回报的大小，换了皮肤以后面板给阴影留的空白、和光标的对齐；终端里段画在悬浮条里（粗细线、分隔符、光标）；光标旁的提示显示后会淡出；应用给不出位置时放在鼠标旁边、不跑到屏幕左下角。
+
+- **液态玻璃**（`GlassPanelTests`）：玻璃正好垫住候选条、跟着候选变宽变窄，玻璃换深浅时字跟着换，换皮肤或打开“减弱透明度”就收起来、候选条有底色。CI 里 macOS 26 那台测玻璃，macOS 15 那台看旧系统照样编得过、退回 macOS 那套。好不好看要在真机上看。
+
+**量候选条的开销**：服务端开着时，在 `clients/macos` 里跑
+
+```sh
+build/RemoteIme.app/Contents/MacOS/RemoteIme --bar-test
+```
+
+它另开一个进程，用同样的面板和页面，把 macOS、液态玻璃、液态玻璃加亮光三种样子各显示、收起 30 次，量多久露出来；再各停 5 秒，背后放一块一直在滚的文字，量 WindowServer（系统里画屏幕的那个进程）、输入法自己和显卡忙不忙。大约半分钟，跑的时候别动电脑。不改任何设置。
 
 也可以单独跑单元测试：`cd clients/macos && swift test`（没有服务端的环境变量时端到端测试跳过）。
 
-CI 有一个 macOS 任务（GitHub 的 macOS 机器）：跑 `build.sh` 编出 .app，再跑上面两种测试，缺 swift 算失败。CI 测不了输入法装进系统以后在各个应用里的表现（截键、键盘拦截和权限、marked text 的下划线和光标、上屏、失焦、候选条在光标下的位置和显示快不快），要在真的 Mac 上试。拦截要截哪些键、截下后怎么交给段有单元测试。
+CI 的 macOS 任务在 macOS 15 和 macOS 26 两台机器上各跑一遍（GitHub 的机器）：跑 `build.sh` 编出 .app，再跑上面两种测试，缺 swift 算失败。CI 测不了输入法装进系统以后在各个应用里的表现（截键、键盘拦截和权限、marked text 的下划线和光标、上屏、失焦、候选条在光标下的位置和显示快不快），要在真的 Mac 上试。拦截要截哪些键、截下后怎么交给段有单元测试。

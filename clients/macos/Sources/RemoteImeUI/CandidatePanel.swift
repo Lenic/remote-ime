@@ -7,6 +7,9 @@
 //
 // 面板一直留在屏幕上，收起时只把透明度设成 0（第 0 步：省掉每次重新显示窗口的耗时）；
 // 不接收鼠标、不抢焦点。页面加载失败（服务端没开）时，连上服务端后再加载一次。
+//
+// 液态玻璃皮肤：玻璃是系统的控件，垫在透明的网页底下（BarGlass.swift）。每次画都告诉页面现在能不能用玻璃，
+// 用不用由页面按皮肤定，回报大小时带上圆角。
 
 import Cocoa
 import WebKit
@@ -29,6 +32,11 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
 
     private let panel: NSPanel
     private let web: WKWebView
+    /// 垫在网页底下的玻璃，第一次要用时才建
+    private(set) var glass: NSView?
+    /// 玻璃里面的空视图，它的外观就是玻璃现在的深浅
+    private(set) var glassContent: NSView?
+    private var glassLook: NSKeyValueObservation?
     private var pageURL: URL?
     /// 正在加载，还没说可以画
     private(set) var loading = false
@@ -45,12 +53,22 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
     /// 页面四边留给阴影的空白，算在 size 里；对齐光标、避让时只算里面的候选条
     private var margin: CGFloat = 0
 
-    public override init() {
+    /// 液态玻璃现在能不能用。
+    public static var glassAvailableNow: Bool { BarGlass.available }
+
+    /// 能不能用玻璃（测试里换成固定的）
+    var glassAvailable: () -> Bool = { BarGlass.available }
+
+    /// activeGlass：玻璃画成“正在用的窗口”那样，要用未公开的接口（ActiveLookPanel），默认不用。
+    public init(activeGlass: Bool = false) {
         let config = WKWebViewConfiguration()
         let ucc = WKUserContentController()
         config.userContentController = ucc
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 10, height: 10),
-                        styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let rect = NSRect(x: 0, y: 0, width: 10, height: 10)
+        let style: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
+        panel = activeGlass
+            ? ActiveLookPanel(contentRect: rect, styleMask: style, backing: .buffered, defer: false)
+            : NSPanel(contentRect: rect, styleMask: style, backing: .buffered, defer: false)
         panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)))
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -124,7 +142,39 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
     private func render(_ payload: String) {
         renderId += 1
         // payload 是 JSON，本身就是合法的 JS 表达式；id 换成这次的
-        web.evaluateJavaScript("remoteIme.render(Object.assign(\(payload), {id: \(renderId)}))", completionHandler: nil)
+        web.evaluateJavaScript("remoteIme.render(Object.assign(\(payload), {id: \(renderId), glass: \(glassAvailable()), dark: \(glassDark)}))", completionHandler: nil)
+    }
+
+    /// 按页面这次回报的圆角垫好玻璃，正好垫住候选条，不算四边的空白；页面没要就收起来。
+    private func setGlass(radius: CGFloat?) {
+        guard let radius = radius else {
+            glass?.isHidden = true
+            return
+        }
+        if glass == nil, let (view, content) = BarGlass.make() {
+            view.autoresizingMask = [.width, .height]
+            panel.contentView!.addSubview(view, positioned: .below, relativeTo: web)
+            glass = view
+            glassContent = content
+            // 只告诉页面，不改网页视图的 appearance：换深浅的通知可能正好在系统排版的中途来，别的应用有在那时
+            // 改视图外观就崩溃的报告（ardia-browser/ardia 的 issue 12446），输入法崩了打不了字，不冒这个险
+            glassLook = content.observe(\.effectiveAppearance) { [weak self] _, _ in self?.tellLook() }
+        }
+        guard let glass = glass else { return }
+        BarGlass.setRadius(radius, of: glass)
+        glass.frame = panel.contentView!.bounds.insetBy(dx: margin, dy: margin)
+        glass.isHidden = false
+    }
+
+    /// 玻璃现在是不是深色的；还没有玻璃时按系统的算。
+    private var glassDark: Bool {
+        (glassContent ?? web).effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    }
+
+    /// 玻璃自己换了深浅：让页面的字跟着换，不用重画候选。
+    private func tellLook() {
+        guard ready else { return }
+        web.evaluateJavaScript("remoteIme.look(\(glassDark))", completionHandler: nil)
     }
 
     fileprivate func receive(_ body: Any) {
@@ -143,6 +193,7 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
             size = NSSize(width: w, height: h)
             margin = CGFloat((m["margin"] as? NSNumber)?.doubleValue ?? 0)
             panel.setFrame(place(barSize).insetBy(dx: -margin, dy: -margin), display: true)
+            setGlass(radius: (m["glass"] as? NSNumber).map { CGFloat($0.doubleValue) })
             if !visible {
                 let id = renderId
                 DispatchQueue.main.asyncAfter(deadline: .now() + CandidatePanel.revealWait) { [weak self] in self?.reveal(id) }

@@ -60,9 +60,14 @@ jobs:
           retention-days: 14
 
   macos:
-    name: macOS 客户端
-    # Intel 的机器：arm64 的常常排不上，等 15 分钟就被 GitHub 取消
-    runs-on: macos-15-intel
+    # 两台：macOS 15 的 SDK 里没有液态玻璃，看旧系统上照样编得过、退回原来的样子；macOS 26 的有，测玻璃本身
+    name: macOS 客户端（${{ matrix.os }}）
+    strategy:
+      fail-fast: false
+      matrix:
+        # Intel 的机器：arm64 的常常排不上，等 15 分钟就被 GitHub 取消
+        os: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
 
@@ -88,6 +93,8 @@ jobs:
         env:
           # 缺 swift 时算失败，不跳过
           REMOTE_IME_MACOS_E2E: '1'
+          # 这台有液态玻璃：退回去了算失败
+          REMOTE_IME_GLASS_E2E: ${{ matrix.os == 'macos-26-intel' && '1' || '' }}
           REMOTE_IME_SCREENSHOT_DIR: ${{ runner.temp }}/macos-icons
 
       # 在 Artifacts 里下载 macos-icons，就能看到系统画出来的图标
@@ -95,7 +102,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v5
         with:
-          name: macos-icons
+          name: macos-icons-${{ matrix.os }}
           path: ${{ runner.temp }}/macos-icons
           if-no-files-found: ignore
           retention-days: 14
