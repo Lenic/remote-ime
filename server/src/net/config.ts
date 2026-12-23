@@ -2,7 +2,8 @@
 // 随 hello.ok 下发，改了以后推给所有连接。改配置的地方是设置页（web/settings.html，接口在 api.ts）。
 //
 // user.db 的 setting 表里只存和默认值不同的项（键 'config'，一个 JSON 对象），
-// 所以以后改默认值，没改过的人自动跟着变。
+// 所以以后改默认值，没改过的人自动跟着变。终端名单只存加了哪些、去了哪些，道理一样：
+// 你加过一个终端以后，我们再往自带的名单里加新的，你也能用上。
 
 import { BehaviorSubject, type Observable } from 'rxjs';
 
@@ -97,11 +98,39 @@ export interface Config {
 /** 改配置时给的局部配置：键位表也可以只给几个操作。 */
 export type ConfigPatch = Partial<Omit<Config, 'keymap'>> & { keymap?: Keymap };
 
-/** 默认的悬浮条应用：自带的终端名单（docs/architecture.md 第 9 节），设置页可以加进或移出。 */
-export const DEFAULT_PANEL_APPS: readonly string[] = [
-  'com.apple.Terminal', 'com.googlecode.iterm2', 'com.mitchellh.ghostty', 'com.github.wez.wezterm',
-  'org.alacritty', 'net.kovidgoyal.kitty', 'dev.warp.Warp-Stable',
-];
+/** 自带的终端名单（docs/architecture.md 第 9 节）：bundle id → 名字，还没用过的终端在设置页里也写得出名字。 */
+export const BUILTIN_TERMINALS: Readonly<Record<string, string>> = {
+  'com.apple.Terminal': 'Terminal',
+  'com.googlecode.iterm2': 'iTerm2',
+  'com.mitchellh.ghostty': 'Ghostty',
+  'com.github.wez.wezterm': 'WezTerm',
+  'org.alacritty': 'Alacritty',
+  'net.kovidgoyal.kitty': 'kitty',
+  'dev.warp.Warp-Stable': 'Warp',
+};
+
+/** 默认的悬浮条应用：自带的终端，设置页可以加进或移出。 */
+export const DEFAULT_PANEL_APPS: readonly string[] = Object.keys(BUILTIN_TERMINALS);
+
+/** user.db 里存的终端名单：和自带的名单比，加了哪些、去了哪些。 */
+interface PanelAppsChange {
+  added: string[];
+  removed: string[];
+}
+
+function panelAppsChange(list: readonly string[]): PanelAppsChange {
+  return {
+    added: [...new Set(list)].filter((a) => !DEFAULT_PANEL_APPS.includes(a)),
+    removed: DEFAULT_PANEL_APPS.filter((a) => !list.includes(a)),
+  };
+}
+
+function applyPanelApps({ added, removed }: PanelAppsChange): string[] {
+  return [...new Set([...DEFAULT_PANEL_APPS.filter((a) => !removed.includes(a)), ...added])];
+}
+
+const isPanelAppsChange = (v: unknown): v is PanelAppsChange =>
+  typeof v === 'object' && v !== null && 'added' in v && Array.isArray(v.added) && 'removed' in v && Array.isArray(v.removed);
 
 export const DEFAULT_CONFIG: Readonly<Config> = {
   autoSpace: true,
@@ -276,7 +305,8 @@ export class ConfigStore {
       try {
         const p = JSON.parse(raw) as ConfigPatch;
         // 存着的配置里有不合法或不认识的项（比如以后去掉的配置）时只丢掉那一项
-        for (const [k, v] of Object.entries(p)) {
+        for (const [k, stored] of Object.entries(p)) {
+          const v: unknown = k === 'panelApps' && isPanelAppsChange(stored) ? applyPanelApps(stored) : stored;
           try {
             checkConfig({ [k]: v });
             if (k === 'keymap') checkKeymap({}, v as Keymap);
@@ -285,6 +315,8 @@ export class ConfigStore {
             console.error(`[remote-ime] 配置项 ${k} 不合法，已忽略`);
           }
         }
+        // 2026-12-23 之前存的是整份名单：趁自带的名单还没变过，换成只存增减
+        if (Array.isArray(p.panelApps)) this.save(this.patch);
       } catch {
         console.error('[remote-ime] user.db 里的配置不是合法的 JSON，已改用默认配置');
       }
@@ -316,14 +348,21 @@ export class ConfigStore {
       if (Object.keys(km).length) next.keymap = km;
       else delete next.keymap;
     }
+    if (patch.panelApps) next.panelApps = applyPanelApps(panelAppsChange(patch.panelApps)); // 去掉重复的，自带的排前面
     for (const k of Object.keys(next) as (keyof Config)[]) {
       if (k !== 'keymap' && JSON.stringify(next[k]) === JSON.stringify(DEFAULT_CONFIG[k])) delete next[k];
     }
-    this.store.setSetting(SETTING_KEY, Object.keys(next).length ? JSON.stringify(next) : undefined);
+    this.save(next);
     this.patch = next;
     const config = mergeConfig(next);
     this.subject.next(config);
     return config;
+  }
+
+  private save(patch: ConfigPatch): void {
+    const { panelApps, ...rest } = patch;
+    const stored = { ...rest, ...(panelApps ? { panelApps: panelAppsChange(panelApps) } : {}) };
+    this.store.setSetting(SETTING_KEY, Object.keys(stored).length ? JSON.stringify(stored) : undefined);
   }
 
   /** 全部改回默认值。 */

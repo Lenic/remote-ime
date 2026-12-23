@@ -1,6 +1,6 @@
 // 客户端和服务端之间的协议（docs/architecture.md 第 3、3.1 节；类型以 server/src/net/protocol.ts 为准）：
 // WebSocket，一帧一条 JSON 消息，协议主版本 2。客户端发的每条消息带 type 和递增的 seq，回复原样带回 seq；
-// 服务端主动推的 config 不带 seq。收到不认识的字段就忽略（Codable 本来就这样）。
+// 服务端主动推的 config、app.lang 不带 seq。收到不认识的字段就忽略（Codable 本来就这样）。
 
 import Foundation
 
@@ -196,7 +196,7 @@ public enum ServerMessage: Equatable {
     /// 不认识的消息类型：忽略
     case unknown(type: String, seq: Int?)
 
-    /// 回复带的 seq（服务端主动推的 config 没有）。
+    /// 回复带的 seq（服务端主动推的 config、app.lang 没有）。
     public var seq: Int? {
         switch self {
         case .helloOk, .helloErr, .config: return nil
@@ -270,7 +270,8 @@ public enum ClientMessage: Equatable {
     case segOp(segId: String, op: String, index: Int?, unseen: Bool = false)
     case segResume(segId: String, state: SegmentState, context: String?)
     case commitUndo(segId: String, deleted: Int)
-    case appFocus(app: String, site: String?)
+    /// name 是应用的名字，给设置页显示
+    case appFocus(app: String, site: String?, name: String?)
     case appLang(app: String, site: String?, lang: Lang)
     case ping
 
@@ -327,9 +328,10 @@ public enum ClientMessage: Equatable {
         case let .commitUndo(segId, deleted):
             o["segId"] = segId
             o["deleted"] = deleted
-        case let .appFocus(app, site):
+        case let .appFocus(app, site, name):
             o["app"] = app
             if let site = site { o["site"] = site }
+            if let name = name { o["name"] = name }
         case let .appLang(app, site, lang):
             o["app"] = app
             if let site = site { o["site"] = site }

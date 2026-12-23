@@ -4,7 +4,7 @@
 //
 //   每个连接收到的帧是一个流：第一帧必须是 hello（helloTimeoutMs 内），之后 concatMap 按顺序交给 Session
 //   空闲超时：客户端每 heartbeatMs 发一次 ping，超过 heartbeatMs × (heartbeatMisses + 1) 什么都没收到就断开
-//   配置推送：ConfigStore 改了以后推给所有已登录的连接
+//   配置推送：ConfigStore 改了以后推给所有已登录的连接；设置页改了某个应用、某个网站的中英设置，推给它正在前台的连接
 //
 // 段状态机、引擎和学习是同步的，消息一到就算完回复，所以同一个连接上的回复和请求顺序一致。
 // 日志只记连接、登录、断开，不记任何按键和上屏文字。
@@ -12,7 +12,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { concatMap, distinctUntilChanged, map, Observable, of, share, skip, Subscription, switchMap, take, timeout } from 'rxjs';
+import { concatMap, distinctUntilChanged, map, Observable, of, share, skip, Subject, Subscription, switchMap, take, timeout } from 'rxjs';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 
 import type { Core } from '../core.ts';
@@ -86,7 +86,8 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
   const { core, config } = opts;
 
   const sessions = new WebSessions({ password: () => passwordHash(core.store), ...(opts.now ? { now: opts.now } : {}) });
-  const api = { store: core.store, config, lockout, sessions, log, server: { name: SERVER_NAME, version: SERVER_VERSION } };
+  const appChanges = new Subject<{ app: string } | { site: string }>();
+  const api = { store: core.store, config, changed: (what: { app: string } | { site: string }) => appChanges.next(what), lockout, sessions, log, server: { name: SERVER_NAME, version: SERVER_VERSION } };
   const text = (res: ServerResponse, status: number, line: string) => {
     res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
     res.end(`${line}\n`);
@@ -202,6 +203,12 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
       );
       // 配置推送：第一份已经随 hello.ok 发过，只推之后的改动
       conn.sub.add(config.changes.pipe(skip(1)).subscribe((c) => send(ws, { type: 'config', config: c })));
+      conn.sub.add(
+        appChanges.subscribe((c) => {
+          const m = 'app' in c ? session.appChanged(c.app) : session.siteChanged(c.site);
+          if (m) send(ws, m);
+        }),
+      );
     };
 
     // 第一帧：hello，限时

@@ -245,6 +245,18 @@ describe('会话', () => {
     assert.equal(tc.core.store.app('com.example.Term')?.mode, 'zh');
   });
 
+  test('记下应用的名字，切换中英不丢；旧客户端不带名字也行', () => {
+    const send = driver(make());
+    const row = () => tc.core.store.app('com.example.Named');
+    send({ type: 'app.focus', app: 'com.example.Named' });
+    assert.deepEqual(row(), { id: 'com.example.Named', mode: 'last', last: null });
+    send({ type: 'app.lang', app: 'com.example.Named', lang: 'zh' });
+    send({ type: 'app.focus', app: 'com.example.Named', name: '备忘录' });
+    send({ type: 'app.lang', app: 'com.example.Named', lang: 'en' });
+    send({ type: 'app.focus', app: 'com.example.Named' });
+    assert.deepEqual(row(), { id: 'com.example.Named', mode: 'last', last: 'en', name: '备忘录' });
+  });
+
   test('浏览器里的网站：各记各的，几个浏览器共用；浏览器自己和没切换过的网站不留记录', () => {
     const send = driver(make());
     const { store } = tc.core;

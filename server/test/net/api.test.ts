@@ -16,22 +16,24 @@ interface Reply {
 
 /** 发一个请求。默认像设置页那样带上同源的 Origin 和 JSON 类型；headers 里给 undefined 就不带那个头。 */
 function call(port: number, method: string, path: string, body?: unknown, headers: Record<string, string | undefined> = {}): Promise<Reply> {
+  const text = typeof body === 'string' ? body : JSON.stringify(body ?? '');
   const all: Record<string, string | undefined> = {
     ...(method === 'GET' ? {} : { origin: `http://127.0.0.1:${port}` }),
-    ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    // DELETE 的正文长度 node:http 不会自己写上
+    ...(body === undefined ? {} : { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(text)) }),
     ...headers,
   };
   return new Promise((ok, fail) => {
     const req = httpRequest(
       { host: '127.0.0.1', port, method, path, headers: Object.fromEntries(Object.entries(all).filter(([, v]) => v !== undefined)) as Record<string, string> },
       (res) => {
-        let text = '';
+        let got = '';
         res.setEncoding('utf8');
-        res.on('data', (d) => (text += d));
+        res.on('data', (d) => (got += d));
         res.on('end', () => {
-          let parsed: unknown = text;
+          let parsed: unknown = got;
           try {
-            parsed = JSON.parse(text);
+            parsed = JSON.parse(got);
           } catch {
             // 不是 JSON 就原样留着
           }
@@ -40,7 +42,7 @@ function call(port: number, method: string, path: string, body?: unknown, header
       },
     );
     req.on('error', fail);
-    req.end(body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body));
+    req.end(body === undefined ? undefined : text);
   });
 }
 
@@ -146,6 +148,75 @@ describe('设置页的接口', () => {
     // 两个操作一起换就不算撞
     assert.equal((await patch({ right: ['M-b'], wordLeft: ['M-f'] })).error, undefined);
     assert.deepEqual((await patch({ pageNext: [] })).config.keymap.pageNext, [], '别的操作可以不留键');
+  });
+
+  test('应用：列出记过的，改进入时的中英，马上推给正在前台的客户端；删掉就从英文重新开始', async () => {
+    const { store } = ts.core;
+    const front = await TestSocket.login(ts.url);
+    const other = await TestSocket.login(ts.url);
+    await front.request({ type: 'app.focus', app: 'com.example.chat', name: '聊天' });
+    await other.request({ type: 'app.focus', app: 'com.example.other' });
+    const list = await call(port, 'GET', '/api/apps', undefined, { cookie });
+    assert.deepEqual(list.body.apps, [
+      { id: 'com.example.chat', mode: 'last', last: null, name: '聊天' },
+      { id: 'com.example.other', mode: 'last', last: null },
+    ]);
+    assert.deepEqual(Object.keys(list.body.terminals), DEFAULT_CONFIG.panelApps);
+
+    const change = (id: unknown, mode: unknown) => call(port, 'PATCH', '/api/apps', { id, mode }, { cookie });
+    assert.deepEqual((await change('com.example.chat', 'zh')).body.app, { id: 'com.example.chat', mode: 'zh', last: null, name: '聊天' });
+    assert.deepEqual(await front.next(), { type: 'app.lang', app: 'com.example.chat', lang: 'zh' });
+    assert.equal((await change('com.example.chat', 'maybe')).status, 400);
+    assert.equal((await change('com.example.never', 'zh')).status, 404);
+    assert.equal((await change(3, 'zh')).status, 404);
+    assert.equal(store.app('com.example.never'), undefined);
+
+    assert.equal((await call(port, 'DELETE', '/api/apps', { id: 'com.example.chat' }, { cookie })).status, 200);
+    assert.deepEqual(await front.next(), { type: 'app.lang', app: 'com.example.chat', lang: 'en' });
+    assert.equal(store.app('com.example.chat'), undefined, '推送不会又把它记回去');
+    assert.equal((await call(port, 'DELETE', '/api/apps', {}, { cookie })).status, 400);
+    await assert.rejects(other.next(200), /超时/, '前台是别的应用，不推');
+    assert.ok(!ts.logs.join('\n').includes('com.example'), '日志不写是哪个应用');
+    for (const method of ['GET', 'PATCH', 'DELETE']) assert.equal((await call(port, method, '/api/apps', method === 'GET' ? undefined : {})).status, 401);
+    store.deleteApp('com.example.other');
+    front.close();
+    other.close();
+  });
+
+  test('网站：和应用一样改、删；改回“记住上次”而又没有中文可记的不留；能一次全删', async () => {
+    const { store } = ts.core;
+    const front = await TestSocket.login(ts.url);
+    const focus = (site: string) => front.request({ type: 'app.focus', app: 'com.google.Chrome', site });
+    await focus('zhihu.com');
+    await front.request({ type: 'app.lang', app: 'com.google.Chrome', site: 'zhihu.com', lang: 'zh' });
+    const sites = async () => (await call(port, 'GET', '/api/sites', undefined, { cookie })).body.sites;
+    const change = (id: unknown, mode: unknown) => call(port, 'PATCH', '/api/sites', { id, mode }, { cookie });
+    const remove = (body: object) => call(port, 'DELETE', '/api/sites', body, { cookie });
+    const pushed = (site: string, lang: string) => ({ type: 'app.lang', app: 'com.google.Chrome', site, lang });
+    assert.deepEqual(await sites(), [{ id: 'zhihu.com', mode: 'last', last: 'zh' }]);
+
+    assert.equal((await change('zhihu.com', 'en')).status, 200);
+    assert.deepEqual(await front.next(), pushed('zhihu.com', 'en'));
+    await front.request({ type: 'app.lang', app: 'com.google.Chrome', site: 'zhihu.com', lang: 'en' });
+    assert.deepEqual(await sites(), [{ id: 'zhihu.com', mode: 'en', last: 'en' }], '设置过的切回英文也留着');
+    await change('zhihu.com', 'last');
+    assert.deepEqual(await front.next(), pushed('zhihu.com', 'en'));
+    assert.deepEqual(await sites(), []);
+    for (const bad of ['https://a.com/b', '', 3]) assert.equal((await change(bad, 'zh')).status, 400);
+    assert.equal((await change('a.com', 'maybe')).status, 400);
+    assert.equal((await remove({})).status, 400);
+
+    for (const id of ['a.com', 'b.com', 'c.com']) await change(id, 'zh');
+    assert.equal(((await focus('b.com')) as { lang: string }).lang, 'zh');
+    await remove({ id: 'a.com' });
+    assert.deepEqual((await sites()).map((s: { id: string }) => s.id), ['b.com', 'c.com']);
+    assert.equal((await remove({ all: true })).status, 200);
+    assert.deepEqual(await front.next(), pushed('b.com', 'en'));
+    assert.deepEqual(await sites(), []);
+    assert.equal(store.app('com.google.Chrome'), undefined);
+    assert.ok(!/zhihu|\.com/.test(ts.logs.join('\n')), '日志不写是哪个网站');
+    for (const method of ['GET', 'PATCH', 'DELETE']) assert.equal((await call(port, method, '/api/sites', method === 'GET' ? undefined : {})).status, 401);
+    front.close();
   });
 
   test('正文要是 JSON 对象，不能太大；没有的接口是 404', async () => {

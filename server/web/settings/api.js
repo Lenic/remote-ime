@@ -30,3 +30,10 @@ export const login = (password) => request('POST', '/api/session', { password })
 export const logout = () => request('DELETE', '/api/session');
 export const loadConfig = () => request('GET', '/api/config');
 export const saveConfig = (patch) => request('PATCH', '/api/config', patch);
+export const loadApps = () => request('GET', '/api/apps');
+export const saveAppMode = (id, mode) => request('PATCH', '/api/apps', { id, mode });
+export const forgetApp = (id) => request('DELETE', '/api/apps', { id });
+export const loadSites = () => request('GET', '/api/sites');
+export const saveSiteMode = (id, mode) => request('PATCH', '/api/sites', { id, mode });
+export const forgetSite = (id) => request('DELETE', '/api/sites', { id });
+export const forgetAllSites = () => request('DELETE', '/api/sites', { all: true });

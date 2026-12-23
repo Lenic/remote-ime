@@ -146,6 +146,29 @@ describe('架构第 8 节 user.db', () => {
     });
   });
 
+  test('应用的名字：旧库自动补上这一列，原来的记录还在；能删', () => {
+    withDir((dir) => {
+      const path = join(dir, 'user.db');
+      const db = new DatabaseSync(path);
+      db.exec(`
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+        CREATE TABLE app (id TEXT PRIMARY KEY, mode TEXT NOT NULL, last TEXT) WITHOUT ROWID;
+        INSERT INTO meta VALUES ('schema_version', '2');
+        INSERT INTO app VALUES ('com.apple.finder', 'last', 'zh');
+      `);
+      db.close();
+      const store = new UserStore(path);
+      assert.deepEqual(store.app('com.apple.finder'), { id: 'com.apple.finder', mode: 'last', last: 'zh' });
+      store.putApp({ id: 'com.apple.finder', mode: 'en', last: 'zh', name: '访达' });
+      store.putApp({ id: 'x', mode: 'last', last: null });
+      store.deleteApp('x');
+      store.close();
+      const again = new UserStore(path);
+      assert.deepEqual(again.apps(), [{ id: 'com.apple.finder', mode: 'en', last: 'zh', name: '访达' }]);
+      again.close();
+    });
+  });
+
   test('设置和每个应用的记录直接写库；导入替换数据时不动它们', () => {
     withDir((dir) => {
       const path = join(dir, 'user.db');

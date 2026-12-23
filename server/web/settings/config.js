@@ -1,6 +1,7 @@
 // 配置页：有哪些配置、怎么分组、怎么说明，都在这里。加一项配置就是加一个控件。
 
 import { html } from '../vendor/preact-htm.js';
+import { AppsSection, SitesSection, TerminalsSection } from './apps.js';
 import { Choice, NumberField, Several, TextField, Toggle } from './fields.js';
 
 /** 段内操作的中文名，按这个顺序列出来（键位表 keymap，默认值在 server/src/net/config.ts）。 */
@@ -30,7 +31,7 @@ function parsePair(text) {
   return pair;
 }
 
-export function ConfigPage({ config, defaults, limits, server, save }) {
+export function ConfigPage({ config, defaults, limits, server, apps, terminals, sites, save, forApps, forSites }) {
   /** 一项配置共同的属性：现在的值、默认值、怎么存。用法：<${Toggle} label="…" ...${item('autoSpace')} /> */
   const item = (name) => ({
     value: config[name],
@@ -109,6 +110,10 @@ export function ConfigPage({ config, defaults, limits, server, save }) {
           ...${number('undoWindowMs')}
         />
       </section>
+
+      <${AppsSection} apps=${apps} ...${forApps} />
+      <${SitesSection} sites=${sites} ...${forSites} />
+      <${TerminalsSection} apps=${apps} names=${terminals} ...${item('panelApps')} />
 
       <section>
         <h2>段里的按键</h2>

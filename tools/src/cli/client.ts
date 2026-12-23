@@ -417,6 +417,13 @@ export class ImeClient {
         this.changed();
         return;
       }
+      case 'app.lang':
+        if (m.seq !== undefined) break; // app.focus 的回复，在下面
+        // 设置页改了前台这个应用的设置，服务端主动推的
+        this.entered(m);
+        this.log(`设置页改了 ${m.site ?? m.app} → 现在${m.lang === 'zh' ? '中文' : '英文'}`);
+        this.changed();
+        return;
       default:
         break;
     }
@@ -459,9 +466,7 @@ export class ImeClient {
         break;
       case 'app.lang': {
         // app.focus 的回复：这个应用进入时的中英状态
-        const id = m.site === undefined ? m.app : `${m.app}@${m.site}`;
-        const a = this.apps.find((x) => x.id === id);
-        if (a) a.mode = m.lang;
+        this.entered(m);
         this.log(`${label} → 进入时${m.lang === 'zh' ? '中文' : '英文'}`);
         break;
       }
@@ -475,6 +480,13 @@ export class ImeClient {
     this.noteBar();
     this.changed();
     this.drain();
+  }
+
+  /** 服务端说一个应用、一个网站现在是中文还是英文。 */
+  private entered(m: Extract<ServerMessage, { type: 'app.lang' }>): void {
+    const id = m.site === undefined ? m.app : `${m.app}@${m.site}`;
+    const a = this.apps.find((x) => x.id === id);
+    if (a) a.mode = m.lang;
   }
 
   /** 出错：服务端没有这一段时用副本重建一次，还不行就按显示的文字上屏，不丢已经打的字。 */

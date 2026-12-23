@@ -518,6 +518,24 @@ final class LangTests: XCTestCase {
         XCTAssertEqual(client.mode, .en)
     }
 
+    func testSettingsPageChangesFrontApp() {
+        login()
+        client.focus(app: "com.tencent.xinWeChat", name: "微信")
+        XCTAssertEqual(t.last["name"] as? String, "微信")
+        t.reply(["type": "app.lang", "seq": t.lastSeq, "app": "com.tencent.xinWeChat", "lang": "en"])
+        // 设置页把它改成中文：服务端主动推，不带 seq
+        t.reply(["type": "app.lang", "app": "com.tencent.xinWeChat", "lang": "zh"])
+        XCTAssertEqual(client.mode, .zh)
+        XCTAssertEqual(hints.last, "zh")
+        // 推的不是前台应用：先记着，不提示
+        let n = hints.count
+        t.reply(["type": "app.lang", "app": "com.apple.Notes", "lang": "zh"])
+        XCTAssertEqual(hints.count, n)
+        client.focus(app: "com.apple.Notes")
+        XCTAssertNil(t.last["name"], "不知道名字就不带")
+        XCTAssertEqual(client.mode, .zh)
+    }
+
     private let chrome = "com.google.Chrome"
 
     /// 扮演服务端回 app.focus，顺便核对问的是什么。
@@ -569,6 +587,25 @@ final class LangTests: XCTestCase {
             XCTAssertEqual(client.mode, .zh)
             XCTAssertEqual(t.sent.count, n)
         }
+    }
+
+    /// 设置页改了这个网站：服务端主动推，不带 seq。推的是别的网站时不动现在的。
+    func testSettingsPageChangesFrontSite() {
+        login()
+        client.focus(app: chrome, browser: true)
+        answerFocus("", "en")
+        page(.site("a.com"))
+        answerFocus("a.com", "en")
+        clock.advance(0.2)
+        t.reply(["type": "app.lang", "app": chrome, "site": "a.com", "lang": "zh"])
+        XCTAssertEqual(client.mode, .zh)
+        clock.advance(0.2)
+        XCTAssertEqual(hints.last, "zh")
+        t.reply(["type": "app.lang", "app": chrome, "site": "b.com", "lang": "en"])
+        XCTAssertEqual(client.mode, .zh)
+        page(.addressBar)
+        t.reply(["type": "app.lang", "app": chrome, "site": "a.com", "lang": "zh"])
+        XCTAssertEqual(client.mode, .en, "地址栏不受影响")
     }
 
     /// 地址栏、没有域名的页面、没权限读网址：从英文开始，能切，不记。

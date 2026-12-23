@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 
-import { SETTINGS_PATH } from '../../src/net/index.ts';
+import { DEFAULT_PANEL_APPS, SETTINGS_PATH } from '../../src/net/index.ts';
 import { PASSWORD, startTestServer, TestSocket, type TestServer } from '../net/fixtures.ts';
 import { Chrome, chromePath } from './chrome.ts';
 
@@ -28,6 +28,12 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
   before(async () => {
     if (shotDir) mkdirSync(shotDir, { recursive: true });
     ts = await startTestServer();
+    const { store } = ts.core;
+    store.putApp({ id: 'com.tencent.xinWeChat', mode: 'last', last: 'zh', name: '微信' });
+    store.putApp({ id: 'com.microsoft.VSCode', mode: 'en', last: 'zh', name: 'Code' });
+    store.putApp({ id: 'com.apple.finder', mode: 'last', last: null, name: '访达' });
+    store.putApp({ id: 'com.example.a-very-long-bundle-identifier.without-a-name', mode: 'last', last: 'en' });
+    for (const id of ['zhihu.com', 'mail.example.co.jp', 'zh.wikipedia.org']) store.setSiteLang(id, 'zh');
     base = `http://127.0.0.1:${ts.server.port}`;
     page = await Chrome.launch();
   });
@@ -118,6 +124,67 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     s.close();
   });
 
+  test('应用：设过或切换过的直接列出来，其余收着；改了马上存；删掉就不见了', async () => {
+    const { store } = ts.core;
+    const s = await TestSocket.login(ts.url);
+    await s.request({ type: 'app.focus', app: 'com.tencent.xinWeChat' });
+    assert.equal(await page.eval(`${textOf(row('微信'))}.includes('com.tencent.xinWeChat · 上次是中文')`), true);
+    await click(`${row('微信')} button`, '英文');
+    assert.deepEqual(await s.next(), { type: 'app.lang', app: 'com.tencent.xinWeChat', lang: 'en' });
+    await saved('微信');
+    await page.waitFor(`document.querySelector('${row('微信')} [aria-pressed=true]').innerText === '英文'`);
+    s.close();
+
+    assert.equal(await page.eval(`document.querySelector('section[aria-label="应用"] summary').innerText`), '没切换过的 2 个应用');
+    await page.eval(`document.querySelector('section[aria-label="应用"] details').open = true`);
+    await click(`${row('访达')} button`, '中文');
+    await saved('访达');
+    assert.equal(store.app('com.apple.finder')?.mode, 'zh');
+    assert.equal(await page.eval(`!!document.querySelector('${`details ${row('访达')}`}')`), true, '改完不从眼前跳走');
+    await click(`${row('Code')} button`, '删除');
+    await page.waitFor(`!document.querySelector('${row('Code')}')`);
+    assert.equal(store.app('com.microsoft.VSCode'), undefined);
+  });
+
+  test('网站：改、删一个、点两下全部删除', async () => {
+    const { store } = ts.core;
+    const section = 'section[aria-label="网站"]';
+    await click(`${row('zhihu.com')} button`, '英文');
+    await saved('zhihu.com');
+    assert.equal(store.site('zhihu.com')?.mode, 'en');
+    await click(`${row('zh.wikipedia.org')} button`, '删除');
+    await page.waitFor(`!document.querySelector('${row('zh.wikipedia.org')}')`);
+    assert.deepEqual(store.sites().map((s) => s.id), ['mail.example.co.jp', 'zhihu.com']);
+    await shots('sites');
+    await click(`${section} .actions button`, '全部删除');
+    assert.equal(store.sites().length, 2, '还要再点一下');
+    await click(`${section} .actions button`, '不删了');
+    await click(`${section} .actions button`, '全部删除');
+    await click(`${section} .actions button`, '删掉全部 2 个');
+    await page.waitFor(`${textOf(section)}.includes('还没有记下网站')`);
+    assert.deepEqual(store.sites(), []);
+  });
+
+  test('终端：移除自带的，从用过的应用里加，恢复默认', async () => {
+    const list = () => ts.config.get().panelApps;
+    await click(`${row('Warp')} button`, '移除');
+    await page.waitFor(`!document.querySelector('${row('Warp')}')`);
+    assert.ok(!list().includes('dev.warp.Warp-Stable'));
+    const add = row('加一个终端');
+    const options = await page.eval(`[...document.querySelectorAll('${add} option')].map((o) => o.innerText)`);
+    assert.ok(options.includes('Warp') && options.includes('微信') && !options.includes('Ghostty'), options.join());
+    await page.eval(`(() => { const e = document.querySelector('${add} select'); e.value = 'com.tencent.xinWeChat'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await page.waitFor(`!document.querySelector('${add} button:last-child').disabled`);
+    await click(`${add} button`, '添加');
+    await page.waitFor(`!!document.querySelector('section[aria-label="终端"] ${row('微信')}')`);
+    assert.equal(list().at(-1), 'com.tencent.xinWeChat');
+    await saved('加一个终端');
+    await shots('apps');
+    await click(`${add} button`, '恢复默认');
+    await page.waitFor(`!document.querySelector('section[aria-label="终端"] ${row('微信')}')`);
+    assert.deepEqual(list(), DEFAULT_PANEL_APPS);
+  });
+
   test('恢复默认', async () => {
     await click(`${row('每页候选数')} button`, '恢复默认');
     await page.waitFor(`document.querySelector(${JSON.stringify(field('每页候选数'))}).value === '5'`);
@@ -143,7 +210,7 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
   test('宽窗口、窄窗口里都不横向溢出，说明和控件不重叠，出错提示也不顶歪', async () => {
     await page.fill(field('每页候选数'), '99'); // 带着一条出错提示一起量
     await page.waitFor(`!!document.querySelector(${JSON.stringify(`${row('每页候选数')} .error`)})`);
-    await page.eval(`document.querySelector('details').open = true`);
+    await page.eval(`document.querySelectorAll('details').forEach((d) => { d.open = true; })`);
     for (const width of [1200, 860, 390]) {
       await page.resize(width);
       const problems = await page.eval(`(() => {
@@ -169,6 +236,27 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     ts.config.set({ separator: '/' });
     await page.eval(`document.dispatchEvent(new Event('visibilitychange'))`);
     await page.waitFor(`document.querySelector(${JSON.stringify(field('词与词之间的分隔符'))}).value === '/'`);
+  });
+
+  test('更新了代码、服务端还没重启：写明要重启，不是一片空白', async () => {
+    const reload = async () => {
+      await page.goto('about:blank');
+      await page.goto(`${base}${SETTINGS_PATH}`);
+    };
+    const block = (urls: string[]) => page.send('Network.setBlockedURLs', { urls });
+    await page.send('Network.enable');
+    await block(['*/settings/apps.js']); // 旧服务端的名单里没有新文件
+    await reload();
+    await page.waitFor(`getComputedStyle(document.querySelector('.stuck')).visibility === 'visible'`);
+    await block([]);
+    // 正常打开时没有这一句
+    await reload();
+    await page.waitFor(`!!document.querySelector('main')`);
+    assert.equal(await page.eval(`!!document.querySelector('.stuck')`), false);
+    // 文件都在、接口没有
+    await page.eval(`(() => { const real = window.fetch; window.fetch = (p, o) => p === '/api/sites' ? Promise.resolve(new Response('{"error":"没有这个接口"}', { status: 404 })) : real(p, o); })()`);
+    await page.eval(`document.dispatchEvent(new Event('visibilitychange'))`);
+    await page.waitFor(`${textOf('.error')}?.includes('服务端还是旧的')`);
   });
 
   test('别的网页（本机另一个端口）带着 cookie 也读不到、改不了、连不上', async () => {

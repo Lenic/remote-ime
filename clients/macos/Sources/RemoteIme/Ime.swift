@@ -87,10 +87,16 @@ final class Ime {
         client.reconnect()
     }
 
+    /// 应用的名字（访达、终端），设置页里显示用；找不到就没有。
+    static func appName(_ id: String) -> String? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: id).lazy.compactMap(\.localizedName)
+            .first { !$0.isEmpty }.map { String($0.prefix(100)) }
+    }
+
     /// 输入法在这个应用里激活了；是浏览器的话，去读现在是哪个网站。
     func focus(app: String) {
         guard PageFinder.browsers.contains(app), let pid = Ime.pid(of: app) else {
-            client.focus(app: app)
+            client.focus(app: app, name: Ime.appName(app))
             if page != nil { browserPages.stop() }
             pages.leave()
             page = nil
