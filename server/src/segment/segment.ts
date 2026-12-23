@@ -254,6 +254,8 @@ const HAN = /\p{Script=Han}/u;
 const ALNUM = /^[A-Za-z0-9]$/;
 /** 英文候选一共最多出几个（翻页看）。 */
 const MAX_EN_CANDIDATES = 45;
+/** 候选里排在前面的这么多个词、这么多个单字才带出 emoji：后面的越来越生僻，每页都冒一个不相干的。 */
+const EMOJI_SOURCES = 16;
 /** ASCII 的符号（不是字母、数字、空格）。 */
 const SYMBOL = /^[!-/:-@[-`{-~]$/;
 
@@ -906,9 +908,9 @@ export class Segment {
       for (let e = run.end; e > at; e--) shown(at, e);
     }
     const from = (c: Candidate) => add(c.text, run.start + c.start, run.start + c.end);
-    for (const c of found) if (c.kind === 'word' || c.kind === 'longest') from(c);
+    found.filter((c) => c.kind === 'word' || c.kind === 'longest').slice(0, EMOJI_SOURCES).forEach(from);
     const first = out.size > 0;
-    for (const c of found) if (c.kind === 'char') from(c);
+    found.filter((c) => c.kind === 'char').slice(0, EMOJI_SOURCES).forEach(from);
     return first ? [...out.values()] : [undefined, ...out.values()];
   }
 
