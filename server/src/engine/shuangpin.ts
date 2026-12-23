@@ -77,6 +77,11 @@ export class PairTable {
     return this.table.get(pair);
   }
 
+  /** 第一个键是 key 的全部音节。 */
+  syllablesFrom(key: string): string[] {
+    return [...new Set([...this.table].flatMap(([pair, sylls]) => (pair[0] === key ? sylls : [])))];
+  }
+
   has(pair: string): boolean {
     return this.table.has(pair);
   }

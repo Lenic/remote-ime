@@ -79,6 +79,9 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await click(field('中英文之间自动加空格'));
     assert.equal((await pushed()).autoSpace, false);
     await saved('中英文之间自动加空格');
+    await click(field('打中文时出候选'));
+    assert.equal((await pushed()).chineseCandidates, false);
+    await saved('打中文时出候选');
     await click(field('打英文时出候选'));
     assert.equal((await pushed()).englishCandidates, false);
     await saved('打英文时出候选');

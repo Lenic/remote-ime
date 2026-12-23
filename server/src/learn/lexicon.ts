@@ -8,8 +8,8 @@
 //
 // 用户数据为空时，lookup 原样返回系统词库的结果，所以评测结果和没有用户词库时一样。
 
-import { entryWeight, readingsOf, type Entry, type Lexicon, type SysDict } from '../engine/sysdict.ts';
-import type { PairTable } from '../engine/shuangpin.ts';
+import { entryWeight, readingsOf, type Completion, type Entry, type Lexicon, type SysDict } from '../engine/sysdict.ts';
+import { encodeSyllable, type PairTable } from '../engine/shuangpin.ts';
 import type { UserStore, UserWord } from './store.ts';
 
 // 打分参数（设计选择，docs/architecture.md 第 5 节）：写成有名字的常量，以后放进配置文件，不在设置页公开。
@@ -47,6 +47,7 @@ export class UserLexicon implements Lexicon {
   readonly store: UserStore;
   private readonly now: () => number;
   private readonly cache = new Map<string, readonly Entry[]>();
+  private readonly completeCache = new Map<string, readonly Completion[]>();
   private cacheVersion = -1;
   private cacheHour = -1;
 
@@ -72,13 +73,18 @@ export class UserLexicon implements Lexicon {
     return Math.floor(this.now() / 3600) * 3600;
   }
 
-  lookup(pairs: readonly string[], limit: number): readonly Entry[] {
+  /** 用户数据变了、或者过了整点，缓存作废。 */
+  private freshen(): void {
     const hour = this.hourNow();
-    if (this.cacheVersion !== this.store.version || this.cacheHour !== hour) {
-      this.cache.clear();
-      this.cacheVersion = this.store.version;
-      this.cacheHour = hour;
-    }
+    if (this.cacheVersion === this.store.version && this.cacheHour === hour) return;
+    this.cache.clear();
+    this.completeCache.clear();
+    this.cacheVersion = this.store.version;
+    this.cacheHour = hour;
+  }
+
+  lookup(pairs: readonly string[], limit: number): readonly Entry[] {
+    this.freshen();
     const key = pairs.join('') + '#' + limit;
     const hit = this.cache.get(key);
     if (hit) return hit;
@@ -136,6 +142,44 @@ export class UserLexicon implements Lexicon {
       .map(([text, weight]): Entry => (madeTexts.has(text) ? { text, weight, made: true } : { text, weight }))
       .sort((a, b) => b.weight - a.weight)
       .slice(0, limit);
+  }
+
+  /** 往后猜的词：去掉隐藏的，学到过的加分，加上自造词。 */
+  complete(pairs: readonly string[], limit: number, nextKey = ''): readonly Completion[] {
+    this.freshen();
+    const key = `${pairs.join('')}${nextKey}#${limit}`;
+    let out = this.completeCache.get(key);
+    if (!out) {
+      out = this.queryComplete(pairs, limit, nextKey);
+      this.completeCache.set(key, out);
+      if (this.completeCache.size > 4096) this.completeCache.delete(this.completeCache.keys().next().value!);
+    }
+    return out;
+  }
+
+  private queryComplete(pairs: readonly string[], limit: number, nextKey: string): readonly Completion[] {
+    const prefixes = (pairs.length ? (readingsOf(pairs, this.sys.pairs) ?? []) : []).map((r) => `${r} `);
+    const rows = prefixes.flatMap((p) => this.store.wordsFrom(p));
+    const hidden = prefixes.reduce((n, p) => n + this.store.hiddenFrom(p), 0);
+    if (rows.length === 0 && hidden === 0) return this.sys.complete(pairs, limit, nextKey);
+    const best = new Map<string, Completion>();
+    for (const c of this.sys.complete(pairs, limit + hidden, nextKey)) {
+      if (!this.store.isHidden(c.pinyin, c.text)) best.set(c.text, c);
+    }
+    for (const w of rows) {
+      const rest = w.pinyin.split(' ').slice(pairs.length).map(encodeSyllable);
+      if (!rest.every((p) => p !== null) || !rest[0]!.startsWith(nextKey)) continue;
+      // 学到过的系统词可能排在取回来的之外，单独查它的系统分数；被隐藏或词库里没有就不出
+      const sys = this.store.isHidden(w.pinyin, w.text) ? undefined
+        : this.sys.readingsOfWord([...pairs, ...rest], w.text).find((r) => r.pinyin === w.pinyin)?.weight;
+      const base = Math.max(sys ?? -Infinity, w.made ? entryWeight(MADE_WORD_FREQ) : -Infinity);
+      if (base === -Infinity) continue;
+      const weight = base + learnedBonus(USER_WORD_BONUS, w.count, w.last, this.cacheHour);
+      if ((best.get(w.text)?.weight ?? -Infinity) < weight) {
+        best.set(w.text, { text: w.text, weight, pinyin: w.pinyin, rest, ...(w.made ? { made: true as const } : {}) });
+      }
+    }
+    return [...best.values()].sort((a, b) => b.weight - a.weight).slice(0, limit);
   }
 
   pairBonus(prev: string, word: string): number {

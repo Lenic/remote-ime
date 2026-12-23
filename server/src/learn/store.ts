@@ -187,6 +187,18 @@ export class UserStore {
     return this.words.get(pinyin)?.values() ?? [];
   }
 
+  /** 读音以 prefix 开头的用户词（整个扫一遍，调用方自己缓存）。 */
+  wordsFrom(prefix: string): UserWord[] {
+    return [...this.words].flatMap(([pinyin, m]) => (pinyin.startsWith(prefix) ? [...m.values()] : []));
+  }
+
+  /** 读音以 prefix 开头的隐藏词有几个。 */
+  hiddenFrom(prefix: string): number {
+    let n = 0;
+    for (const [pinyin, s] of this.hiddenMap) if (pinyin.startsWith(prefix)) n += s.size;
+    return n;
+  }
+
   private setWordRow(w: UserWord): void {
     let m = this.words.get(w.pinyin);
     if (!m) this.words.set(w.pinyin, (m = new Map()));

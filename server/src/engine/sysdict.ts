@@ -8,7 +8,7 @@
 
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 
-import { PairTable } from './shuangpin.ts';
+import { encodeSyllable, PairTable } from './shuangpin.ts';
 
 /** sysdict.db 的表结构版本，和 tools/src/build.ts 的 SCHEMA_VERSION 一致。 */
 export const SYSDICT_SCHEMA_VERSION = 1;
@@ -19,6 +19,14 @@ export interface Entry {
   weight: number;
   /** 用户自造词（server/src/learn/）：整段正好是这个词时，整句也直接用它 */
   made?: true;
+}
+
+/** 往后猜的词：以打出来的几个音节开头、比它们长。 */
+export interface Completion extends Entry {
+  /** 收录的读音，空格分隔的无调全拼 */
+  pinyin: string;
+  /** 还没打的那几个音节的双拼两键 */
+  rest: readonly string[];
 }
 
 /** 引擎查词的接口。用户词库（server/src/learn/）在这层叠加用户词、学到的词频和隐藏词。 */
@@ -33,6 +41,11 @@ export interface Lexicon {
    * prev 是空串表示前面没有词（段开头）。系统词库没有这一项，等于 0。
    */
   pairBonus?(prev: string, word: string): number;
+  /**
+   * 以这几个音节开头、比它们长的词，分数从高到低，最多 limit 条（段尾候选往后猜，docs/architecture.md 4.3）。
+   * nextKey 是下一个音节已经打出的第一个键，给了就只要对得上的。不实现就不往后猜。
+   */
+  complete?(pairs: readonly string[], limit: number, nextKey?: string): readonly Completion[];
 }
 
 const LN_1E8 = Math.log(1e8);
@@ -72,10 +85,12 @@ export class SysDict implements Lexicon {
   readonly meta: ReadonlyMap<string, string>;
   private readonly db: DatabaseSync;
   private readonly stmt: StatementSync;
+  private readonly prefixStmt: StatementSync;
   private readonly freqStmt: StatementSync;
   private readonly enPrefixStmt: StatementSync;
   private readonly enStmt: StatementSync;
   private readonly cache = new Map<string, readonly Entry[]>();
+  private readonly completeCache = new Map<string, readonly Completion[]>();
   private readonly cacheMax: number;
 
   constructor(path: string, opts: SysDictOptions = {}) {
@@ -94,6 +109,8 @@ export class SysDict implements Lexicon {
       this.pairs = new PairTable(syllables);
       this.maxSyllables = Number(meta.get('max_syllables')) || this.scanMaxSyllables();
       this.stmt = this.db.prepare('SELECT text, freq FROM word WHERE pinyin = ? ORDER BY freq DESC LIMIT ?');
+      // 空格比字母和 ! 都小，所以“gao xing”到“gao xing!”正好是读音等于它、或以它加空格开头的词
+      this.prefixStmt = this.db.prepare('SELECT text, pinyin, freq FROM word WHERE pinyin >= ? AND pinyin < ? ORDER BY freq DESC LIMIT ?');
       this.freqStmt = this.db.prepare('SELECT max(freq) AS freq FROM word WHERE pinyin = ? AND text = ?');
       // 万象的词表里混着些整句（“Yes, I am.”），当补全没用，跳过
       this.enPrefixStmt = this.db.prepare(
@@ -120,6 +137,30 @@ export class SysDict implements Lexicon {
     const out = this.query(pairs, limit);
     this.cache.set(key, out);
     if (this.cache.size > this.cacheMax) this.cache.delete(this.cache.keys().next().value!);
+    return out;
+  }
+
+  complete(pairs: readonly string[], limit: number, nextKey = ''): readonly Completion[] {
+    const key = `${pairs.join('')}${nextKey}#${limit}`;
+    const hit = this.completeCache.get(key);
+    if (hit) return hit;
+    const best = new Map<string, Completion>();
+    const nexts = nextKey ? this.pairs.syllablesFrom(nextKey) : [''];
+    for (const r of pairs.length ? (readingsOf(pairs, this.pairs) ?? []) : []) {
+      for (const next of nexts) {
+        const from = `${r} ${next}`;
+        const to = next ? `${from}!` : `${r}!`;
+        for (const w of this.prefixStmt.all(from, to, limit) as { text: string; pinyin: string; freq: number }[]) {
+          const weight = entryWeight(w.freq);
+          if ((best.get(w.text)?.weight ?? -Infinity) >= weight) continue;
+          const rest = w.pinyin.split(' ').slice(pairs.length).map(encodeSyllable);
+          if (rest.every((p) => p !== null)) best.set(w.text, { text: w.text, weight, pinyin: w.pinyin, rest });
+        }
+      }
+    }
+    const out = [...best.values()].sort((a, b) => b.weight - a.weight).slice(0, limit);
+    this.completeCache.set(key, out);
+    if (this.completeCache.size > this.cacheMax) this.completeCache.delete(this.completeCache.keys().next().value!);
     return out;
   }
 

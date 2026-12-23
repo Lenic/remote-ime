@@ -3,8 +3,11 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { committedText, Segment, type SegmentResult, type Unit } from '../../src/segment/index.ts';
-import { make, stateOf, type } from './fixtures.ts';
+import { committedText, Segment, type SegmentOptions, type SegmentResult, type SegmentStart, type Unit } from '../../src/segment/index.ts';
+import { make as open, stateOf, type } from './fixtures.ts';
+
+/** 汉字后面直接打数字：段尾的候选关掉，数字就不会去选词（开着时先按 C-g 收起，见 tail.test.ts）。 */
+const make = (start: SegmentStart = {}, opts: Partial<SegmentOptions> = {}) => open(start, { chineseCandidates: false, ...opts });
 
 function committed(r: SegmentResult): string {
   if (r.type !== 'committed') throw new Error(`期望提交，实际是 ${r.type}`);

@@ -398,3 +398,42 @@ describe('架构第 3 节 上屏后按退格撤回学习', () => {
     assert.deepEqual(rows(h.store), []);
   });
 });
+
+describe('段尾往后猜的词（需求第 6 节）也看用户词库', () => {
+  const texts = (h: ReturnType<typeof make>, pairs: string[], next?: string) => h.lexicon.complete(pairs, 8, next).map((c) => c.text);
+
+  test('学过的词加分，自造词也猜得到，M-S-d 删掉的不再猜', () => {
+    const h = make();
+    assert.deepEqual(texts(h, ['xi']), ['喜欢', '西环', '喜换']);
+    for (let i = 0; i < 30; i++) {
+      h.store.putWord({ pinyin: 'xi huan', text: '喜换', count: i + 1, last: h.clock.t, made: false });
+    }
+    assert.deepEqual(texts(h, ['xi']), ['喜欢', '喜换', '西环']);
+    h.store.putWord({ pinyin: 'zhang san feng', text: '张三丰', count: 1, last: h.clock.t, made: true });
+    assert.ok(texts(h, ['vh']).includes('张三丰'));
+    assert.ok(texts(h, ['vh', 'sj'], 'f').includes('张三丰'));
+    assert.ok(!texts(h, ['vh', 'sj'], 'g').includes('张三丰'));
+    assert.deepEqual(h.lexicon.complete(['vh', 'sj'], 8).find((c) => c.text === '张三丰')!.rest, ['fg']);
+    h.learner.deleteWord({ text: '喜欢', pairs: ['xi', 'hr'] });
+    assert.deepEqual(texts(h, ['xi']), ['喜换', '西环']);
+  });
+
+  test('选了猜的词再上屏：只学词频，不造新词', () => {
+    const h = make();
+    const { text } = h.commit('ni', (s) => {
+      s.key('1');
+    });
+    assert.equal(text, '你好');
+    assert.equal(h.store.word('ni hao', '你好')?.count, 1);
+    assert.equal(h.store.word('ni hao', '你好')?.made, false);
+  });
+
+  test('在段尾把最后一个字改掉：和光标左移后改一样造新词', () => {
+    const h = make();
+    h.commit('wovhsjfg', (s) => {
+      const k = s.state().candidates!.items.findIndex((c) => c.text === '丰');
+      s.key(String(k + 1));
+    });
+    assert.equal(h.store.word('zhang san feng', '张三丰')?.made, true);
+  });
+});

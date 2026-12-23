@@ -19,10 +19,9 @@ function zhangSanFengLocked() {
 }
 
 describe('第 6 节 候选条', () => {
-  test('在段尾打字时不显示候选条；光标左移后出现；回到段尾立即消失', () => {
+  test('光标左移后出现；回到段尾立即消失（段尾边打边出的在 tail.test.ts）', () => {
     const { seg } = make();
     type(seg, 'woxihr');
-    assert.equal(seg.state().candidates, null);
     seg.op({ op: 'left' });
     assert.ok(seg.state().candidates);
     seg.op({ op: 'right' });

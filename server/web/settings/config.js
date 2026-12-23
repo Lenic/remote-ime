@@ -75,6 +75,11 @@ export function ConfigPage({ config, defaults, limits, server, save }) {
         <h2>输入</h2>
         <${Toggle} label="中英文之间自动加空格" ...${item('autoSpace')} />
         <${Toggle}
+          label="打中文时出候选"
+          hint="数字键直接选，选中的词就固定下来；后面要接着打数字，先按 C-g 收起候选。关掉以后，光标移到前面时照样出"
+          ...${item('chineseCandidates')}
+        />
+        <${Toggle}
           label="打英文时出候选"
           hint="数字键直接选；要打 mp3 这样带数字的词，先按 C-g 收起候选。关掉以后也不记你打过的英文词"
           ...${item('englishCandidates')}

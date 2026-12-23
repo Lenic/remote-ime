@@ -66,3 +66,22 @@ test('表结构版本不对就拒绝', () => {
   writeSysDict(bad, { schemaVersion: '2' });
   assert.throws(() => new SysDict(bad), /表结构版本是 2/);
 });
+
+test('往后猜：以打出来的音节开头、比它们长的词，词频高的在前，带着没打的音节', () => {
+  const d = new SysDict(path);
+  try {
+    assert.deepEqual(d.complete(['vh'], 8), [
+      { text: '张三', weight: entryWeight(1000), pinyin: 'zhang san', rest: ['sj'] },
+      { text: '张三丰', weight: entryWeight(900), pinyin: 'zhang san feng', rest: ['sj', 'fg'] },
+    ]);
+    assert.deepEqual(d.complete(['vh', 'sj'], 8).map((c) => c.text), ['张三丰']);
+    assert.equal(d.complete(['vh'], 1).length, 1);
+    // 下一个音节的第一个键；san 的键是 sj，shan 这类首键是 u 的不混进来
+    assert.deepEqual(d.complete(['vh'], 8, 's').map((c) => c.text), ['张三', '张三丰']);
+    assert.deepEqual(d.complete(['vh'], 8, 'u'), []);
+    assert.deepEqual(d.complete(['zz'], 8), []);
+    assert.deepEqual(d.complete([], 8), []);
+  } finally {
+    d.close();
+  }
+});

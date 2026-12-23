@@ -488,7 +488,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 
 (defun ime--handle-undo (id at)
   "AT 时按了 C-g / Esc：doubleCancelMs 内连按两次就取消整段（计时在客户端，架构第 2 节）。
-只是取消英文候选的高亮、收起英文候选的那一下（state 的 dismiss）不算，免得手快把整段丢掉。
+只是取消候选的高亮、收起英文候选的那一下（state 的 dismiss）不算，免得手快把整段丢掉。
 轮到这个键时才判断：前面的键都有回复了，副本是准的。"
   (let ((last ime--last-undo-lock)
         (dismiss (alist-get 'dismiss (alist-get 'candidates (plist-get ime--seg :state)))))
@@ -636,7 +636,7 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
 ;;
 ;; 格式沿用 v1：[编码]  1.候选 2.候选 …  页码。编码按单元列出，汉字是它的两个双拼键，
 ;; 光标处画 |；高亮的候选反色。什么时候显示由服务端决定：state 里 candidates 不是 null 就显示
-;; （光标左移后出现，回到段尾或光标右边不是汉字时消失，需求第 6 节）。
+;; （在段尾边打边出，光标左移后出光标右边那个字的，需求第 6 节）。
 
 (defface ime-candidate-highlight-face
   '((t (:inverse-video t)))
