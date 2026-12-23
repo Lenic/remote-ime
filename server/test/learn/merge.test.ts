@@ -6,13 +6,19 @@ import assert from 'node:assert/strict';
 import { cpSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 
-import { parseFile, toFile, type LearnFile } from '../../src/learn/merge.ts';
+import { beyond, MAX_ROWS, parseFile, toFile, type LearnFile, type LearnRecord } from '../../src/learn/merge.ts';
 import { UserStore, type UserData } from '../../src/learn/store.ts';
 import { tempDir } from '../engine/fixtures.ts';
 
 type Cloud = Map<string, Buffer>;
+
+/** 取下来的一份：解开、检查好（真的在 cloud/sync.ts 里做）。 */
+function peerFile(id: string, data: Buffer, etag = 'x') {
+  const { name, record } = parseFile(JSON.parse(gunzipSync(data).toString('utf8')));
+  return { id, etag, data, name, record };
+}
 
 class Computer {
   readonly id: string;
@@ -47,7 +53,7 @@ class Computer {
   }
 
   pull(cloud: Cloud): void {
-    this.store.putPeers([...cloud].filter(([id]) => id !== this.id).map(([id, data]) => ({ id, etag: 'x', data })));
+    this.store.putPeers([...cloud].filter(([id]) => id !== this.id).map(([id, data]) => peerFile(id, data)));
   }
 
   push(cloud: Cloud): void {
@@ -176,6 +182,38 @@ describe('8.3 两台电脑合并', () => {
     for (let i = 0; i < 3; i++) for (const x of [a, b, c]) x.sync(cloud);
     assert.deepEqual(b.store.snapshot(), c.store.snapshot());
     assert.deepEqual(c.store.snapshot().words.map((w) => w.text).sort(), ['孙七', '赵六'].sort(), '比那次导入早学的也留着');
+  });
+
+  test('加入以前的导入，加入以后才看到：以前学的也留着；加入以后的导入照样跟着换', () => {
+    const { a, b, clock, cloud } = pairOf();
+    a.sync(cloud);
+    const old = new Map(cloud);
+    clock.now = 2000;
+    a.store.replaceAll({ words: [{ pinyin: 'a b', text: '赵六', count: 1, last: 5, made: true }], pairs: [], hidden: [] });
+    clock.now = 1500;
+    b.learn('孙七');
+    clock.now = 2500;
+    b.sync(old); // a 导入过，只是还没传上去
+    b.push(cloud);
+    for (let i = 0; i < 3; i++) for (const x of [a, b]) x.sync(cloud);
+    assert.deepEqual(a.store.snapshot(), b.store.snapshot());
+    assert.deepEqual([a.count('孙七'), a.count('赵六')], [1, 1]);
+    clock.now = 3000;
+    a.store.replaceAll({ words: [], pairs: [], hidden: [] });
+    for (let i = 0; i < 3; i++) for (const x of [a, b]) x.sync(cloud);
+    assert.deepEqual(b.store.snapshot().words, []);
+  });
+
+  test('还没看到另一台恢复了一个词，又把它隐藏一次：后来的为准', () => {
+    const { a, b, clock, sync } = pairOf();
+    a.store.hide('xi huan', '西环');
+    sync();
+    clock.now = 2000;
+    a.store.unhide('xi huan', '西环');
+    clock.now = 3000;
+    b.store.hide('xi huan', '西环');
+    sync();
+    assert.ok(a.store.isHidden('xi huan', '西环'));
   });
 
   test('开着合并时导入：两台都换成文件里的，旧的词不会从另一台回来，也不会算两遍；之后学的照加', () => {
@@ -364,7 +402,17 @@ describe('8.3 存盘和换电脑', () => {
     t.cleanup();
   });
 
-  test('读别的电脑的那份：版本新的、内容不对的不收，现有的不变', () => {
+  test('拷来的比它自己传的多出哪些：只在这边有的、多学的都留着，不丢词', () => {
+    const word = (text: string, count: number, last: number) => ({ pinyin: 'a b', text, count, last, made: true });
+    const record = (epoch: number, ...words: ReturnType<typeof word>[]): LearnRecord => ({ epoch, words, pairs: [], hidden: [], deleted: [], unpaired: [] });
+    const left = (copy: LearnRecord, theirs: LearnRecord) => beyond(copy, theirs).words.map((w) => [w.text, w.count]);
+    const theirs = record(0, word('同', 3, 5), word('多', 3, 5), word('晚', 3, 5));
+    assert.deepEqual(left(record(0, word('同', 3, 5), word('多', 5, 9), word('晚', 2, 9), word('新', 1, 9)), theirs), [['多', 2], ['晚', 1], ['新', 1]]);
+    assert.deepEqual(left(record(7, word('同', 3, 5)), theirs), [['同', 3]], '拷来以后导入过：它那份里以前的不算了，不能抵掉');
+    assert.deepEqual(left(record(7, word('同', 3, 5)), { ...theirs, epoch: 7 }), []);
+  });
+
+  test('读别的电脑的那份：版本新的、内容不对的不收', () => {
     const { a, b, cloud } = pairOf();
     b.learn('张三');
     b.push(cloud);
@@ -374,12 +422,9 @@ describe('8.3 存盘和换电脑', () => {
     const bad: [unknown, RegExp][] = [
       [null, /不是学习记录/], [{ ...good, format: 'x' }, /不是学习记录/], [{ ...good, version: 2 }, /先更新服务端/],
       [{ ...good, epoch: -1 }, /不对/], [{ ...good, words: [['a b', '张三', 1.5, 1, 1]] }, /不对/], [{ ...good, words: [['a b', '张\t三', 1, 1, 1]] }, /不对/],
+      [{ ...good, name: 'x'.repeat(300) }, /不对/], [{ ...good, deleted: Array(MAX_ROWS + 1).fill(['a b', '张三', 1]) }, /太多/],
       [{ ...good, pairs: undefined }, /不对/], [{ ...good, unpaired: [['x']] } as unknown as LearnFile, /不对/],
     ];
-    for (const [json, re] of bad) {
-      assert.throws(() => a.store.putPeers([{ id: 'B', etag: 'new', data: gzipSync(JSON.stringify(json)) }]), re);
-    }
-    assert.equal(a.count('张三'), 1);
-    assert.equal(a.store.peers[0]!.etag, 'x');
+    for (const [json, re] of bad) assert.throws(() => parseFile(json), re);
   });
 });

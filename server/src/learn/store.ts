@@ -22,7 +22,7 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
-import { addPair, addWord, key2, laterMark, mergeRecords, parseFile, split2, toFile, unpairedAt, type LearnRecord, type Merged } from './merge.ts';
+import { addPair, addWord, beyond, key2, laterMark, mergeRecords, parseFile, split2, toFile, unpairedAt, type LearnRecord, type Merged, type PeerFile } from './merge.ts';
 
 /** 只让自己读写：里面有学到的词和密码的哈希。文件不存在、文件系统不支持权限时算了，不影响使用。 */
 function ownerOnly(path: string, mode: number): void {
@@ -109,7 +109,7 @@ function syllableCount(pinyin: string): number {
 export interface Peer {
   id: string;
   name: string;
-  /** 取它时云上的 ETag：没变就不用再取 */
+  /** 取它时云上的 ETag：没变就不用再取。空的是拷来的、不是从云上取的（见 belongTo） */
   etag: string;
 }
 
@@ -215,15 +215,22 @@ export class UserStore {
 
   /**
    * 把这台的和别的电脑的重新合一遍。别的电脑后来删掉的词、后来的整份导入，也要从这台自己的那份里去掉，
-   * 不然这台再打一次，以前的次数又全回来了。
+   * 不然这台再打一次，以前的次数又全回来了。join：还没合并过的话，这次就算加入。
    */
-  private combine(): void {
+  private combine(join = false): void {
     const peers = [...this.peerMap.values()].map((p) => p.record);
     const mine = this.epoch;
     const epoch = Math.max(mine ?? 0, ...peers.map((r) => r.epoch));
     if (mine === null) {
       // 第一次加入：以前学的全留着，和别的电脑的加在一起
-      if (this.merging) this.setMeta('epoch', String(epoch));
+      if (join && this.merging) {
+        this.setMeta('joined', String(Math.max(this.now(), epoch)));
+        this.setMeta('epoch', String(epoch));
+      }
+    } else if (mine < epoch && epoch <= this.joinedAt) {
+      // 那次导入在这台加入以前，只是现在才看到：和第一次加入一样，以前学的留着
+      this.setMeta('epoch', String(epoch));
+      this.ownChanged++;
     } else if (mine < epoch) {
       const { own } = this;
       const drop = <T>(m: Map<string, T>, at: (v: T) => number, dirty: Set<string>) => {
@@ -453,8 +460,9 @@ export class UserStore {
     return this.hiddenMap.get(pinyin);
   }
 
+  /** 已经隐藏的也再记一次时间：别的电脑可能刚恢复过它，只是还没传过来，后来的为准。 */
   hide(pinyin: string, text: string): void {
-    if (!this.isHidden(pinyin, text)) this.markHidden(pinyin, text, true);
+    this.markHidden(pinyin, text, true);
   }
 
   unhide(pinyin: string, text: string): boolean {
@@ -523,7 +531,7 @@ export class UserStore {
 
   /** 库里整份换过以后，从头读一遍。 */
   private reload(): void {
-    for (const d of [this.dirtyWords, this.dirtyPairs, this.dirtyHidden, this.dirtyDeleted, this.dirtyUnpaired]) d.clear();
+    this.clearDirty();
     this.replaced++;
     this.ownChanged++;
     this.load();
@@ -573,6 +581,11 @@ export class UserStore {
   private get epoch(): number | null {
     const v = this.meta('epoch');
     return v === undefined ? null : Number(v);
+  }
+
+  /** 什么时候加入合并的（Unix 秒）；别的电脑在那以前的导入，不用这台跟着换。 */
+  private get joinedAt(): number {
+    return Number(this.meta('joined') ?? 0);
   }
 
   /** 合并过没有：没有的话，以前学的都算这台自己的。 */
@@ -625,33 +638,71 @@ export class UserStore {
   }
 
   /**
-   * 换上别的电脑新的那几份（data 是 gzip 过的 LearnFile），重新合一遍。内容不对时抛错，什么都不改。
+   * 换上别的电脑新的那几份，重新合一遍；还没合并过的话就算加入了，所以要把取到的一次给齐。
    *
    * 那台整份换掉过（导入、恢复备份），这台在那以前学的就要去掉。里面可能有还没传出去的，去掉就找不回来，
    * 所以先调用 beforeReplace（name 是那台的名字）让调用方备份；它抛错就什么都不改。
    */
-  putPeers(files: readonly { id: string; etag: string; data: Uint8Array }[], beforeReplace?: (name: string) => void): void {
-    const parsed = files.map((f) => ({ ...f, ...parseFile(JSON.parse(gunzipSync(f.data).toString('utf8'))) }));
-    const mine = this.epoch;
-    const newer = mine === null ? undefined : parsed.find((f) => f.record.epoch > mine);
-    if (newer) beforeReplace?.(newer.name);
-    this.transaction(() => {
-      const put = this.db.prepare('INSERT OR REPLACE INTO peer (id, etag, data) VALUES (?, ?, ?)');
-      for (const f of files) put.run(f.id, f.etag, f.data);
+  putPeers(files: readonly PeerFile[], beforeReplace?: (name: string) => void): void {
+    if (this.epoch !== null) {
+      const since = Math.max(this.epoch, this.joinedAt);
+      const newest = files.reduce<PeerFile | undefined>((a, f) => (f.record.epoch > (a?.record.epoch ?? since) ? f : a), undefined);
+      if (newest) beforeReplace?.(newest.name);
+    }
+    // 拷来的那份要换成它自己传的了：它没有的部分留在这台自己的里面，不能跟着没了
+    const rests = files.flatMap((f) => {
+      const old = this.peerMap.get(f.id);
+      return old?.etag === '' ? [beyond(old.record, f.record)] : [];
     });
-    for (const { id, etag, name, record } of parsed) this.peerMap.set(id, { id, etag, name, record });
-    this.combine();
+    this.flush();
+    try {
+      this.transaction(() => {
+        for (const r of rests) this.addOwn(r);
+        this.writeDirty();
+        const put = this.db.prepare('INSERT OR REPLACE INTO peer (id, etag, data) VALUES (?, ?, ?)');
+        for (const f of files) put.run(f.id, f.etag, f.data);
+      });
+    } catch (err) {
+      if (rests.length) this.reload(); // 内存里已经加上了，退回库里的样子
+      throw err;
+    }
+    this.clearDirty();
+    for (const { id, etag, name, record } of files) this.peerMap.set(id, { id, etag, name, record });
+    this.combine(true);
     this.touched();
   }
 
+  /** 把 r 加进这台自己的那份；这台后来跟着别的电脑换过的话，那以前的不加。 */
+  private addOwn(r: LearnRecord): void {
+    const { own, joinedAt } = this;
+    const epoch = this.epoch ?? 0;
+    const since = r.epoch < epoch && epoch > joinedAt ? epoch : -1;
+    const add = <T>(m: Map<string, T>, dirty: Set<string>, k: string, at: number, merge: (old: T | undefined) => T) => {
+      if (at <= since) return;
+      m.set(k, merge(m.get(k)));
+      dirty.add(k);
+    };
+    for (const w of r.words) add(own.words, this.dirtyWords, key2(w.pinyin, w.text), w.last, (old) => addWord(old, w));
+    for (const p of r.pairs) add(own.pairs, this.dirtyPairs, key2(p.prev, p.next), p.last, (old) => addPair(old, p));
+    for (const { pinyin, text, hidden, at } of r.hidden) add(own.hidden, this.dirtyHidden, key2(pinyin, text), at, (old) => laterMark(old, { hidden, at }));
+    for (const { pinyin, text, at } of r.deleted) add(own.deleted, this.dirtyDeleted, key2(pinyin, text), at, (old = 0) => Math.max(old, at));
+    for (const { text, at } of r.unpaired) add(own.unpaired, this.dirtyUnpaired, text, at, (old = 0) => Math.max(old, at));
+    this.ownChanged++;
+  }
+
   /**
-   * user.db 里“自己的那份”是哪台电脑的。和现在这台对不上（整个目录或 user.db 是从别的电脑拷来的），
-   * 就把它记成那台的，这台从库里存着的自己那份、或者从零开始：合起来的结果不变，也不会算两遍。
+   * user.db 里“自己的那份”是哪台电脑的。和现在这台对不上（整个目录或 user.db 是从别的电脑拷来的，
+   * 或者两个服务端用了同一个标识，这台换了新的），就把它记成那台的，这台从库里存着的自己那份、或者从零开始：
+   * 合起来的结果不变，也不会算两遍。那台自己传的取下来以后，它没有的部分再算回这台的（putPeers）。
+   * 还没合并过的不用分：以前学的都算这台的，和第一次加入一样。
    */
   belongTo(id: string, name = ''): void {
     const before = this.meta('owner');
     if (before === id) return;
-    if (before === undefined) return this.setMeta('owner', id);
+    if (before === undefined || !this.joined) {
+      this.setMeta('stamp', undefined);
+      return this.setMeta('owner', id);
+    }
     this.flush();
     const old = gzipSync(JSON.stringify(toFile(this.record(), name, '')));
     const mine = this.peerMap.get(id)?.record ?? { ...EMPTY, epoch: this.epoch ?? 0 };
@@ -659,7 +710,7 @@ export class UserStore {
       this.db.prepare('INSERT OR REPLACE INTO peer (id, etag, data) VALUES (?, ?, ?)').run(before, '', old);
       this.db.prepare('DELETE FROM peer WHERE id = ?').run(id);
       this.writeOwn(mine);
-      if (this.epoch !== null) this.setMeta('epoch', String(mine.epoch));
+      this.setMeta('epoch', String(mine.epoch));
       this.setMeta('owner', id);
       this.setMeta('stamp', undefined);
     });
@@ -741,35 +792,42 @@ export class UserStore {
   /** 把内存里的改动在一个事务里写进 user.db。没有改动时什么都不做。 */
   flush(): void {
     if (!this.dirty || this.closed) return;
-    this.transaction(() => {
-      const upW = this.db.prepare('INSERT OR REPLACE INTO word (pinyin, text, count, last, made) VALUES (?, ?, ?, ?, ?)');
-      const delW = this.db.prepare('DELETE FROM word WHERE pinyin = ? AND text = ?');
-      for (const k of this.dirtyWords) {
-        const w = this.own.words.get(k);
-        if (w) upW.run(w.pinyin, w.text, w.count, w.last, w.made ? 1 : 0);
-        else delW.run(...split2(k));
-      }
-      const upP = this.db.prepare('INSERT OR REPLACE INTO pair (prev, next, count, last) VALUES (?, ?, ?, ?)');
-      const delP = this.db.prepare('DELETE FROM pair WHERE prev = ? AND next = ?');
-      for (const k of this.dirtyPairs) {
-        const p = this.own.pairs.get(k);
-        if (p) upP.run(p.prev, p.next, p.count, p.last);
-        else delP.run(...split2(k));
-      }
-      const upM = this.db.prepare('INSERT OR REPLACE INTO mark (kind, a, b, at) VALUES (?, ?, ?, ?)');
-      const delM = this.db.prepare('DELETE FROM mark WHERE kind = ? AND a = ? AND b = ?');
-      const mark = (kind: string, [a, b]: [string, string], at: number | undefined) => (at === undefined ? delM.run(kind, a, b) : upM.run(kind, a, b, at));
-      const upH = this.db.prepare('INSERT OR REPLACE INTO hidden (pinyin, text, at) VALUES (?, ?, ?)');
-      const delH = this.db.prepare('DELETE FROM hidden WHERE pinyin = ? AND text = ?');
-      for (const k of this.dirtyHidden) {
-        const h = this.own.hidden.get(k);
-        if (h?.hidden) upH.run(...split2(k), h.at);
-        else delH.run(...split2(k));
-        mark('shown', split2(k), h && !h.hidden ? h.at : undefined);
-      }
-      for (const k of this.dirtyDeleted) mark('word', split2(k), this.own.deleted.get(k));
-      for (const k of this.dirtyUnpaired) mark('pair', [k, ''], this.own.unpaired.get(k));
-    });
+    this.transaction(() => this.writeDirty());
+    this.clearDirty();
+  }
+
+  /** 写改过的那些行（在事务里用）。 */
+  private writeDirty(): void {
+    const upW = this.db.prepare('INSERT OR REPLACE INTO word (pinyin, text, count, last, made) VALUES (?, ?, ?, ?, ?)');
+    const delW = this.db.prepare('DELETE FROM word WHERE pinyin = ? AND text = ?');
+    for (const k of this.dirtyWords) {
+      const w = this.own.words.get(k);
+      if (w) upW.run(w.pinyin, w.text, w.count, w.last, w.made ? 1 : 0);
+      else delW.run(...split2(k));
+    }
+    const upP = this.db.prepare('INSERT OR REPLACE INTO pair (prev, next, count, last) VALUES (?, ?, ?, ?)');
+    const delP = this.db.prepare('DELETE FROM pair WHERE prev = ? AND next = ?');
+    for (const k of this.dirtyPairs) {
+      const p = this.own.pairs.get(k);
+      if (p) upP.run(p.prev, p.next, p.count, p.last);
+      else delP.run(...split2(k));
+    }
+    const upM = this.db.prepare('INSERT OR REPLACE INTO mark (kind, a, b, at) VALUES (?, ?, ?, ?)');
+    const delM = this.db.prepare('DELETE FROM mark WHERE kind = ? AND a = ? AND b = ?');
+    const mark = (kind: string, [a, b]: [string, string], at: number | undefined) => (at === undefined ? delM.run(kind, a, b) : upM.run(kind, a, b, at));
+    const upH = this.db.prepare('INSERT OR REPLACE INTO hidden (pinyin, text, at) VALUES (?, ?, ?)');
+    const delH = this.db.prepare('DELETE FROM hidden WHERE pinyin = ? AND text = ?');
+    for (const k of this.dirtyHidden) {
+      const h = this.own.hidden.get(k);
+      if (h?.hidden) upH.run(...split2(k), h.at);
+      else delH.run(...split2(k));
+      mark('shown', split2(k), h && !h.hidden ? h.at : undefined);
+    }
+    for (const k of this.dirtyDeleted) mark('word', split2(k), this.own.deleted.get(k));
+    for (const k of this.dirtyUnpaired) mark('pair', [k, ''], this.own.unpaired.get(k));
+  }
+
+  private clearDirty(): void {
     for (const d of [this.dirtyWords, this.dirtyPairs, this.dirtyHidden, this.dirtyDeleted, this.dirtyUnpaired]) d.clear();
   }
 

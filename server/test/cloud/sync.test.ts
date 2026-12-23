@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import { copyFileSync, cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, beforeEach, describe, test } from 'node:test';
+import { gzipSync } from 'node:zlib';
 
 import { Cloud } from '../../src/cloud/index.ts';
+import { Sealer } from '../../src/cloud/crypt.ts';
 import { importUserData } from '../../src/learn/backup.ts';
 import { UserStore } from '../../src/learn/store.ts';
 import { tempDir } from '../engine/fixtures.ts';
@@ -217,6 +219,51 @@ describe('8.3 经过 R2 合并', () => {
     a.remove();
   });
 
+  test('用了同一个标识，发现以前各学各的：都留着', async () => {
+    const a = new Computer(null).start();
+    await a.cloud.configure(input());
+    a.learn('张三', '王五');
+    await a.cloud.sync();
+    const c = new Computer(null, a.clock);
+    a.stop();
+    cpSync(a.dir, c.dir, { recursive: true });
+    a.start();
+    c.start();
+    a.clock.now += DAY;
+    a.learn('张三', '李四');
+    c.learn('张三', '张三', '没传的');
+    c.store.deleteWord('a b', '王五');
+    await a.cloud.sync();
+    await c.cloud.sync();
+    await a.cloud.sync();
+    for (const x of [a, c]) assert.deepEqual([x.count('张三'), x.count('李四'), x.count('没传的'), x.count('王五')], [3, 1, 1, 0]);
+    await c.cloud.sync();
+    assert.deepEqual(c.store.snapshot(), a.store.snapshot());
+    c.stop().start();
+    assert.deepEqual(c.store.snapshot(), a.store.snapshot());
+    c.remove();
+    a.remove();
+  });
+
+  test('旧电脑有没传出去的，整个目录搬到新电脑，旧的不用了：没传的也在', async () => {
+    const { a, b, clock, sync, done } = await two();
+    a.learn('张三');
+    await sync();
+    clock.now += DAY;
+    a.learn('张三', '没传的');
+    const c = new Computer('m3', clock);
+    a.stop();
+    cpSync(a.dir, c.dir, { recursive: true });
+    c.start();
+    assert.deepEqual([c.count('张三'), c.count('没传的')], [2, 1]);
+    await c.cloud.sync();
+    await b.cloud.sync();
+    for (const x of [b, c]) assert.deepEqual([x.count('张三'), x.count('没传的')], [2, 1]);
+    a.start();
+    c.remove();
+    done();
+  });
+
   test('用以前的备份盖掉 user.db：只有这台自己学的回到那时候，别的电脑的一个都不少', async () => {
     const { a, b, clock, sync, done } = await two();
     a.learn('张三');
@@ -310,6 +357,65 @@ describe('8.3 经过 R2 合并', () => {
     await sync();
     assert.deepEqual(b.cloud.view.merge.replaced, []);
     for (const c of [a, b]) assert.deepEqual([c.count('张三'), c.count('李四'), c.count('没传的')], [1, 1, 1]);
+    done();
+  });
+
+  test('别的电脑以前恢复过备份，后来才加入的这台：以前学的都留着，不用备份、不用换', async () => {
+    const { a, b, clock, sync, done } = await two();
+    a.learn('张三');
+    await sync();
+    const c = new Computer('m3', clock).start();
+    c.learn('你好', '你好', '谢谢');
+    clock.now += DAY;
+    a.store.replaceAll(a.store.snapshot());
+    await sync();
+    clock.now += DAY;
+    await c.cloud.configure(input());
+    c.stop().start(); // 连上以后、第一次合并以前重启过
+    await c.cloud.sync();
+    await sync();
+    for (const x of [a, b, c]) assert.deepEqual([x.count('张三'), x.count('你好'), x.count('谢谢')], [1, 2, 1]);
+    assert.deepEqual(c.cloud.view.merge.replaced, []);
+
+    // 关掉合并、只在本机导入，再打开：也算第一次加入
+    await c.cloud.setMerge(false);
+    c.store.replaceAll({ words: [{ pinyin: 'a b', text: '你好', count: 80, last: 5, made: true }], pairs: [], hidden: [] });
+    await c.cloud.setMerge(true);
+    await c.cloud.sync();
+    await sync();
+    for (const x of [a, b, c]) assert.deepEqual([x.count('张三'), x.count('你好'), x.count('谢谢')], [1, 80, 0]);
+    c.remove();
+    done();
+  });
+
+  test('桶里有写坏、写大的：不取大的，说清楚是哪台，别的照常；自己的坏了就重新传', async () => {
+    const { a, b, clock, sync, done } = await two();
+    a.learn('张三');
+    b.learn('李四');
+    await sync();
+    const key = `remote-ime/v1/${b.cloud.device.id}/learn`;
+    const good = r2.objects.get(key)!;
+    r2.objects.set(key, { body: Buffer.alloc(17 * 1024 * 1024), at: new Date() });
+    r2.requests.length = 0;
+    a.learn('张三');
+    await assert.rejects(a.cloud.sync(), /“家里 Mac”学到的词读不了（那份大得不对/);
+    assert.ok(!r2.requests.includes(`GET ${key}`));
+    assert.ok(r2.requests.includes(`PUT remote-ime/v1/${a.cloud.device.id}/learn`), '自己的照样传');
+
+    // 解得开口令、内容却不是压缩过的 JSON，或者解压后大得不像话
+    const { salt } = JSON.parse(readFileSync(join(b.dir, 'cloud.json'), 'utf8')) as { salt: string };
+    const sealer = new Sealer(PASSPHRASE, Buffer.from(salt, 'base64'), FAST.scryptN);
+    for (const plain of [Buffer.from('nope'), gzipSync(Buffer.alloc(65 * 1024 * 1024))]) {
+      r2.objects.set(key, { body: await sealer.seal(key, plain), at: new Date() });
+      await assert.rejects(a.cloud.sync(), /“家里 Mac”学到的词读不了（那份写坏了/);
+      assert.equal(a.count('李四'), 1);
+    }
+    clock.now += 60_000;
+    await b.cloud.sync();
+    assert.notDeepEqual(r2.objects.get(key)!.body, good.body);
+    await sync();
+    assert.deepEqual([a.count('张三'), a.count('李四')], [2, 1]);
+    assert.equal(a.cloud.view.merge.error, null);
     done();
   });
 

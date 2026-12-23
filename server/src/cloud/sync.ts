@@ -3,7 +3,7 @@
 // 每台电脑只写一个对象 learn：自己学到的那份，加密。做一次同步：
 //
 //   1. 列一次桶，看每台电脑的 learn 变了没有（ETag）
-//   2. 别的电脑变了的取下来，合进 user.db
+//   2. 别的电脑变了的取下来，一次合进 user.db
 //   3. 自己变了就传上去
 //
 // 传之前先看云上那份还是不是自己上次写的：每次写都带一个随机数 stamp，在 user.db 和 cloud-state.json 里各记一份。
@@ -15,15 +15,37 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { gunzip, gzip } from 'node:zlib';
 
-import { parseFile, toFile } from '../learn/merge.ts';
+import { parseFile, toFile, type PeerFile } from '../learn/merge.ts';
 import type { UserStore } from '../learn/store.ts';
 import { SealError, type Sealer } from './crypt.ts';
 import type { DeviceStore } from './device.ts';
 import { learnKey, parseKey, PREFIX } from './keys.ts';
-import type { S3 } from './s3.ts';
+import { S3Error, type S3 } from './s3.ts';
 
 const zip = promisify(gzip);
 const unzip = promisify(gunzip);
+
+/** 一份最多多大：2 万个词、5 万条搭配压缩后约 1 MB。桶里有写坏、写大的时，不能每次都把内存吃光。 */
+const MAX_BYTES = 16 * 1024 * 1024;
+const MAX_JSON_BYTES = 64 * 1024 * 1024;
+
+/** 解密对了，内容却不对：写坏了，或者大得不像话。 */
+class BrokenError extends Error {}
+
+const tooLarge = () => new BrokenError('那份大得不对，多半写坏了');
+
+async function fetchLearn(s3: S3, sealer: Sealer, { key, size }: { key: string; size: number }): Promise<{ etag: string; data: Buffer; json: unknown } | null> {
+  if (size > MAX_BYTES) throw tooLarge();
+  const file = await s3.get(key, MAX_BYTES).catch((err: unknown) => { throw err instanceof S3Error && err.code === 'TooLarge' ? tooLarge() : err; });
+  if (!file) return null;
+  const data = await sealer.open(key, file.body);
+  try {
+    const json = await unzip(data, { maxOutputLength: MAX_JSON_BYTES });
+    return { etag: file.etag, data, json: JSON.parse(json.toString('utf8')) };
+  } catch (err) {
+    throw new BrokenError('那份写坏了', { cause: err });
+  }
+}
 
 /** 上次传上去的那份，存在 cloud-state.json 里。 */
 export interface LearnState {
@@ -55,42 +77,44 @@ export async function syncOnce({ store, devices, s3, sealer, save, log, beforeRe
 
   const found = (await s3.list(PREFIX)).flatMap((o) => {
     const k = parseKey(o.key);
-    return k?.kind === 'learn' ? [{ id: k.id, key: o.key, etag: o.etag }] : [];
+    return k?.kind === 'learn' ? [{ id: k.id, key: o.key, etag: o.etag, size: o.size }] : [];
   });
 
   let mine = found.find((o) => o.id === devices.get().id);
   if (mine && mine.etag !== state.etag) {
-    const file = await s3.get(mine.key);
-    const stamp = file && await sealer.open(mine.key, file.body).then(
-      async (data) => parseFile(JSON.parse((await unzip(data)).toString('utf8'))).stamp,
-      // 换过口令：以前用旧口令写的，盖掉就是
-      (err: unknown) => { if (err instanceof SealError) return undefined; throw err; },
+    const stamp = await fetchLearn(s3, sealer, mine).then(
+      (file) => (file ? parseFile(file.json).stamp : undefined),
+      // 换过口令、写坏了：盖掉就是，内容都在这台上
+      (err: unknown) => { if (err instanceof SealError || err instanceof BrokenError) return undefined; throw err; },
     );
     if (stamp && ![state.stamp, state.pending, store.stamp].includes(stamp)) {
-      log('有另一个服务端在用这台电脑的标识，这台换一个新的');
+      log('有另一个服务端在用这台电脑的标识，这台换一个新的'); // 各学各的那些词，下面取那份时留在这台
       const { name } = devices.get();
       devices.renew();
       store.belongTo(devices.get().id, name);
       keep({});
       mine = undefined;
-    } else keep({ ...(file ? { etag: file.etag } : {}), ...(stamp ? { stamp } : {}), ...(state.pending ? { pending: state.pending } : {}) });
+    } else keep({ etag: mine.etag, ...(stamp ? { stamp } : {}), ...(state.pending ? { pending: state.pending } : {}) });
   }
 
   const { id, name } = devices.get();
   const have = new Map(store.peers.map((p) => [p.id, p]));
   const problems: string[] = [];
-  if (!store.joined) store.putPeers([]);
+  const files: PeerFile[] = [];
   for (const o of found) {
     if (o.id === id || have.get(o.id)?.etag === o.etag) continue;
-    const file = await s3.get(o.key);
-    if (!file) continue;
     try {
-      store.putPeers([{ id: o.id, etag: file.etag, data: await sealer.open(o.key, file.body) }], beforeReplace);
+      const file = await fetchLearn(s3, sealer, o);
+      if (!file) continue;
+      const { name, record } = parseFile(file.json);
+      files.push({ id: o.id, etag: file.etag, data: file.data, name, record });
     } catch (err) {
-      if (!(err instanceof SealError || err instanceof TypeError)) throw err;
-      problems.push(`“${have.get(o.id)?.name || '另一台电脑'}”学到的词读不了（${err instanceof TypeError ? err.message : '口令和这台不同'}）`);
+      if (!(err instanceof SealError || err instanceof TypeError || err instanceof BrokenError)) throw err;
+      problems.push(`“${have.get(o.id)?.name || '另一台电脑'}”学到的词读不了（${err instanceof SealError ? '口令和这台不同' : (err as Error).message}）`);
     }
   }
+  // 一次给齐：第一次加入时要看到全部，才知道哪些导入是在加入以前的
+  if (files.length || !store.joined) store.putPeers(files, beforeReplace);
 
   const content = JSON.stringify(toFile(store.record(), name, ''));
   const hash = createHash('sha256').update(content).digest('hex');

@@ -105,6 +105,28 @@ export function mergeRecords(records: readonly LearnRecord[], epoch: number, own
   return m;
 }
 
+/**
+ * 同一台电脑的两份：copy 是拷来的，theirs 是它自己传上去的。copy 里 theirs 还没有的部分，
+ * 就是分开以后各学各的、或者没来得及传的。算次数时宁可多算，不丢词。
+ */
+export function beyond(copy: LearnRecord, theirs: LearnRecord): LearnRecord {
+  const rest = <T extends { count: number; last: number }>(rows: T[], others: T[], key: (r: T) => string): T[] => {
+    // copy 后来导入过的话，theirs 里在那以前的本来就不算，不能拿来抵
+    const m = new Map(others.filter((r) => theirs.epoch >= copy.epoch || r.last > copy.epoch).map((r) => [key(r), r]));
+    return rows.flatMap((r) => {
+      const o = m.get(key(r));
+      // 时间更晚的至少算一次：theirs 那份可能因为别的电脑删过它而不算
+      const count = o ? Math.max(r.count - o.count, r.last > o.last ? 1 : 0) : r.count;
+      return count > 0 ? [{ ...r, count }] : [];
+    });
+  };
+  return {
+    ...copy, // 删词、隐藏只看时间，重复记不要紧
+    words: rest(copy.words, theirs.words, (w) => key2(w.pinyin, w.text)),
+    pairs: rest(copy.pairs, theirs.pairs, (p) => key2(p.prev, p.next)),
+  };
+}
+
 // ---------- 存进 R2 的样子 ----------
 
 /** 一台电脑传上去的那份。行写成数组，不重复写字段名：词多了能小一半。 */
@@ -122,6 +144,18 @@ export interface LearnFile {
   deleted: [pinyin: string, text: string, at: number][];
   unpaired: [text: string, at: number][];
 }
+
+/** 取下来、解开了的别的电脑的一份；data 是 gzip 过的 LearnFile，原样存进 user.db。 */
+export interface PeerFile {
+  id: string;
+  etag: string;
+  data: Uint8Array;
+  name: string;
+  record: LearnRecord;
+}
+
+/** 五张表一共最多多少行。平常几万行；多到这样一定是写坏了，合起来会让打字停好几秒。 */
+export const MAX_ROWS = 500_000;
 
 export function toFile(r: LearnRecord, name: string, stamp: string): LearnFile {
   return {
@@ -142,13 +176,15 @@ export function parseFile(json: unknown): { record: LearnRecord; name: string; s
   const f = json as Partial<LearnFile> | null;
   if (!f || typeof f !== 'object' || f.format !== RECORD_FORMAT) throw new TypeError('不是学习记录');
   if (f.version !== RECORD_VERSION) throw new TypeError(`学习记录的版本是 ${String(f.version)}，这个服务端只认 ${RECORD_VERSION}：先更新服务端`);
+  const total = [f.words, f.pairs, f.hidden, f.deleted, f.unpaired].reduce((n, v) => n + (Array.isArray(v) ? v.length : 0), 0);
+  if (total > MAX_ROWS) throw new TypeError(`学习记录有 ${total} 行，太多了`);
   /** 每行前 texts 个是文字，后面的是数字。 */
   const rows = <T extends unknown[]>(v: T[] | undefined, texts: number, length: number): T[] => {
     const ok = Array.isArray(v) && v.every((r) => Array.isArray(r) && r.length === length && r.every((x, i) => (i < texts ? isText(x) : isCount(x))));
     if (!ok) throw new TypeError('学习记录的内容不对');
     return v;
   };
-  if (!isCount(f.epoch) || typeof f.name !== 'string' || typeof f.stamp !== 'string') throw new TypeError('学习记录的内容不对');
+  if (!isCount(f.epoch) || typeof f.name !== 'string' || f.name.length > 256 || typeof f.stamp !== 'string') throw new TypeError('学习记录的内容不对');
   return {
     name: f.name, stamp: f.stamp,
     record: {
