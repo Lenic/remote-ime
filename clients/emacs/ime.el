@@ -1,7 +1,7 @@
 ;;; ime.el --- remote-ime 的 Emacs 客户端（微软双拼整句）  -*- lexical-binding: t; -*-
 
 ;; Author: Lenic
-;; Version: 0.5.1
+;; Version: 0.5.2
 ;; Package-Requires: ((emacs "29.1") (websocket "1.15"))
 ;; Keywords: i18n, input method
 ;; URL: https://github.com/Lenic/remote-ime
@@ -75,7 +75,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   '((t (:inherit shadow)))
   "段里词与词之间的分隔符。")
 
-(defconst ime-version "0.5.1")
+(defconst ime-version "0.5.2")
 
 (defconst ime-protocol-version 2)
 
@@ -130,6 +130,8 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   "还没发的输入，先进先出。为了简单，一次只有一个请求在路上（和命令行模拟客户端一样）。")
 
 (defvar ime--resuming nil "重连后正在用 seg.resume 重建段。")
+
+(defvar ime--undo-watch)
 
 (defvar ime--last-undo-lock nil "上一次 C-g（undoLock）的时间，判断连按两次取消整段。")
 
@@ -261,20 +263,23 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
         ime--queue nil ime--resuming nil ime--ping-outstanding nil ime--missed 0))
 
 (defun ime--go-offline (why)
-  "判定断开：丢掉连接，段留着（副本），按需安排重连。WHY 为 nil 时不提示。"
-  (ime--drop-conn)
-  (setq ime--link 'offline)
-  (ime--refresh)
-  (if (and ime--want-connection (not (timerp ime--reconnect-timer)))
-      (let* ((delays ime-reconnect-delays)
-             (delay (nth (min ime--reconnect-attempt (1- (length delays))) delays)))
-        (setq ime--reconnect-attempt (1+ ime--reconnect-attempt))
-        (when why (message "ime: %s，%s 秒后重连" why delay))
-        (setq ime--reconnect-timer
-              (run-at-time delay nil (lambda ()
-                                       (setq ime--reconnect-timer nil)
-                                       (when ime--want-connection (ime--open))))))
-    (when why (message "ime: %s" why))))
+  "判定断开：丢掉连接，段留着（副本），按需安排重连。WHY 为 nil 时不提示。
+断开前排着的键按断线的规则处理，见 `ime--drain-offline'。"
+  (let ((queue ime--queue))
+    (ime--drop-conn)
+    (setq ime--link 'offline)
+    (ime--refresh)
+    (if (and ime--want-connection (not (timerp ime--reconnect-timer)))
+        (let* ((delays ime-reconnect-delays)
+               (delay (nth (min ime--reconnect-attempt (1- (length delays))) delays)))
+          (setq ime--reconnect-attempt (1+ ime--reconnect-attempt))
+          (when why (message "ime: %s，%s 秒后重连" why delay))
+          (setq ime--reconnect-timer
+                (run-at-time delay nil (lambda ()
+                                         (setq ime--reconnect-timer nil)
+                                         (when ime--want-connection (ime--open))))))
+      (when why (message "ime: %s" why)))
+    (ime--drain-offline queue)))
 
 (defun ime--start-heartbeat ()
   (when (timerp ime--heartbeat-timer) (cancel-timer ime--heartbeat-timer))
@@ -363,9 +368,11 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
              (setq ime--seg (plist-put ime--seg :state (alist-get 'state m)))
              (setq ime--seg (plist-put ime--seg :resumed nil))))
           ("seg.committed"
-           (when (equal seg-id cur) (ime--commit-text (alist-get 'text m) seg-id)))
+           (when (equal seg-id cur)
+             (ime--finish-seg (lambda () (ime--commit-text (alist-get 'text m) seg-id)))))
           ("seg.cancelled"
-           (when (equal seg-id cur) (ime--drop-seg (plist-get ime--seg :cancel))))
+           (when (equal seg-id cur)
+             (ime--finish-seg (lambda () (ime--drop-seg (plist-get ime--seg :cancel))))))
           ("error"
            (ime--on-error m seg-id cur))))
       (ime--refresh)
@@ -424,6 +431,41 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   "排队的输入一个一个处理：上一个回复回来之前，后面的先排着。"
   (while (and ime--queue (not ime--pending) (ime--online-p))
     (ime--handle (pop ime--queue))))
+
+(defun ime--finish-seg (end)
+  "服务端说段结束了：调 END 上屏或清掉，再处理后面还排着的键（比如回车后马上打的字）。"
+  (let ((rest ime--queue)
+        (buf (plist-get ime--seg :buffer)))
+    (funcall end)
+    (ime--replay rest buf)))
+
+(defun ime--drain-offline (queue)
+  "断线时还排着的键 QUEUE：回车按副本上屏，C-g 丢掉段，其余不起作用（需求 5.6，和断线后再按一样）。
+段这样结束以后，后面的键接着按没有段处理。"
+  (let ((buf (plist-get ime--seg :buffer)))
+    (while (and queue ime--seg)
+      (pcase (pop queue)
+        ('(op "commit") (ime--offline-seg-input "commit"))
+        (`(undo ,_) (ime--offline-seg-input "undoLock"))))
+    (ime--replay queue buf)))
+
+(defun ime--replay (inputs buf)
+  "按下时还有段、轮到时段已经结束的键 INPUTS：在段所在的 BUF 里按没有段处理（架构 1.1）。
+该开段的字开新的一段，后面的键跟进去；别的能打的字补进 buffer；其余的键丢掉。"
+  (when (and inputs (buffer-live-p buf))
+    (with-current-buffer buf
+      (while (and inputs (not ime--seg))
+        (let* ((ch (pcase (pop inputs)
+                     (`(key ,c) c)
+                     ('(op "space") " ")))
+               (start (and ch (ime--start-fields ch))))
+          (cond
+           (start (apply #'ime--start-seg start))
+           ((and ch (not buffer-read-only))
+            (setq ime--undo-watch nil)
+            (insert ch)))))
+      (when ime--seg
+        (setq ime--queue (append ime--queue inputs))))))
 
 (defun ime--enqueue (input)
   "INPUT 是 (op NAME)、(key CHAR-STRING) 或 (undo TIME)：TIME 时按的 C-g / Esc。"
@@ -700,9 +742,13 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
              return (symbol-name op))))
 
 (defun ime--printable (ev)
-  "EV 是不带修饰键的可打印 ASCII 字符时返回这个字符的字符串。"
-  (when (and (characterp ev) (>= ev 32) (<= ev 126))
-    (string ev)))
+  "EV 是不带修饰键、能打出字的键时返回这个字的字符串。
+小键盘的键（kp-1、kp-add 这类）算它们打出来的字；¥ 这类不在 ASCII 里的字也算。"
+  (let ((ch (if (symbolp ev) (get ev 'ascii-character) ev)))
+    (when (and (characterp ch)
+               (or (<= 32 ch 126) (<= #xA0 ch #x10FFFF))
+               (not (<= #xD800 ch #xDFFF)))
+      (string ch))))
 
 (defun ime--switch-keys ()
   "`ime-mode-map' 里绑到 `ime-switch' 的键（默认只有 M-j）。只认一个键的（终端里的 ESC x 也算一个），
@@ -722,6 +768,7 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
   "段里按了 EV：按键位表转成操作，可打印字符原样输入，其余键不起作用（需求 5.2）。
 切换中英：键位表里 toggleLang 的键（默认 M-j）和 `ime-switch' 的键（换过键位时）都发 toggleLang，
 同一个键两边都有也只发一次。"
+  (ime--back-to-seg)
   (let ((op (or (ime--op-of ev) (and (ime--switch-key-p ev) "toggleLang"))))
     (cond
      ;; 断线时（重连后正在重建段时不算，键先排着）
@@ -729,6 +776,12 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
      ((equal op "undoLock") (ime--enqueue (list 'undo (ime--now))))
      (op (ime--enqueue (list 'op op)))
      ((ime--printable ev) (ime--enqueue (list 'key (ime--printable ev)))))))
+
+(defun ime--back-to-seg ()
+  "滚动会把光标带离段，接着按键时先回到段那里。"
+  (let ((marker (plist-get ime--seg :marker)))
+    (when (and (eq (plist-get ime--seg :buffer) (current-buffer)) (/= (point) marker))
+      (goto-char marker))))
 
 (defun ime--offline-seg-input (op)
   "断线时有段：Enter 按副本原样上屏，单按一次 C-g 丢掉，其他键不起作用（需求 5.6）。"
@@ -750,8 +803,53 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
     iconify-frame make-frame-visible move-frame config-changed-event)
   "有段时照常处理的系统事件。")
 
+(defun ime--wheel-event-p (type)
+  "TYPE 是不是滚轮。终端里滚轮是 mouse-4 到 mouse-7。"
+  (string-match-p "\\(?:wheel-\\(?:up\\|down\\|left\\|right\\)\\|mouse-[4-7]\\)\\'" (symbol-name type)))
+
+(defun ime--click-event-p (type)
+  "TYPE 是不是点完或者拖完鼠标（松开的那一下）；刚按下的 down-mouse-1 不算。"
+  (let ((name (symbol-name type)))
+    (and (string-match-p "\\(?:\\`\\|-\\)mouse-[0-9]+\\'" name)
+         (not (string-match-p "\\(?:\\`\\|-\\)down-" name)))))
+
+(defun ime--run-mouse (ev)
+  "执行鼠标事件 EV 在没有段时的原绑定。连着滚、连着点时没有单独绑定的，用单次的。"
+  (let* ((once (intern (replace-regexp-in-string "\\(?:double\\|triple\\)-" "" (symbol-name (car ev)))))
+         (cmd (let ((ime--seg-here nil))
+                (or (key-binding (vector ev) t) (key-binding (vector once) t)))))
+    (when (commandp cmd)
+      (setq this-command cmd)
+      (call-interactively cmd nil (vector ev)))))
+
+(defun ime--click (ev)
+  "有段时点了鼠标：先上屏，再在点的地方照常处理 EV（和 macOS 上点别处一样）。
+EV 里的位置是上屏前的，上屏的文字会把后面的字往后推，要跟着改；点在段上时光标落到上屏文字后面。"
+  (let* ((buf (plist-get ime--seg :buffer))
+         (spots (mapcar (lambda (p)
+                          (and (posnp p)
+                               (windowp (posn-window p))
+                               (eq (window-buffer (posn-window p)) buf)
+                               (integerp (posn-point p))
+                               (with-current-buffer buf (copy-marker (posn-point p) t))))
+                        (cdr ev))))
+    (ime--commit-now)
+    (ime--run-mouse
+     (cons (car ev)
+           (cl-mapcar (lambda (p spot)
+                        (if (not spot)
+                            p
+                          (let ((pos (marker-position spot))
+                                (new (copy-sequence p)))
+                            (set-marker spot nil)
+                            (when (integerp (nth 1 new)) (setf (nth 1 new) pos))
+                            (when (nth 4 new) (setf (nth 4 new) nil)) ; 点在段上时是段的显示文字，已经没有了
+                            (when (nth 5 new) (setf (nth 5 new) pos))
+                            new)))
+                      (cdr ev) spots)))))
+
 (defun ime-seg-other ()
-  "段里别的键（鼠标、功能键等）：系统事件照常处理，其余不起作用。"
+  "段里别的键（鼠标、功能键等）：系统事件和滚轮照常处理，点鼠标先上屏再照常处理，其余不起作用。"
   (interactive)
   (let* ((keys (this-command-keys-vector))
          (ev (aref keys (1- (length keys))))
@@ -761,6 +859,8 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
            (or (memq type ime--system-events) (string-prefix-p "ns-" (symbol-name type))))
       (ime--passthrough keys))
      ((null ime--seg) (ime--passthrough keys))
+     ((and (consp ev) (symbolp type) (ime--wheel-event-p type)) (ime--run-mouse ev))
+     ((and (consp ev) (symbolp type) (ime--click-event-p type)) (ime--click ev))
      (t (ime--seg-input ev)))))
 
 (defun ime--passthrough (keys)
@@ -875,6 +975,14 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
       (ime--enqueue '(op "commit"))
     (ime--commit-text (alist-get 'text (plist-get ime--seg :state)))))
 
+(defun ime--commit-now ()
+  "提交现在的段，等它上了屏再返回。服务端一直没回（按键超时会判定断开）就按副本上屏。"
+  (ime--commit-current)
+  (while (and ime--seg (ime--online-p) (or ime--pending ime--queue))
+    (accept-process-output nil 0.02))
+  (when ime--seg
+    (ime--commit-text (alist-get 'text (plist-get ime--seg :state)))))
+
 (defun ime--web-url (path)
   "服务端上网页 PATH 的地址：和 `ime-server-url' 同一个主机和端口，ws 换成 http、wss 换成 https。"
   (if (string-match "\\`ws\\(s?\\)://\\([^/?#]+\\)" ime-server-url)
@@ -910,11 +1018,12 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
 (defcustom ime-cursor-color-disconnected "red" "没连上服务端时的光标颜色。" :type 'string)
 
 (defun ime-chinese-context-p ()
-  "光标前（跳过数字）是汉字或中文标点就是中文，行首（缩进以内）和其余地方是英文。
-沿用 v1 和 pyim 的做法：数字后面接着上一个字的状态（“有 3 个”里的“个”）。"
+  "光标前是汉字或中文标点就是中文，行首（缩进以内）和其余地方是英文。
+数字和中文里也用半角的符号跳过，看它们前面：“有3”“六合彩-”后面接着是中文（和段里、macOS 一样，
+符号和 server/src/segment/punct.ts 的 HALF_WIDTH 一致）。逗号、句号、括号这些不跳过，后面是英文。"
   (unless (<= (point) (save-excursion (back-to-indentation) (point)))
     (save-excursion
-      (skip-chars-backward "0-9")
+      (skip-chars-backward "-*#+=%&@|~0-9")
       (let ((ch (char-before)))
         (and ch (string-match-p "\\cc" (string ch)))))))
 
@@ -963,21 +1072,29 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
 
 ;;;; 没有段时：中文状态下的字母、反引号开启一段
 
+(defun ime--start-fields (ch)
+  "没有段时在光标处打 CH（一个字的字符串）会开的段：返回 seg.start 的字段，不开段时是 nil。"
+  (cond
+   ((or (not (ime--online-p)) buffer-read-only) nil)
+   ((string= ch (ime--conf 'englishKey)) '((lang . "en")))
+   ((and (<= ?a (aref ch 0) ?z) (ime--chinese-p)) `((keys . ,ch)))))
+
 (defun ime-self-insert ()
   "ime-mode 里字母和反引号的命令：在线、中文状态下开启一段，否则照常输入。"
   (interactive)
-  (let ((ch last-command-event))
+  (let* ((ch last-command-event)
+         (start (and (not ime--seg) (characterp ch) (ime--start-fields (string ch)))))
     (cond
-     ((or ime--seg (not (ime--online-p)) buffer-read-only)
-      (when ime--seg
-        (unless (eq (plist-get ime--seg :buffer) (current-buffer))
-          (message "ime: 另一个 buffer 里还有没上屏的段")))
-      (ime--passthrough (this-command-keys-vector)))
-     ((and (characterp ch) (string= (string ch) (ime--conf 'englishKey)))
-      (ime--start-seg '(lang . "en")))
-     ((and (characterp ch) (<= ?a ch ?z) (ime--chinese-p))
-      (ime--start-seg `(keys . ,(string ch))))
-     (t (ime--passthrough (this-command-keys-vector))))))
+     (start (apply #'ime--start-seg start))
+     (t
+      (when (and ime--seg (not (eq (plist-get ime--seg :buffer) (current-buffer))))
+        (message "ime: 另一个 buffer 里还有没上屏的段"))
+      (ime--passthrough (this-command-keys-vector))))))
+
+;; 开着 delete-selection-mode 时，选中文字再打字会换掉选中的，和 `self-insert-command' 一样
+;; （有的补全、成对括号要把选中的文字包起来，那时不删）
+(put 'ime-self-insert 'delete-selection
+     (lambda () (not (run-hook-with-args-until-success 'self-insert-uses-region-functions))))
 
 ;;;; M-j：转换或切换中英（`ime-switch'）
 ;;
