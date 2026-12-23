@@ -178,8 +178,8 @@ final class DisplayTests: XCTestCase {
 
     /// 候选条对着哪个字：中文候选对着光标处的字；英文候选对着正在打的词的词头，光标在段尾时也不越界。
     func testBarIndex() {
-        func en(_ s: String) -> [Unit] { s.map { Unit(kind: "en", text: String($0)) } }
-        func index(_ units: [Unit], _ cursor: Int, english: Bool, style: LockStyle = .default) -> Int {
+        func en(_ s: String) -> [RemoteImeCore.Unit] { s.map { Unit(kind: "en", text: String($0)) } }
+        func index(_ units: [RemoteImeCore.Unit], _ cursor: Int, english: Bool, style: LockStyle = .default) -> Int {
             let bar = CandidateBar(items: [CandidateItem(text: "x")], highlight: english ? -1 : 0, dismiss: english ? true : nil)
             return Display.marked(SegmentState(units: units, cursor: cursor, candidates: bar), config: Config(), style: style).barIndex
         }
