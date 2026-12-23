@@ -9,7 +9,8 @@ rm -rf build
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/RemoteIme"
 cp Info.plist "$APP/Contents/Info.plist"
-cp Resources/icon.png "$APP/Contents/Resources/icon.png"
+# 菜单栏图标和应用图标，由 tools/src/macos-icon.ts 生成
+cp Resources/menu-icon.pdf Resources/AppIcon.icns "$APP/Contents/Resources/"
 # 输入法菜单的标题、输入源的名字（InfoPlist.strings）
 cp -R Resources/*.lproj "$APP/Contents/Resources/"
 # 签名：钥匙串里有叫 remote-ime 的代码签名证书（README 1.3 节，自己建的自签名证书就行）就用它，

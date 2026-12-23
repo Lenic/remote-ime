@@ -88,6 +88,17 @@ jobs:
         env:
           # 缺 swift 时算失败，不跳过
           REMOTE_IME_MACOS_E2E: '1'
+          REMOTE_IME_SCREENSHOT_DIR: ${{ runner.temp }}/macos-icons
+
+      # 在 Artifacts 里下载 macos-icons，就能看到系统画出来的图标
+      - name: 上传图标的图
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: macos-icons
+          path: ${{ runner.temp }}/macos-icons
+          if-no-files-found: ignore
+          retention-days: 14
 
   browsers:
     name: 真的浏览器（按域名定中英）
