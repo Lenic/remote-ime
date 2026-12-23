@@ -363,7 +363,8 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       // 另一台电脑学的词合进来
       const words = store.snapshot().words.length;
       const t = tempDir();
-      const other = new UserStore(join(t.dir, 'user.db'));
+      // 它的钟快一分钟：时间只记到秒，它导入和这台加入要是在同一秒，会算成加入以前的导入，这台就不跟着换
+      const other = new UserStore(join(t.dir, 'user.db'), { now: () => Math.floor(Date.now() / 1000) + 60 });
       other.putWord({ pinyin: 'zhao liu', text: '赵六', count: 1, last: 1, made: true });
       const cloud = new Cloud({ ...FAST, dataDir: t.dir, backupDir: join(t.dir, 'backups'), store: other, machine: () => 'other', log: () => {} });
       await cloud.rename('家里 Mac');
