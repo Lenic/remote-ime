@@ -33,12 +33,12 @@ jobs:
       - name: 类型检查
         run: pnpm typecheck
 
-      # Emacs 客户端的测试（tools/test/emacs.test.ts）要 Emacs 和 websocket 包
+      # Emacs 客户端的测试（tools/test/emacs.test.ts）要 Emacs、websocket 和 swiper 包
       # 设置页的截图要中文字体
-      - name: 安装 Emacs、websocket 包和中文字体
+      - name: 安装 Emacs、websocket 和 swiper 包、中文字体
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq emacs-nox elpa-websocket fonts-noto-cjk
+          sudo apt-get install -y -qq emacs-nox elpa-websocket elpa-swiper fonts-noto-cjk
 
       - name: 测试
         run: pnpm test
