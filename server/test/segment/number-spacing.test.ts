@@ -159,9 +159,19 @@ describe('第 8 节 自动加空格', () => {
     assert.equal(enter(seg), '我 c++ 好');
   });
 
-  test('只有符号、没有字母和数字：不加', () => {
-    for (const ch of '-*#+=%&@|~') assert.equal(typed(`wo${ch}ni`), `我${ch}你`);
-    assert.equal(typed('wo--ni'), '我--你');
+  test('单独一个 - + = & | 夹在两个汉字中间：两边都加', () => {
+    for (const ch of '-+=&|') assert.equal(typed(`wo${ch}ni`), `我 ${ch} 你`);
+    assert.equal(typed('wo-ni-hk'), '我 - 你 - 好');
+    assert.equal(spaced('六合彩-七尾'), '六合彩 - 七尾');
+  });
+
+  test('只有一边是汉字、已经有空格：单独的符号不加', () => {
+    for (const s of ['-你', '你-', '你-，好', '你，-好', '你 -好', '你- 好', '你 - 好', '- 你好']) assert.equal(spaced(s), s);
+  });
+
+  test('别的单独的符号、连着的几个符号：不加', () => {
+    for (const ch of '*#%@~') assert.equal(typed(`wo${ch}ni`), `我${ch}你`);
+    for (const s of ['我--你', '我==你', '我->你', '我/你', '我_你', '这是*重点*吗', '这是**重点**吗']) assert.equal(spaced(s), s);
   });
 
   const u = (s: string): Unit[] => Array.from(s).map((ch) => ({ kind: /\p{Script=Han}/u.test(ch) ? 'hanzi' : /[ -~]/.test(ch) ? 'en' : 'punct', text: ch }));
@@ -203,12 +213,24 @@ describe('第 8 节 自动加空格', () => {
     type(seg, 'wo5%tm');
     assert.equal(seg.state().text, '我5%天');
     assert.equal(enter(seg), '我5%天');
+    const lone = make({}, { autoSpace: false }).seg;
+    type(lone, 'wo-ni');
+    assert.equal(enter(lone), '我-你');
   });
 
   test('ends：每个单元结束的位置算上它前面加的空格', () => {
     const { text, ends } = committedText(u('我5%你'), true);
     assert.equal(text, '我 5% 你');
     assert.deepEqual(ends, [1, 3, 4, 6]);
+    assert.deepEqual(committedText(u('我-你'), true).ends, [1, 3, 5]);
+  });
+
+  test('还没上屏时的 text 也带上单独符号两边的空格（断线、失去焦点时客户端按它上屏）', () => {
+    const { seg } = make();
+    type(seg, 'wo-');
+    assert.equal(seg.state().text, '我-');
+    type(seg, 'ni');
+    assert.equal(seg.state().text, '我 - 你');
   });
 });
 

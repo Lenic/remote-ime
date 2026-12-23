@@ -35,6 +35,14 @@ export function spaceAfterSymbol(run: string): boolean {
   return /[%#+.,:;!?)\]}]$/.test(run);
 }
 
+/**
+ * 单独一个符号夹在两个汉字中间时，两边都加空格的那几个（六合彩 - 七尾，需求第 8 节“自动加空格”）。
+ * * 不在里面：它成对写时是强调（这是*重点*吗），加了空格就不算强调了。
+ */
+export function spaceAroundSymbol(ch: string): boolean {
+  return /^[-+=&|]$/.test(ch);
+}
+
 /** 默认会提交整段的结束标点（架构第 9 节的配置项）。 */
 export const DEFAULT_END_PUNCT: readonly string[] = ['。', '？', '！', '……'];
 
