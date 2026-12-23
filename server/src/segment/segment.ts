@@ -70,6 +70,8 @@ export interface SegmentState {
    * 只给客户端画，不是段的内容，不在 units 和 text 里，也永远不上屏（需求第 8 节）。
    */
   leader?: string;
+  /** 正在打英文（段状态机的 typingEn）。客户端不用管它是什么，重连时原样发回，不然段中间打到一半的英文会当成移过去的光标 */
+  typingEn?: true;
 }
 
 export type SegmentResult =
@@ -152,6 +154,8 @@ export interface SegmentResume {
   cursor: number;
   context?: string;
   units: Pick<Unit, 'kind' | 'text' | 'keys' | 'lockId' | 'edited'>[];
+  /** 副本里的 typingEn，照样发回；旧客户端不发 */
+  typingEn?: true;
 }
 
 // ---------- 内部的项 ----------
@@ -343,10 +347,16 @@ export class Segment {
     seg.items.forEach((it, i) => {
       if (it.kind === 'en' && /^[,:]$/.test(it.ch) && seg.betweenDigits(i) && seg.langAt(i) === 'zh') it.number = true;
     });
-    // 按规则该是中文却是英文：断线前手动切过，正在打英文
-    seg.typingEn = r.lang === 'en' && seg.langAt(seg.cursor) === 'zh';
+    // 旧客户端不发 typingEn：按规则该是中文却是英文，说明断线前手动切过，正在打英文
+    seg.typingEn = r.lang === 'en' && (r.typingEn === true || seg.langAt(seg.cursor) === 'zh');
+    seg.enBar = 'picked'; // 副本里没有候选是不是收起了：先不出，接着打字或删字再出
     seg.changed();
     return seg;
+  }
+
+  /** 开段时的配置：提交后学习要按同一份，段开着时改了配置也不会两边不一样。 */
+  get options(): Readonly<SegmentOptions> {
+    return this.opts;
   }
 
   get isClosed(): boolean {
@@ -365,6 +375,7 @@ export class Segment {
       candidates: this.candidateBar(),
       text: this.commitText(units),
       ...(units.length === 0 && this.lang === 'en' ? { leader: this.opts.englishKey } : {}),
+      ...(this.typingEn ? { typingEn: true as const } : {}),
     };
   }
 
@@ -686,9 +697,10 @@ export class Segment {
     const left = this.items.slice(0, pos - 1);
     // 数字的一部分：小数点，左右都是数字的逗号、冒号
     if (isDigit(left.at(-1)) && (it.ch === '.' || (/^[,:]$/.test(it.ch) && isDigit(this.items[pos])))) return null;
-    const half = left.map((x) => (x.kind === 'en' ? x.ch : ' ')).join('');
-    // 引号出左边还是右边，也看段前面同一行里有没有没配对的左引号（“你好" → “你好”）
-    const line = Array.from(this.context.slice(this.context.lastIndexOf('\n') + 1));
+    // 段前面同一行里没配对的左半边也算：“你好" → “你好”；半角的 "hi" 右边那个不转，免得一半全角一半半角
+    const before = this.context.slice(this.context.lastIndexOf('\n') + 1);
+    const line = Array.from(before);
+    const half = before + left.map((x) => (x.kind === 'en' ? x.ch : ' ')).join('');
     return convertSymbol(it.ch, half, [...line, ...left.flatMap((x) => (x.kind === 'punct' ? [x.ch] : []))]);
   }
 
@@ -1038,7 +1050,8 @@ export class Segment {
 
   /**
    * 删光标所在的词（以分隔符为界；光标在段尾时是左边那个词）：从词库删除、解锁、按删除后的词库重新解码。
-   * 单字不从词库删，不起作用。有英文候选时删高亮的那个候选，没有高亮就不起作用。
+   * 单字不从词库删，不起作用。正在打英文时只删高亮的那个英文候选；没有高亮、候选收起了都不起作用，
+   * 不能去删光标旁边的中文词。
    */
   private deleteWord(): SegmentResult {
     const bar = this.bar();
@@ -1051,6 +1064,7 @@ export class Segment {
       }
       return this.result();
     }
+    if (this.typingEn) return this.result();
     const L = this.layout();
     const at = this.cursor < this.items.length ? this.cursor : this.cursor - 1;
     const wd = L.word[at];

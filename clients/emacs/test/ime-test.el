@@ -89,6 +89,7 @@
                                 (lang . ,(or (alist-get 'lang fields) "zh"))
                                 (candidates . ,(or (alist-get 'candidates fields) :null))
                                 ,@(when (alist-get 'leader fields) `((leader . ,(alist-get 'leader fields))))
+                                ,@(when (alist-get 'typingEn fields) '((typingEn . t)))
                                 (text . ,(or (alist-get 'text fields) "")))))))
 
 (defun ime-test--hz (text keys &rest more)
@@ -464,7 +465,7 @@
     (ime-test--type ?v)
     (ime-test--state `(units . [,(ime-test--hz "张" "vh" '(lockId . 1) '(lockStart . t) '(edited . t))
                                 ,(ime-test--hz "三" "sj")])
-                     '(cursor . 1) '(text . "张三"))
+                     '(cursor . 1) '(text . "张三") '(typingEn . t))
     (funcall (plist-get ime-test--conn :on-close) ime-test--conn)
     (should (timerp ime--reconnect-timer))
     ;; 重连
@@ -477,6 +478,7 @@
       (should (equal (alist-get 'segId r) (plist-get ime--seg :id)))
       (should (equal (alist-get 'cursor r) 1))
       (should (equal (alist-get 'context r) "上文"))
+      (should (eq (alist-get 'typingEn r) t))
       (let ((u0 (car (alist-get 'units r))))
         (should (equal (alist-get 'keys u0) "vh"))
         (should (equal (alist-get 'lockId u0) 1))
@@ -858,8 +860,23 @@
       (should-not (at "Hello"))                                ; 带大写的是英文单词
       (should-not (at ",Hello"))
       (should-not (at "我 iPhone"))
-      (should-not (at (make-string 101 ?a)))
-      (should-not (at "")))))
+      (should-not (at ""))
+      (erase-buffer)
+      (insert (make-string 101 ?a))
+      (should (eq (ime--text-before-point) 'too-long)))))
+
+(ert-deftest ime-test-convert-too-long ()
+  "光标前连着的字母太长：只提示，不动文字，也不切换中英。"
+  (ime-test--with
+    (ime-test--login)
+    (setq ime--lang 'en)
+    (insert (make-string 101 ?a))
+    (let ((n (length ime-test--sent)))
+      (ime-switch)
+      (should (= (length ime-test--sent) n)))
+    (should-not ime--seg)
+    (should (eq ime--lang 'en))
+    (should (= (buffer-size) 101))))
 
 (ert-deftest ime-test-convert-at-point ()
   "光标前有字母时 M-j 把它们收进一个英文段，再发 toggleLang 转成中文。"
@@ -1068,6 +1085,24 @@
           (progn
             (set-window-buffer (selected-window) other)
             (ime--check-seg-buffer)
+            (should (equal (alist-get 'op (ime-test--last)) "commit")))
+        (kill-buffer other)))))
+
+(ert-deftest ime-test-leaving-buffer-right-after-convert ()
+  "M-j 以后开段的回复还没来就换了 buffer：先转换再提交，不会把没转换的英文上屏。"
+  (ime-test--with
+    (switch-to-buffer (current-buffer))
+    (ime-test--login)
+    (insert "nihk")
+    (ime-switch)
+    (let ((other (generate-new-buffer "*ime-other*")))
+      (unwind-protect
+          (progn
+            (set-window-buffer (selected-window) other)
+            (ime--check-seg-buffer)
+            (ime-test--state '(units . [((kind . "en") (text . "n"))]) '(cursor . 1) '(lang . "en"))
+            (should (equal (alist-get 'op (ime-test--last)) "toggleLang"))
+            (ime-test--state `(units . [,(ime-test--hz "你" "ni")]) '(cursor . 1) '(text . "你"))
             (should (equal (alist-get 'op (ime-test--last)) "commit")))
         (kill-buffer other)))))
 

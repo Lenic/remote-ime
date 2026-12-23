@@ -229,6 +229,9 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(u?["lockId"] as? Int, 1)
         XCTAssertEqual(u?["edited"] as? Bool, true)
         XCTAssertNil(u?["sep"]) // 服务端不认的字段不发
+        XCTAssertNil(o["typingEn"])
+        let typing = SegmentState(lang: .en, typingEn: true)
+        XCTAssertEqual(ClientMessage.segResume(segId: "s1", state: typing, context: nil).object(seq: 1)["typingEn"] as? Bool, true)
         let start = ClientMessage.segStart(segId: "s2", lang: nil, context: nil, lastCommit: nil, keys: "n").object(seq: 1)
         XCTAssertNil(start["lang"])
         XCTAssertNil(start["context"])

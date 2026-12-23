@@ -91,6 +91,12 @@ describe('会话', () => {
       assert.equal(stateOf(typeKeys(send, 'off', 'git')).candidates, null);
       send({ type: 'seg.op', segId: 'off', op: 'commit' });
       assert.deepEqual(learned(), []);
+      // 段开着时改了设置：按这一段开始时的配置学，和它出没出过候选一致
+      send({ type: 'seg.start', segId: 'mid', lang: 'en' });
+      typeKeys(send, 'mid', 'git');
+      tc.config.set({ englishCandidates: true });
+      send({ type: 'seg.op', segId: 'mid', op: 'commit' });
+      assert.deepEqual(learned(), []);
     } finally {
       tc.config.set({ englishCandidates: true });
     }

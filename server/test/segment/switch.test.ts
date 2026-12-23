@@ -266,6 +266,16 @@ describe('第 8 节 段里切换中英时转换字母', () => {
     assert.equal(toggle(english('foo()')).text, 'foo()');
     assert.equal(toggle(english('"ok"')).text, '"ok"');
     assert.equal(toggle(english('react(')).text, 'react（');
+    // 左半边在段前面同一行里也算
+    const after = (context: string, text: string) => {
+      const { seg } = make({ lang: 'en', context });
+      type(seg, text);
+      return toggle(seg).text;
+    };
+    assert.equal(after('say "hi', '"'), '"');
+    assert.equal(after('foo(', ')'), ')');
+    assert.equal(after('say "hi" ', '"'), '“');
+    assert.equal(after('say "\nhi', '"'), '“');
     // 左半边是中文状态下打的全角
     const { seg } = make();
     type(seg, 'wo(');

@@ -123,7 +123,10 @@ export class ImeClient {
   private seq = 0;
   private nextSegId = 1;
   private pending: Pending | null = null;
-  private readonly queue: string[] = [];
+  /** 排着的键和按下它的时刻：连按两次 C-g 看的是按键间隔，服务端慢也不会判断错 */
+  private readonly queue: { name: string; at: number }[] = [];
+  /** 正在处理的这个键是什么时候按的 */
+  private pressedAt = 0;
   private lastUndoLockAt = -Infinity;
   /** 上屏后退格撤回学习：最近一次提交的段、从它末尾删了几个字、上次按退格（或上屏）的时间 */
   private undo: { segId: string; length: number; deleted: number; at: number } | null = null;
@@ -298,6 +301,7 @@ export class ImeClient {
       type: 'seg.resume', segId: seg.id, lang: s.lang, cursor: s.cursor,
       ...(seg.context !== undefined ? { context: seg.context } : {}),
       units: s.units.map((u) => ({ kind: u.kind, text: u.text, ...(u.keys ? { keys: u.keys } : {}), ...(u.lockId !== undefined ? { lockId: u.lockId } : {}), ...(u.edited ? { edited: true as const } : {}) })),
+      ...(s.typingEn ? { typingEn: true as const } : {}),
     }, true, label);
   }
 
@@ -313,7 +317,7 @@ export class ImeClient {
         this.reconnectDelay = this.opts.reconnect?.minMs ?? 500;
         this.startTimers();
         // 模拟 macOS：连上后先告诉服务端前台是哪个应用（重连后服务端已经忘了），排在别的键前面
-        if (this.appsOn) this.queue.unshift(FOCUS);
+        if (this.appsOn) this.queue.unshift({ name: FOCUS, at: this.now() });
         if (this.seg) this.resume('重连后用副本重建段'); // 重连：把副本发回去接着编辑
         this.changed();
         this.drain();
@@ -406,7 +410,7 @@ export class ImeClient {
     if (seg && segId === seg.id && code === 'no_segment' && !seg.resumed) {
       seg.resumed = true;
       // 出错那个键之后排着的键是照旧的显示按的，丢掉（切换应用这种动作留着）
-      const keep = this.queue.filter((k) => k.startsWith('<<'));
+      const keep = this.queue.filter((k) => k.name.startsWith('<<'));
       this.queue.length = 0;
       this.queue.push(...keep);
       this.notice = '服务端没有这一段，用副本重建';
@@ -427,7 +431,7 @@ export class ImeClient {
 
   /** 按了一个键（按键名见 keys.ts）。 */
   key(name: string): void {
-    this.queue.push(name);
+    this.queue.push({ name, at: this.now() });
     this.drain();
   }
 
@@ -521,7 +525,8 @@ export class ImeClient {
 
   private drain(): void {
     while (!this.pending && this.queue.length) {
-      const name = this.queue.shift()!;
+      const { name, at } = this.queue.shift()!;
+      this.pressedAt = at;
       this.handleKey(name);
       this.changed();
     }
@@ -603,7 +608,7 @@ export class ImeClient {
     a.last = null;
     this.startSeg({ lang: 'en', text }, `M-j「${text}」`);
     this.seg!.original = original;
-    this.queue.unshift(TOGGLE_KEY);
+    this.queue.unshift({ name: TOGGLE_KEY, at: this.now() });
   }
 
   /** 文档里第 pos 个字左边紧挨着的是不是 M-j 要跟着转的英文标点；看这一行里左边的字，规则和段里一样。 */
@@ -654,7 +659,7 @@ export class ImeClient {
         this.lastUndoLockAt = -Infinity;
         return op('undoLock');
       }
-      const t = this.now();
+      const t = this.pressedAt;
       if (t - this.lastUndoLockAt <= this.config.doubleCancelMs) {
         this.lastUndoLockAt = -Infinity;
         this.seg!.cancel = true;
@@ -698,7 +703,7 @@ export class ImeClient {
     if (this.seg) {
       // 失去焦点时按显示的提交：在线时让服务端提交（会学习），回来以后再切；断线时按副本上屏
       if (this.online) {
-        this.queue.unshift(SWITCH_APP);
+        this.queue.unshift({ name: SWITCH_APP, at: this.now() });
         this.request({ type: 'seg.op', segId: this.seg.id, op: 'commit' }, true, '切换应用前提交段');
         return;
       }
