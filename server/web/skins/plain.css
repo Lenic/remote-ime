@@ -1,0 +1,19 @@
+/* 简洁：最早的样子。白底（深色时黑底）、小圆角，高亮反色。颜色都用系统色，自己跟着浅色、深色走。 */
+
+.box {
+  gap: 4px;
+  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, CanvasText 20%, transparent);
+  border-radius: 8px;
+  background: Canvas;
+  color: CanvasText;
+  box-shadow: 0 2px 8px color-mix(in srgb, CanvasText 18%, transparent);
+}
+.bar { gap: 12px; align-items: baseline; }
+.bar.vertical { align-items: stretch; gap: 2px; }
+.caret { background: Highlight; }
+.cand { padding: 0 4px; border-radius: 4px; }
+.cand.hl { background: Highlight; color: HighlightText; }
+.n { opacity: .55; margin-right: 3px; font-size: 13px; }
+.hl .n { opacity: .8; }
+.page { opacity: .5; font-size: 12px; margin-left: 2px; }

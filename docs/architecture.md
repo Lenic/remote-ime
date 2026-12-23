@@ -50,6 +50,7 @@
 | 2026-12-23 | emoji 候选（需求第 6 节）：4.3 加“emoji 候选”；`sysdict.db` 加 `emoji` 表（第 8 节），要重跑一次 `pnpm data`；段里多一种单元 `emoji`（3.1）；配置加 `emojiCandidates`（第 9 节）；`commit.undo` 写明按码点数 |
 | 2026-12-23 | 边打边出的候选停下打字才显示（需求第 6 节“停下来才显示”）：加 4.6 写做法；`seg.key`、`seg.op` 加 `unseen`（3.1）；配置加 `candidateDelayMs`（第 9 节）；1.1 第 2 个 PR 的第 2 条、1.2 第 2 个 PR 的第 4 条、2.3 跟着改 |
 | 2026-12-23 | 单字候选原来只取最常用的 16 个、同音词只取 8 个，后面的翻不到（需求第 6 节）：不再限个数，4.3 加第 6 条写怎么保证速度；emoji 只从排在前面的候选里带 |
+| 2026-12-23 | 候选条的皮肤（需求第 6 节“皮肤”）：1.2 第 2 个 PR 的第 2、3 条改写，加第 8 条；配置加 `barSkin`（第 9 节） |
 
 新版是一个 TypeScript 服务端加若干瘦客户端：所有输入逻辑和未确认段的状态都在服务端，客户端只负责截键、显示和上屏，第 0 步原型已经实测过万象的准确率、每键延迟和内存，结论已并入本文。
 
@@ -204,9 +205,9 @@
 
 第 2 个 PR（网页候选条）补的设计选择：
 
-1. **页面地址**：服务端在同一个端口的 `/web/` 下提供 `bar.html` 和它用的 `bar-render.js`（`server/src/net/web.ts`），只给白名单里的文件，不按路径读磁盘；每次请求重读文件，带 `Cache-Control: no-cache`，改了页面重新加载就生效。macOS 客户端把 WebSocket 地址的 ws 换成 http、wss 换成 https 得到页面地址。
-2. **画法是纯函数**：`server/web/bar-render.js` 输入候选条和方向、输出 HTML，在 Node 里测；`bar.html` 只做接线（`remoteIme.render`）和回报（ready、size、shown）。外壳交给页面的只有 `seg.state` 里的 `candidates` 和配置 `barOrientation`。
-3. **候选条的样子**：序号从 1 开始，高亮的候选反色，不止一页时最后写页码（如 2/3）；颜色跟系统的浅色、深色走。
+1. **页面地址**：服务端在同一个端口的 `/web/` 下提供 `bar.html` 和它用的 `bar-render.js`、`skins/` 下的皮肤（`server/src/net/web.ts`），只给白名单里的文件，不按路径读磁盘；每次请求重读文件，带 `Cache-Control: no-cache`，改了页面重新加载就生效。macOS 客户端把 WebSocket 地址的 ws 换成 http、wss 换成 https 得到页面地址。
+2. **画法是纯函数**：`server/web/bar-render.js` 输入候选条和方向、输出 HTML，在 Node 里测；`bar.html` 只做接线（`remoteIme.render`）和回报（ready、size、shown）。外壳交给页面的只有 `seg.state` 里的 `candidates` 和配置 `barOrientation`、`barSkin`（终端里还有段，见第 5 个 PR）。
+3. **候选条的样子**：序号从 1 开始，不止一页时最后写页码（如 2/3）；颜色、圆角、高亮的画法由皮肤定（第 8 条），都跟系统的浅色、深色走。
 4. **显示**：面板一直留在屏幕上（所有桌面空间都在），收起时透明度设成 0；不接收鼠标、不抢焦点，所以候选不能点，用数字和空格选。页面回报了这次的大小才把透明度设回 1，免得先闪一下上次的内容。2026-12-23 改：收起着的面板先按回报的大小放好位置，再等页面回报这一次已经画上屏（shown）才露出来；只等大小的话，新位置上还可能闪一帧上次的候选。显示器不刷新时 shown 不来，最多等 50 毫秒。
 5. **位置**：放在光标处那个字所在行（输入法接口给的 `lineHeightRectangle`）的下面，下面放不下就放上面，左右不出屏幕。2026-12-23 改：
    - **英文候选对着正在打的词的词头**：它在段尾也出，那里光标处没有字，问了应用多半给零，候选条就跑到屏幕左下角（真机遇到）。对着词头，接着打字时候选条也不会一路往右跑。
@@ -215,6 +216,12 @@
    - **都不能用时**：候选条正显示着就留在原处，刚要显示就放在鼠标旁边（和中英提示一样）。终端的悬浮条也照这样。
 6. **页面没加载成功**（服务端没开、网页进程崩了）：连上服务端时再加载一次；没加载好时要画的内容先留着，加载好马上画。
 7. **本机明文**：`Info.plist` 加 `NSAllowsLocalNetworking`，让本机的 `ws://`、`http://` 不被 App Transport Security 拦；远程时用 wss 和 https（第 4 步）。
+8. **皮肤**（2026-12-23，Lenic 要的）：
+   - **一套一个样式文件**：`server/web/skins/<名字>.css`。`bar.html` 只管排法，样子都在皮肤里。用哪套是服务端配置 `barSkin`，客户端把名字原样交给页面，不管有哪几套，所以加皮肤不用改客户端。加法见 [server/web/README.md](../server/web/README.md) 第 5 节。
+   - **换的时候不闪**：每套都先加载好，换时只切换启用哪一份；页面等样式都加载完才回报 ready。皮肤里不加动画，移动高亮时大小和位置都不变。
+   - **阴影的空白**：面板原来紧贴着候选条，阴影被面板边缘裁掉了。现在页面四边留 16 像素透明的空白，回报大小时带上 `margin`，客户端对齐光标、避让提示时扣掉它。
+   - **先不做**：背景模糊透明（网页模糊不到窗口后面的东西，要用原生控件，macOS 26 以前没有同样的，还要和网页同步大小）；高亮的蓝色跟随系统强调色（WebKit 里 `AccentColor` 是[写死的](https://bugs.webkit.org/show_bug.cgi?id=241866)，要客户端把颜色传进来）；自己编辑皮肤。
+   - **新旧混用**：旧客户端不交皮肤名，页面用“简洁”、不留空白，和原来一样；旧服务端的配置里没有 `barSkin`，新客户端就不交，也和原来一样。
 
 第 3 个 PR（键盘拦截，M- 用 ⌘）补的设计选择：
 
@@ -828,6 +835,7 @@
 | 中文候选里带 emoji | 开；段尾的和光标左移后的都管 | 你定要做，开关是设计选择（2026-12-23） |
 | 停下打字多久才显示边打边出的候选（客户端计时） | 0.5 秒；0 是一直显示，最多 3 秒 | 你定（2026-12-23），上限是设计选择 |
 | 候选条方向 | 横排 | 需求 |
+| 候选条的皮肤（只管 macOS） | macOS；另有“简洁” | 你定的（2026-12-23） |
 | 英文段开启键 | 反引号 | 需求 |
 | 会提交整段的中文结束标点 | 。？！…… | 需求 |
 | 连按两次 C-g / Esc 取消整段的间隔 | 0.5 秒 | 需求 |
@@ -848,7 +856,7 @@
 | 上屏后按退格撤回学习的时间窗（客户端计时） | 2 秒 | 你定保留，默认值沿用旧版 |
 | 读不到光标前文字时，上次提交的段在内存保留多久 | 1 分钟 | 你定的 |
 
-配置项在协议里（`hello.ok` 和 `config` 消息的 `config`）的名字（2026-12-21，第 6 个 PR）：`autoSpace`、`englishCandidates`、`chineseCandidates`、`emojiCandidates`、`candidateDelayMs`（2026-12-23 加）、`barOrientation`、`englishKey`、`endPunct`、`doubleCancelMs`、`contextChars`、`macosMeta`、`perPage`、`separator`、`lockMarks`（2026-12-22 加，两个各一个字符的数组）、`heartbeatMs`、`heartbeatMisses`、`keyTimeoutMs`、`undoWindowMs`、`lastCommitTtlMs`、`panelApps`（2026-12-21 macOS 客户端第 5 个 PR 加）、`keymap`；服务端地址、密码、TLS、端口、备份天数不下发。默认值和上表一样，定义在 `server/src/net/config.ts`。
+配置项在协议里（`hello.ok` 和 `config` 消息的 `config`）的名字（2026-12-21，第 6 个 PR）：`autoSpace`、`englishCandidates`、`chineseCandidates`、`emojiCandidates`、`candidateDelayMs`（2026-12-23 加）、`barOrientation`、`barSkin`（2026-12-23 加）、`englishKey`、`endPunct`、`doubleCancelMs`、`contextChars`、`macosMeta`、`perPage`、`separator`、`lockMarks`（2026-12-22 加，两个各一个字符的数组）、`heartbeatMs`、`heartbeatMisses`、`keyTimeoutMs`、`undoWindowMs`、`lastCommitTtlMs`、`panelApps`（2026-12-21 macOS 客户端第 5 个 PR 加）、`keymap`；服务端地址、密码、TLS、端口、备份天数不下发。默认值和上表一样，定义在 `server/src/net/config.ts`。
 
 没有段时切换中英文的键还不能在设置页改（2026-12-22）：它是客户端自己截的键，做成配置要改两个客户端的截键。macOS 没有段时不开键盘拦截，⌘ 组合键多半到不了输入法，能选的只有单按某个修饰键；Emacs 里没开输入法的 buffer 靠你自己配置里的全局键位。所以单独做一个 PR，值存在服务端、每个客户端一项。
 

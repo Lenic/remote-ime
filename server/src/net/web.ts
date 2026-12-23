@@ -1,11 +1,13 @@
 // 网页（docs/architecture.md 第 1、3 节）：和 WebSocket 共用一个端口，文件在 server/web/ 下：
-// macOS 客户端的候选条（bar.html 和它用的 bar-render.js）和设置页（settings.html 和 settings/ 下的文件）。
+// macOS 客户端的候选条（bar.html 和它用的 bar-render.js、skins/ 下的皮肤）和设置页（settings.html 和 settings/ 下的文件）。
 //
 // 只提供白名单里的文件，不按路径去读磁盘，免得 ../ 这类路径读到别的文件。
 // 每次请求都重读文件（很小），改了页面刷新就生效；Cache-Control: no-cache 让浏览器每次加载都问一次。
 
 import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+
+import { BAR_SKINS } from './config.ts';
 
 /** 网页的 URL 前缀：http://127.0.0.1:17321/web/bar.html */
 export const WEB_PREFIX = '/web/';
@@ -24,6 +26,7 @@ const local = (name: string) => new URL(name, WEB_DIR);
 export const WEB_FILES: Readonly<Record<string, { type: string; file: URL }>> = {
   'bar.html': { type: HTML, file: local('bar.html') },
   'bar-render.js': { type: JS, file: local('bar-render.js') },
+  ...Object.fromEntries(BAR_SKINS.map((s) => [`skins/${s}.css`, { type: CSS, file: local(`skins/${s}.css`) }])),
   'settings.html': { type: HTML, file: local('settings.html') },
   'settings/style.css': { type: CSS, file: local('settings/style.css') },
   'settings/app.js': { type: JS, file: local('settings/app.js') },

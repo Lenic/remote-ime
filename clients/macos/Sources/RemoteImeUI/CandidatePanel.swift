@@ -37,6 +37,8 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
     private var lineRect = NSRect.zero
     /// 页面最近一次回报的大小；还没回报过时先按一行候选估
     private var size = NSSize(width: 300, height: 36)
+    /// 页面四边留给阴影的空白，算在 size 里；对齐光标、避让时只算里面的候选条
+    private var margin: CGFloat = 0
 
     public override init() {
         let config = WKWebViewConfiguration()
@@ -105,10 +107,13 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
     }
 
     /// 候选条占着（或者马上要占）的地方，光标旁的提示要避开；没在显示时是 nil。
-    /// 页面画好、量好大小要一会儿，这之前按上次的大小算。
+    /// 不算四边的阴影。页面画好、量好大小要一会儿，这之前按上次的大小算。
     public var occupied: NSRect? {
-        wantVisible ? place(size) : nil
+        wantVisible ? place(barSize) : nil
     }
+
+    /// 测试用：面板在屏幕上的位置，带四边的空白。
+    var frame: NSRect { panel.frame }
 
     /// 测试用：在页面里跑一段 JS。
     public func evaluate(_ js: String, completion: @escaping (Any?, Error?) -> Void) {
@@ -135,7 +140,8 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
             guard (m["id"] as? Int) == renderId, wantVisible,
                   let w = (m["w"] as? NSNumber)?.doubleValue, let h = (m["h"] as? NSNumber)?.doubleValue, w > 0, h > 0 else { break }
             size = NSSize(width: w, height: h)
-            panel.setFrame(place(size), display: true)
+            margin = CGFloat((m["margin"] as? NSNumber)?.doubleValue ?? 0)
+            panel.setFrame(place(barSize).insetBy(dx: -margin, dy: -margin), display: true)
             if !visible {
                 let id = renderId
                 DispatchQueue.main.asyncAfter(deadline: .now() + CandidatePanel.revealWait) { [weak self] in self?.reveal(id) }
@@ -153,6 +159,11 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
         guard id == renderId, wantVisible, !visible else { return }
         panel.alphaValue = 1
         visible = true
+    }
+
+    /// 候选条本身的大小，不算四边的空白
+    private var barSize: NSSize {
+        NSSize(width: size.width - margin * 2, height: size.height - margin * 2)
     }
 
     /// 放在光标那一行下面；下面放不下就放上面。

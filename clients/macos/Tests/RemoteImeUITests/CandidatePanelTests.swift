@@ -66,6 +66,18 @@ final class CandidatePanelTests: XCTestCase {
         wait("取方向") { vertical != nil }
         XCTAssertEqual(vertical, true)
 
+        // 皮肤：四边留了画阴影的空白，对齐光标的、要避让的仍是候选条本身
+        XCTAssertEqual(panel.frame, panel.occupied, "没给皮肤（旧服务端）：不留空白")
+        config.barSkin = "macos"
+        panel.show(payload: try XCTUnwrap(Display.barPayload(state, config: config)), below: NSRect(x: 200, y: 400, width: 2, height: 18))
+        wait("换皮肤后画完") { sizes.count >= 3 }
+        let margin = try XCTUnwrap((sizes.last?["margin"] as? NSNumber)?.doubleValue)
+        XCTAssertGreaterThan(margin, 0)
+        let bar = try XCTUnwrap(panel.occupied)
+        XCTAssertEqual(bar.minX, 200)
+        XCTAssertEqual(bar.maxY, 398)
+        XCTAssertEqual(panel.frame, bar.insetBy(dx: -margin, dy: -margin))
+
         // 没有候选时收起
         panel.hide()
         XCTAssertFalse(panel.visible)

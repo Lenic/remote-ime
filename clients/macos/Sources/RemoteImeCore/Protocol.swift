@@ -96,6 +96,8 @@ public struct Config: Decodable, Equatable, Sendable {
     /// 边打边出的候选停下打字多久才显示，0 是一直显示。旧服务端没有这一项，也不认 unseen，所以缺了按 0 算
     public var candidateDelayMs = 0
     public var barOrientation = "horizontal"
+    /// 候选条的皮肤，原样交给候选条页面，客户端不管有哪几套。旧服务端没有这一项，是空的
+    public var barSkin = ""
     public var englishKey = "`"
     public var endPunct = ["。", "？", "！", "……"]
     public var doubleCancelMs = 500
@@ -143,7 +145,7 @@ public struct Config: Decodable, Equatable, Sendable {
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case autoSpace, candidateDelayMs, barOrientation, englishKey, endPunct, doubleCancelMs, contextChars, macosMeta, perPage, separator, lockMarks
+        case autoSpace, candidateDelayMs, barOrientation, barSkin, englishKey, endPunct, doubleCancelMs, contextChars, macosMeta, perPage, separator, lockMarks
         case heartbeatMs, heartbeatMisses, keyTimeoutMs, undoWindowMs, lastCommitTtlMs, panelApps, keymap
     }
 
@@ -154,6 +156,7 @@ public struct Config: Decodable, Equatable, Sendable {
         autoSpace = v(.autoSpace, d.autoSpace)
         candidateDelayMs = v(.candidateDelayMs, d.candidateDelayMs)
         barOrientation = v(.barOrientation, d.barOrientation)
+        barSkin = v(.barSkin, d.barSkin)
         englishKey = v(.englishKey, d.englishKey)
         endPunct = v(.endPunct, d.endPunct)
         doubleCancelMs = v(.doubleCancelMs, d.doubleCancelMs)
