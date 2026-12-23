@@ -7,15 +7,15 @@
 // 每台电脑只写自己的目录：传成功了，再删自己多出来的旧备份。全在后台做，和打字无关；没有网就过一会儿再试。
 // 定时用 RxJS；这里的操作一个接一个做，不会同时传两份。
 
-import { rmSync } from 'node:fs';
+import { copyFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { gunzip, gzip } from 'node:zlib';
 
 import { exhaustMap, Subscription, timer } from 'rxjs';
 
-import { exportUserData, localDate, parseExport, type ImportData } from '../learn/backup.ts';
-import { CONFIG_SETTING, type UserStore } from '../learn/store.ts';
+import { backupNow, exportUserData, localDate, parseExport, type ImportData } from '../learn/backup.ts';
+import { CONFIG_SETTING, UserStore } from '../learn/store.ts';
 import { Sealer, SealError } from './crypt.ts';
 import { checkDeviceName, DeviceStore, isUuid, type Device } from './device.ts';
 import { readPrivate, writePrivate } from './files.ts';
@@ -67,6 +67,12 @@ export interface CloudView {
   merge: MergeStatus;
 }
 
+export interface Replaced {
+  name: string;
+  at: number;
+  backup: string;
+}
+
 export interface MergeStatus {
   on: boolean;
   /** 上次合并成功是什么时候（毫秒），服务端启动以来 */
@@ -74,6 +80,8 @@ export interface MergeStatus {
   error: { message: string; at: number } | null;
   /** 合进来的别的电脑，名字不知道时是空的 */
   peers: string[];
+  /** 别的电脑导入或恢复过，这台跟着换了：是哪台、什么时候、换之前的备份在哪。新的在前，备份清掉的不算 */
+  replaced: Replaced[];
 }
 
 export interface DeviceBackups {
@@ -86,6 +94,8 @@ export interface DeviceBackups {
 export interface CloudOptions extends S3Options {
   dataDir: string;
   store: UserStore;
+  /** 本机的备份放在哪：跟着别的电脑换之前，先在这里备份一份 */
+  backupDir: string;
   machine?: () => string | null;
   /** scrypt 的强度，只有测试会改小（crypt.ts） */
   scryptN?: number;
@@ -106,6 +116,7 @@ export class Cloud {
   private last: CloudStatus['last'] = null;
   private error: CloudStatus['error'] = null;
   private learn: LearnState = {};
+  private replaced: Replaced[] = [];
   private merged: number | null = null;
   private mergeError: MergeStatus['error'] = null;
   private uploading = false;
@@ -120,11 +131,12 @@ export class Cloud {
     opts.store.belongTo(this.device.id, this.devices.copiedFrom?.name);
     try {
       this.use(readSettings(opts.dataDir));
-      const state = readPrivate(this.stateFile) as { device?: string; last?: CloudStatus['last']; learn?: LearnState } | undefined;
+      const state = readPrivate(this.stateFile) as { device?: string; last?: CloudStatus['last']; learn?: LearnState; replaced?: Replaced[] } | undefined;
       // 目录是从别的电脑拷来的：那台传过的不算这台的
       if (state?.device === this.device.id) {
         this.last = state.last ?? null;
         this.learn = state.learn ?? {};
+        this.replaced = state.replaced ?? [];
       }
     } catch (err) {
       // 坏了就当没有连接，不能让服务端起不来
@@ -146,7 +158,7 @@ export class Cloud {
       device: this.device,
       settings: s && { endpoint: s.endpoint, bucket: s.bucket, key: `…${s.accessKeyId.slice(-4)}`, keep: s.keep },
       status: { last: this.last, error: this.error, running: this.uploading },
-      merge: { on: !!s?.merge, at: this.merged, error: this.mergeError, peers: s?.merge ? this.opts.store.peers.map((p) => p.name) : [] },
+      merge: { on: !!s?.merge, at: this.merged, error: this.mergeError, peers: s?.merge ? this.opts.store.peers.map((p) => p.name) : [], replaced: this.replaced.filter((r) => existsSync(r.backup)) },
     };
   }
 
@@ -332,6 +344,7 @@ export class Cloud {
         await syncOnce({
           store, devices: this.devices, s3: this.s3, sealer: this.sealer, log: this.log,
           state: this.learn, save: (learn) => this.setState({ learn }),
+          beforeReplace: (name) => this.backupBeforeReplace(name),
         });
         this.merged = this.now();
         this.mergeError = null;
@@ -342,6 +355,41 @@ export class Cloud {
         throw err;
       }
     });
+  }
+
+  private backupBeforeReplace(name: string): void {
+    const at = this.now();
+    let backup: string;
+    try {
+      backup = backupNow(this.opts.store, this.opts.backupDir, new Date(at), false)!;
+    } catch (err) {
+      throw new CloudError(`另一台电脑导入过数据，这台要跟着换，可是换之前的备份没做成，所以先没有换：${messageOf(err)}`, undefined, { cause: err });
+    }
+    this.log(`另一台电脑导入过数据，这台跟着换，换之前的备份是 ${backup}`);
+    this.setState({ replaced: [{ name, at, backup }, ...this.view.merge.replaced] });
+  }
+
+  /** 在 at 那次跟着别的电脑换之前，这台的词库是什么样：想换回来时交给导入。 */
+  beforeReplaced(at: unknown): { data: ImportData; exportedAt: string } {
+    const replaced = this.view.merge.replaced.find((r) => r.at === at);
+    if (!replaced) throw new CloudError('换之前的备份已经清掉了');
+    // 打开就会写，所以拷一份再开
+    const copy = `${replaced.backup}.open`;
+    copyFileSync(replaced.backup, copy);
+    try {
+      const store = new UserStore(copy);
+      const data = store.snapshot();
+      store.close();
+      return { data, exportedAt: new Date(replaced.at).toISOString() };
+    } finally {
+      for (const f of [copy, `${copy}-wal`, `${copy}-shm`]) rmSync(f, { force: true });
+    }
+  }
+
+  /** 这台刚导入过：以前跟着换过的不用再提；开着合并时，别的电脑也要跟着换。 */
+  imported(): void {
+    if (this.replaced.length) this.setState({ replaced: [] });
+    void this.syncSoon();
   }
 
   /** 开着合并就在后台做一次，不用等它，出错只记下来。 */
@@ -414,10 +462,11 @@ export class Cloud {
     this.error = { message, at: this.now() };
   }
 
-  private setState(change: { last?: CloudStatus['last']; learn?: LearnState }): void {
+  private setState(change: { last?: CloudStatus['last']; learn?: LearnState; replaced?: Replaced[] }): void {
     if (change.last !== undefined) this.last = change.last;
     if (change.learn) this.learn = change.learn;
-    if (this.last || Object.keys(this.learn).length) writePrivate(this.stateFile, { device: this.device.id, last: this.last, learn: this.learn });
+    if (change.replaced) this.replaced = change.replaced;
+    if (this.last || this.replaced.length || Object.keys(this.learn).length) writePrivate(this.stateFile, { device: this.device.id, last: this.last, learn: this.learn, ...(this.replaced.length ? { replaced: this.replaced } : {}) });
     else rmSync(this.stateFile, { force: true });
   }
 }

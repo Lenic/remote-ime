@@ -34,7 +34,7 @@ function computer(machine: string, opts: Partial<CloudOptions> & { dir?: string 
   const clock = { now: T0 };
   const logs: string[] = [];
   const store = new UserStore(join(t.dir, 'user.db'));
-  const open = () => new Cloud({ ...FAST, dataDir: t.dir, store, machine: () => machine, now: () => clock.now, log: (l) => logs.push(l), ...opts });
+  const open = () => new Cloud({ ...FAST, dataDir: t.dir, backupDir: join(t.dir, 'backups'), store, machine: () => machine, now: () => clock.now, log: (l) => logs.push(l), ...opts });
   return { dir: t.dir, clock, logs, store, open, cloud: open(), close() { store.close(); t.cleanup(); } };
 }
 

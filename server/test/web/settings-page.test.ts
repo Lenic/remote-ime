@@ -364,13 +364,24 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       const t = tempDir();
       const other = new UserStore(join(t.dir, 'user.db'));
       other.putWord({ pinyin: 'zhao liu', text: '赵六', count: 1, last: 1, made: true });
-      const cloud = new Cloud({ ...FAST, dataDir: t.dir, store: other, machine: () => 'other', log: () => {} });
+      const cloud = new Cloud({ ...FAST, dataDir: t.dir, backupDir: join(t.dir, 'backups'), store: other, machine: () => 'other', log: () => {} });
       await cloud.rename('家里 Mac');
       await cloud.configure({ ...r2.target, passphrase: PASSPHRASE });
       await cloud.sync();
       await click(`${section} button`, '现在合并');
       await said('现在算上了“家里 Mac”');
       assert.equal(store.snapshot().words.length, words + 1);
+      // 那台整份换掉了：这台跟着换，写明是哪台，能换回来
+      other.replaceAll({ words: [], pairs: [], hidden: [] });
+      await cloud.sync();
+      await click(`${section} button`, '现在合并');
+      await said('“家里 Mac”导入或恢复过备份');
+      assert.equal(store.snapshot().words.length, 0);
+      await click(`${section} button`, '换回来…');
+      await click(`${section} button`, '备份并恢复');
+      await said('恢复好了');
+      assert.equal(store.snapshot().words.length, words + 1);
+      await page.waitFor(`!${textOf(section)}.includes('导入或恢复过备份')`);
       other.close();
       t.cleanup();
       await click(`${section} ${field('和别的电脑合并词库')}`);

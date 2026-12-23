@@ -7,9 +7,9 @@
 //   3. 自己变了就传上去
 //
 // 传之前先看云上那份还是不是自己上次写的：每次写都带一个随机数 stamp，在 user.db 和 cloud-state.json 里各记一份。
+// 都对不上，就是有另一个服务端在用同一个 UUID，这台换一个新的。
 //
-//   云上的不是自己写的    有另一个服务端在用同一个 UUID：这台换一个新的
-//   user.db 里的对不上    user.db 被手动换成了以前的备份：当成导入，以它为准
+// 这里只搬各台自己的那份。让别的电脑也换掉的只有你自己点的导入和恢复，不靠猜。
 
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -44,17 +44,14 @@ export interface SyncDeps {
   state: LearnState;
   save: (state: LearnState) => void;
   log: (line: string) => void;
+  /** 别的电脑整份换掉过，这台要跟着换：先备份；抛错就这次不合 */
+  beforeReplace: (name: string) => void;
 }
 
 /** 做一次同步。有哪台电脑的那份读不了时，别的照做，最后抛错说明。 */
-export async function syncOnce({ store, devices, s3, sealer, save, log, ...deps }: SyncDeps): Promise<void> {
+export async function syncOnce({ store, devices, s3, sealer, save, log, beforeReplace, ...deps }: SyncDeps): Promise<void> {
   let state = { ...deps.state };
   const keep = (next: LearnState) => save((state = next));
-
-  if (state.stamp !== undefined && store.stamp !== state.stamp && store.stamp !== state.pending) {
-    log('user.db 换成了以前的一份：和导入一样，几台电脑都以它为准');
-    store.replaceAll(store.snapshot(), true);
-  }
 
   const found = (await s3.list(PREFIX)).flatMap((o) => {
     const k = parseKey(o.key);
@@ -88,7 +85,7 @@ export async function syncOnce({ store, devices, s3, sealer, save, log, ...deps 
     const file = await s3.get(o.key);
     if (!file) continue;
     try {
-      store.putPeers([{ id: o.id, etag: file.etag, data: await sealer.open(o.key, file.body) }]);
+      store.putPeers([{ id: o.id, etag: file.etag, data: await sealer.open(o.key, file.body) }], beforeReplace);
     } catch (err) {
       if (!(err instanceof SealError || err instanceof TypeError)) throw err;
       problems.push(`“${have.get(o.id)?.name || '另一台电脑'}”学到的词读不了（${err instanceof TypeError ? err.message : '口令和这台不同'}）`);

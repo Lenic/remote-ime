@@ -1,11 +1,12 @@
 // 几台电脑的词库经过 R2 合并（server/src/cloud/sync.ts，docs/architecture.md 8.3）。合并的规则在 learn/merge.test.ts。
 
 import assert from 'node:assert/strict';
-import { copyFileSync, cpSync, rmSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, beforeEach, describe, test } from 'node:test';
 
 import { Cloud } from '../../src/cloud/index.ts';
+import { importUserData } from '../../src/learn/backup.ts';
 import { UserStore } from '../../src/learn/store.ts';
 import { tempDir } from '../engine/fixtures.ts';
 import { FakeR2, FAST, PASSPHRASE } from './fake-r2.ts';
@@ -42,7 +43,7 @@ class Computer {
   /** 启动服务端。 */
   start(): this {
     this.store = new UserStore(join(this.dir, 'user.db'), { now: () => Math.floor(this.clock.now / 1000) });
-    this.cloud = new Cloud({ ...FAST, dataDir: this.dir, store: this.store, machine: () => this.machine, now: () => this.clock.now, log: (l) => this.logs.push(l) });
+    this.cloud = new Cloud({ ...FAST, dataDir: this.dir, backupDir: join(this.dir, 'backups'), store: this.store, machine: () => this.machine, now: () => this.clock.now, log: (l) => this.logs.push(l) });
     return this;
   }
 
@@ -99,7 +100,7 @@ describe('8.3 经过 R2 合并', () => {
     await sync();
     assert.equal(a.count('张三'), 3);
     assert.deepEqual(b.store.snapshot(), a.store.snapshot());
-    assert.deepEqual(a.cloud.view.merge, { on: true, at: T0, error: null, peers: ['家里 Mac'] });
+    assert.deepEqual(a.cloud.view.merge, { on: true, at: T0, error: null, peers: ['家里 Mac'], replaced: [] });
     assert.equal(b.store.site('zhihu.com'), undefined);
     for (const { body } of r2.objects.values()) assert.ok(!body.includes(Buffer.from('张三')) && !body.includes(Buffer.from('Mac')));
     assert.ok(!/张三|Mac/.test(a.logs.join() + b.logs.join()));
@@ -216,31 +217,99 @@ describe('8.3 经过 R2 合并', () => {
     a.remove();
   });
 
-  test('用以前的备份盖掉 user.db：当成导入，两台都回到那时候，后来学的、删的不会从云上回来', async () => {
+  test('用以前的备份盖掉 user.db：只有这台自己学的回到那时候，别的电脑的一个都不少', async () => {
     const { a, b, clock, sync, done } = await two();
     a.learn('张三');
-    b.learn('张三', '李四');
+    b.learn('李四');
     await sync();
     const old = join(a.dir, 'old.db');
     a.store.backupTo(old);
-    const then = a.store.snapshot();
     clock.now += DAY;
     a.learn('学错了');
-    b.store.deleteWord('a b', '李四');
+    b.learn('李四');
     await sync();
-    assert.equal(b.count('学错了'), 1);
     clock.now += DAY;
+    b.learn('没传的');
     a.stop();
     for (const f of ['user.db-wal', 'user.db-shm']) rmSync(join(a.dir, f), { force: true });
     copyFileSync(old, join(a.dir, 'user.db'));
     a.start();
+    const { id } = a.cloud.device;
     await sync();
-    assert.deepEqual(a.store.snapshot(), then);
-    assert.deepEqual(b.store.snapshot(), then);
-    assert.ok(a.logs.some((l) => l.includes('以前的一份')));
-    b.learn('张三');
+    assert.equal(a.cloud.device.id, id);
+    for (const c of [a, b]) assert.deepEqual([c.count('张三'), c.count('学错了'), c.count('李四'), c.count('没传的')], [1, 0, 2, 1]);
+    done();
+  });
+
+  test('cloud-state.json 是旧的、user.db 是新的（断电、只恢复了一个文件）：什么都不丢', async () => {
+    const { a, b, clock, sync, done } = await two();
+    const state = join(a.dir, 'cloud-state.json');
+    a.learn('张三');
     await sync();
-    assert.equal(a.count('张三'), 3);
+    const older = readFileSync(state);
+    clock.now += DAY;
+    a.learn('张三');
+    await sync();
+    b.learn('没传的');
+    clock.now += DAY;
+    a.stop();
+    writeFileSync(state, older);
+    a.start();
+    const { id } = a.cloud.device;
+    await sync();
+    assert.equal(a.cloud.device.id, id);
+    for (const c of [a, b]) assert.deepEqual([c.count('张三'), c.count('没传的')], [2, 1]);
+    // 整个没有了也一样
+    a.stop();
+    rmSync(state);
+    a.start();
+    b.learn('没传的');
+    await sync();
+    for (const c of [a, b]) assert.deepEqual([c.count('张三'), c.count('没传的')], [2, 2]);
+    done();
+  });
+
+  test('另一台恢复错了备份：这台先备份再跟着换，写明是哪台，能换回来；备份做不成就不换', async () => {
+    const { a, b, clock, sync, done } = await two();
+    a.learn('张三');
+    b.learn('李四');
+    await sync();
+    clock.now += DAY;
+    b.learn('没传的');
+    const before = b.store.snapshot();
+    a.store.replaceAll({ words: [], pairs: [], hidden: [] });
+    await a.cloud.sync();
+
+    const backups = join(b.dir, 'backups');
+    writeFileSync(backups, ''); // 该是目录的地方有个文件，备份写不进去
+    await assert.rejects(b.cloud.sync(), /备份没做成，所以先没有换/);
+    assert.deepEqual(b.store.snapshot(), before);
+    assert.equal(b.cloud.view.merge.replaced.length, 0);
+    rmSync(backups);
+
+    await b.cloud.sync();
+    assert.deepEqual(b.store.snapshot().words, []);
+    b.stop().start();
+    const [replaced, ...rest] = b.cloud.view.merge.replaced;
+    assert.deepEqual(rest, []);
+    assert.equal(replaced!.name, '公司 Mac');
+    assert.ok(existsSync(replaced!.backup));
+    assert.ok(b.logs.some((l) => l.includes(replaced!.backup)) && !b.logs.join().includes('公司'));
+
+    // 又换了一次：第一次换之前的还找得到
+    clock.now += 60_000;
+    a.store.replaceAll({ words: [], pairs: [], hidden: [] });
+    await sync();
+    assert.equal(b.cloud.view.merge.replaced.length, 2);
+    const { data } = b.cloud.beforeReplaced(replaced!.at);
+    assert.deepEqual(data, before);
+    assert.throws(() => b.cloud.beforeReplaced(1), /已经清掉/);
+    clock.now += 60_000;
+    importUserData(b.store, data, backups, new Date(clock.now));
+    b.cloud.imported();
+    await sync();
+    assert.deepEqual(b.cloud.view.merge.replaced, []);
+    for (const c of [a, b]) assert.deepEqual([c.count('张三'), c.count('李四'), c.count('没传的')], [1, 1, 1]);
     done();
   });
 
@@ -288,7 +357,7 @@ describe('8.3 经过 R2 合并', () => {
     b.learn('张三');
     await sync();
     await a.cloud.setMerge(false);
-    assert.deepEqual(a.cloud.view.merge, { on: false, at: T0, error: null, peers: [] });
+    assert.deepEqual(a.cloud.view.merge, { on: false, at: T0, error: null, peers: [], replaced: [] });
     r2.requests.length = 0;
     a.learn('张三');
     await a.cloud.syncSoon();

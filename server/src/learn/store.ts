@@ -536,9 +536,9 @@ export class UserStore {
    *
    * 开着合并时，几台电脑合起来的结果都换成 data：记下时间，别的电脑在那以前学的都不算了。
    * 没开（或者还没合并过一次）时只管这台，别的电脑以前拿来的那几份也去掉；以后再开，算第一次加入。
-   * everywhere 为真时不管合并过没有，都算开着。
    */
-  replaceAll(data: UserData & UserSettings, everywhere = this.merging && this.epoch !== null): void {
+  replaceAll(data: UserData & UserSettings): void {
+    const everywhere = this.merging && this.epoch !== null;
     const epoch = everywhere ? Math.max(this.now(), (this.epoch ?? 0) + 1) : null;
     this.transaction(() => {
       this.writeOwn({ ...EMPTY, words: data.words, pairs: data.pairs, hidden: data.hidden.map((h) => ({ ...h, hidden: true, at: epoch ?? LONG_AGO })) });
@@ -589,7 +589,7 @@ export class UserStore {
     this.setMeta('merging', on ? '1' : undefined);
   }
 
-  /** 上次传上去的那份的随机数：和云上的、cloud-state.json 里的对得上，才说明 user.db 没有被换过。 */
+  /** 上次传上去的那份的随机数：看得出云上的是不是这台写的。 */
   get stamp(): string | undefined {
     return this.meta('stamp');
   }
@@ -624,9 +624,17 @@ export class UserStore {
     return [...this.peerMap.values()].map(({ id, name, etag }) => ({ id, name, etag }));
   }
 
-  /** 换上别的电脑新的那几份（data 是 gzip 过的 LearnFile），重新合一遍。内容不对时抛错，什么都不改。 */
-  putPeers(files: readonly { id: string; etag: string; data: Uint8Array }[]): void {
+  /**
+   * 换上别的电脑新的那几份（data 是 gzip 过的 LearnFile），重新合一遍。内容不对时抛错，什么都不改。
+   *
+   * 那台整份换掉过（导入、恢复备份），这台在那以前学的就要去掉。里面可能有还没传出去的，去掉就找不回来，
+   * 所以先调用 beforeReplace（name 是那台的名字）让调用方备份；它抛错就什么都不改。
+   */
+  putPeers(files: readonly { id: string; etag: string; data: Uint8Array }[], beforeReplace?: (name: string) => void): void {
     const parsed = files.map((f) => ({ ...f, ...parseFile(JSON.parse(gunzipSync(f.data).toString('utf8'))) }));
+    const mine = this.epoch;
+    const newer = mine === null ? undefined : parsed.find((f) => f.record.epoch > mine);
+    if (newer) beforeReplace?.(newer.name);
     this.transaction(() => {
       const put = this.db.prepare('INSERT OR REPLACE INTO peer (id, etag, data) VALUES (?, ?, ?)');
       for (const f of files) put.run(f.id, f.etag, f.data);

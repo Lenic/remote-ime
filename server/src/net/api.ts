@@ -25,6 +25,7 @@
 //   GET    /api/cloud/backups          { devices }：R2 上每台电脑有哪几天的备份
 //   POST   /api/cloud/restore/check  { device, date }  取下来检查，回的和 /api/import/check 一样
 //   POST   /api/cloud/restore        { device, date }  取下来导入，回的和 /api/import 一样
+//                                    这两个也收 { undo }：跟着别的电脑换之前在本机备份的那份，undo 是 merge.replaced 里的 at
 //
 // 出错回 { error: 中文说明 }：401 没登录或密码不对，400 值不合法，403 不是设置页发来的，404 没有这个应用，429 密码输错太多次，
 // 502 R2 那边没成功（code 是 passphrase 时是口令和桶里已有的对不上）。
@@ -298,8 +299,8 @@ async function route(what: string, params: URLSearchParams, req: IncomingMessage
       return send(res, 200, { devices: await deps.cloud().list() });
     case 'POST /api/cloud/restore/check':
     case 'POST /api/cloud/restore': {
-      const { device, date } = await readJson(req);
-      const got = await fileErrors(() => deps.cloud().download(device, date));
+      const { device, date, undo } = await readJson(req);
+      const got = await fileErrors(() => (undo !== undefined ? deps.cloud().beforeReplaced(undo) : deps.cloud().download(device, date)));
       return send(res, 200, what.endsWith('/check') ? compare(got, deps) : replaceAll(got.data, deps));
     }
     default:
@@ -347,7 +348,7 @@ function replaceAll(data: ImportData, { store, config, cloud, backupDir, log, no
   }
   const ignored = data.config ? config.reload() : [];
   log(`设置页导入了用户数据，导入前的备份是 ${backup}`);
-  void cloud().syncSoon(); // 开着合并时，别的电脑也要跟着换
+  cloud().imported();
   return { backup, ignored };
 }
 

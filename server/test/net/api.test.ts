@@ -344,7 +344,8 @@ describe('设置页的接口', () => {
       assert.equal((await send('PATCH', '/api/cloud', { name: '' })).status, 400);
       assert.equal((await send('PATCH', '/api/cloud', { keep: 1 })).status, 400);
 
-      assert.deepEqual(named.body.merge, { on: true, at: null, error: null, peers: [] });
+      assert.deepEqual(named.body.merge, { on: true, at: null, error: null, peers: [], replaced: [] });
+      assert.equal((await send('POST', '/api/cloud/restore/check', { undo: 5 })).status, 502);
       const synced = await send('POST', '/api/cloud/sync');
       assert.ok(synced.body.merge.at);
       assert.equal(r2.keys.filter((k) => k.endsWith('/learn')).length, 1);

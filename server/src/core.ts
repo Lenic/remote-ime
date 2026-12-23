@@ -33,7 +33,7 @@ export interface CoreOptions {
   /** 自动写库和每日备份（本机的和 R2 上的）；false 关掉（测试、评测） */
   persist?: false | Partial<PersistOptions>;
   /** 测试里换掉网络、机器编号、日志 */
-  cloud?: Partial<Omit<CloudOptions, 'dataDir' | 'store'>>;
+  cloud?: Partial<Omit<CloudOptions, 'dataDir' | 'store' | 'backupDir'>>;
   /** 当前时间，Unix 秒（测试用） */
   now?: () => number;
 }
@@ -70,7 +70,7 @@ export function openCore(opts: CoreOptions): Core {
   const learner = new Learner(engine.dict, store, { now });
   const backupDir = join(opts.dataDir, BACKUP_DIR);
   let cloud: Cloud | null = null;
-  const openCloud = () => (cloud ??= new Cloud({ ...opts.cloud, dataDir: opts.dataDir, store }));
+  const openCloud = () => (cloud ??= new Cloud({ ...opts.cloud, dataDir: opts.dataDir, store, backupDir }));
   let persist: Subscription | null = null;
   let closed = false;
   if (opts.persist !== false && store.path !== ':memory:') {

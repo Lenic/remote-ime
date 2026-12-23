@@ -224,6 +224,15 @@ export function CloudSection({ stamp, checkExpired, reload }) {
             `}
         </p>
       `}
+      ${!asking && merge.replaced.map((r) => html`
+        <div class="row" role="group" aria-label="跟着换过" key=${r.at}>
+          <div class="about">
+            “${r.name || '另一台电脑'}”导入或恢复过备份，这台的词库在 ${timeOf(r.at)}跟着换了。
+            <div class="hint">换之前的备份在 <code>${r.backup}</code>，过些天和每日备份一起清掉。</div>
+          </div>
+          <div class="control"><button class="plain" disabled=${busy} onClick=${() => pick({ undo: r.at })}>换回来…</button></div>
+        </div>
+      `)}
       ${(!settings || editing) && html`
         ${!settings && status.error && html`<p class="error" role="alert">${status.error.message}</p>`}
         <${ConnectForm} settings=${settings} limits=${limits} busy=${busy} onSubmit=${(form) => connect(form)} onCancel=${settings && (() => { setEditing(false); setMismatch(null); setError(''); })} />
@@ -238,7 +247,7 @@ export function CloudSection({ stamp, checkExpired, reload }) {
       ${settings && devices && html`<${BackupList} devices=${devices} busy=${busy} onPick=${pick} />`}
       ${asking && html`
         <${Confirm} label="确认恢复" tallies=${asking} act="备份并恢复" busy=${busy} onYes=${restoreIt} onNo=${() => setAsking(null)}>
-          用“${asking.name}”${asking.which.date} 的备份换掉这台电脑现在的数据？${merge.on && '开着合并，别的电脑学到的词也会一起换掉。'}
+          用${asking.which.undo ? '跟着换之前自动做' : `“${asking.name}”${asking.which.date} `}的备份换掉这台电脑现在的数据？${merge.on && '开着合并，别的电脑学到的词也会一起换掉。'}
         <//>
       `}
       ${done && html`<${Replaced} what="恢复" ...${done} />`}
