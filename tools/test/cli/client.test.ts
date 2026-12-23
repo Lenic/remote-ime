@@ -169,8 +169,9 @@ describe('命令行模拟客户端', () => {
       c.key('SPC');
       await until(() => c.idle);
       assert.ok(c.seg!.state.units.some((u) => u.lockId !== undefined));
-      await press(c, ...keys('wo'));
+      await press(c, ...keys('xi'));
       assert.ok(c.seg!.state.candidates);
+      assert.equal(c.candidates, null);
       await press(c, 'C-g');
       assert.ok(!c.seg!.state.units.some((u) => u.lockId !== undefined), '不用先收起候选');
       await press(c, 'M-b');
