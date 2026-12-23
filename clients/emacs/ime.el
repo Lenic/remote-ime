@@ -1,7 +1,7 @@
 ;;; ime.el --- remote-ime 的 Emacs 客户端（微软双拼整句）  -*- lexical-binding: t; -*-
 
 ;; Author: Lenic
-;; Version: 0.5.2
+;; Version: 0.5.3
 ;; Package-Requires: ((emacs "29.1") (websocket "1.15"))
 ;; Keywords: i18n, input method
 ;; URL: https://github.com/Lenic/remote-ime
@@ -75,7 +75,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   '((t (:inherit shadow)))
   "段里词与词之间的分隔符。")
 
-(defconst ime-version "0.5.2")
+(defconst ime-version "0.5.3")
 
 (defconst ime-protocol-version 2)
 
@@ -133,6 +133,14 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 
 (defvar ime--undo-watch)
 
+(defvar ime--bar-timer nil "等停下打字的计时器：candidateDelayMs 里没再打字就显示候选（需求第 6 节“停下来才显示”）。")
+(defvar ime--bar-due nil "非 nil 表示停够了，边打边出的候选可以显示；接着打字就清掉。")
+(defvar ime--bar-called nil "非 nil 表示候选是按 C-f、M-n 这类键叫出来的，不用等；接着打字就清掉。")
+(defvar ime--bar-shown-at nil "候选从什么时候开始显示着；没在显示是 nil。")
+
+(defconst ime--bar-grace 0.2
+  "候选冒出来以后这么久（秒）之内按的键不算看见了它：人来不及反应，多半是正好接着打字。")
+
 (defvar ime--last-undo-lock nil "上一次 C-g（undoLock）的时间，判断连按两次取消整段。")
 
 (defvar-local ime--seg-here nil
@@ -173,7 +181,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 ;;;; 配置的读法
 
 (defconst ime--default-config
-  '((doubleCancelMs . 500) (contextChars . 50) (separator . "ˌ")
+  '((doubleCancelMs . 500) (candidateDelayMs . 0) (contextChars . 50) (separator . "ˌ")
     (heartbeatMs . 5000) (heartbeatMisses . 2) (keyTimeoutMs . 1000)
     (englishKey . "`") (barOrientation . "horizontal") (undoWindowMs . 2000)
     (keymap . ((right "M-f" "<right>") (left "<left>") (wordLeft "M-b") (start "C-a") (end "C-e")
@@ -181,7 +189,8 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
                (pageNext "M-n" "<next>") (pagePrev "M-p" "<prior>")
                (space "SPC") (deleteLeft "DEL") (deleteRight "C-d") (deleteWord "M-S-d")
                (undoLock "C-g" "<escape>") (commit "RET") (toggleLang "M-j"))))
-  "还没收到服务端配置时用的默认值，和 server/src/net/config.ts 一致。")
+  "还没收到服务端配置时用的默认值，和 server/src/net/config.ts 一致。
+只有 candidateDelayMs 是 0（候选一直显示）：旧服务端没有这一项，也不认 unseen。")
 
 (defun ime--conf (key)
   "配置项 KEY（符号）的值：先看服务端下发的，没有就用默认值。"
@@ -445,8 +454,8 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   (let ((buf (plist-get ime--seg :buffer)))
     (while (and queue ime--seg)
       (pcase (pop queue)
-        ('(op "commit") (ime--offline-seg-input "commit"))
-        (`(undo ,_) (ime--offline-seg-input "undoLock"))))
+        (`(op "commit" . ,_) (ime--offline-seg-input "commit"))
+        (`(undo . ,_) (ime--offline-seg-input "undoLock"))))
     (ime--replay queue buf)))
 
 (defun ime--replay (inputs buf)
@@ -456,8 +465,8 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
     (with-current-buffer buf
       (while (and inputs (not ime--seg))
         (let* ((ch (pcase (pop inputs)
-                     (`(key ,c) c)
-                     ('(op "space") " ")))
+                     (`(key ,c . ,_) c)
+                     (`(op "space" . ,_) " ")))
                (start (and ch (ime--start-fields ch))))
           (cond
            (start (apply #'ime--start-seg start))
@@ -468,7 +477,8 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
         (setq ime--queue (append ime--queue inputs))))))
 
 (defun ime--enqueue (input)
-  "INPUT 是 (op NAME)、(key CHAR-STRING) 或 (undo TIME)：TIME 时按的 C-g / Esc。"
+  "INPUT 是 (op NAME)、(key CHAR-STRING) 或 (undo TIME)：TIME 时按的 C-g / Esc。
+按下时没看见边打边出的候选（`ime--bar-unseen-p'），后面再跟一个 unseen。"
   (setq ime--queue (append ime--queue (list input)))
   (ime--drain))
 
@@ -476,26 +486,28 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   (when ime--seg
     (let ((id (plist-get ime--seg :id)))
       (pcase input
-        (`(op ,name) (ime--seg-op id name))
-        (`(key ,ch)
+        (`(op ,name . ,unseen) (ime--seg-op id name unseen))
+        (`(key ,ch . ,unseen)
          (setq ime--last-undo-lock nil)
-         (ime--request `((type . "seg.key") (segId . ,id) (key . ,ch))))
-        (`(undo ,at) (ime--handle-undo id at))))))
+         (ime--request `((type . "seg.key") (segId . ,id) (key . ,ch) ,@(when unseen '((unseen . t))))))
+        (`(undo ,at . ,unseen) (ime--handle-undo id at unseen))))))
 
-(defun ime--seg-op (id name)
+(defun ime--seg-op (id name &optional unseen)
   (setq ime--last-undo-lock nil)
-  (ime--request `((type . "seg.op") (segId . ,id) (op . ,name))))
+  (ime--request `((type . "seg.op") (segId . ,id) (op . ,name) ,@(when unseen '((unseen . t))))))
 
-(defun ime--handle-undo (id at)
+(defun ime--handle-undo (id at unseen)
   "AT 时按了 C-g / Esc：doubleCancelMs 内连按两次就取消整段（计时在客户端，架构第 2 节）。
-只是取消候选的高亮、收起英文候选的那一下（state 的 dismiss）不算，免得手快把整段丢掉。
+只是取消候选的高亮、收起英文候选的那一下（state 的 dismiss）不算，免得手快把整段丢掉；
+按下时候选还没显示（UNSEEN）就没有这一下，照算。
 轮到这个键时才判断：前面的键都有回复了，副本是准的。"
   (let ((last ime--last-undo-lock)
-        (dismiss (alist-get 'dismiss (alist-get 'candidates (plist-get ime--seg :state)))))
+        (dismiss (and (not unseen)
+                      (alist-get 'dismiss (alist-get 'candidates (plist-get ime--seg :state))))))
     (if (and last (not dismiss) (<= (- at last) (/ (ime--conf 'doubleCancelMs) 1000.0)))
         (progn (setq ime--seg (plist-put ime--seg :cancel t))
                (ime--seg-op id "cancel"))
-      (ime--seg-op id "undoLock")
+      (ime--seg-op id "undoLock" unseen)
       (unless dismiss (setq ime--last-undo-lock at)))))
 
 ;;;; 段的开始、上屏、结束
@@ -525,6 +537,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
                                   (lang . ,(or (alist-get 'lang start) "zh"))
                                   (text . ,(or text "")))))
     (setq ime--seg-here t ime--last-undo-lock nil ime--zh-here nil)
+    (ime--touch-bar nil)
     ;; 段里切中英的键跟着 ime-mode-map 里 `ime-switch' 的键走，用户改过键位也能马上生效
     (ime--rebuild-seg-map)
     (ime--request (append `((type . "seg.start") (segId . ,id))
@@ -590,6 +603,7 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
     (when (buffer-live-p buf)
       (with-current-buffer buf (setq ime--seg-here nil))))
   (setq ime--seg nil ime--queue nil ime--last-undo-lock nil)
+  (ime--cancel-bar-timer)
   (ime--refresh))
 
 ;;;; 显示：段画在光标处（overlay 的 before-string），不改 buffer
@@ -635,8 +649,8 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
 ;;;; minibuffer 里的候选（需求第 8 节“Emacs 里的中英文状态”最后一条，架构 1.1）
 ;;
 ;; 格式沿用 v1：[编码]  1.候选 2.候选 …  页码。编码按单元列出，汉字是它的两个双拼键，
-;; 光标处画 |；高亮的候选反色。什么时候显示由服务端决定：state 里 candidates 不是 null 就显示
-;; （在段尾边打边出，光标左移后出光标右边那个字的，需求第 6 节）。
+;; 光标处画 |；高亮的候选反色。有没有候选由服务端决定（state 里 candidates 不是 null）；
+;; 在段尾边打边出的，停下打字 candidateDelayMs 才显示，接着打就收起；光标左移后的马上显示（需求第 6 节）。
 
 (defface ime-candidate-highlight-face
   '((t (:inverse-video t)))
@@ -688,9 +702,50 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
             (string-join (append (list code) cands (list page)) "\n")
           (concat code "  " (string-join cands " ") "  " page))))))
 
+(defun ime--visible-bar ()
+  "现在该显示的候选条（state 的 candidates）；没有候选，或者边打边出的还在等停顿时是 nil。"
+  (let ((bar (and ime--seg (alist-get 'candidates (plist-get ime--seg :state)))))
+    (when (and bar
+               (or (>= (or (alist-get 'highlight bar) 0) 0)
+                   (<= (ime--conf 'candidateDelayMs) 0)
+                   ime--bar-due ime--bar-called))
+      bar)))
+
+(defun ime--bar-unseen-p ()
+  "现在按键的人是不是没看见边打边出的候选：还没显示，或者刚冒出来。"
+  (and (> (ime--conf 'candidateDelayMs) 0)
+       (not ime--bar-called)
+       (let ((bar (ime--visible-bar)))
+         (or (null bar)
+             (null ime--bar-shown-at)
+             (and (< (or (alist-get 'highlight bar) 0) 0)
+                  (< (- (ime--now) ime--bar-shown-at) ime--bar-grace))))))
+
+(defun ime--cancel-bar-timer ()
+  (when (timerp ime--bar-timer) (cancel-timer ime--bar-timer))
+  (setq ime--bar-timer nil))
+
+(defun ime--touch-bar (op)
+  "按了一个键（OP 是它对应的操作，能打出字的是 nil）：接着打字就收起边打边出的候选、重新等停顿，
+翻看候选的键马上叫出来（等回复回来再画，那时才有高亮），撤销锁定和删词的键不动它。"
+  (unless (member op '("undoLock" "deleteWord"))
+    (ime--cancel-bar-timer)
+    (setq ime--bar-due nil
+          ime--bar-called (and (member op '("candNext" "candPrev" "pageNext" "pagePrev")) t))
+    (let ((delay (ime--conf 'candidateDelayMs)))
+      (when (and (not ime--bar-called) (> delay 0))
+        (ime--show-candidates)
+        (setq ime--bar-timer (run-at-time (/ delay 1000.0) nil #'ime--bar-pause-over))))))
+
+(defun ime--bar-pause-over ()
+  "停够了：有候选就显示。"
+  (setq ime--bar-timer nil ime--bar-due t)
+  (ime--show-candidates))
+
 (defun ime--show-candidates ()
   "按副本在 echo area 显示或清掉候选。"
-  (let ((s (and ime--seg (ime--candidates-string (plist-get ime--seg :state)))))
+  (let ((s (and (ime--visible-bar) (ime--candidates-string (plist-get ime--seg :state)))))
+    (setq ime--bar-shown-at (and s (or ime--bar-shown-at (ime--now))))
     (cond
      (s
       (unless (equal s (current-message))
@@ -769,13 +824,17 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
 切换中英：键位表里 toggleLang 的键（默认 M-j）和 `ime-switch' 的键（换过键位时）都发 toggleLang，
 同一个键两边都有也只发一次。"
   (ime--back-to-seg)
-  (let ((op (or (ime--op-of ev) (and (ime--switch-key-p ev) "toggleLang"))))
+  (let ((op (or (ime--op-of ev) (and (ime--switch-key-p ev) "toggleLang")))
+        (unseen (and (ime--bar-unseen-p) '(unseen))))
     (cond
      ;; 断线时（重连后正在重建段时不算，键先排着）
      ((not (eq ime--link 'online)) (ime--offline-seg-input op))
-     ((equal op "undoLock") (ime--enqueue (list 'undo (ime--now))))
-     (op (ime--enqueue (list 'op op)))
-     ((ime--printable ev) (ime--enqueue (list 'key (ime--printable ev)))))))
+     ((equal op "undoLock") (ime--enqueue `(undo ,(ime--now) ,@unseen)))
+     (op (ime--touch-bar op)
+         (ime--enqueue `(op ,op ,@unseen)))
+     ((ime--printable ev)
+      (ime--touch-bar nil)
+      (ime--enqueue `(key ,(ime--printable ev) ,@unseen))))))
 
 (defun ime--back-to-seg ()
   "滚动会把光标带离段，接着按键时先回到段那里。"

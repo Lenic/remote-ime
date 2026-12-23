@@ -2,6 +2,9 @@
 // server/web/bar.html，加载一次后常驻。外壳把 seg.state 里的候选（Display.barPayload）交给页面的
 // remoteIme.render，页面画完回报大小，外壳据此调面板大小、放到光标那一行下面。
 //
+// 收起着的面板要等页面画好这一次的内容（回报 shown）、面板也放到了新位置，才露出来：
+// 先露出来的话，会在新位置闪一下上次的候选。
+//
 // 面板一直留在屏幕上，收起时只把透明度设成 0（第 0 步：省掉每次重新显示窗口的耗时）；
 // 不接收鼠标、不抢焦点。页面加载失败（服务端没开）时，连上服务端后再加载一次。
 
@@ -15,6 +18,9 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
     public private(set) var ready = false
     /// 正在显示（透明度不是 0）。
     public private(set) var visible = false
+
+    /// 等 shown 最多等这么久（秒）：显示器不刷新时页面的动画帧不来
+    private static let revealWait: TimeInterval = 0.05
 
     /// 鼠标在哪（测试里换成固定的）
     var mouseLocation: () -> NSPoint = { NSEvent.mouseLocation }
@@ -131,13 +137,22 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
             size = NSSize(width: w, height: h)
             panel.setFrame(place(size), display: true)
             if !visible {
-                panel.alphaValue = 1
-                visible = true
+                let id = renderId
+                DispatchQueue.main.asyncAfter(deadline: .now() + CandidatePanel.revealWait) { [weak self] in self?.reveal(id) }
             }
+        case "shown":
+            if let id = m["id"] as? Int { reveal(id) }
         default:
             break
         }
         onMessage?(type, m)
+    }
+
+    /// 第 id 次画的内容已经在页面上了，露出面板。之后又画过、或者已经收起了就不管。
+    private func reveal(_ id: Int) {
+        guard id == renderId, wantVisible, !visible else { return }
+        panel.alphaValue = 1
+        visible = true
     }
 
     /// 放在光标那一行下面；下面放不下就放上面。

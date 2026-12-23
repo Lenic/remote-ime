@@ -39,7 +39,7 @@ final class CandidatePanelTests: XCTestCase {
         let payload = try XCTUnwrap(Display.barPayload(state, config: Config()))
         panel.show(payload: payload, below: NSRect(x: 200, y: 400, width: 2, height: 18))
         wait("画完") { sizes.count >= 1 }
-        XCTAssertTrue(panel.visible)
+        wait("露出来") { panel.visible }
         let w = (sizes.last?["w"] as? NSNumber)?.doubleValue ?? 0
         let h = (sizes.last?["h"] as? NSNumber)?.doubleValue ?? 0
         XCTAssertGreaterThan(w, 40)
@@ -69,6 +69,15 @@ final class CandidatePanelTests: XCTestCase {
         // 没有候选时收起
         panel.hide()
         XCTAssertFalse(panel.visible)
+        // 收起以后再出：页面回报了大小、画好了才露出来；还没露出来又收起，就不会再冒出来
+        panel.show(payload: payload, below: NSRect(x: 300, y: 500, width: 2, height: 18))
+        XCTAssertFalse(panel.visible)
+        wait("再露出来") { panel.visible }
+        panel.hide()
+        panel.show(payload: payload, below: NSRect(x: 300, y: 500, width: 2, height: 18))
+        panel.hide()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertFalse(panel.visible)
         state.candidates = nil
         XCTAssertNil(Display.barPayload(state, config: Config()))
     }
@@ -94,6 +103,7 @@ final class SegmentInPanelTests: XCTestCase {
         panel.show(payload: try XCTUnwrap(Display.barPayload(state, config: Config(), withSegment: true)),
                    below: NSRect(x: 200, y: 400, width: 2, height: 18))
         while sizes < 1 && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        while !panel.visible && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
         XCTAssertTrue(panel.visible)
         var html: String?
         panel.evaluate("document.querySelector('.seg').innerHTML") { r, _ in html = r as? String }

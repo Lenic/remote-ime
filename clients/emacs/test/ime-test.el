@@ -63,13 +63,16 @@
      (setq ime--link 'offline ime--conn nil ime--want-connection nil ime--config nil
            ime--seg nil ime--pending nil ime--queue nil ime--resuming nil ime--lang 'zh
            ime--seq 0 ime--last-undo-lock nil ime--session-password nil ime--reconnect-attempt 0
-           ime--undo-watch nil ime--zh-here nil)
+           ime--undo-watch nil ime--zh-here nil
+           ime--bar-due nil ime--bar-called nil ime--bar-shown-at nil ime--shown-candidates nil)
+     (ime--cancel-bar-timer)
      (ime--rebuild-seg-map)
      (unwind-protect
          (with-temp-buffer
            (ime-mode 1)
            ,@body)
        (ime--cancel-reconnect)
+       (ime--cancel-bar-timer)
        (ime--drop-conn)
        (setq ime--want-connection nil ime--seg nil ime--link 'offline))))
 
@@ -636,6 +639,86 @@
     (ime-test--key "C-e")
     (ime-test--state-with-bar 3 nil)
     (should (equal (current-message) "别人的消息")))))
+
+;; 边打边出的候选停下打字才显示（需求第 6 节“停下来才显示”）
+
+(defconst ime-test--tail-bar
+  '((items . [((text . "西环") (kind . "word")) ((text . "换") (kind . "char"))])
+    (page . 0) (pages . 1) (highlight . -1)))
+
+(defmacro ime-test--with-pause (&rest body)
+  "停顿 0.5 秒的配置下，打出“我喜欢”、服务端给了段尾的候选以后，跑 BODY。"
+  (declare (indent 0))
+  `(ime-test--with-echo
+     (let ((ime-test--config (cons '(candidateDelayMs . 500) ime-test--config)))
+       (ime-test--with
+         (ime-test--login)
+         (ime-test--type ?w)
+         (ime-test--state-with-bar 3 ime-test--tail-bar)
+         ,@body))))
+
+(defun ime-test--unseen () (alist-get 'unseen (ime-test--last)))
+
+(ert-deftest ime-test-tail-candidates-wait-for-pause ()
+  (ime-test--with-pause
+    (should-not ime--shown-candidates)
+    (should (timerp ime--bar-timer))
+    (ime--bar-pause-over)
+    (should (string-search "1.西环 2.换" ime--shown-candidates))
+    ;; 接着打：不等服务端回就收起，重新计时
+    (ime-test--key "n")
+    (should-not (current-message))
+    (should (timerp ime--bar-timer))
+    (ime-test--state-with-bar 3 ime-test--tail-bar)
+    (should-not ime--shown-candidates)))
+
+(ert-deftest ime-test-digit-before-candidates-seen ()
+  (ime-test--with-pause
+    ;; 没显示
+    (ime-test--key "1")
+    (should (equal (alist-get 'key (ime-test--last)) "1"))
+    (should (ime-test--unseen))
+    (ime-test--state-with-bar 3 ime-test--tail-bar)
+    ;; 刚冒出来
+    (ime--bar-pause-over)
+    (setq ime-test--time (+ ime-test--time 0.1))
+    (ime-test--key "1")
+    (should (ime-test--unseen))
+    (ime-test--state-with-bar 3 ime-test--tail-bar)
+    ;; 看清楚了
+    (ime--bar-pause-over)
+    (setq ime-test--time (+ ime-test--time 0.3))
+    (ime-test--key "1")
+    (should-not (ime-test--unseen))))
+
+(ert-deftest ime-test-browse-keys-call-candidates-out ()
+  (ime-test--with-pause
+    (ime-test--key "M-n")
+    (should (ime-test--unseen))
+    (ime-test--state-with-bar 3 ime-test--tail-bar)
+    (should (string-search "1.西环 2.换" ime--shown-candidates))
+    ;; 自己叫出来的，马上按数字就是选
+    (ime-test--key "2")
+    (should-not (ime-test--unseen))
+    (ime-test--state-with-bar 3 nil)
+    ;; 光标左移后的不等
+    (ime-test--key "M-b")
+    (ime-test--state-with-bar 1 ime-test--bar)
+    (should (string-search "2.西环" ime--shown-candidates))
+    (ime-test--key "1")
+    (should-not (ime-test--unseen))))
+
+(ert-deftest ime-test-c-g-before-candidates-seen-counts ()
+  (ime-test--with-pause
+    ;; 候选没显示：C-g 直接撤销锁定，连按两次取消整段，英文候选（dismiss）也一样
+    (ime-test--key "n")
+    (ime-test--state-with-bar 3 (append ime-test--tail-bar '((dismiss . t))))
+    (ime-test--key "C-g")
+    (should (equal (alist-get 'op (ime-test--last)) "undoLock"))
+    (should (ime-test--unseen))
+    (ime-test--state-with-bar 3 nil)
+    (ime-test--key "C-g")
+    (should (equal (alist-get 'op (ime-test--last)) "cancel"))))
 
 (ert-deftest ime-test-commit-clears-candidates ()
   (ime-test--with-echo

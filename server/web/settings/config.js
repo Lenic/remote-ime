@@ -18,7 +18,7 @@ const OPS = [
   ['deleteLeft', '删光标前一个字'],
   ['deleteRight', '删光标后一个字'],
   ['deleteWord', '把光标所在的词从词库删掉；打英文时只删高亮的候选'],
-  ['undoLock', '撤销锁定、收起英文候选，连按两次取消整段'],
+  ['undoLock', '收起候选、撤销锁定，连按两次取消整段'],
   ['commit', '提交整段'],
   ['toggleLang', '段里切换中英文'],
 ];
@@ -76,7 +76,7 @@ export function ConfigPage({ config, defaults, limits, server, save }) {
         <${Toggle} label="中英文之间自动加空格" ...${item('autoSpace')} />
         <${Toggle}
           label="打中文时出候选"
-          hint="数字键直接选，选中的词就固定下来；后面要接着打数字，先按 C-g 收起候选。关掉以后，光标移到前面时照样出"
+          hint="候选显示着时数字键直接选，选中的词就固定下来。关掉以后，光标移到前面时照样出"
           ...${item('chineseCandidates')}
         />
         <${Toggle}
@@ -86,8 +86,15 @@ export function ConfigPage({ config, defaults, limits, server, save }) {
         />
         <${Toggle}
           label="打英文时出候选"
-          hint="数字键直接选；要打 mp3 这样带数字的词，先按 C-g 收起候选。关掉以后也不记你打过的英文词"
+          hint="候选显示着时数字键直接选；停了一下、候选已经出来，还要打 mp3 这样带数字的词，先按 C-g 收起。关掉以后也不记你打过的英文词"
           ...${item('englishCandidates')}
+        />
+        <${NumberField}
+          label="停下打字多久出候选"
+          hint="连着打字时候选不出来，这时数字就是数字。等不及就按 C-f。填 0 就一直显示。光标移到前面时不用等"
+          unit="秒"
+          scale=${1000}
+          ...${number('candidateDelayMs')}
         />
         <${Several} label="打了就提交整段的标点" options=${['。', '？', '！', '……', '；']} ...${item('endPunct')} />
         <${TextField} label="开始英文段的键" hint="还没有段时按它，直接以英文开头" size="3" ...${item('englishKey')} />

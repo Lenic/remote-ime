@@ -223,6 +223,18 @@ describe('英文候选和数字', () => {
     assert.ok(bar(seg));
   });
 
+  it('候选条还没显示时（unseen）：数字照打，C-g 收着不出、直接撤上一次选的', () => {
+    const { seg } = en('mp');
+    seg.key('3', true);
+    assert.equal(view(seg), 'mp3|');
+    const git = en('git').seg;
+    git.key('1');
+    type(git, ' gi');
+    git.op({ op: 'undoLock' }, true);
+    assert.equal(view(git), 'git| gi', '光标回到选的地方，和收起以后再按一样');
+    assert.equal(bar(git), null);
+  });
+
   it('按错数字选了候选：C-g 换回打的字母，接着打数字', () => {
     const { seg } = en('see mp');
     seg.key('3');

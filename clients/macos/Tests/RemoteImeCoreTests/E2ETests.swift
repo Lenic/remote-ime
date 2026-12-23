@@ -26,6 +26,12 @@ final class E2ETests: XCTestCase {
         wait("处理完 \(keys)") { client.idle }
     }
 
+    /// 停下来，等边打边出的候选条显示出来、看清楚。
+    func pause() {
+        wait("候选条显示") { client.visibleCandidates != nil }
+        RunLoop.main.run(until: Date().addingTimeInterval(BarPause.grace + 0.05))
+    }
+
     func testAgainstRealServer() throws {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["REMOTE_IME_TEST_URL"].flatMap(URL.init(string:)), let pw = env["REMOTE_IME_TEST_PASSWORD"] else {
@@ -129,6 +135,9 @@ final class E2ETests: XCTestCase {
         press("n i")
         XCTAssertEqual(client.segmentState?.candidates?.highlight, -1)
         XCTAssertEqual(client.segmentState?.candidates?.items.first?.text, "你好")
+        XCTAssertNil(client.visibleCandidates, "还在等停顿")
+        pause()
+        XCTAssertEqual(owner.bar?.first, "你好")
         press("1")
         XCTAssertEqual(owner.shown, "你好")
         XCTAssertNil(client.segmentState?.candidates)
@@ -141,6 +150,7 @@ final class E2ETests: XCTestCase {
         press("n i h k t m q i")
         let items = client.segmentState?.candidates?.items ?? []
         XCTAssertEqual(items.last?.text, "🌈")
+        pause()
         press("\(items.count)")
         XCTAssertEqual(owner.shown, "🌈")
         press("C-g")
@@ -152,10 +162,17 @@ final class E2ETests: XCTestCase {
         press("` g i t")
         XCTAssertEqual(client.segmentState?.candidates?.items.map(\.text), ["GitHub", "GitLab", "GitHub Actions"])
         XCTAssertEqual(client.segmentState?.candidates?.highlight, -1)
-        press("SPC g i t 2")
+        press("SPC g i t")
+        pause()
+        press("2")
         XCTAssertEqual(owner.shown, "git GitLab")
-        press("SPC g i C-g 3")
+        press("SPC g i")
+        pause()
+        press("C-g 3")
         XCTAssertEqual(owner.shown, "git GitLab gi3")
+        // 连着打：没显示出来，数字就是数字
+        press("SPC g i t 1")
+        XCTAssertEqual(owner.shown, "git GitLab gi3 git1")
         press("C-g C-g")
         XCTAssertFalse(client.hasSegment)
         client.stop()

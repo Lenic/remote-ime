@@ -135,6 +135,18 @@ describe('会话', () => {
     }
   });
 
+  test('候选条还没显示时按的键带 unseen：数字照打；不带的照旧选（旧客户端）', () => {
+    const send = driver(make());
+    send({ type: 'seg.start', segId: 'u' });
+    typeKeys(send, 'u', 'ni');
+    assert.equal(stateOf(send({ type: 'seg.key', segId: 'u', key: '1', unseen: true })).text, '你 1');
+    typeKeys(send, 'u', 'xi');
+    assert.equal(stateOf(send({ type: 'seg.op', segId: 'u', op: 'undoLock', unseen: true })).candidates, null);
+    send({ type: 'seg.start', segId: 'old' });
+    typeKeys(send, 'old', 'ni');
+    assert.equal(stateOf(send({ type: 'seg.key', segId: 'old', key: '1' })).text, '你好');
+  });
+
   test('反引号开的英文段带引导符（配置 englishKey），重建后还在；段尾空格提交时上屏文字和学习都不含它', () => {
     tc.config.set({ englishKey: '\\' });
     try {

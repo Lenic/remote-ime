@@ -82,6 +82,8 @@ final class FakeOwner: SegmentOwner {
     var marked: String?
     /// 现在画着的段的文字（不带分隔符）
     var shown: String?
+    /// 现在显示着的候选条；没显示是 nil
+    var bar: [String]?
     var events: [String] = []
 
     func contextBefore(max: Int) -> String? { context.map { String($0.suffix(max)) } }
@@ -89,16 +91,23 @@ final class FakeOwner: SegmentOwner {
     func show(_ state: SegmentState, config: Config) {
         marked = Display.marked(state, config: config).text
         shown = state.text
+        bar = state.candidates?.items.map(\.text)
         events.append("show \(marked!)")
+    }
+    func showBar(_ state: SegmentState, config: Config) {
+        bar = state.candidates?.items.map(\.text)
+        events.append("bar \(bar?.joined(separator: " ") ?? "收起")")
     }
     func clear() {
         marked = nil
         shown = nil
+        bar = nil
         events.append("clear")
     }
     func insert(_ text: String) {
         marked = nil
         shown = nil
+        bar = nil
         doc += text
         events.append("insert \(text)")
     }
@@ -142,6 +151,7 @@ final class FakeTerminal: SegmentOwner {
         events.append("hold")
     }
     func show(_ state: SegmentState, config: Config) { events.append("show \(state.text)") }
+    func showBar(_ state: SegmentState, config: Config) { events.append("bar \(state.text)") }
     func clear() {
         marked = ""
         events.append("clear")
@@ -163,13 +173,15 @@ func hz(_ text: String, _ keys: String, lock: Int? = nil) -> [String: Any] {
 }
 
 func stateMsg(_ seq: Int, _ segId: String, _ units: [[String: Any]], cursor: Int? = nil, candidates: [String]? = nil,
-              lang: String = "zh", leader: String? = nil, english: [String]? = nil, highlight: Int = -1) -> [String: Any] {
+              lang: String = "zh", leader: String? = nil, english: [String]? = nil, highlight: Int = -1, tail: [String]? = nil) -> [String: Any] {
     let text = units.map { $0["text"] as! String }.joined()
     var state: [String: Any] = ["units": units, "cursor": cursor ?? units.count, "lang": lang, "text": text]
     if let c = candidates {
         state["candidates"] = ["items": c.map { ["text": $0, "kind": "word"] }, "page": 0, "pages": 1, "highlight": 0]
     } else if let c = english {
         state["candidates"] = ["items": c.map { ["text": $0, "kind": "en"] }, "page": 0, "pages": 1, "highlight": highlight, "dismiss": true]
+    } else if let c = tail { // 段尾的中文候选
+        state["candidates"] = ["items": c.map { ["text": $0, "kind": "word"] }, "page": 0, "pages": 2, "highlight": highlight]
     } else {
         state["candidates"] = NSNull()
     }

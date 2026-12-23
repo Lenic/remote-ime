@@ -412,8 +412,11 @@ export class Segment {
     };
   }
 
-  /** 在光标处输入一个字符：字母、数字、标点、空格。 */
-  key(ch: string): SegmentResult {
+  /**
+   * 在光标处输入一个字符：字母、数字、标点、空格。
+   * unseen：按下时客户端还没显示边打边出的候选条（等停顿，需求第 6 节“停下来才显示”），这时数字就是数字。
+   */
+  key(ch: string, unseen = false): SegmentResult {
     this.checkOpen();
     if (Array.from(ch).length !== 1) throw new RangeError(`一次只输入一个字符：${JSON.stringify(ch)}`);
     this.converted = null;
@@ -421,7 +424,7 @@ export class Segment {
     if (/^[\p{Cc}]$/u.test(ch)) return this.result(); // Tab、回车等控制字符不起作用（回车是 commit 操作）
     // 看得见候选时数字就是选候选，不管现在是中文还是英文；边打边出的候选没有这么多个时照常输入
     const bar = /^[0-9]$/.test(ch) ? this.bar() : null;
-    if (bar && (bar.kind === 'mid' || bar.pages[this.page]![Number(ch) - 1])) return this.pick(Number(ch));
+    if (bar && !this.waiting(bar, unseen) && (bar.kind === 'mid' || bar.pages[this.page]![Number(ch) - 1])) return this.pick(Number(ch));
     if (this.lang === 'en') {
       this.typingEn = true;
       this.insert({ kind: 'en', ch });
@@ -442,7 +445,8 @@ export class Segment {
     return this.result();
   }
 
-  op(o: SegmentOp): SegmentResult {
+  /** unseen 同 key()：C-g 不用先收起候选，直接撤销锁定；M-n / M-p 只是把候选条叫出来，不翻页。 */
+  op(o: SegmentOp, unseen = false): SegmentResult {
     this.checkOpen();
     if (o.op !== 'toggleLang') this.converted = null;
     switch (o.op) {
@@ -461,9 +465,9 @@ export class Segment {
       case 'candPrev':
         return this.moveHighlight(-1);
       case 'pageNext':
-        return this.turnPage(1);
+        return this.turnPage(1, unseen);
       case 'pagePrev':
-        return this.turnPage(-1);
+        return this.turnPage(-1, unseen);
       case 'space':
         return this.space();
       case 'pick':
@@ -477,7 +481,7 @@ export class Segment {
       case 'deleteWord':
         return this.deleteWord();
       case 'undoLock':
-        return this.undoLock();
+        return this.undoLock(unseen);
       case 'cancel':
         this.closed = true;
         return { type: 'cancelled' };
@@ -983,6 +987,14 @@ export class Segment {
     return this.highlight ?? (bar.kind === 'mid' ? 0 : -1);
   }
 
+  /**
+   * 客户端说这个键按下时没看见候选条（unseen）：只有边打边出、没有高亮的才会等停顿。
+   * 光标左移后的、高亮过的客户端都马上显示，这个键多半是在显示之前就按了，照看得见算。
+   */
+  private waiting(bar: Bar, unseen: boolean): boolean {
+    return unseen && this.highlightOf(bar) < 0;
+  }
+
   private candidateBar(): CandidateBar | null {
     const bar = this.bar();
     if (!bar) return null;
@@ -1016,9 +1028,9 @@ export class Segment {
   }
 
   /** M-n / M-p：翻页，高亮回到页首（没有高亮时还是没有）；到头就不动。 */
-  private turnPage(d: 1 | -1): SegmentResult {
+  private turnPage(d: 1 | -1, unseen: boolean): SegmentResult {
     const bar = this.bar();
-    if (!bar) return this.result();
+    if (!bar || this.waiting(bar, unseen)) return this.result();
     const p = this.page + d;
     if (p >= 0 && p < bar.pages.length) {
       this.page = p;
@@ -1122,14 +1134,16 @@ export class Segment {
   /**
    * C-g：撤销最近一次还在的锁定，那个词和光标恢复到选之前的样子。没有锁定时不起作用。
    * 候选是边打边出的时，先取消高亮，没有高亮就收起候选（算不算连按看 state 的 dismiss）。
+   * 候选条还没显示时（unseen）不占这一下：收着不出了，接着就撤销锁定。
    */
-  private undoLock(): SegmentResult {
-    const kind = this.bar()?.kind;
-    if (kind === 'en' || kind === 'tail') {
+  private undoLock(unseen: boolean): SegmentResult {
+    const bar = this.bar();
+    if (bar && bar.kind !== 'mid') {
+      const waiting = this.waiting(bar, unseen);
       if (this.highlight !== null) this.highlight = null;
-      else if (kind === 'en') this.enBar = 'closed';
+      else if (bar.kind === 'en') this.enBar = 'closed';
       else this.tailOpen = false;
-      return this.result();
+      if (!waiting) return this.result();
     }
     while (this.records.length) {
       const rec = this.records.pop()!;

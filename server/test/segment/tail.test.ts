@@ -119,6 +119,67 @@ describe('段尾边打边出', () => {
   });
 });
 
+describe('候选条还没显示时按的键（unseen）', () => {
+  test('数字就是数字，不选候选；看得见时照旧选', () => {
+    const s = seg('woxihr');
+    s.key('1', true);
+    assert.equal(s.state().text, '我喜欢 1');
+    const t = seg('woxihr');
+    t.key('1');
+    assert.equal(view(t), '我·[西环]|');
+  });
+
+  test('一口气打“12月22日”这样的：汉字后面接着打数字不用先按 C-g', () => {
+    const s = seg('');
+    for (const ch of '1wo2wo') s.key(ch, true);
+    assert.equal(s.state().text, '1 我 2 我');
+  });
+
+  test('C-g 不用先收起候选，直接撤销锁定；候选也跟着收起，打完下一个音节再出', () => {
+    const s = seg('woxihr');
+    s.key('1');
+    type(s, 'ni');
+    assert.equal(view(s), '我·[西环]·你|');
+    const st = stateOf(s.op({ op: 'undoLock' }, true));
+    assert.equal(show(st), '我·喜欢·你|');
+    assert.equal(st.candidates, null);
+    type(s, 'wo');
+    assert.ok(cands(s));
+    // 看得见时照旧先收起
+    const t = seg('woxihr');
+    t.key('1');
+    type(t, 'ni');
+    assert.equal(show(op(t, 'undoLock')), '我·[西环]·你|');
+  });
+
+  test('没有可撤的锁定时，C-g 就是不要候选了', () => {
+    const s = seg('woxihr');
+    const st = stateOf(s.op({ op: 'undoLock' }, true));
+    assert.equal(st.candidates, null);
+    assert.equal(show(st), '我·喜欢|');
+  });
+
+  test('M-n 只是叫出来，不翻页；看见了再按才翻；C-f 高亮第一个', () => {
+    const s = seg('xi');
+    assert.equal(stateOf(s.op({ op: 'pageNext' }, true)).candidates!.page, 0);
+    assert.equal(op(s, 'pageNext').candidates!.page, 1);
+    const t = seg('woxihr');
+    assert.equal(stateOf(t.op({ op: 'candNext' }, true)).candidates!.highlight, 0);
+  });
+
+  test('高亮了的、光标左移以后的候选条不用等，连着按得快也照看得见算', () => {
+    const s = seg('woxihr');
+    op(s, 'candNext');
+    s.key('2', true);
+    assert.equal(view(s), '我·[喜换]|');
+    const t = seg('woxihr');
+    op(t, 'wordLeft');
+    assert.ok(cands(t));
+    t.key('1', true);
+    assert.equal(view(t), '我·[喜欢]|');
+  });
+});
+
 describe('往后猜的词', () => {
   test('刚开头只有一个音节：猜以它开头的词，单字留在后面', () => {
     const c = seg('ni').state().candidates!;

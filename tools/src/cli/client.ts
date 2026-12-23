@@ -5,6 +5,8 @@
 //           其余键交给模拟的文档（应用自己的按键：移光标、删字、换行、输入字符）
 //   文档    每个模拟的应用一份文档和光标；段画在文档光标处，提交的文字插在那里，光标前的文字是上下文
 //   计时    连按两次 C-g（doubleCancelMs）、上屏后退格撤回学习（undoWindowMs）都在客户端
+//   候选条  边打边出的候选（没有高亮的）停下打字 candidateDelayMs 才显示，接着打就收起；按键时没看见它，
+//           就带 unseen 告诉服务端（数字照打、C-g 直接撤销锁定）；看没看见按按下那一刻算，排着队也不变
 //   副本    最近一次收到的段状态；断线时 Enter 按副本原样上屏，单按 C-g 丢掉，重连后 seg.resume 接着编辑；
 //           服务端说没有这一段时用副本重建一次，还不行就按显示的文字上屏
 //   心跳    每 heartbeatMs 发 ping，连续 heartbeatMisses 次没回、或者按了键 keyTimeoutMs 还没回复，就判定断开
@@ -17,7 +19,7 @@
 // 为了简单，按键一个一个发：上一个回复回来之前，后面的键先排队（本机往返在毫秒级，打字感觉不到）。
 
 import type { ClientMessage, Config, QueryKind, ServerMessage } from '../../../server/src/net/index.ts';
-import type { Lang, SegmentOpName, SegmentState } from '../../../server/src/segment/index.ts';
+import type { CandidateBar, Lang, SegmentOpName, SegmentState } from '../../../server/src/segment/index.ts';
 import { DEFAULT_CONFIG, MAX_START_TEXT, PROTOCOL_VERSION, QUERY_KINDS } from '../../../server/src/net/index.ts';
 import { convertSymbol } from '../../../server/src/segment/punct.ts';
 import { printable } from './keys.ts';
@@ -36,6 +38,14 @@ export const LOCAL_KEYS: Readonly<Record<string, SegmentOpName>> = { 'S-<delete>
 const SWITCH_APP = '<<switch-app>>';
 const FOCUS = '<<focus>>';
 const QUERY = '<<query>>';
+
+/** 候选条冒出来以后这么久（毫秒）之内按的键不算看见了它：人来不及反应，多半是正好接着打字。 */
+export const BAR_GRACE_MS = 200;
+
+/** 翻看候选的键：不等停顿，马上把候选条叫出来。 */
+const BROWSE_OPS: ReadonlySet<SegmentOpName> = new Set<SegmentOpName>(['candNext', 'candPrev', 'pageNext', 'pagePrev']);
+/** 不算打字的键：候选条显示着就接着显示，等着就接着等。 */
+const STAY_OPS: ReadonlySet<SegmentOpName> = new Set<SegmentOpName>(['undoLock', 'deleteWord']);
 
 /** 客户端这边答的查询（不用问服务端）。 */
 export const LOCAL_QUERIES = ['seg', 'cand', 'locks', 'ctx', 'config', 'link', 'apps', 'help'] as const;
@@ -123,10 +133,21 @@ export class ImeClient {
   private seq = 0;
   private nextSegId = 1;
   private pending: Pending | null = null;
-  /** 排着的键和按下它的时刻：连按两次 C-g 看的是按键间隔，服务端慢也不会判断错 */
-  private readonly queue: { name: string; at: number }[] = [];
-  /** 正在处理的这个键是什么时候按的 */
+  /**
+   * 排着的键和按下它的时刻：连按两次 C-g 看的是按键间隔，服务端慢也不会判断错；
+   * unseen 是按下时没看见边打边出的候选条
+   */
+  private readonly queue: { name: string; at: number; unseen?: boolean }[] = [];
+  /** 正在处理的这个键是什么时候按的、按的时候看没看见候选条 */
   private pressedAt = 0;
+  private pressedUnseen = false;
+  /** 停够了，边打边出的候选条可以显示；接着打字就清掉 */
+  private barDue = false;
+  /** 按 C-f、M-n 这类键叫出来的，不用等；接着打字就清掉 */
+  private barCalled = false;
+  private barTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 候选条从什么时候开始显示着；没在显示是 null */
+  private barShownAt: number | null = null;
   private lastUndoLockAt = -Infinity;
   /** 上屏后退格撤回学习：最近一次提交的段、从它末尾删了几个字、上次按退格（或上屏）的时间 */
   private undo: { segId: string; length: number; deleted: number; at: number } | null = null;
@@ -179,6 +200,49 @@ export class ImeClient {
     this.app.mode = m;
   }
 
+  // ---------- 候选条什么时候显示（需求第 6 节“停下来才显示”） ----------
+
+  /** 现在该显示的候选条；没有候选，或者还在等停顿时是 null。 */
+  get candidates(): CandidateBar | null {
+    const bar = this.seg?.state.candidates ?? null;
+    const waiting = bar && bar.highlight < 0 && this.config.candidateDelayMs > 0 && !this.barDue && !this.barCalled;
+    return waiting ? null : bar;
+  }
+
+  /** 候选条刚显示出来时记下时刻。状态、计时变了都要调。 */
+  private noteBar(): void {
+    if (!this.candidates) this.barShownAt = null;
+    else this.barShownAt ??= this.now();
+  }
+
+  /** at 这一刻按键的人看没看见边打边出的候选条。 */
+  private barUnseen(at: number): boolean {
+    if (!this.config.candidateDelayMs || this.barCalled) return false;
+    const bar = this.candidates;
+    return !bar || (bar.highlight < 0 && at - this.barShownAt! < BAR_GRACE_MS);
+  }
+
+  /** 按下一个键：接着打字就收起边打边出的候选条，重新等停顿；翻看候选的键马上叫出来。 */
+  private touchBar(name: string): void {
+    const op = name === TOGGLE_KEY ? 'toggleLang' : this.opOf(name);
+    if (op && STAY_OPS.has(op)) return;
+    const browse = op !== null && BROWSE_OPS.has(op);
+    if (!browse && !op && !printable(name)) return; // 不起作用的键
+    if (this.barTimer) clearTimeout(this.barTimer);
+    this.barTimer = null;
+    this.barDue = false;
+    this.barCalled = browse;
+    if (!browse) {
+      this.barTimer = setTimeout(() => {
+        this.barTimer = null;
+        this.barDue = true;
+        this.noteBar();
+        this.changed();
+      }, this.config.candidateDelayMs);
+    }
+    this.noteBar();
+  }
+
   // ---------- 连接 ----------
 
   connect(): void {
@@ -213,6 +277,7 @@ export class ImeClient {
     this.stopped = true;
     this.clearTimers();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.barTimer) clearTimeout(this.barTimer);
     const ws = this.ws;
     this.ws = null;
     ws?.close();
@@ -400,6 +465,7 @@ export class ImeClient {
       default:
         break;
     }
+    this.noteBar();
     this.changed();
     this.drain();
   }
@@ -431,7 +497,9 @@ export class ImeClient {
 
   /** 按了一个键（按键名见 keys.ts）。 */
   key(name: string): void {
-    this.queue.push({ name, at: this.now() });
+    const at = this.now();
+    this.queue.push({ name, at, unseen: this.barUnseen(at) });
+    if (!name.startsWith('<<')) this.touchBar(name);
     this.drain();
   }
 
@@ -482,7 +550,7 @@ export class ImeClient {
         ];
       case 'cand':
         if (!seg?.state.candidates) return ['没有候选条'];
-        return [candLine(seg.state.candidates), `  ${seg.state.candidates.highlight < 0 ? '没有高亮' : `高亮第 ${seg.state.candidates.highlight + 1} 个`}，每页 ${this.config.perPage} 个`];
+        return [candLine(seg.state.candidates), `  ${this.candidates ? '' : '等停顿，还没显示，'}${seg.state.candidates.highlight < 0 ? '没有高亮' : `高亮第 ${seg.state.candidates.highlight + 1} 个`}，每页 ${this.config.perPage} 个`];
       case 'locks': {
         if (!seg) return ['没有段'];
         const groups = lockGroups(seg.state);
@@ -525,8 +593,9 @@ export class ImeClient {
 
   private drain(): void {
     while (!this.pending && this.queue.length) {
-      const { name, at } = this.queue.shift()!;
+      const { name, at, unseen } = this.queue.shift()!;
       this.pressedAt = at;
+      this.pressedUnseen = unseen ?? false;
       this.handleKey(name);
       this.changed();
     }
@@ -650,12 +719,13 @@ export class ImeClient {
 
   private segKey(name: string): void {
     const segId = this.seg!.id;
-    const op = (o: SegmentOpName, label = name) => this.request({ type: 'seg.op', segId, op: o }, true, label);
+    const unseen = this.pressedUnseen ? { unseen: true } : {};
+    const op = (o: SegmentOpName, label = name) => this.request({ type: 'seg.op', segId, op: o, ...unseen }, true, label);
     if (name === TOGGLE_KEY) return op('toggleLang');
     const bound = this.opOf(name);
     if (bound === 'undoLock') {
-      // 只是取消候选的高亮、收起英文候选的那一下（dismiss），不算连按两次
-      if (this.seg!.state.candidates?.dismiss) {
+      // 只是取消候选的高亮、收起英文候选的那一下（dismiss），不算连按两次；还没显示的不用收，照算
+      if (this.seg!.state.candidates?.dismiss && !this.pressedUnseen) {
         this.lastUndoLockAt = -Infinity;
         return op('undoLock');
       }
@@ -671,7 +741,7 @@ export class ImeClient {
     this.lastUndoLockAt = -Infinity;
     if (bound) return op(bound);
     const ch = printable(name);
-    if (ch) return this.request({ type: 'seg.key', segId, key: ch }, true, name);
+    if (ch) return this.request({ type: 'seg.key', segId, key: ch, ...unseen }, true, name);
     // 其他键（Tab、别的快捷键）在段里不起作用
     this.log(`${name} → 段里不起作用`);
   }

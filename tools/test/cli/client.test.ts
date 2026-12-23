@@ -6,7 +6,7 @@ import { after, describe, test } from 'node:test';
 
 import { startServer, type ImeServer } from '../../../server/src/net/index.ts';
 import { openTestCore, PASSWORD, until } from '../../../server/test/net/fixtures.ts';
-import { ImeClient } from '../../src/cli/client.ts';
+import { BAR_GRACE_MS, ImeClient } from '../../src/cli/client.ts';
 import { segmentText } from '../../src/cli/render.ts';
 
 const tc = openTestCore();
@@ -49,6 +49,12 @@ async function press(c: ImeClient, ...names: string[]): Promise<void> {
   await until(() => c.idle);
 }
 
+/** 停下来，等边打边出的候选条显示出来、看清楚。 */
+async function pause(c: ImeClient): Promise<void> {
+  await until(() => c.candidates !== null);
+  await new Promise((r) => setTimeout(r, BAR_GRACE_MS + 20));
+}
+
 const keys = (s: string) => Array.from(s);
 const view = (c: ImeClient) => (c.seg ? segmentText(c.seg.state) : null);
 
@@ -84,6 +90,7 @@ describe('命令行模拟客户端', () => {
     try {
       await press(c, ...keys('ni'));
       assert.equal(c.seg!.state.candidates!.items[0]!.text, '你好');
+      await pause(c);
       await press(c, '1');
       assert.equal(view(c), '[你][好]|');
       assert.equal(c.seg!.state.candidates, null);
@@ -104,14 +111,86 @@ describe('命令行模拟客户端', () => {
       await press(c, ...keys('nihktmqi'));
       const n = c.seg!.state.candidates!.items.length;
       assert.equal(c.seg!.state.candidates!.items[n - 1]!.text, '🌈');
+      await pause(c);
       await press(c, String(n));
       assert.equal(view(c), '🌈|');
       await press(c, 'C-g');
       assert.equal(view(c), '你好·天气|');
       await press(c, ...keys('wotmqi'));
-      await press(c, String(c.seg!.state.candidates!.items.length), 'RET');
+      await pause(c);
+      await press(c, String(c.candidates!.items.length), 'RET');
       assert.equal(c.doc, '你好天气我⛅');
     } finally {
+      c.stop();
+    }
+  });
+
+  test('边打边出的候选停下来才显示：接着打就收起，没显示时数字就是数字，刚冒出来的一瞬间也是', async () => {
+    const c = await connected();
+    try {
+      const sent = spy(c);
+      await press(c, ...keys('ni'));
+      assert.ok(c.seg!.state.candidates, '服务端已经给了候选');
+      assert.equal(c.candidates, null);
+      await press(c, '1');
+      assert.equal(view(c), '你1|');
+      assert.equal(sent.at(-1)!.unseen, true);
+      await press(c, ...keys('xi'));
+      const t0 = performance.now();
+      await until(() => c.candidates !== null);
+      assert.ok(performance.now() - t0 > 300, '停够了才显示');
+      await press(c, '2'); // 刚冒出来，来不及看
+      assert.equal(view(c), '你1喜2|');
+      await press(c, ...keys('xi'));
+      await pause(c);
+      await press(c, 'n');
+      assert.equal(c.candidates, null, '接着打就收起');
+      await press(c, 'i');
+      await pause(c);
+      const top = c.candidates!.items[0]!.text;
+      await press(c, '1');
+      assert.equal(sent.at(-1)!.unseen, undefined);
+      assert.ok(view(c)!.includes(`[${Array.from(top)[0]}]`), '看清楚了再按就是选');
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('C-f、M-n 马上叫出候选条；光标左移后不用等；没显示时 C-g 直接撤销锁定', async () => {
+    const c = await connected();
+    try {
+      await press(c, ...keys('ni'), 'M-n');
+      assert.equal(c.candidates!.highlight, -1);
+      assert.equal(c.candidates!.page, 0);
+      await press(c, 'x', 'i');
+      assert.equal(c.candidates, null);
+      // 连着按，不等回复：C-f 叫出来的，后面的空格选它
+      c.key('C-f');
+      c.key('SPC');
+      await until(() => c.idle);
+      assert.ok(c.seg!.state.units.some((u) => u.lockId !== undefined));
+      await press(c, ...keys('wo'));
+      assert.ok(c.seg!.state.candidates);
+      await press(c, 'C-g');
+      assert.ok(!c.seg!.state.units.some((u) => u.lockId !== undefined), '不用先收起候选');
+      await press(c, 'M-b');
+      assert.equal(c.candidates!.highlight, 0);
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('停顿设成 0：和以前一样一直显示，数字直接选', async () => {
+    const c = await connected();
+    try {
+      tc.config.set({ candidateDelayMs: 0 });
+      await until(() => c.config.candidateDelayMs === 0);
+      await press(c, ...keys('ni'));
+      assert.ok(c.candidates);
+      await press(c, '1');
+      assert.equal(view(c), '[你][好]|');
+    } finally {
+      tc.config.reset();
       c.stop();
     }
   });
@@ -432,7 +511,9 @@ describe('命令行模拟客户端', () => {
       assert.deepEqual(c.seg!.state.candidates!.items.map((i) => i.text), ['GitHub', 'GitLab', 'GitHub Actions']);
       c.query('cand');
       assert.match(c.logs.at(-1)!, /没有高亮/);
-      await press(c, ' ', ...keys('git2'));
+      await press(c, ' ', ...keys('git'));
+      await pause(c);
+      await press(c, '2');
       assert.equal(view(c), 'git GitLab|');
       await press(c, ' ', ...keys('git'), 'C-f', 'C-g', 'C-g', '4');
       assert.equal(view(c), 'git GitLab git4|');

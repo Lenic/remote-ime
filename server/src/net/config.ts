@@ -51,6 +51,11 @@ export interface Config {
   chineseCandidates: boolean;
   /** 中文候选里带 emoji */
   emojiCandidates: boolean;
+  /**
+   * 边打边出的候选（段尾的中文、英文）等停下打字多久才显示（毫秒，客户端计时）；0 是一直显示。
+   * 光标左移以后的候选不等
+   */
+  candidateDelayMs: number;
   /** 候选条方向 */
   barOrientation: 'horizontal' | 'vertical';
   /** 开启英文段的键 */
@@ -98,6 +103,7 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
   englishCandidates: true,
   chineseCandidates: true,
   emojiCandidates: true,
+  candidateDelayMs: 500,
   barOrientation: 'horizontal',
   englishKey: '`',
   endPunct: [...DEFAULT_END_PUNCT],
@@ -120,6 +126,7 @@ const SETTING_KEY = 'config';
 
 /** 数字配置项的范围 [最小, 最大]，都是整数。设置页的输入框也用这份（GET /api/config 一起下发）。 */
 export const CONFIG_LIMITS = {
+  candidateDelayMs: [0, 3000],
   doubleCancelMs: [100, 2000],
   contextChars: [0, MAX_CONTEXT_CHARS],
   perPage: [MIN_PER_PAGE, MAX_PER_PAGE],
@@ -140,6 +147,7 @@ const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   englishCandidates: (v) => typeof v === 'boolean',
   chineseCandidates: (v) => typeof v === 'boolean',
   emojiCandidates: (v) => typeof v === 'boolean',
+  candidateDelayMs: inLimits('candidateDelayMs'),
   barOrientation: (v) => v === 'horizontal' || v === 'vertical',
   // 字母、数字、空格当了开启键就打不出来了
   englishKey: (v) => typeof v === 'string' && /^[!-/:-@[-`{-~]$/.test(v),

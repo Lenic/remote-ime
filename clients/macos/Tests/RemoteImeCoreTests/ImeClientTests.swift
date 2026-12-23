@@ -23,13 +23,13 @@ final class ImeClientTests: XCTestCase {
     }
 
     /// 连上并登录。
-    func connect() {
+    func connect(config: [String: Any] = ["perPage": 5]) {
         client.reconnect()
         t.open()
         XCTAssertEqual(t.last["type"] as? String, "hello")
         XCTAssertEqual(t.last["password"] as? String, "pw")
         t.reply(["type": "hello.ok", "seq": t.lastSeq, "version": 2, "server": ["name": "remote-ime", "version": "0.2.0"],
-                 "config": ["perPage": 5]])
+                 "config": config])
         XCTAssertEqual(client.link, .online)
     }
 
