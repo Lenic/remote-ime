@@ -16,7 +16,7 @@ import { MAX_CONTEXT_CHARS } from './protocol.ts';
 /**
  * 键位表：段内操作 → 按键，Emacs 的 kbd 写法（`M-f`、`C-g`、`<left>`、`M-S-d`）。
  * 一个操作可以有几个键；M- 在 macOS 普通应用里按配置 macosMeta 对应 ⌘ 或 ⌥。
- * toggleLang 是段里切换中英；macOS 单按 Shift 也做同样的事，它不是普通的键，写不进表里。
+ * toggleLang 是段里切换中英；macosToggleKey、emacsToggleKey 是没有段时的切换键，在段里也管用。
  * 数字键选候选、连按两次取消（cancel）是固定的，不在表里配：数字键原样用 seg.key 发，
  * 服务端在出候选条时当选择；连按两次 undoLock 的键在 doubleCancelMs 内就发 cancel。
  */
@@ -45,6 +45,12 @@ export const DEFAULT_KEYMAP: Readonly<Required<Keymap>> = {
 
 /** 候选条的皮肤：每个名字一个样式文件 server/web/skins/<名字>.css（怎么加见 server/web/README.md 第 5 节）。 */
 export const BAR_SKINS = ['macos', 'glass', 'plain'] as const;
+
+/**
+ * macOS 客户端切换中英的键：单按一个修饰键。没有段时按修饰键加字母的组合键，多半先被应用拿走，所以不能选。
+ * 只收右边的 ⌘ 和 ⌥：左边的和 ⌃ 整天用来按快捷键，按下又反悔就会误切。
+ */
+export const MACOS_TOGGLE_KEYS = ['shift', 'left-shift', 'right-shift', 'right-command', 'right-option'] as const;
 
 export interface Config {
   /** 提交时英文和中文之间自动加空格 */
@@ -92,6 +98,10 @@ export interface Config {
   lastCommitTtlMs: number;
   /** macOS：段和候选都画在客户端自己的悬浮条里、应用里不放未确认文字的应用（bundle id），默认是终端 */
   panelApps: string[];
+  /** macOS：切换中英的键，段里段外都是它 */
+  macosToggleKey: (typeof MACOS_TOGGLE_KEYS)[number];
+  /** Emacs：切换中英的键（kbd 写法），没有段时绑在 ime-mode 里，段里也管用 */
+  emacsToggleKey: string;
   keymap: Required<Keymap>;
 }
 
@@ -154,6 +164,8 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
   undoWindowMs: 2000,
   lastCommitTtlMs: 60_000,
   panelApps: [...DEFAULT_PANEL_APPS],
+  macosToggleKey: 'shift',
+  emacsToggleKey: 'M-j',
   keymap: structuredClone(DEFAULT_KEYMAP) as Required<Keymap>,
 };
 
@@ -198,6 +210,8 @@ const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   undoWindowMs: inLimits('undoWindowMs'),
   lastCommitTtlMs: inLimits('lastCommitTtlMs'),
   panelApps: (v) => Array.isArray(v) && v.length <= 200 && v.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 256),
+  macosToggleKey: (v) => (MACOS_TOGGLE_KEYS as readonly unknown[]).includes(v),
+  emacsToggleKey: (v) => typeof v === 'string', // 是不是能用的键见 checkEmacsToggleKey，要说清楚哪里不对
   keymap: (v) =>
     typeof v === 'object' && v !== null && !Array.isArray(v)
     && Object.entries(v).every(([op, keys]) => Object.hasOwn(DEFAULT_KEYMAP, op) && Array.isArray(keys) && keys.every((k) => typeof k === 'string')),
@@ -260,6 +274,35 @@ function checkKeymap(base: Keymap, patch: Keymap): void {
       owner.set(c, op);
     }
   }
+}
+
+/**
+ * 当了切换键 Emacs 就没法用的键：前缀键（绑了以后 C-x、C-c、C-h 开头的全都按不了）、取消、M-x；
+ * C-i C-m C-[ 在终端里就是 TAB RET ESC；M-[ M-O 是终端里方向键的开头。
+ */
+const EMACS_NEEDS = new Set(['C-x', 'C-c', 'C-h', 'C-g', 'M-x', 'C-i', 'C-m', 'C-[', 'M-[', 'M-S-o']);
+
+/** 检查 Emacs 的切换键：写法、是不是 Emacs 离不开的、段里有没有别的用处；有问题抛 RangeError。 */
+function checkEmacsToggleKey(key: string, keymap: Required<Keymap>): void {
+  const c = canonicalKey(key);
+  if (c === null) throw new RangeError(key.trim().includes(' ') ? '只能填一个键' : `不认识的按键 ${key}`);
+  if (!/^(?:[ACMSs]-)*(?:[!-~]|SPC)$/.test(c) || !/[ACMs]-./.test(c)) {
+    throw new RangeError(`${key} 不行，要用 C- 或 M- 加一个字母、符号或 SPC`);
+  }
+  if (/S-(?:s-)?[^a-z]$/.test(c)) throw new RangeError(`${key} 按不出来：按住 Shift 打出的符号直接写，比如 M-!`);
+  if (EMACS_NEEDS.has(c)) throw new RangeError(`${key} 在 Emacs 里有别的用处，换了就没法用了`);
+  for (const [op, keys] of Object.entries(keymap) as [keyof Keymap, string[]][]) {
+    if (op !== 'toggleLang' && keys.some((k) => canonicalKey(k) === c)) throw new KeyConflictError(key, op);
+  }
+}
+
+/**
+ * 换过的切换键要和键位表对得上：同一个键在段里不能是别的操作。没换过的（M-j）不查：
+ * 以前就能把段里的 M-j 给别的操作，这时段里归那个操作，没有段时照样切换。
+ */
+function checkToggleAgainstKeymap(patch: ConfigPatch): void {
+  const key = patch.emacsToggleKey;
+  if (key !== undefined && key !== DEFAULT_CONFIG.emacsToggleKey) checkEmacsToggleKey(key, mergeConfig(patch).keymap);
 }
 
 /** 检查一份局部配置；不合法的项抛 RangeError。不认识的项也算错，免得拼错了没发现。 */
@@ -326,6 +369,13 @@ export class ConfigStore {
           console.error(`[remote-ime] 配置项 ${k} 不合法，已忽略`);
         }
       }
+      try {
+        checkToggleAgainstKeymap(patch);
+      } catch {
+        delete patch.emacsToggleKey;
+        ignored.push('emacsToggleKey');
+        console.error('[remote-ime] 配置项 emacsToggleKey 不合法，已忽略');
+      }
       // 2026-12-23 之前存的是整份名单：趁自带的名单还没变过，换成只存增减
       if (Array.isArray(p.panelApps)) this.save(patch);
     } catch {
@@ -365,6 +415,15 @@ export class ConfigStore {
       }
       if (Object.keys(km).length) next.keymap = km;
       else delete next.keymap;
+    }
+    try {
+      checkToggleAgainstKeymap(next);
+    } catch (err) {
+      // 改的是键位表：撞上的是切换键，不是表里的操作
+      if (err instanceof KeyConflictError && patch.emacsToggleKey === undefined) {
+        throw new RangeError(`${next.emacsToggleKey} 已经用作 Emacs 切换中英文的键了`);
+      }
+      throw err;
     }
     if (patch.panelApps) next.panelApps = applyPanelApps(panelAppsChange(patch.panelApps)); // 去掉重复的，自带的排前面
     for (const k of Object.keys(next) as (keyof Config)[]) {

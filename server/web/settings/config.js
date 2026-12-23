@@ -43,15 +43,18 @@ export function ConfigPage({ config, defaults, limits, server, apps, terminals, 
   });
   const number = (name) => ({ ...item(name), limits: limits[name] });
 
-  /** 键位表里的一个操作。和别的操作撞了键时，说清楚是哪个操作。 */
+  /** 存键位。和段里别的操作撞了键时，说清楚是哪个操作。 */
+  const saveKey = (patch) =>
+    save(patch).catch((err) => {
+      const other = OPS.find(([name]) => name === err.body?.conflict);
+      throw other ? new Error(`这个键已经用在“${other[1]}”上了`) : err;
+    });
+
+  /** 键位表里的一个操作。 */
   const keys = (op) => ({
     value: config.keymap[op],
     initial: defaults.keymap[op],
-    onSave: (value) =>
-      save({ keymap: { [op]: value } }).catch((err) => {
-        const other = OPS.find(([name]) => name === err.body?.conflict);
-        throw other ? new Error(`这个键已经用在“${other[1]}”上了`) : err;
-      }),
+    onSave: (value) => saveKey({ keymap: { [op]: value } }),
   });
 
   const [left, right] = config.lockMarks;
@@ -121,6 +124,25 @@ export function ConfigPage({ config, defaults, limits, server, apps, terminals, 
       <${TerminalsSection} apps=${apps} names=${terminals} ...${item('panelApps')} />
 
       <section>
+        <h2>切换中英文的键</h2>
+        <p class="hint">正在打一段和没在打的时候都是它，两个客户端各用各的。</p>
+        <${Choice}
+          label="macOS"
+          hint="单按一下：按下就松开，中间不按别的键。右 ⌘、右 ⌥ 要键盘拦截权限，没有时仍用单按 Shift"
+          options=${[['shift', 'Shift'], ['left-shift', '左 Shift'], ['right-shift', '右 Shift'], ['right-command', '右 ⌘'], ['right-option', '右 ⌥']]}
+          ...${item('macosToggleKey')}
+        />
+        <${TextField}
+          label="Emacs"
+          hint=${html`<code>C-</code> 或 <code>M-</code> 加一个键，比如 <code>C-t</code>。终端里的 Emacs 收不到 <code>C-;</code> 这类键。你的 Emacs 配置里绑了全局的 <code>ime-switch</code> 时，那一行也要改`}
+          size="8"
+          parse=${(text) => text.trim()}
+          ...${item('emacsToggleKey')}
+          onSave=${(value) => saveKey({ emacsToggleKey: value })}
+        />
+      </section>
+
+      <section>
         <h2>段里的按键</h2>
         <p class="hint">
           用 Emacs 的写法，几个键之间空一格。<code>C-</code> 是 Control，<code>M-</code> 是 Meta，<code>S-</code> 是 Shift；
@@ -138,7 +160,7 @@ export function ConfigPage({ config, defaults, limits, server, apps, terminals, 
           <${TextField}
             key=${op}
             label=${label}
-            hint=${op === 'toggleLang' && 'macOS 另外固定有单按 Shift。没有段时的切换键还不能在这里改'}
+            hint=${op === 'toggleLang' && '上面“切换中英文的键”在段里也管用，这里是另外加的'}
             size="16"
             show=${(list) => list.join(' ')}
             parse=${(text) => text.split(/\s+/).filter(Boolean)}

@@ -1294,6 +1294,52 @@
         (should (eq (lookup-key ime-mode-map "/") #'ignore))
         (should (eq (lookup-key ime-mode-map "`") #'ime-self-insert))))))
 
+(ert-deftest ime-test-toggle-key-follows-config ()
+  "设置页改了切换中英的键：没有段时和段里都跟着换；用户自己绑过的键不动，换不了就还用原来的。"
+  (let* ((orig ime-mode-map)
+         (ime-mode-map (copy-keymap orig))
+         (ime--toggle-key-bound "M-j"))
+    (setcdr (assq 'ime-mode minor-mode-map-alist) ime-mode-map)
+    (unwind-protect
+        (cl-flet ((config (key) (ime-test--server
+                                 `((type . "config")
+                                   (config . ((emacsToggleKey . ,key) ,@ime-test--config)))))
+                  (bound (key) (eq (lookup-key ime-mode-map (kbd key)) 'ime-switch)))
+          (ime-test--with
+            (ime-test--login)
+            (should (bound "M-j")) ; 旧服务端的配置里没有这一项
+            (config "C-t")
+            (should (eq (key-binding (kbd "C-t")) 'ime-switch))
+            (should-not (bound "M-j"))
+            ;; 段开着时改，马上认；键位表里的 M-j 照样能切换；各只发一次
+            (ime-test--type ?w)
+            (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+            (config "M-S-k")
+            (dolist (k '("M-K" "M-j"))
+              (should (eq (key-binding (kbd k)) 'ime-seg-key))
+              (let ((n (length ime-test--sent)))
+                (ime-test--key k)
+                (should (= (length ime-test--sent) (1+ n)))
+                (should (equal (alist-get 'op (ime-test--last)) "toggleLang"))
+                (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))))
+            (let ((n (length ime-test--sent)))
+              (ime-test--key "C-t")
+              (should (= (length ime-test--sent) n))) ; 换掉的键段里不再管用
+            ;; 图形界面里是 C-SPC，终端里是 C-@
+            (config "C-SPC")
+            (should (and (bound "C-SPC") (bound "C-@")))
+            (should-not (bound "M-K"))
+            ;; 用户自己绑过的键
+            (define-key ime-mode-map (kbd "C-t") #'ignore)
+            (config "C-t")
+            (should (eq (lookup-key ime-mode-map (kbd "C-t")) #'ignore))
+            (should (bound "C-SPC"))
+            (config "M-j")
+            (should (bound "M-j"))
+            (should-not (or (bound "C-SPC") (bound "C-@")))
+            (should (eq (lookup-key ime-mode-map (kbd "C-t")) #'ignore))))
+      (setcdr (assq 'ime-mode minor-mode-map-alist) orig))))
+
 (ert-deftest ime-test-commit-moves-point-of-left-window ()
   "切到别的窗口时提交的段：原来那个窗口的光标跟到上屏文字后面。"
   (ime-test--with

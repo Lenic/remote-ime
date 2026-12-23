@@ -5,8 +5,8 @@ import { describe, test } from 'node:test';
 
 import { UserStore } from '../../src/learn/store.ts';
 import {
-  checkConfig, checkPassword, ConfigStore, DEFAULT_CONFIG, DEFAULT_KEYMAP, DEFAULT_PANEL_APPS, hashPassword, hasPassword, Lockout,
-  parseClientMessage, ProtocolError, resumeOf, setPassword, verifyPassword, type Config, type SegResumeMsg,
+  checkConfig, checkPassword, ConfigStore, DEFAULT_CONFIG, DEFAULT_KEYMAP, DEFAULT_PANEL_APPS, hashPassword, hasPassword, KeyConflictError,
+  Lockout, MACOS_TOGGLE_KEYS, parseClientMessage, ProtocolError, resumeOf, setPassword, verifyPassword, type Config, type SegResumeMsg,
 } from '../../src/net/index.ts';
 
 const parse = (m: unknown) => parseClientMessage(JSON.stringify(m));
@@ -154,7 +154,10 @@ describe('配置', () => {
     assert.deepEqual(c.keymap.wordLeft, ['M-b']); // 按词左移；一个字一个字左移用 ←
     assert.deepEqual(c.keymap.left, ['<left>']);
     assert.deepEqual(c.keymap.undoLock, ['C-g', '<escape>']);
-    assert.deepEqual(c.keymap.toggleLang, ['M-j']); // 段里切换中英；macOS 另外认单按 Shift
+    assert.deepEqual(c.keymap.toggleLang, ['M-j']); // 段里切换中英
+    // 没有段时的切换键，两个客户端各一个
+    assert.equal(c.macosToggleKey, 'shift');
+    assert.equal(c.emacsToggleKey, 'M-j');
   });
 
   test('终端名单只存增减：以后自带的名单加了新的，改过名单的人也有', () => {
@@ -214,6 +217,47 @@ describe('配置', () => {
     assert.equal(store.setting('config'), undefined);
     assert.equal(seen.length, 5);
     sub.unsubscribe();
+    store.close();
+  });
+
+  test('Emacs 的切换键：哪些键不行、和段里的按键撞了怎么办；macOS 的只能从几个里选', () => {
+    const store = new UserStore(':memory:');
+    const cs = new ConfigStore(store);
+    const emacs = (key: string) => cs.set({ emacsToggleKey: key }).emacsToggleKey;
+    for (const ok of ['C-t', 'M-J', 'M-S-k', 'C-;', 'C-\\', 'C-SPC', 's-j', 'C-M-j', 'M--']) assert.equal(emacs(ok), ok);
+    for (const [bad, why] of [
+      ['', /不认识/], ['Shift', /不认识/], ['C-t M-j', /只能填一个键/],
+      ['j', /要用 C- 或 M-/], ['J', /要用 C- 或 M-/], ['S-SPC', /要用 C- 或 M-/], ['RET', /要用 C- 或 M-/], ['C-RET', /要用 C- 或 M-/], ['M-<left>', /要用 C- 或 M-/],
+      ['C-S-;', /按不出来/],
+      ['C-x', /别的用处/], ['C-c', /别的用处/], ['C-g', /别的用处/], ['M-x', /别的用处/], ['C-m', /别的用处/], ['M-[', /别的用处/], ['M-O', /别的用处/],
+    ] as const) assert.throws(() => emacs(bad), why, bad);
+    // 段里已经有别的用处的键
+    assert.throws(() => emacs('M-D'), (e: unknown) => e instanceof KeyConflictError && e.conflict === 'deleteWord');
+    // 反过来：键位表也不能用切换键，除非是段里的切换
+    emacs('C-t');
+    assert.throws(() => cs.set({ keymap: { right: ['C-t'] } }), /C-t 已经用作 Emacs 切换中英文的键了/);
+    assert.deepEqual(cs.set({ keymap: { toggleLang: ['C-t'] } }).keymap.toggleLang, ['C-t']);
+    assert.deepEqual(JSON.parse(store.setting('config')!), { emacsToggleKey: 'C-t', keymap: { toggleLang: ['C-t'] } });
+    // 默认的 M-j 不查：以前就能把段里的 M-j 给别的操作
+    cs.reset();
+    cs.set({ keymap: { toggleLang: [] } });
+    assert.deepEqual(cs.set({ keymap: { right: ['M-j'] } }).keymap.right, ['M-j']);
+    emacs('C-t');
+    assert.equal(emacs('M-j'), 'M-j', '能恢复默认');
+    // 存着的两项对不上（手改了数据库）：只丢掉切换键
+    store.setSetting('config', JSON.stringify({ emacsToggleKey: 'C-t', keymap: { right: ['C-t'] }, macosToggleKey: 'caps' }));
+    const orig = console.error;
+    console.error = () => {};
+    try {
+      const c = new ConfigStore(store).get();
+      assert.equal(c.emacsToggleKey, 'M-j');
+      assert.deepEqual(c.keymap.right, ['C-t']);
+      assert.equal(c.macosToggleKey, 'shift');
+    } finally {
+      console.error = orig;
+    }
+    for (const key of MACOS_TOGGLE_KEYS) assert.equal(cs.set({ macosToggleKey: key }).macosToggleKey, key);
+    assert.throws(() => cs.set({ macosToggleKey: 'control' as never }), /macosToggleKey/);
     store.close();
   });
 

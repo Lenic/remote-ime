@@ -21,19 +21,21 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
         Ime.shared.activeController = self
         let f = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if event.type == .flagsChanged {
-            // 单按 Shift 切换中英（修饰键变化不吃掉，应用照常收到）
+            // 单按 Shift（或设置页选的别的键）切换中英（修饰键变化不吃掉，应用照常收到）
             var m: KeyMods = []
             if f.contains(.shift) { m.insert(.shift) }
             if f.contains(.control) { m.insert(.control) }
             if f.contains(.option) { m.insert(.option) }
             if f.contains(.command) { m.insert(.command) }
             if f.contains(.function) { m.insert(.control) } // fn 也算别的修饰键
-            if Ime.shared.shiftTap.flagsChanged(m) { Ime.shared.client.toggleLang() }
+            let at = event.timestamp > 0 ? event.timestamp : ProcessInfo.processInfo.systemUptime
+            Ime.shared.modifierTap.key = Ime.shared.toggleKey
+            if Ime.shared.modifierTap.flagsChanged(m, keyCode: event.keyCode, at: at) { Ime.shared.client.toggleLang() }
             return false
         }
         guard event.type == .keyDown else { return false }
         Ime.shared.keyTap.imeSawKey()
-        Ime.shared.shiftTap.keyDown()
+        Ime.shared.modifierTap.keyDown()
         Ime.shared.pages.keyPressed()
         var mods: KeyMods = []
         if f.contains(.shift) { mods.insert(.shift) }

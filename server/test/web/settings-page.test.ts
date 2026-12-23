@@ -136,6 +136,13 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.fill(field('停下打字多久出候选'), '0.3');
     assert.equal((await pushed()).candidateDelayMs, 300);
 
+    await click(`${row('macOS')} button`, '右 ⌘');
+    assert.equal((await pushed()).macosToggleKey, 'right-command');
+    await page.fill(field('Emacs'), ' C-t ');
+    assert.equal((await pushed()).emacsToggleKey, 'C-t');
+    await click(`${row('Emacs')} button`, '恢复默认');
+    assert.equal((await pushed()).emacsToggleKey, 'M-j');
+
     await page.fill(field('提交整段'), 'RET  C-j');
     assert.deepEqual((await pushed()).keymap.commit, ['RET', 'C-j']);
     s.close();
@@ -442,6 +449,9 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.waitFor(`${textOf(`${row('右移一个字')} .error`)} === '这个键已经用在“左移到词首”上了'`);
     await page.fill(field('左移一个字'), 'b');
     await page.waitFor(`${textOf(`${row('左移一个字')} .error`)}?.includes('要用来打字')`);
+    await page.fill(field('Emacs'), 'C-f');
+    await page.waitFor(`${textOf(`${row('Emacs')} .error`)} === '这个键已经用在“下一个候选”上了'`);
+    assert.equal(ts.config.get().emacsToggleKey, 'M-j');
     assert.equal(ts.config.get().perPage, 5);
     assert.deepEqual(ts.config.get().keymap.right, ['M-f', '<right>']);
     await shots('errors');

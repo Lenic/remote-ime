@@ -13,8 +13,10 @@ final class Ime {
     let panel = CandidatePanel(activeGlass: Settings.activeGlass)
     /// 键盘拦截：有段时截下 ⌘ ⌥ ⌃ 组合键，M- 才能用 ⌘
     let keyTap = KeyTap()
-    /// 认单按 Shift
-    var shiftTap = ShiftTap()
+    /// 认单按切换中英的键
+    var modifierTap = ModifierTap()
+    /// 现在用哪个键切换中英：设置页选的，要键盘拦截而拦截没在跑时是单按 Shift
+    var toggleKey: ToggleKey { client.config.toggleKey.usable(tapWorking: keyTap.working) }
     /// 浏览器里现在在哪个网站上：什么时候读、怎么读
     let pages: PageTracker
     private let browserPages: BrowserPages
@@ -66,8 +68,9 @@ final class Ime {
         }
         browserPages.onChange = { [weak self] in self?.pages.changed() }
         // 点了鼠标：光标可能挪到别处了，上次提交的那段不再当上下文（全局监听，不要权限；第 0 步实测每个应用都记得到）
-        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             self?.client.cursorMoved()
+            self?.modifierTap.sawOther(at: event.timestamp) // 按着 Shift 点鼠标（选文字）不算单按
         }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.menu = NSMenu()
@@ -76,6 +79,9 @@ final class Ime {
         updateStatusItem()
         keyTap.hasSegment = { [weak self] in self?.client.hasSegment ?? false }
         keyTap.onKey = { [weak self] in self?.client.handleIntercepted($0) ?? false }
+        // 单按右 ⌘、右 ⌥ 切换时，要知道中间有没有按别的键；别的切换键用不着，不看
+        keyTap.watchKeys = { [weak self] in self?.toggleKey.needsTap ?? false }
+        keyTap.onSeen = { [weak self] in self?.modifierTap.sawOther(at: $0) }
         // 拦截开着时 M- 按配置 macosMeta（默认 ⌘）；没开时自动改用 ⌥
         keyTap.onStatus = { [weak self] s in
             guard let self = self else { return }
@@ -154,6 +160,7 @@ final class Ime {
         lines.append(keyTapLine)
         if let help = keyTapHelp { lines.append(help) }
         lines += ["现在：\(Ime.label(client.shownLang, client.link))"]
+        if let toggle = toggleKeyLine { lines.append(toggle) }
         if let page = page { lines.append(PageFinder.menuLine(page)) }
         for line in lines {
             let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")
@@ -195,6 +202,14 @@ final class Ime {
         case .deaf: return "键盘拦截：收不到按键，M- 是 ⌥"
         case .notStarted, .stopped: return "键盘拦截：没开，M- 是 ⌥"
         }
+    }
+
+    /// 切换键换过时多一行：现在用的是哪个。
+    var toggleKeyLine: String? {
+        let chosen = client.config.toggleKey
+        if chosen == .shift { return nil }
+        let line = "切换中英：单按 \(toggleKey.label)"
+        return toggleKey == chosen ? line : "\(line)（\(chosen.label) 要键盘拦截）"
     }
 
     /// 拦截没开成时多一行：缺哪个权限、怎么办。

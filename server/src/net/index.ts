@@ -2,7 +2,7 @@
 
 export { checkPassword, hashPassword, hasPassword, Lockout, MIN_PASSWORD_LENGTH, setPassword, verifyPassword, type LockoutOptions } from './auth.ts';
 export { handleApi, SESSION_TTL_MS, WebSessions, type ApiDeps } from './api.ts';
-export { BAR_SKINS, BUILTIN_TERMINALS, canonicalKey, checkConfig, CONFIG_LIMITS, ConfigStore, DEFAULT_CONFIG, DEFAULT_KEYMAP, DEFAULT_PANEL_APPS, KeyConflictError, mergeConfig, segmentOptions, type Config, type ConfigPatch, type Keymap } from './config.ts';
+export { BAR_SKINS, BUILTIN_TERMINALS, canonicalKey, checkConfig, CONFIG_LIMITS, ConfigStore, DEFAULT_CONFIG, DEFAULT_KEYMAP, DEFAULT_PANEL_APPS, KeyConflictError, MACOS_TOGGLE_KEYS, mergeConfig, segmentOptions, type Config, type ConfigPatch, type Keymap } from './config.ts';
 export { checkHost, checkSameOrigin, isLoopback } from './origin.ts';
 export * from './protocol.ts';
 export {

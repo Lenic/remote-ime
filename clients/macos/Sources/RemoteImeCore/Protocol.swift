@@ -115,6 +115,10 @@ public struct Config: Decodable, Equatable, Sendable {
     public var lastCommitTtlMs = 60_000
     /// 段画在自己的悬浮条里的应用（bundle id），默认是终端
     public var panelApps = Config.defaultPanelApps
+    /// 切换中英的键（ToggleKey 的 rawValue），旧服务端没有这一项
+    public var macosToggleKey = "shift"
+    /// 不认识的值（服务端比客户端新）按单按 Shift 算
+    public var toggleKey: ToggleKey { ToggleKey(rawValue: macosToggleKey) ?? .shift }
     /// 段内操作 → 按键（Emacs 的 kbd 写法）
     public var keymap: [String: [String]] = Config.defaultKeymap
 
@@ -146,7 +150,7 @@ public struct Config: Decodable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case autoSpace, candidateDelayMs, barOrientation, barSkin, englishKey, endPunct, doubleCancelMs, contextChars, macosMeta, perPage, separator, lockMarks
-        case heartbeatMs, heartbeatMisses, keyTimeoutMs, undoWindowMs, lastCommitTtlMs, panelApps, keymap
+        case heartbeatMs, heartbeatMisses, keyTimeoutMs, undoWindowMs, lastCommitTtlMs, panelApps, macosToggleKey, keymap
     }
 
     public init(from decoder: Decoder) throws {
@@ -172,6 +176,7 @@ public struct Config: Decodable, Equatable, Sendable {
         undoWindowMs = v(.undoWindowMs, d.undoWindowMs)
         lastCommitTtlMs = v(.lastCommitTtlMs, d.lastCommitTtlMs)
         panelApps = v(.panelApps, d.panelApps)
+        macosToggleKey = v(.macosToggleKey, d.macosToggleKey)
         // 键位表按操作叠在默认值上（服务端下发的是完整的，这里只是兜底）
         keymap = Config.defaultKeymap.merging(v(.keymap, [String: [String]]())) { _, new in new }
     }
