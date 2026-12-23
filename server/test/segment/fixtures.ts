@@ -6,7 +6,7 @@ import { after } from 'node:test';
 
 import { SentenceDecoder } from '../../src/engine/decoder.ts';
 import type { PairTable } from '../../src/engine/shuangpin.ts';
-import { SysDict, type Entry, type Lexicon } from '../../src/engine/sysdict.ts';
+import { SysDict, type Completion, type Entry, type Lexicon } from '../../src/engine/sysdict.ts';
 import { Learner } from '../../src/learn/learner.ts';
 import { UserStore } from '../../src/learn/store.ts';
 import { Segment, type DeletedWord, type SegmentDeps, type SegmentOptions, type SegmentResult, type SegmentStart, type SegmentState } from '../../src/segment/index.ts';
@@ -63,6 +63,9 @@ export class HidingLexicon implements Lexicon {
   }
   lookup(pairs: readonly string[], limit: number): readonly Entry[] {
     return this.inner.lookup(pairs, limit + this.hidden.size).filter((e) => !this.hidden.has(e.text)).slice(0, limit);
+  }
+  complete(pairs: readonly string[], limit: number, nextKey?: string): readonly Completion[] {
+    return dict.complete(pairs, limit + this.hidden.size, nextKey).filter((e) => !this.hidden.has(e.text)).slice(0, limit);
   }
 }
 

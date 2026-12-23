@@ -654,7 +654,7 @@ export class ImeClient {
     if (name === TOGGLE_KEY) return op('toggleLang');
     const bound = this.opOf(name);
     if (bound === 'undoLock') {
-      // 只是取消英文候选的高亮、收起英文候选的那一下，不算连按两次
+      // 只是取消候选的高亮、收起英文候选的那一下（dismiss），不算连按两次
       if (this.seg!.state.candidates?.dismiss) {
         this.lastUndoLockAt = -Infinity;
         return op('undoLock');

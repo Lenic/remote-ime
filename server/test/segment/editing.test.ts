@@ -125,6 +125,7 @@ describe('5.2 段内按键：候选高亮和翻页', () => {
   test('候选条没显示时 C-f、M-n 不起作用', () => {
     const { seg } = make();
     type(seg, 'woxihr');
+    seg.op({ op: 'undoLock' }); // 收起段尾的候选
     seg.op({ op: 'candNext' });
     seg.op({ op: 'pageNext' });
     assert.equal(view(seg), '我·喜欢|');

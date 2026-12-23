@@ -152,7 +152,7 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
         }
         c.setMarkedText(s, selectionRange: NSRange(location: m.cursor, length: 0), replacementRange: Self.notFound)
         caretIndex = min(m.cursor, max(0, s.length - 1))
-        // 候选条：中文候选放在光标处那个字下面，英文候选放在正在打的词的词头下面。
+        // 候选条：光标右边有字时放在那个字下面，边打边出的（英文、段尾的中文）放在正在打的词的词头下面。
         // 光标在段尾时光标处没有字，问了应用多半给零（候选条就跑到屏幕左下角），所以不能直接拿 m.cursor 去问
         if let payload = Display.barPayload(state, config: config) {
             let last = max(0, s.length - 1)

@@ -125,6 +125,18 @@ final class E2ETests: XCTestCase {
         XCTAssertEqual(client.segmentState?.units.count, 5)
         press("C-g C-g")
 
+        // 段尾的中文候选：默认不高亮，数字选（往后猜的词把没打的音节补上），C-g 撤回，再打数字就是数字
+        press("n i")
+        XCTAssertEqual(client.segmentState?.candidates?.highlight, -1)
+        XCTAssertEqual(client.segmentState?.candidates?.items.first?.text, "你好")
+        press("1")
+        XCTAssertEqual(owner.shown, "你好")
+        XCTAssertNil(client.segmentState?.candidates)
+        press("C-g 1")
+        XCTAssertEqual(client.segmentState?.units.map(\.text), ["你", "1"])
+        press("C-g C-g")
+        XCTAssertFalse(client.hasSegment)
+
         // 英文候选：数字选，空格是空格，收起候选的 C-g 不算连按
         press("` g i t")
         XCTAssertEqual(client.segmentState?.candidates?.items.map(\.text), ["GitHub", "GitLab", "GitHub Actions"])

@@ -238,3 +238,49 @@ describe('候选', () => {
     assert.deepEqual(d.candidates(3), []);
   });
 });
+
+describe('段尾候选', () => {
+  const texts = (d: SentenceDecoder, slots = 3, pending = '') => d.tailCandidates(slots, pending).map((c) => c.text);
+
+  test('以光标结尾的词按整句分数排，去掉和显示一样的，单字在后', () => {
+    const d = decoder('woxihr');
+    assert.equal(d.decode().text, '我喜欢');
+    const c = d.tailCandidates(3);
+    assert.deepEqual(c.map((x) => [x.text, x.kind, x.start, x.end]), [['西环', 'word', 1, 3], ['换', 'char', 2, 3]]);
+    // 分数是接上这个词的整句分数，和锁定它以后重算的整句一样
+    d.lock({ start: 1, end: 3, text: '西环' });
+    assert.ok(Math.abs(d.decode().weight - c[0]!.score) < 1e-9);
+  });
+
+  test('左边的文字影响排序', () => {
+    const d = decoder('qi', { '天|起': 20 });
+    d.setContext('今天');
+    assert.equal(d.decode().text, '起');
+    assert.deepEqual(texts(d), ['气']);
+  });
+
+  test('词不够时往后猜，够了就不猜；猜的词带着没打的音节', () => {
+    const c = decoder('ni').tailCandidates(3);
+    assert.deepEqual(c, [{ text: '你好', start: 0, end: 2, rest: ['hk'], kind: 'guess', score: c[0]!.score }]);
+    assert.deepEqual(texts(decoder('xi')), ['喜欢', '西环', '西']);
+    assert.deepEqual(texts(decoder('xi'), 1), ['喜欢', '西']);
+    assert.deepEqual(texts(decoder('woxihr'), 1), ['西环', '换']);
+    assert.deepEqual(texts(decoder('vhsj')), ['张三丰', '三分']);
+  });
+
+  test('下一个音节打了一个键：猜的词要对得上', () => {
+    assert.deepEqual(texts(decoder('vh')), ['张三', '张三丰']);
+    assert.deepEqual(texts(decoder('vh'), 3, 's'), ['张三', '张三丰']);
+    assert.deepEqual(texts(decoder('vh'), 3, 'f'), []);
+  });
+
+  test('不越过锁定段，刚锁定的后面什么都没有；不合法的两键后面也没有', () => {
+    const d = decoder('nihkxi');
+    d.lock({ start: 1, end: 2, text: '好' });
+    assert.ok(d.tailCandidates(3).every((c) => c.start === 2));
+    d.lock({ start: 2, end: 3, text: '西' });
+    assert.deepEqual(texts(d), []);
+    assert.deepEqual(texts(decoder('nizz')), []);
+    assert.deepEqual(texts(decoder('')), []);
+  });
+});

@@ -59,7 +59,7 @@ describe('命令行模拟客户端', () => {
       await press(c, ...keys('vhsjfg'));
       assert.equal(view(c), '张三·风|'); // 整段正好是一个系统词时照 librime 拆开（架构 4.2）
       const bar = () => c.seg?.state.candidates ?? null;
-      assert.equal(bar(), null);
+      assert.equal(bar()!.highlight, -1); // 段尾边打边出的，默认不高亮
       await press(c, 'M-b');
       const k = bar()!.items.findIndex((x) => x.text === '丰');
       assert.ok(k >= 0);
@@ -74,6 +74,25 @@ describe('命令行模拟客户端', () => {
       assert.equal(c.doc, '张三丰ok ');
       await press(c, 'C-\\');
       assert.equal(c.mode, 'zh');
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('段尾边打边出的候选：数字直接选，往后猜的词把没打的音节补上；C-g 撤回后数字就是数字；连按两次照样取消', async () => {
+    const c = await connected();
+    try {
+      await press(c, ...keys('ni'));
+      assert.equal(c.seg!.state.candidates!.items[0]!.text, '你好');
+      await press(c, '1');
+      assert.equal(view(c), '[你][好]|');
+      assert.equal(c.seg!.state.candidates, null);
+      await press(c, 'C-g', '2');
+      assert.equal(view(c), '你2|');
+      await press(c, ...keys('wo'));
+      assert.ok(c.seg!.state.candidates);
+      await press(c, 'C-g', 'C-g');
+      assert.equal(c.seg, null);
     } finally {
       c.stop();
     }

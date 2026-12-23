@@ -196,6 +196,27 @@ final class DisplayTests: XCTestCase {
         XCTAssertEqual(index(locked, 4, english: true), 3, "‹你›git")
         XCTAssertEqual(index(en("git"), 3, english: true, style: .segment), 1, "‹git›")
     }
+
+    /// 段尾的中文候选对着显示的最后一个词的词首，不越界；高亮了（带 dismiss）也不挪地方。
+    func testBarIndexAtTail() {
+        func hz(_ s: String, sep: Bool? = nil, lock: Int? = nil) -> RemoteImeCore.Unit {
+            Unit(kind: "hanzi", text: s, keys: "xx", lockId: lock, lockStart: lock == nil ? nil : true, sep: sep)
+        }
+        func index(_ units: [RemoteImeCore.Unit], highlight: Int = -1, style: LockStyle = .default) -> Int {
+            let bar = CandidateBar(items: [CandidateItem(text: "x")], highlight: highlight, dismiss: highlight >= 0 ? true : nil)
+            return Display.marked(SegmentState(units: units, cursor: units.count, candidates: bar), config: Config(), style: style).barIndex
+        }
+        let words = [hz("我"), hz("喜", sep: true), hz("欢")]
+        let half = Unit(kind: "pending", text: "n")
+        XCTAssertEqual(index([hz("你")]), 0)
+        XCTAssertEqual(index(words), 2, "我ˌ喜欢：对着喜")
+        XCTAssertEqual(index(words, highlight: 0), 2)
+        XCTAssertEqual(index(words + [half]), 2, "打了一半的键不算")
+        XCTAssertEqual(index([Unit(kind: "punct", text: "，"), hz("你"), half]), 1, "标点后面")
+        XCTAssertEqual(index([Unit(kind: "en", text: "2"), hz("月")]), 1, "数字后面")
+        XCTAssertEqual(index([hz("我", lock: 1), hz("你", sep: true)]), 3, "‹我›你")
+        XCTAssertEqual(index(words, style: .segment), 3, "‹我ˌ喜欢›")
+    }
 }
 
 final class ProtocolTests: XCTestCase {

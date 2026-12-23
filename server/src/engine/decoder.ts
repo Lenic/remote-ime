@@ -33,6 +33,16 @@ export const DEFAULT_DECODER_OPTIONS: Readonly<DecoderOptions> = { maxHomophones
 export const CANDIDATE_WORDS_PER_LENGTH = 8;
 export const CANDIDATE_CHARS = 16;
 
+/** 段尾往后猜的词：最多从光标左边几个音节猜起，每个起点取几个词来打分。 */
+export const GUESS_TYPED_SYLLABLES = 4;
+export const GUESS_WORDS = 30;
+/**
+ * 往后猜时语法模型分数的权重。读音还没打出来，候选之间差得远，照整句的权重算，
+ * 少见的固定搭配会压过常用词：三份语料上，锁定后只打一个音节，前三个里猜中的比例从 0（不看上下文）到 1 之间，
+ * 0.3 最高或并列最高。
+ */
+export const GUESS_GRAMMAR_WEIGHT = 0.3;
+
 /** 不合法两键原样显示时的分数：比任何词都低得多，有别的路就不走它。 */
 export const RAW_PAIR_WEIGHT = -100;
 
@@ -61,7 +71,8 @@ export interface Decoded {
   weight: number;
 }
 
-export type CandidateKind = 'longest' | 'word' | 'char';
+/** guess：段尾往后猜的词，比打出来的音节长 */
+export type CandidateKind = 'longest' | 'word' | 'char' | 'guess';
 
 export interface Candidate {
   text: string;
@@ -71,6 +82,8 @@ export interface Candidate {
   /** 以它开头、把候选范围剩下的编码整段解码的最好分数（含左侧上下文） */
   score: number;
   kind: CandidateKind;
+  /** guess：还没打的那几个音节的两键，选中后接在段尾；end 算上它们，会超出段尾 */
+  rest?: readonly string[];
 }
 
 interface Line {
@@ -424,5 +437,49 @@ export class SentenceDecoder {
     const words = others.filter((c) => c.kind === 'word').sort(byScore);
     const chars = others.filter((c) => c.kind === 'char').sort(byScore);
     return [{ ...longest!, kind: 'longest' }, ...words, ...chars];
+  }
+
+  /**
+   * 光标在段尾时的候选（需求第 6 节），词在前、单字在后，各按分数排：
+   * - 以光标结尾、不越过上一个锁定段的词和单字。分数 = 前面最好的一句接上它的整句分数，
+   *   词格里每个位置的前几条部分句子已经算好，只多算最后这一步。和现在显示的一样的不出，它已经在段里了。
+   * - 这样的词不够 slots 个时，用往后猜的词补：以光标左边几个音节开头、比它们长的词。
+   *   pending 是已经打了的下一个音节的第一个键，猜的词要和它对得上。
+   */
+  tailCandidates(slots: number, pending = ''): Candidate[] {
+    const cur = this.decode();
+    const n = this.codes.length;
+    const from = Math.max(0, ...this.spans.map((s) => s.end));
+    const words: Candidate[] = [];
+    const chars: Candidate[] = [];
+    const guesses: Candidate[] = [];
+    const score = (i: number, text: string, weight: number, grammar: (q: readonly [number, number]) => number) =>
+      Math.max(...this.tops[i]!.map((l) => l.weight + weight + grammar(this.query(this.contextOf(l, this.preceding), text)) + this.bonus(l, text)));
+    /** 从段尾往左 max 个音节以内、能接在前面的起点；碰到不合法的两键就停 */
+    const starts = (max: number) => {
+      const out: number[] = [];
+      for (let i = n - 1; i >= Math.max(from, n - max) && this.lexicon.pairs.has(this.codes[i]!); i--) if (this.tops[i]?.length) out.push(i);
+      return out;
+    };
+    for (const i of starts(this.lexicon.maxSyllables)) {
+      const shown = cur.units.slice(i).join('');
+      const one = i === n - 1;
+      for (const e of this.lexiconLookup(i, n, one ? CANDIDATE_CHARS : CANDIDATE_WORDS_PER_LENGTH)) {
+        if (e.text === shown) continue;
+        (one ? chars : words).push({ text: e.text, start: i, end: n, score: score(i, e.text, e.weight, (q) => q[1]), kind: one ? 'char' : 'word' });
+      }
+    }
+    if (words.length < slots && this.lexicon.complete) {
+      for (const i of starts(GUESS_TYPED_SYLLABLES)) {
+        for (const e of this.lexicon.complete(this.codes.slice(i), GUESS_WORDS, pending)) {
+          guesses.push({
+            text: e.text, start: i, end: n + e.rest.length, rest: e.rest, kind: 'guess',
+            score: score(i, e.text, e.weight, (q) => GUESS_GRAMMAR_WEIGHT * q[0]),
+          });
+        }
+      }
+    }
+    const byScore = (a: Candidate, b: Candidate) => b.score - a.score;
+    return [...words.sort(byScore), ...guesses.sort(byScore).slice(0, Math.max(0, slots - words.length)), ...chars.sort(byScore)];
   }
 }

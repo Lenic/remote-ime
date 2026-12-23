@@ -104,7 +104,17 @@
 
 (ert-deftest ime-e2e-candidates ()
   (ime-e2e--with
+    ;; 在段尾边打边出，默认不高亮；数字直接选，选完收起，C-g 撤回
     (ime-e2e--press "w o x i h r")
+    (should (string-prefix-p "[wo xi hr |]" (substring-no-properties ime--shown-candidates)))
+    (should (equal (alist-get 'highlight (alist-get 'candidates (plist-get ime--seg :state))) -1))
+    (should-not (cl-loop for i below (length ime--shown-candidates)
+                         thereis (eq (get-text-property i 'face ime--shown-candidates) 'ime-candidate-highlight-face)))
+    (ime-e2e--press "1")
+    (should-not (equal (ime-e2e--shown) "我喜欢"))
+    (should-not ime--shown-candidates)
+    (ime-e2e--press "C-g")
+    (should (equal (ime-e2e--shown) "我喜欢"))
     (should-not ime--shown-candidates)
     ;; M-b 左移一个词，← 左移一个字
     (ime-e2e--press "M-b")

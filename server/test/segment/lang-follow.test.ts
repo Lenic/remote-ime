@@ -289,11 +289,18 @@ test('随机按键：规则处处成立', () => {
         const ch = keys[rnd(keys.length)]!;
         const r = type(s, ch);
         if (r.type !== 'state') break;
-        if (before.candidates && /[ 1-3]/.test(ch)) {
+        const bar = before.candidates;
+        if (bar?.highlight === -1 && /[1-3]/.test(ch) && Number(ch) <= bar.items.length) {
+          // 段尾边打边出的：选了往后猜的词，段会变长
+          assert.ok(!r.state.units.some((u) => u.text === ch && !before.units.some((b) => b.text === ch)), '数字没有打进段里');
+          assert.equal(r.state.cursor, r.state.units.length);
+          assert.equal(r.state.lang, 'zh');
+          picked++;
+        } else if (bar && bar.highlight >= 0 && /[ 1-3]/.test(ch)) {
           // 候选条显示着：段里的单元个数不变，没有多出字符
           assert.equal(r.state.units.length, before.units.length);
           // 候选不到 3 个时按 3 不起作用，中英文也不变
-          assert.equal(r.state.lang, Number(ch) > before.candidates.items.length ? before.lang : 'zh');
+          assert.equal(r.state.lang, Number(ch) > bar.items.length ? before.lang : 'zh');
           picked++;
         } else if (/[1-3]/.test(ch)) {
           assert.equal(r.state.units.length, before.units.length + 1);

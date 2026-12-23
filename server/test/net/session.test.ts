@@ -102,6 +102,22 @@ describe('会话', () => {
     }
   });
 
+  test('段尾的中文候选跟着配置 chineseCandidates 开关，光标左移后的不受影响', () => {
+    const send = driver(make());
+    send({ type: 'seg.start', segId: 'on' });
+    const bar = stateOf(typeKeys(send, 'on', 'ni')).candidates;
+    assert.equal(bar?.items[0]?.text, '你好');
+    assert.equal(bar?.highlight, -1);
+    tc.config.set({ chineseCandidates: false });
+    try {
+      send({ type: 'seg.start', segId: 'off' });
+      assert.equal(stateOf(typeKeys(send, 'off', 'ni')).candidates, null);
+      assert.ok(stateOf(send({ type: 'seg.op', segId: 'off', op: 'left' })).candidates);
+    } finally {
+      tc.config.set({ chineseCandidates: true });
+    }
+  });
+
   test('反引号开的英文段带引导符（配置 englishKey），重建后还在；段尾空格提交时上屏文字和学习都不含它', () => {
     tc.config.set({ englishKey: '\\' });
     try {

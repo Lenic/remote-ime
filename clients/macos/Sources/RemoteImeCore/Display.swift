@@ -65,7 +65,7 @@ public enum Display {
         var runs: [MarkedText.Run] = []
         var cursor: Int?
         var barIndex: Int?
-        let wordStart = englishWordStart(state)
+        let wordStart = typingWordStart(state)
         var pos = 0
         // 每段的“样式键”：没锁定是 nil，锁定是 lockId；同一个键的相邻部分并在一起
         var runKey: Int?? = .none
@@ -118,13 +118,24 @@ public enum Display {
         return MarkedText(text: text, runs: runs, cursor: end, barIndex: barIndex ?? end, clauses: style == .thick)
     }
 
-    /// 出着英文候选时，光标左边正在打的那个词从第几个单元开始；没出英文候选时是 nil。
-    /// 只有英文候选带 dismiss（docs/architecture.md 4.5）。
-    private static func englishWordStart(_ state: SegmentState) -> Int? {
-        guard state.candidates?.dismiss == true else { return nil }
+    /// 出着边打边出的候选（英文候选，或在段尾打中文）时，光标左边正在打的那个词从第几个单元开始；
+    /// 出的是光标右边那个字的候选、或者没有候选时是 nil。
+    private static func typingWordStart(_ state: SegmentState) -> Int? {
+        guard let bar = state.candidates else { return nil }
         let units = state.units
-        var i = min(max(state.cursor, 0), units.count)
-        let end = i
+        let end = min(max(state.cursor, 0), units.count)
+        guard end > 0 else { return nil }
+        if units[end - 1].kind != "en" {
+            // 段尾的中文候选：光标右边没有字，对着显示的最后一个词的词首；打了一半的键跳过，算它前面的词
+            guard end == units.count else { return nil }
+            var i = end - 1
+            if units[i].kind == "pending" && i > 0 { i -= 1 }
+            while i > 0, units[i].sep != true, ["hanzi", "raw"].contains(units[i - 1].kind) { i -= 1 }
+            return i
+        }
+        // 光标左边是英文、右边是汉字时，只有英文候选带 dismiss（docs/architecture.md 4.5）
+        guard bar.dismiss == true else { return nil }
+        var i = end
         while i > 0, units[i - 1].kind == "en",
               units[i - 1].text.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "'") }) { i -= 1 }
         return i < end ? i : nil

@@ -48,7 +48,7 @@ public struct CandidateItem: Codable, Equatable, Sendable {
     }
 }
 
-/// 候选条：当前页的候选、第几页（从 0 开始）、一共几页、高亮第几个（从 0 开始，-1 是没有高亮：英文候选默认不高亮）。
+/// 候选条：当前页的候选、第几页（从 0 开始）、一共几页、高亮第几个（从 0 开始，-1 是没有高亮：边打边出的候选默认不高亮）。
 public struct CandidateBar: Codable, Equatable, Sendable {
     public var items: [CandidateItem]
     public var page: Int
