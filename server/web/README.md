@@ -58,7 +58,7 @@ server/web/
 
 1. 浏览器读到 `<script type="module" src="settings/app.js">`，去取 `app.js`。
 2. `app.js` 开头 `import` 了 `../vendor/preact-htm.js`、`./api.js`、`./apps.js`、`./config.js`、`./login.js`，浏览器接着去取，取到的文件里再有 `import` 就再取，每个文件只取一次。
-3. 全取到了才开始执行，最后一行 `render(…, document.body)` 把页面画出来。
+3. 全取到了才开始执行，最后两行去掉 `settings.html` 里那句“没有加载完整”，再用 `render(…, document.body)` 把页面画出来。
 
 **`vendor/preact-htm.js` 在哪**：仓库里没有这个文件。它是 npm 的 `htm` 包里现成的 `preact/standalone.module.js`，Preact、它的 hooks 和 htm 合在一起，13 KB。`pnpm install` 装好后，服务端（`server/src/net/web.ts`）把这个地址对应到 `node_modules` 里的那个文件。不从外面的 CDN 取，断网也能用。
 

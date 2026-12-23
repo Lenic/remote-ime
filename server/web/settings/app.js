@@ -106,4 +106,5 @@ function App() {
   `;
 }
 
+document.body.replaceChildren(); // 去掉 settings.html 里“没有加载完整”那一句
 render(html`<${App} />`, document.body);
