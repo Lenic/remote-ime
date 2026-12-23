@@ -136,7 +136,7 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.fill(field('停下打字多久出候选'), '0.3');
     assert.equal((await pushed()).candidateDelayMs, 300);
 
-    await click(`${row('macOS')} button`, '右 ⌘');
+    await page.eval(`(() => { const e = document.querySelector('${row('macOS')} select'); e.value = 'right-command'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     assert.equal((await pushed()).macosToggleKey, 'right-command');
     await page.fill(field('Emacs'), ' C-t ');
     assert.equal((await pushed()).emacsToggleKey, 'C-t');

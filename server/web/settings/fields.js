@@ -85,6 +85,19 @@ export function Choice({ options, ...props }) {
   `;
 }
 
+/** 几选一，选项多、排成一排放不下时用下拉框。options 同上。 */
+export function Select({ options, ...props }) {
+  return html`
+    <${Row} ...${props}>
+      ${(save) => html`
+        <select aria-label=${props.label} value=${props.value} onChange=${(e) => save(e.currentTarget.value)}>
+          ${options.map(([v, text]) => html`<option key=${v} value=${v}>${text}</option>`)}
+        </select>
+      `}
+    <//>
+  `;
+}
+
 /** 几个里选任意个。options 是值的列表，存的时候按这里的顺序。 */
 export function Several({ options, ...props }) {
   const flip = (v) => options.filter((o) => (o === v) !== props.value.includes(o));

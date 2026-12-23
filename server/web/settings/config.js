@@ -3,7 +3,7 @@
 import { html } from '../vendor/preact-htm.js';
 import { AppsSection, SitesSection, TerminalsSection } from './apps.js';
 import { CloudSection } from './cloud.js';
-import { Choice, NumberField, Several, TextField, Toggle } from './fields.js';
+import { Choice, NumberField, Select, Several, TextField, Toggle } from './fields.js';
 import { TransferSection } from './transfer.js';
 import { WordsSection } from './words.js';
 
@@ -126,10 +126,10 @@ export function ConfigPage({ config, defaults, limits, server, apps, terminals, 
       <section>
         <h2>切换中英文的键</h2>
         <p class="hint">正在打一段和没在打的时候都是它，两个客户端各用各的。</p>
-        <${Choice}
+        <${Select}
           label="macOS"
           hint="单按一下：按下就松开，中间不按别的键。右 ⌘、右 ⌥ 要键盘拦截权限，没有时仍用单按 Shift"
-          options=${[['shift', 'Shift'], ['left-shift', '左 Shift'], ['right-shift', '右 Shift'], ['right-command', '右 ⌘'], ['right-option', '右 ⌥']]}
+          options=${[['shift', 'Shift（左右都行）'], ['left-shift', '左 Shift'], ['right-shift', '右 Shift'], ['right-command', '右 ⌘'], ['right-option', '右 ⌥']]}
           ...${item('macosToggleKey')}
         />
         <${TextField}
