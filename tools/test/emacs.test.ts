@@ -4,13 +4,15 @@
 //   单元测试  clients/emacs/test/ime-test.el：假连接，只需要 emacs
 //   端到端    起一个用小样本数据的服务端，再起一个 Emacs 跑 clients/emacs/test/ime-e2e-test.el；
 //             还需要 websocket 包
+//   终端      同样连真的服务端，但在伪终端里跑 emacs -nw（clients/emacs/test/ime-tty-test.el），试鼠标点、拖、滚；
+//             还需要 util-linux 的 script，macOS 自带的 script 参数不一样，所以只在 Linux 上跑
 //
 // 本机没有 emacs 或 websocket 包时跳过对应的测试。CI 里装好了，并设 REMOTE_IME_EMACS_E2E=1：
 // 这时缺了算失败，不跳过。Emacs 用 -Q 启动再 (package-initialize)，用 package.el 或系统包装（elpa-websocket）的 websocket 都能找到。
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -79,6 +81,38 @@ describe('Emacs 客户端', { skip: hasEmacs ? false : `找不到 ${EMACS}` }, (
       assert.equal(code, 0, output);
       assert.match(output, /Ran 9 tests, 9 results as expected, 0 unexpected/, output);
     } finally {
+      await server.close();
+      tc.close();
+    }
+  });
+
+  const ttySkip = !hasWebsocket ? '找不到 websocket 包' : process.platform !== 'linux' ? '只在 Linux 上跑' : false;
+  test('终端里（emacs -nw 加 xterm-mouse-mode）：有段时点鼠标先上屏再移光标，拖选，滚轮照常滚', { skip: ttySkip }, async () => {
+    const tc = openTestCore();
+    const server = await startServer({ core: tc.core, config: tc.config, port: 0, log: () => {} });
+    const dir = mkdtempSync(join(tmpdir(), 'remote-ime-tty-'));
+    const out = join(dir, 'result.txt');
+    try {
+      const args = [EMACS, '-Q', '-nw', '--eval', INIT, '-L', clientDir, '-L', join(clientDir, 'test'),
+        '-l', 'ime-tty-test', '--eval', '(run-with-timer 0.2 nil (function ime-tty-run))'];
+      const quoted = args.map((a) => `'${a.replaceAll("'", `'\\''`)}'`).join(' ');
+      const p = spawn('script', ['-qec', `stty rows 24 cols 80; exec ${quoted}`, '/dev/null'], {
+        env: {
+          ...process.env, TERM: 'linux', LC_ALL: 'C.UTF-8', SHELL: '/bin/sh',
+          REMOTE_IME_TEST_URL: `ws://127.0.0.1:${server.port}`, REMOTE_IME_TEST_PASSWORD: PASSWORD, REMOTE_IME_TEST_OUT: out,
+        },
+        stdio: ['pipe', 'pipe', 'inherit'],
+      });
+      let screen = '';
+      p.stdout.on('data', (d) => (screen += d));
+      const timer = setTimeout(() => p.kill('SIGKILL'), 40_000);
+      const code = await new Promise((resolve) => p.on('close', resolve));
+      clearTimeout(timer);
+      const result = existsSync(out) ? readFileSync(out, 'utf8') : `没有结果，屏幕最后的内容：${JSON.stringify(screen.slice(-3000))}`;
+      assert.match(result, /Ran 4 tests, 0 unexpected/, result);
+      assert.equal(code, 0, result);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
       await server.close();
       tc.close();
     }

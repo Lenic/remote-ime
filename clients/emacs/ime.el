@@ -768,6 +768,7 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
   "段里按了 EV：按键位表转成操作，可打印字符原样输入，其余键不起作用（需求 5.2）。
 切换中英：键位表里 toggleLang 的键（默认 M-j）和 `ime-switch' 的键（换过键位时）都发 toggleLang，
 同一个键两边都有也只发一次。"
+  (ime--back-to-seg)
   (let ((op (or (ime--op-of ev) (and (ime--switch-key-p ev) "toggleLang"))))
     (cond
      ;; 断线时（重连后正在重建段时不算，键先排着）
@@ -775,6 +776,12 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
      ((equal op "undoLock") (ime--enqueue (list 'undo (ime--now))))
      (op (ime--enqueue (list 'op op)))
      ((ime--printable ev) (ime--enqueue (list 'key (ime--printable ev)))))))
+
+(defun ime--back-to-seg ()
+  "滚动会把光标带离段，接着按键时先回到段那里。"
+  (let ((marker (plist-get ime--seg :marker)))
+    (when (and (eq (plist-get ime--seg :buffer) (current-buffer)) (/= (point) marker))
+      (goto-char marker))))
 
 (defun ime--offline-seg-input (op)
   "断线时有段：Enter 按副本原样上屏，单按一次 C-g 丢掉，其他键不起作用（需求 5.6）。"
@@ -796,8 +803,53 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
     iconify-frame make-frame-visible move-frame config-changed-event)
   "有段时照常处理的系统事件。")
 
+(defun ime--wheel-event-p (type)
+  "TYPE 是不是滚轮。终端里滚轮是 mouse-4 到 mouse-7。"
+  (string-match-p "\\(?:wheel-\\(?:up\\|down\\|left\\|right\\)\\|mouse-[4-7]\\)\\'" (symbol-name type)))
+
+(defun ime--click-event-p (type)
+  "TYPE 是不是点完或者拖完鼠标（松开的那一下）；刚按下的 down-mouse-1 不算。"
+  (let ((name (symbol-name type)))
+    (and (string-match-p "\\(?:\\`\\|-\\)mouse-[0-9]+\\'" name)
+         (not (string-match-p "\\(?:\\`\\|-\\)down-" name)))))
+
+(defun ime--run-mouse (ev)
+  "执行鼠标事件 EV 在没有段时的原绑定。连着滚、连着点时没有单独绑定的，用单次的。"
+  (let* ((once (intern (replace-regexp-in-string "\\(?:double\\|triple\\)-" "" (symbol-name (car ev)))))
+         (cmd (let ((ime--seg-here nil))
+                (or (key-binding (vector ev) t) (key-binding (vector once) t)))))
+    (when (commandp cmd)
+      (setq this-command cmd)
+      (call-interactively cmd nil (vector ev)))))
+
+(defun ime--click (ev)
+  "有段时点了鼠标：先上屏，再在点的地方照常处理 EV（和 macOS 上点别处一样）。
+EV 里的位置是上屏前的，上屏的文字会把后面的字往后推，要跟着改；点在段上时光标落到上屏文字后面。"
+  (let* ((buf (plist-get ime--seg :buffer))
+         (spots (mapcar (lambda (p)
+                          (and (posnp p)
+                               (windowp (posn-window p))
+                               (eq (window-buffer (posn-window p)) buf)
+                               (integerp (posn-point p))
+                               (with-current-buffer buf (copy-marker (posn-point p) t))))
+                        (cdr ev))))
+    (ime--commit-now)
+    (ime--run-mouse
+     (cons (car ev)
+           (cl-mapcar (lambda (p spot)
+                        (if (not spot)
+                            p
+                          (let ((pos (marker-position spot))
+                                (new (copy-sequence p)))
+                            (set-marker spot nil)
+                            (when (integerp (nth 1 new)) (setf (nth 1 new) pos))
+                            (when (nth 4 new) (setf (nth 4 new) nil)) ; 点在段上时是段的显示文字，已经没有了
+                            (when (nth 5 new) (setf (nth 5 new) pos))
+                            new)))
+                      (cdr ev) spots)))))
+
 (defun ime-seg-other ()
-  "段里别的键（鼠标、功能键等）：系统事件照常处理，其余不起作用。"
+  "段里别的键（鼠标、功能键等）：系统事件和滚轮照常处理，点鼠标先上屏再照常处理，其余不起作用。"
   (interactive)
   (let* ((keys (this-command-keys-vector))
          (ev (aref keys (1- (length keys))))
@@ -807,6 +859,8 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
            (or (memq type ime--system-events) (string-prefix-p "ns-" (symbol-name type))))
       (ime--passthrough keys))
      ((null ime--seg) (ime--passthrough keys))
+     ((and (consp ev) (symbolp type) (ime--wheel-event-p type)) (ime--run-mouse ev))
+     ((and (consp ev) (symbolp type) (ime--click-event-p type)) (ime--click ev))
      (t (ime--seg-input ev)))))
 
 (defun ime--passthrough (keys)
@@ -921,6 +975,14 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
       (ime--enqueue '(op "commit"))
     (ime--commit-text (alist-get 'text (plist-get ime--seg :state)))))
 
+(defun ime--commit-now ()
+  "提交现在的段，等它上了屏再返回。服务端一直没回（按键超时会判定断开）就按副本上屏。"
+  (ime--commit-current)
+  (while (and ime--seg (ime--online-p) (or ime--pending ime--queue))
+    (accept-process-output nil 0.02))
+  (when ime--seg
+    (ime--commit-text (alist-get 'text (plist-get ime--seg :state)))))
+
 (defun ime--web-url (path)
   "服务端上网页 PATH 的地址：和 `ime-server-url' 同一个主机和端口，ws 换成 http、wss 换成 https。"
   (if (string-match "\\`ws\\(s?\\)://\\([^/?#]+\\)" ime-server-url)
@@ -956,11 +1018,12 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
 (defcustom ime-cursor-color-disconnected "red" "没连上服务端时的光标颜色。" :type 'string)
 
 (defun ime-chinese-context-p ()
-  "光标前（跳过数字）是汉字或中文标点就是中文，行首（缩进以内）和其余地方是英文。
-沿用 v1 和 pyim 的做法：数字后面接着上一个字的状态（“有 3 个”里的“个”）。"
+  "光标前是汉字或中文标点就是中文，行首（缩进以内）和其余地方是英文。
+数字和中文里也用半角的符号跳过，看它们前面：“有3”“六合彩-”后面接着是中文（和段里、macOS 一样，
+符号和 server/src/segment/punct.ts 的 HALF_WIDTH 一致）。逗号、句号、括号这些不跳过，后面是英文。"
   (unless (<= (point) (save-excursion (back-to-indentation) (point)))
     (save-excursion
-      (skip-chars-backward "0-9")
+      (skip-chars-backward "-*#+=%&@|~0-9")
       (let ((ch (char-before)))
         (and ch (string-match-p "\\cc" (string ch)))))))
 

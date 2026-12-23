@@ -657,6 +657,17 @@
       (should (at "我"))
       (should (at "你好，"))                 ; 中文标点后面也接中文
       (should (at "我有3"))                  ; 跳过数字
+      ;; 中文里也用半角的符号也跳过
+      (dolist (ch '("-" "*" "#" "+" "=" "%" "&" "@" "|" "~" "**" "3-5" "5%"))
+        (should (at (concat "六合彩" ch)))
+        (should-not (at (concat "abc" ch))))
+      (should-not (at "六合彩 - "))
+      (should-not (at "- "))
+      (should-not (at "我\n- "))
+      (should-not (at "我\n-"))
+      ;; 别的半角标点后面照旧是英文
+      (dolist (ch '("," "." "?" "!" ":" ";" "(" ")" "\"" "'" "/" "_" "<"))
+        (should-not (at (concat "我" ch))))
       (should-not (at "abc"))
       (should-not (at "我 "))                ; 空格后面是英文
       (should-not (at "我\n"))               ; 行首是英文
@@ -675,7 +686,16 @@
       (insert "我")
       (ime-test--type ?w)
       (should ime--seg)
-      (should (equal (alist-get 'context (ime-test--last)) "我")))))
+      (should (equal (alist-get 'context (ime-test--last)) "我"))))
+  ;; “六合彩-”上屏后接着打字也是中文
+  (ime-test--with
+    (let ((ime-chinese-context-function #'ime-chinese-context-p))
+      (ime-test--login)
+      (insert "六合彩-")
+      (should (equal (ime--indicator-color) ime-cursor-color-chinese))
+      (ime-test--type ?q)
+      (should ime--seg)
+      (should (equal (buffer-string) "六合彩-")))))
 
 (ert-deftest ime-test-switch-flips-lang ()
   (ime-test--with
@@ -1357,6 +1377,101 @@
               (should (equal (buffer-string) (if (eq lang 'zh) "" "w")))
               (should (eq (and ime--seg t) (eq lang 'zh))))))
       (unless old (delete-selection-mode -1)))))
+
+;;;; 有段时的鼠标
+
+(defun ime-test--mouse (type &rest positions)
+  "段里来了鼠标事件 TYPE，POSITIONS 是 buffer 里的位置（点是一个，拖是起点和终点）。"
+  (let ((ev `(,type ,@(mapcar (lambda (p) (list (selected-window) p '(0 . 0) 0 nil p '(0 . 0) nil '(0 . 0) '(1 . 1)))
+                              positions)
+                    1)))
+    (cl-letf (((symbol-function 'this-command-keys-vector) (lambda () (vector ev))))
+      (ime-seg-other))))
+
+(defmacro ime-test--with-mouse-segment (&rest body)
+  "buffer 里是“前面|后面的字”，| 处有一段“我”；服务端收到提交就回上屏。"
+  (declare (indent 0))
+  `(ime-test--with
+     (switch-to-buffer (current-buffer))
+     (ime-test--login)
+     (insert "前面后面的字")
+     (goto-char 3)
+     (ime-test--type ?w)
+     (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+     (setq ime-transport
+           (list :open #'ime-test--open :close #'ime-test--close
+                 :send (lambda (conn text)
+                         (ime-test--send conn text)
+                         (when (equal (alist-get 'op (ime-test--last)) "commit")
+                           (run-at-time 0 nil #'ime-test--committed "我")))))
+     ,@body))
+
+(ert-deftest ime-test-click-commits-then-moves ()
+  "点别处：先上屏，光标落在点的那个字前面；上屏的字把后面推了一格也对。"
+  (ime-test--with-mouse-segment
+    ;; 刚按下时不动，松开才算点
+    (ime-test--mouse 'down-mouse-1 5)
+    (should ime--seg)
+    (ime-test--mouse 'mouse-1 5)
+    (should-not ime--seg)
+    (should (equal (buffer-string) "前面我后面的字"))
+    (should (looking-at-p "的字")))
+  (ime-test--with-mouse-segment
+    (ime-test--mouse 'mouse-1 2)
+    (should (equal (buffer-string) "前面我后面的字"))
+    (should (= (point) 2)))
+  ;; 点在段上：光标在上屏文字后面
+  (ime-test--with-mouse-segment
+    (ime-test--mouse 'mouse-1 3)
+    (should (= (point) 4))))
+
+(ert-deftest ime-test-drag-commits-then-selects ()
+  (ime-test--with-mouse-segment
+    (ime-test--mouse 'drag-mouse-1 5 7)
+    (should (equal (buffer-string) "前面我后面的字"))
+    (should (equal (buffer-substring (mark t) (point)) "的字"))))
+
+(ert-deftest ime-test-click-while-offline ()
+  "断线时点鼠标：按副本上屏。"
+  (ime-test--with-mouse-segment
+    (ime--go-offline nil)
+    (ime-test--mouse 'mouse-1 5)
+    (should-not ime--seg)
+    (should (equal (buffer-string) "前面我后面的字"))
+    (should (looking-at-p "的字"))))
+
+(ert-deftest ime-test-click-when-server-does-not-commit ()
+  "服务端回了出错、没有上屏：按副本上屏，不会一直等。"
+  (ime-test--with-mouse-segment
+    (setq ime-transport
+          (plist-put ime-transport :send
+                     (lambda (conn text)
+                       (ime-test--send conn text)
+                       (run-at-time 0 nil #'ime-test--server
+                                    `((type . "error") (seq . ,(ime-test--last-seq)) (code . "internal")
+                                      (message . "出错"))))))
+    (ime-test--mouse 'mouse-1 2)
+    (should-not ime--seg)
+    (should (equal (buffer-string) "前面我后面的字"))
+    (should (= (point) 2))))
+
+(ert-deftest ime-test-wheel-keeps-segment ()
+  "滚轮照常滚，段留着；连着滚（double-、triple-）用单次的绑定。接着按键时光标回到段那里。"
+  (ime-test--with-mouse-segment
+    (let ((global (current-global-map))
+          (map (copy-keymap (current-global-map)))
+          (scrolled 0))
+      (unwind-protect
+          (progn
+            (define-key map [wheel-down] (lambda () (interactive) (setq scrolled (1+ scrolled)) (goto-char 1)))
+            (use-global-map map)
+            (ime-test--mouse 'wheel-down 1)
+            (ime-test--mouse 'triple-wheel-down 1))
+        (use-global-map global))
+      (should (= scrolled 2)))
+    (should ime--seg)
+    (ime-test--key "x")
+    (should (= (point) 3))))
 
 (provide 'ime-test)
 ;;; ime-test.el ends here
