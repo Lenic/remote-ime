@@ -69,6 +69,13 @@
     (should-not ime--seg)
     (should (equal (buffer-string) ""))))
 
+(ert-deftest ime-e2e-typing-ahead-of-commit ()
+  "一口气打两段，回车后面的字不等上屏：一个字都不丢。"
+  (ime-e2e--with
+    (ime-e2e--press "w o RET n i h k RET")
+    (should-not ime--seg)
+    (should (equal (buffer-string) "我你好"))))
+
 (ert-deftest ime-e2e-reconnect-resumes ()
   (ime-e2e--with
     (ime-e2e--press "n i")

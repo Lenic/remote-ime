@@ -1239,5 +1239,124 @@
       (should (eq this-command 'self-insert-command)))
     (should (equal (buffer-string) "a"))))
 
+;;;; 2026-12-23 和 macOS 客户端对照时补的
+
+(defun ime-test--committed (text)
+  "回在等的请求：段上屏了，文字是 TEXT。"
+  (ime-test--server `((type . "seg.committed") (seq . ,(ime-test--last-seq))
+                      (segId . ,(plist-get ime--seg :id)) (text . ,text))))
+
+(ert-deftest ime-test-keys-after-commit-start-new-segment ()
+  "回车后马上打的字（回复还没来）不丢：开新的一段，后面的键跟进去。"
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+    (dolist (k '("RET" "n" "i" "DEL")) (ime-test--key k))
+    (let ((old (plist-get ime--seg :id)))
+      (ime-test--committed "我")
+      (should (equal (buffer-string) "我"))
+      (should ime--seg)
+      (should-not (equal (plist-get ime--seg :id) old)))
+    (should (equal (alist-get 'type (ime-test--last)) "seg.start"))
+    (should (equal (alist-get 'keys (ime-test--last)) "n"))
+    (should (equal (alist-get 'context (ime-test--last)) "我"))
+    (ime-test--state '(units . [((kind . "pending") (text . "n"))]) '(cursor . 1) '(text . "n"))
+    (should (equal (alist-get 'key (ime-test--last)) "i"))
+    (ime-test--state `(units . [,(ime-test--hz "你" "ni")]) '(cursor . 1) '(text . "你"))
+    (should (equal (alist-get 'op (ime-test--last)) "deleteLeft"))))
+
+(ert-deftest ime-test-keys-after-commit-type-normally ()
+  "回车后马上打的、不开段的字补进 buffer，别的键丢掉；补过字就不再算撤回学习。"
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+    (setq ime--lang 'en)
+    (dolist (k '("RET" "a" "SPC" "M-f" "1")) (ime-test--key k))
+    (ime-test--committed "我")
+    (should-not ime--seg)
+    (should-not ime--queue)
+    (should-not ime--undo-watch)
+    (should (equal (buffer-string) "我a 1"))
+    (should (= (point) (point-max)))))
+
+(ert-deftest ime-test-keys-after-cancel ()
+  "连按两次 C-g 后马上打的字也不丢。"
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+    (ime-test--key "C-g")
+    (ime-test--key "C-g")
+    (ime-test--key "n")
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+    (should (equal (alist-get 'op (ime-test--last)) "cancel"))
+    (ime-test--server `((type . "seg.cancelled") (seq . ,(ime-test--last-seq)) (segId . ,(plist-get ime--seg :id))))
+    (should (equal (buffer-string) ""))
+    (should (equal (alist-get 'keys (ime-test--last)) "n"))))
+
+(ert-deftest ime-test-queued-keys-when-link-drops ()
+  "断开那一刻还排着的键按断线的规则处理：回车按副本上屏，C-g 丢掉，其余不起作用。"
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+    (dolist (k '("x" "i" "RET" "a")) (ime-test--key k))
+    (ime--go-offline "连接断开")
+    (should-not ime--seg)
+    (should (equal (buffer-string) "我a"))
+    (should (timerp ime--reconnect-timer)))
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+    (ime-test--key "x")
+    (ime-test--key "C-g")
+    (ime--go-offline nil)
+    (should-not ime--seg)
+    (should (equal (buffer-string) "")))
+  ;; 只有打字的键：段留着，等重连
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?w)
+    (ime-test--key "o")
+    (ime--go-offline nil)
+    (should ime--seg)
+    (should-not ime--queue)))
+
+(ert-deftest ime-test-keypad-and-other-characters ()
+  "段里小键盘的数字和符号、不在 ASCII 里的字也能打。"
+  (ime-test--with
+    (switch-to-buffer (current-buffer))
+    (ime-test--login)
+    (execute-kbd-macro "w")
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+    (dolist (case '(([kp-1] . "1") ([kp-add] . "+") ([kp-decimal] . ".") ([?¥] . "¥")))
+      (execute-kbd-macro (car case))
+      (should (equal (alist-get 'type (ime-test--last)) "seg.key"))
+      (should (equal (alist-get 'key (ime-test--last)) (cdr case)))
+      (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1)))))
+
+(require 'delsel)
+(ert-deftest ime-test-typing-replaces-selection ()
+  "开着 delete-selection-mode 时，打字换掉选中的文字；开不开段都一样。"
+  (let ((transient-mark-mode t)
+        (old delete-selection-mode))
+    (unwind-protect
+        (progn
+          (delete-selection-mode 1)
+          (dolist (lang '(zh en))
+            (ime-test--with
+              (switch-to-buffer (current-buffer))
+              (ime-test--login)
+              (setq ime--lang lang)
+              (insert "旧的")
+              (push-mark (point-min) t t)
+              (execute-kbd-macro "w")
+              (should (equal (buffer-string) (if (eq lang 'zh) "" "w")))
+              (should (eq (and ime--seg t) (eq lang 'zh))))))
+      (unless old (delete-selection-mode -1)))))
+
 (provide 'ime-test)
 ;;; ime-test.el ends here
