@@ -71,6 +71,7 @@ async function main(): Promise<void> {
     const at = `${server.host.includes(':') ? `[${server.host}]` : server.host}:${server.port}`;
     console.error(`[remote-ime] 已启动：ws://${at}，数据目录 ${dataDir}，加载 ${Math.round(performance.now() - t)} 毫秒`);
     console.error(`[remote-ime] 设置页：http://${at}${SETTINGS_PATH}`);
+    if (!core.engine.dict.hasEmoji) console.error('[remote-ime] 词库是旧的，没有 emoji 候选：重跑一次 pnpm data，再重启服务端');
 
     let stopping = false;
     const stop = async () => {

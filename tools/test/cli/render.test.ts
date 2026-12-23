@@ -26,6 +26,7 @@ test('字宽：汉字和全角标点两列', () => {
   assert.equal(charWidth('，'), 2);
   assert.equal(charWidth('a'), 1);
   assert.equal(textWidth('a我b'), 4);
+  for (const e of ['☕', '❤️', '🙆‍♂️', '🇨🇳', '1️⃣']) assert.equal(textWidth(e), 2, e);
 });
 
 test('段：锁定的字粗下划线，分隔符在光标左边', () => {
@@ -35,6 +36,13 @@ test('段：锁定的字粗下划线，分隔符在光标左边', () => {
   assert.equal(cursorCell, 3);
   assert.notEqual(cells[0]!.sgr, cells[3]!.sgr);
   assert.equal(segmentText({ ...state, cursor: 3 }), '[张][三]·丰|');
+});
+
+test('一个 emoji 有几个码点也只占一格，光标不会停在中间', () => {
+  const s: SegmentState = { units: [{ kind: 'emoji', text: '🙆‍♂️' }, { kind: 'hanzi', text: '好', keys: 'hk' }], cursor: 1, lang: 'zh', candidates: null, text: '🙆‍♂️好' };
+  const { cells, cursorCell } = segmentCells(s, '·');
+  assert.deepEqual(cells.map((c) => c.ch), ['🙆‍♂️', '好']);
+  assert.equal(cursorCell, 1);
 });
 
 test('英文段的引导符：段里还没有内容时画，光标在它后面', () => {

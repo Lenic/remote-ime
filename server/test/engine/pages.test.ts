@@ -24,6 +24,11 @@ test('第一页是最长词 + 2 个词 + 2 个单字，之后 3 词 2 字', () =
   assert.deepEqual(kinds(paginate(make(1, 10, 10))), ['lwwcc', 'wwwcc', 'wwwcc', 'wwccc', 'c']);
 });
 
+test('前几页留出最后一个位置：词的个数不变，少一个单字，挪到后面的页', () => {
+  assert.deepEqual(kinds(paginate(make(1, 10, 10), 5, 2)), ['lwwc', 'wwwc', 'wwwcc', 'wwccc', 'ccc']);
+  assert.deepEqual(kinds(paginate(make(0, 9, 0), 5, 1)), ['wwww', 'wwwww']);
+});
+
 test('词不够用单字补，单字不够用词补', () => {
   assert.deepEqual(kinds(paginate(make(1, 1, 10))), ['lwccc', 'ccccc', 'cc']);
   assert.deepEqual(kinds(paginate(make(1, 8, 1))), ['lwwcw', 'wwwww']);

@@ -118,6 +118,23 @@ describe('会话', () => {
     }
   });
 
+  test('emoji 候选跟着配置 emojiCandidates 开关；选了以后段里是 emoji 单元，重建后还在', () => {
+    const send = driver(make());
+    send({ type: 'seg.start', segId: 'on' });
+    const items = stateOf(typeKeys(send, 'on', 'nihktmqi')).candidates!.items;
+    assert.deepEqual(items.at(-1), { text: '🌈', kind: 'emoji' });
+    const st = stateOf(send({ type: 'seg.op', segId: 'on', op: 'pick', index: items.length }));
+    assert.deepEqual(st.units, [{ kind: 'emoji', text: '🌈' }]);
+    assert.equal(stateOf(send({ type: 'seg.resume', segId: 'on', lang: 'zh', cursor: 1, units: st.units })).text, '🌈');
+    tc.config.set({ emojiCandidates: false });
+    try {
+      send({ type: 'seg.start', segId: 'off' });
+      assert.ok(!stateOf(typeKeys(send, 'off', 'nihktmqi')).candidates!.items.some((i) => i.kind === 'emoji'));
+    } finally {
+      tc.config.set({ emojiCandidates: true });
+    }
+  });
+
   test('反引号开的英文段带引导符（配置 englishKey），重建后还在；段尾空格提交时上屏文字和学习都不含它', () => {
     tc.config.set({ englishKey: '\\' });
     try {

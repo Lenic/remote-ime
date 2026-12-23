@@ -89,7 +89,10 @@ public final class ImeClient {
     /// 读不到光标前文字时用的上次提交的那段：还剩 len 个字，光标前有其中 keep 个。
     public private(set) var lastCommit: (keep: Int, len: Int)?
     /// 上屏后退格撤回学习：最近一次服务端提交的段、上屏了几个字、删了几个、上次按退格（或上屏）的时刻
-    private var undo: (segId: String, length: Int, deleted: Int, at: TimeInterval)?
+    /// chars 是还没删掉的字，按应用里一次退格删掉的算（一个 emoji 算一个）；deleted 按服务端的数法（码点）
+    private var undo: (segId: String, chars: [Character], deleted: Int, at: TimeInterval)?
+    /// 上次提交的文字：lastCommit 按字数，发给服务端时换成码点数
+    private var lastText: [Character] = []
 
     /// 要在光标旁短暂提示一下中英状态：shownLang 变了、按了切换键、换了应用、连上或断开了。
     public var onHint: ((Lang, Link) -> Void)?
@@ -532,7 +535,7 @@ public final class ImeClient {
         nextSegId += 1
         let context = owner.contextBefore(max: config.contextChars)
         seg = Seg(id: id, owner: owner, state: SegmentState(lang: lang ?? .zh), context: context, lang: lang ?? .zh, keys: nil,
-                  lastCommit: context == nil ? lastCommit?.keep : nil)
+                  lastCommit: context == nil ? lastCommit.map { codePoints(lastText.prefix($0.keep)) } : nil)
         lastCommit = nil
         undo = nil
         lastUndoLockAt = -.infinity
@@ -623,8 +626,14 @@ public final class ImeClient {
     private func committed(_ text: String, segId: String?) {
         let n = text.count
         lastPassedDigit = text.last.map { $0.isASCII && $0.isNumber } ?? false
+        lastText = Array(text)
         lastCommit = n > 0 ? (n, n) : nil
-        undo = segId.map { (segId: $0, length: n, deleted: 0, at: scheduler.now()) }
+        undo = segId.map { (segId: $0, chars: Array(text), deleted: 0, at: scheduler.now()) }
+    }
+
+    /// 这几个字有几个 Unicode 码点（服务端按这个数）：❤️ 是 2 个。
+    private func codePoints<S: Sequence>(_ chars: S) -> Int where S.Element == Character {
+        chars.reduce(0) { $0 + $1.unicodeScalars.count }
     }
 
     /// 点了鼠标（光标可能挪到别处了）：上次提交的那段不再当上下文，也停止撤回学习。
@@ -642,8 +651,8 @@ public final class ImeClient {
                 // 光标正好在那段末尾时这段跟着缩短；删在中间就不再用
                 lastCommit = l.keep == l.len && l.keep > 1 ? (l.keep - 1, l.len - 1) : nil
             }
-            if var u = undo, link == .online, now - u.at <= TimeInterval(config.undoWindowMs) / 1000, u.deleted < u.length {
-                u.deleted += 1
+            if var u = undo, link == .online, now - u.at <= TimeInterval(config.undoWindowMs) / 1000, let ch = u.chars.popLast() {
+                u.deleted += codePoints([ch])
                 u.at = now
                 undo = u
                 queue.append(.commitUndo(segId: u.segId, deleted: u.deleted))

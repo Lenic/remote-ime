@@ -14,6 +14,7 @@ import { TableGrammar, tempDir, writeSysDict } from '../engine/fixtures.ts';
 
 /**
  * [全拼, 词, 词频]。双拼键：我 wo、喜/西/系/洗/戏/细 xi、欢/换 hr、你 ni、好 hk、
+ * 咖/卡 ka、啡/费 fz、
  * 张/章 vh、三 sj、风/丰 fg、天 tm、气/起 qi、行 x;、啊 oa。
  */
 export const WORDS: [string, string, number][] = [
@@ -28,6 +29,8 @@ export const WORDS: [string, string, number][] = [
   ['tian', '天', 100], ['qi', '气', 100], ['qi', '起', 90], ['tian qi', '天气', 2000],
   ['xing', '行', 100],
   ['a', '啊', 100],
+  ['ka', '卡', 100], ['ka', '咖', 50], ['fei', '费', 100], ['fei', '飞', 90], ['fei', '非', 80], ['fei', '肥', 70],
+  ['ka fei', '咖啡', 3000], ['ka fei', '卡费', 10],
 ];
 
 /** [英文词, 词频]：词频照万象的真数据，同一个词可以有几种大小写。 */
@@ -39,9 +42,14 @@ export const ENGLISH: [string, number][] = [
   ['Yes, I am.', 0], ['yes', 7000], ['AI', 5], ['air', 9000],
 ];
 
+/** 词 → emoji。 */
+export const EMOJI: Record<string, string[]> = {
+  天气: ['⛅', '☀️'], 你好: ['👋'], 你好天气: ['🌈'], 咖啡: ['☕'], 卡费: ['🧾'], 咖: ['🫘'], 飞: ['✈️'],
+};
+
 const { dir, cleanup } = tempDir();
 const dbPath = join(dir, 'sysdict.db');
-writeSysDict(dbPath, { words: WORDS, english: ENGLISH, maxSyllables: 3 });
+writeSysDict(dbPath, { words: WORDS, english: ENGLISH, emoji: EMOJI, maxSyllables: 3 });
 export const dict = new SysDict(dbPath);
 after(() => {
   dict.close();
@@ -91,6 +99,7 @@ export function make(start: SegmentStart = {}, opts: Partial<SegmentOptions> = {
       lexicon.hidden.add(w.text);
     },
     english: learner.english,
+    emoji: (word) => dict.emoji(word),
   };
   return { seg: new Segment(deps, start, opts), deps, lexicon, deleted, store, learner };
 }

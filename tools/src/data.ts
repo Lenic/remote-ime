@@ -6,8 +6,8 @@
 //   pnpm data --data-dir <目录>    换数据目录
 //
 // 数据目录里的样子：
-//   wanxiang/<版本>/   万象原始文件：词表、语法模型、LICENSE
-//   sysdict.db         系统词库（中文词、音节、英文词、meta）
+//   wanxiang/<版本>/   万象原始文件：词表、emoji 词表、语法模型、LICENSE
+//   sysdict.db         系统词库（中文词、音节、英文词、emoji、meta）
 
 import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -15,7 +15,7 @@ import { parseArgs } from 'node:util';
 import { buildSysDict } from './build.ts';
 import { defaultDataDir } from './data-dir.ts';
 import { checkFiles, fetchFiles } from './fetch.ts';
-import { EN_TABLE, GRAM_FILE, LICENSE_FILE, WANXIANG_COMMIT, WANXIANG_DIR, WANXIANG_FILES, ZH_TABLES } from './wanxiang.ts';
+import { EMOJI_FILE, EN_TABLE, GRAM_FILE, LICENSE_FILE, WANXIANG_COMMIT, WANXIANG_DIR, WANXIANG_FILES, ZH_TABLES } from './wanxiang.ts';
 
 export const SYSDICT_FILE = 'sysdict.db';
 
@@ -76,6 +76,7 @@ async function main(): Promise<void> {
       sourceDir,
       zhTables: ZH_TABLES,
       enTable: EN_TABLE,
+      emojiFile: EMOJI_FILE,
       outFile,
       meta: {
         source: 'https://github.com/amzxyz/rime_wanxiang',
@@ -90,7 +91,8 @@ async function main(): Promise<void> {
     console.log(
       `建库完成：${outFile}，${seconds(t0)}\n` +
         `  中文：读入 ${stats.zhLines} 行，跳过 ${stats.zhSkipped} 行，去重后 ${stats.words} 条，音节 ${stats.syllables} 个\n` +
-        `  英文：读入 ${stats.englishLines} 行，去重后 ${stats.english} 个`,
+        `  英文：读入 ${stats.englishLines} 行，去重后 ${stats.english} 个\n` +
+        `  emoji：${stats.emoji} 个词有 emoji`,
     );
   }
 }

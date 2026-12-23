@@ -47,6 +47,7 @@
 | 2026-12-23 | 修终端里打字时按键漏进命令行：1.2 第 5 个 PR 的第 2 条改写，有段时终端里一直放一个占位的标记文字，不再设成空串 |
 | 2026-12-23 | 单独一个 `- + = & \|` 夹在两个汉字中间时，上屏也加空格，一串的开头或结尾是 `-`、`+` 时也加（需求第 8 节）：改 2.4 的“自动加空格” |
 | 2026-12-23 | 在段尾打中文时边打边出候选（需求第 6 节）：4.3 加“段尾的候选”，取代“光标在段尾时不出中文候选条”；`Lexicon` 加 `complete()`（第 5 节）；配置加 `chineseCandidates`（第 9 节）；`dismiss` 不再只用于英文候选（3.1）；1.2 第 2 个 PR 的第 5 条补候选条对着哪里；2.1 第 4 条改成只说光标左移后的候选 |
+| 2026-12-23 | emoji 候选（需求第 6 节）：4.3 加“emoji 候选”；`sysdict.db` 加 `emoji` 表（第 8 节），要重跑一次 `pnpm data`；段里多一种单元 `emoji`（3.1）；配置加 `emojiCandidates`（第 9 节）；`commit.undo` 写明按码点数 |
 
 新版是一个 TypeScript 服务端加若干瘦客户端：所有输入逻辑和未确认段的状态都在服务端，客户端只负责截键、显示和上屏，第 0 步原型已经实测过万象的准确率、每键延迟和内存，结论已并入本文。
 
@@ -408,7 +409,7 @@
 | `seg.key` | → | `segId`、`key`（一个字符） | `seg.state`、`seg.committed` 或 `seg.cancelled` |
 | `seg.op` | → | `segId`、`op`、`index?`（`pick` 的页内序号，从 1 开始） | 同上 |
 | `seg.resume` | → | `segId`、`lang`、`cursor`、`context?`、`units`（副本里的单元，带 `keys`、`lockId`、`edited`）、`typingEn?`（副本里有就照样发回） | `seg.state` |
-| `commit.undo` | → | `segId`（刚提交的那段）、`deleted`（从上屏算起一共删了几个字） | `ack` |
+| `commit.undo` | → | `segId`（刚提交的那段）、`deleted`（从上屏算起一共删了几个字，按 Unicode 码点数） | `ack` |
 | `app.focus` | → | `app`（bundle id） | `app.lang`：`app`、`lang` |
 | `app.lang` | → | `app`、`lang` | `ack` |
 | `ping` | → | 无 | `pong` |
@@ -419,7 +420,7 @@
 | `config` | ← | `config`（不带 `seq`） | |
 | `error` | ← | `code`（`bad_message` / `unknown_type` / `no_segment` / `bad_resume` / `too_many_segments` / `internal`）、`message`、`seq?`、`segId?`；连接不断 | |
 
-单元（`units` 的每一项）：`kind`（`hanzi` 汉字、`raw` 不合法的两键、`pending` 未完成的键、`en` 英文字符、`punct` 全角标点）、`text`、`keys?`（音节的两个双拼键）、`lockId?`（同一个数的字是一个锁定词，越大越晚）、`lockStart?`、`edited?`、`sep?`（前面画分隔符）。
+单元（`units` 的每一项）：`kind`（`hanzi` 汉字、`raw` 不合法的两键、`pending` 未完成的键、`en` 英文字符、`punct` 全角标点、`emoji` 一个 emoji，可能有几个码点）、`text`、`keys?`（音节的两个双拼键）、`lockId?`（同一个数的字是一个锁定词，越大越晚）、`lockStart?`、`edited?`、`sep?`（前面画分隔符）。
 
 连接层的做法：
 
@@ -588,6 +589,28 @@
 - 耗时：微博 400 句，每键连段状态机带候选，中位 1.0 毫秒，95% 分位 4.7 毫秒，最大 36 毫秒（第一次查某个音节时）。
 - 311 句量的时候，上游换过语法模型文件，和仓库里固定的不是同一份；不选时的正确率两份一样。
 
+#### emoji 候选
+
+规则在需求第 6 节“emoji 候选”。解码器不知道有 emoji，都在段状态机里：`emojiFor()` 找出能出的，`withEmoji()` 放到每页最后。
+
+- **数据**：万象的 `opencc/wanxiang/emoji.txt`，和词库同一个提交、同一个授权。建库时（`tools/src/emoji.ts`）做三件事：
+  - 去掉混在里面、不是 emoji 的符号（美元 → $）；
+  - 默认画成黑白符号的（☀、✔）补上 U+FE0F，再去重；
+  - 单字对着“把这个字画在框里”的去掉（有 🈶、可 🉑、无 🈚️）：这几个字太常见，留着的话打“有”就冒 🈶。词上的留着（可以 🉑）。
+  - 剩 5,041 个词、1,882 个 emoji，一个词最多 6 个。服务端启动时全读进内存。
+- **旧库**：`emoji` 是后加的表，表结构版本不变。旧库没有这张表时只是不出 emoji，服务端启动时提示重跑 `pnpm data`。
+- **分页**：`paginate()` 的 `reserved` 是前几页要留最后一个位置，词的个数不变，少的是单字。页数不够多时，排在后面的 emoji 就不出了；真数据里 7,860 个音节一次都没有遇到。
+- **和锁定的词**：不盖住别的锁定词，也不把锁定词从中间切开。锁定的词自己可以整个换成 emoji，撤销后还是锁定的。
+- **选中**：那几个音节换成一个 `emoji` 项，和选英文候选一样记成“把什么换成了什么”（`ReplacePick`），和锁定按先后一起撤。重连后不能再撤（副本里没有）。
+- **上下文**：emoji 把中文串断开，但它后面那一串的左侧上下文只留汉字，所以隔着 emoji 照样参考前面的字。
+- **退格撤回学习**：服务端按码点数删了几个字。macOS 退格一次删掉整个 emoji（❤️ 是两个码点），客户端换算好再报；Emacs 退格本来就一次删一个码点。
+
+**实测**（2026-12-23，同上面三份语料，每份前 800 句）
+
+- 每打一个音节，第一页有 emoji 的占 12% 到 16%，约每 7 个音节一次；最多的是“不 🙅‍♂️”“一 1️⃣”这样的单字。
+- 当场打错、而且第一页本来有对的词的 1,409 次里，对的字因为 emoji 占了位置挪到第二页的有 10 次。
+- 每键耗时和没有 emoji 时一样（中位 0.5 毫秒，95% 分位 2 毫秒多）。
+
 ### 4.4 提交
 
 光标在段尾时，Enter 提交整段，照显示的上屏，段尾有空格就带着空格。Space 不分中英：先输入一个空格，这一段接下来是英文；段尾已经是空格时再按 Space 才提交，最后这个空格不上屏（2026-12-22 改，见 2.2）。光标从中间移回段尾，就和没移动过光标一样：候选条消失（打完下一个音节再出），继续打字、Space、Enter 都按段尾的规则；途中做的锁定保留。段仍保持未提交，直到按下其中一个。提交时服务端拼出最终文字：中文标点用全角，英文和中文之间按配置加 ASCII 空格（规则见 2.4）；然后学习（第 5 节），回 `seg.committed`。段内英文符号和中文符号都直接输入，不会让段断掉。只有中文结束标点会让段连同这个标点一起提交，默认是句号、问号、叹号、省略号（。？！……），可在配置里改。引号或括号还没闭合时（段里有没配对的 “ ‘ （ 《 「 『 等），里面的结束标点不算，只是普通输入；像 JSON 字符串里的双引号不算结束一样。段在引号或括号闭合之后，遇到下一个结束标点才提交。
@@ -736,7 +759,7 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `wanxiang/<提交号前 12 位>/` | 万象原始文件：7 张中文词表、英文词表 `en.dict.yaml`、语法模型、LICENSE；版本和哈希固定在 `tools/src/wanxiang.ts` |
+| `wanxiang/<提交号前 12 位>/` | 万象原始文件：7 张中文词表、英文词表 `en.dict.yaml`、emoji 词表 `emoji.txt`、语法模型、LICENSE；版本和哈希固定在 `tools/src/wanxiang.ts` |
 | `sysdict.db` | 系统词库，只读，表见下 |
 
 | 表 | 内容 |
@@ -744,6 +767,7 @@
 | `word(pinyin, text, freq)` | 中文词；`pinyin` 是空格分隔的无调全拼（ü 记 v），按 `(pinyin, freq DESC)` 建索引；同一词同一读音只留词频最大的一条 |
 | `syllable(pinyin)` | 词库里出现过的音节（415 个），引擎据此建双拼两键到音节的表 |
 | `english(text, lower, freq)` | 英文词，保留大小写；按 `(lower, freq DESC)` 建索引，做不分大小写的前缀查询 |
+| `emoji(word, emoji)` | 词 → 它的 emoji，空格分隔，好的在前（4.3）；2026-12-23 加，旧库没有 |
 | `meta(key, value)` | 表结构版本、万象提交号、来源和授权、语法模型和 LICENSE 的相对路径、条数、最长的词有几个音节（`max_syllables`，第 3 个 PR 加，旧库没有时引擎现算）、建库时间 |
 
 - **user.db 的表**（2026-12-21，第 5 个 PR；第 6 个 PR 加 `setting`、`app`，表结构版本 2，打开版本 1 的库时自动补上）：读音和系统词库一样是空格分隔的无调全拼。
@@ -770,6 +794,7 @@
 | 英文与中文之间自动加空格 | 开 | 需求 |
 | 打英文时出候选 | 开；关掉时也不学英文词 | 你定（2026-12-23） |
 | 打中文时出候选 | 开；只管段尾边打边出的，关掉后光标左移照样出 | 你定要做，开关是设计选择（2026-12-23） |
+| 中文候选里带 emoji | 开；段尾的和光标左移后的都管 | 你定要做，开关是设计选择（2026-12-23） |
 | 候选条方向 | 横排 | 需求 |
 | 英文段开启键 | 反引号 | 需求 |
 | 会提交整段的中文结束标点 | 。？！…… | 需求 |
@@ -791,7 +816,7 @@
 | 上屏后按退格撤回学习的时间窗（客户端计时） | 2 秒 | 你定保留，默认值沿用旧版 |
 | 读不到光标前文字时，上次提交的段在内存保留多久 | 1 分钟 | 你定的 |
 
-配置项在协议里（`hello.ok` 和 `config` 消息的 `config`）的名字（2026-12-21，第 6 个 PR）：`autoSpace`、`englishCandidates`、`chineseCandidates`（2026-12-23 加）、`barOrientation`、`englishKey`、`endPunct`、`doubleCancelMs`、`contextChars`、`macosMeta`、`perPage`、`separator`、`lockMarks`（2026-12-22 加，两个各一个字符的数组）、`heartbeatMs`、`heartbeatMisses`、`keyTimeoutMs`、`undoWindowMs`、`lastCommitTtlMs`、`panelApps`（2026-12-21 macOS 客户端第 5 个 PR 加）、`keymap`；服务端地址、密码、TLS、端口、备份天数不下发。默认值和上表一样，定义在 `server/src/net/config.ts`。
+配置项在协议里（`hello.ok` 和 `config` 消息的 `config`）的名字（2026-12-21，第 6 个 PR）：`autoSpace`、`englishCandidates`、`chineseCandidates`、`emojiCandidates`（2026-12-23 加）、`barOrientation`、`englishKey`、`endPunct`、`doubleCancelMs`、`contextChars`、`macosMeta`、`perPage`、`separator`、`lockMarks`（2026-12-22 加，两个各一个字符的数组）、`heartbeatMs`、`heartbeatMisses`、`keyTimeoutMs`、`undoWindowMs`、`lastCommitTtlMs`、`panelApps`（2026-12-21 macOS 客户端第 5 个 PR 加）、`keymap`；服务端地址、密码、TLS、端口、备份天数不下发。默认值和上表一样，定义在 `server/src/net/config.ts`。
 
 没有段时切换中英文的键还不能在设置页改（2026-12-22）：它是客户端自己截的键，做成配置要改两个客户端的截键。macOS 没有段时不开键盘拦截，⌘ 组合键多半到不了输入法，能选的只有单按某个修饰键；Emacs 里没开输入法的 buffer 靠你自己配置里的全局键位。所以单独做一个 PR，值存在服务端、每个客户端一项。
 

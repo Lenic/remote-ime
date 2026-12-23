@@ -137,6 +137,17 @@ final class E2ETests: XCTestCase {
         press("C-g C-g")
         XCTAssertFalse(client.hasSegment)
 
+        // emoji 候选在这一页最后：按数字换成 emoji，C-g 换回去
+        press("n i h k t m q i")
+        let items = client.segmentState?.candidates?.items ?? []
+        XCTAssertEqual(items.last?.text, "🌈")
+        press("\(items.count)")
+        XCTAssertEqual(owner.shown, "🌈")
+        press("C-g")
+        XCTAssertEqual(client.segmentState?.units.map(\.text), ["你", "好", "天", "气"])
+        press("C-g C-g")
+        XCTAssertFalse(client.hasSegment)
+
         // 英文候选：数字选，空格是空格，收起候选的 C-g 不算连按
         press("` g i t")
         XCTAssertEqual(client.segmentState?.candidates?.items.map(\.text), ["GitHub", "GitLab", "GitHub Actions"])

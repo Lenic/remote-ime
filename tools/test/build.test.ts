@@ -18,6 +18,7 @@ function build(outName: string) {
     sourceDir: FIXTURES,
     zhTables: ['zi', 'jichu', 'mingren'],
     enTable: 'en',
+    emojiFile: 'emoji.txt',
     outFile,
     meta: { wanxiang_commit: 'test', gram_file: 'wanxiang/test/x.gram' },
   });
@@ -85,6 +86,14 @@ test('英文词保留大小写，同一个词留词频最大的，按小写前�
   assert.equal(row.freq, 300);
 });
 
+test('emoji 表：去掉不是 emoji 的符号，补上 U+FE0F 再去重，单字的带框汉字不要', () => {
+  const rows = db.prepare('SELECT word, emoji FROM emoji').all() as { word: string; emoji: string }[];
+  assert.deepEqual(Object.fromEntries(rows.map((r) => [r.word, r.emoji])), {
+    笑: '😄 😊', 美元: '💵 💲', 太阳: '☀️', 不: '🙅‍♂️ 🙅‍♀️', 可以: '🙆‍♂️ 🉑', 中国: '🇨🇳', 一: '1️⃣',
+  });
+  assert.equal(stats.emoji, 7);
+});
+
 test('meta 记下表结构版本、来源和条数', () => {
   const meta = Object.fromEntries((db.prepare('SELECT key, value FROM meta').all() as { key: string; value: string }[]).map((r) => [r.key, r.value]));
   assert.equal(meta.schema_version, String(SCHEMA_VERSION));
@@ -94,6 +103,7 @@ test('meta 记下表结构版本、来源和条数', () => {
   assert.equal(meta.en_table, 'en');
   assert.equal(meta.word_count, '16');
   assert.equal(meta.english_count, '7');
+  assert.equal(meta.emoji_count, '7');
   // 最长的词有几个音节：和 word 表里的一致
   const row = db.prepare("SELECT max(length(pinyin) - length(replace(pinyin, ' ', ''))) + 1 AS m FROM word").get() as { m: number };
   assert.equal(meta.max_syllables, String(row.m));
@@ -115,6 +125,11 @@ test('重建覆盖旧库', () => {
   const again = build('again.db');
   assert.equal(again.stats.words, 16);
   again.db.close();
+});
+
+test('不给 emoji 词表时建一张空表', () => {
+  const outFile = join(tmp, 'plain.db');
+  assert.equal(buildSysDict({ sourceDir: FIXTURES, zhTables: ['zi'], enTable: 'en', outFile }).emoji, 0);
 });
 
 test('词表读不了时不留半截文件', () => {

@@ -29,6 +29,7 @@
 | 2026-12-21 | 状态改为 macOS 客户端做完；3.6 指向第一次真机试用的步骤 |
 | 2026-12-22 | 状态加上第 4 步；第 3 节加“设置页” |
 | 2026-12-23 | 整体检查：3.3 写明改密码马上生效、端口被占用时怎么办；第 4 节更正设置页的署名（已经有了） |
+| 2026-12-23 | 词库里加了 emoji 词表（3.1、第 4 节）：已经建过库的，重跑一次 `pnpm data` 才有 emoji 候选 |
 
 ## 目录
 
@@ -82,7 +83,7 @@ pnpm data --data-dir /某个/目录  # 换数据目录
 ```
 
 - **下载**：按 `tools/src/wanxiang.ts` 里固定的版本下载约 440 MB（语法模型约 384 MB），逐个校验 SHA-256 和大小；已有且校验通过的文件不重下，对不上的重下，下载失败不留半截文件。
-- **建库**：把万象词表建成只读的 `sysdict.db`（SQLite），约 12 秒、约 104 MB：中文词按无调全拼索引，另有音节表、英文词表和记录版本与来源的 meta 表。
+- **建库**：把万象词表建成只读的 `sysdict.db`（SQLite），约 12 秒、约 104 MB：中文词按无调全拼索引，另有音节表、英文词表、emoji 词表和记录版本与来源的 meta 表。
 - **目录**：原始文件在数据目录的 `wanxiang/<版本>/` 下，语法模型原样留在那里给服务端读；`sysdict.db` 在数据目录根下。
 - **代理**：Node 自带的 fetch 默认不走 `HTTPS_PROXY`，在代理后面跑时加 `NODE_USE_ENV_PROXY=1`。
 - **测试**：只用 `tools/test/fixtures/` 里的几行小样本，CI 不下载真数据。
@@ -148,4 +149,4 @@ pnpm bench    # 起一个服务端，把评测的 311 句一个键一个键地�
 
 本仓库代码以 MIT 协议发布，见 [LICENSE](LICENSE)。
 
-输入法用的词库、语法模型和英文词表来自[万象拼音](https://github.com/amzxyz/rime_wanxiang)（作者 amzxyz），以 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 授权。这些数据不进仓库，由构建脚本按固定版本下载并校验哈希；设置页底部也写明了来源和授权。
+输入法用的词库、语法模型、英文词表和 emoji 词表来自[万象拼音](https://github.com/amzxyz/rime_wanxiang)（作者 amzxyz），以 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 授权。这些数据不进仓库，由构建脚本按固定版本下载并校验哈希；设置页底部也写明了来源和授权。

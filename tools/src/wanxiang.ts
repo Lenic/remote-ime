@@ -27,6 +27,9 @@ export const EN_TABLE = 'en';
 /** 语法模型，引擎原样读取，不经过建库。 */
 export const GRAM_FILE = 'wanxiang-lts-zh-hans.gram';
 
+/** emoji 词表（架构 4.3 emoji 候选）。 */
+export const EMOJI_FILE = 'emoji.txt';
+
 export const LICENSE_FILE = 'WANXIANG-LICENSE';
 
 const RAW = `https://raw.githubusercontent.com/amzxyz/rime_wanxiang/${WANXIANG_COMMIT}`;
@@ -52,6 +55,12 @@ export const WANXIANG_FILES: DataFile[] = [
     size: 383924268,
   },
   ...DICTS.map(([n, sha256, size]) => ({ name: dictFile(n), url: `${RAW}/dicts/${dictFile(n)}`, sha256, size })),
+  {
+    name: EMOJI_FILE,
+    url: `${RAW}/opencc/wanxiang/emoji.txt`,
+    sha256: '5acd5e50c9ae18c970bac6313448cca8fd26dbdf288aebdf3101c06c27ec8353',
+    size: 136555,
+  },
   {
     name: LICENSE_FILE,
     url: `${RAW}/LICENSE`,

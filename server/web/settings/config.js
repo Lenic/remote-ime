@@ -80,6 +80,11 @@ export function ConfigPage({ config, defaults, limits, server, save }) {
           ...${item('chineseCandidates')}
         />
         <${Toggle}
+          label="候选里带 emoji"
+          hint="打“咖啡”时这一页最后一个是 ☕，按它的数字就换成 ☕"
+          ...${item('emojiCandidates')}
+        />
+        <${Toggle}
           label="打英文时出候选"
           hint="数字键直接选；要打 mp3 这样带数字的词，先按 C-g 收起候选。关掉以后也不记你打过的英文词"
           ...${item('englishCandidates')}
