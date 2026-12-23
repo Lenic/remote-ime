@@ -1,6 +1,8 @@
 // 云端备份（docs/architecture.md 8.2）：
 //
 //   cloud.ts     对外的入口：连接、定时备份、清旧的、列出、取回
+//   sync.ts      和别的电脑合并词库（8.3）
+//   keys.ts      桶里的对象名
 //   settings.ts  连接设置 cloud.json
 //   device.ts    这台电脑的标识和名字 device.json
 //   crypt.ts     加密

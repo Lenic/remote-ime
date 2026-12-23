@@ -95,6 +95,8 @@ function explain(status: number, code: string): string {
       return '这个令牌没有权限：要选“Object Read & Write”，并且包括这个存储桶';
     case 'NoSuchBucket':
       return 'R2 上没有这个存储桶：看看名字，还有地址里的账户 ID 对不对';
+    case 'PreconditionFailed':
+      return '云上的内容刚被改过，下次再试';
     case 'RequestTimeTooSkewed':
       return '这台电脑的时间不准，R2 拒绝了请求：先把系统时间调准';
     default:
@@ -115,9 +117,13 @@ export class S3 {
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  /** 存一个对象，返回它的 ETag。 */
-  async put(key: string, body: Uint8Array): Promise<string> {
-    const { headers } = await this.request('PUT', key, {}, body, { 'content-type': 'application/octet-stream' });
+  /**
+   * 存一个对象，返回它的 ETag。给了 expect 就先看云上现在的是不是它（null 是云上应该没有），
+   * 不是就不存，抛 status 为 412 的错。
+   */
+  async put(key: string, body: Uint8Array, expect?: string | null): Promise<string> {
+    const when: Record<string, string> = expect === undefined ? {} : expect === null ? { 'if-none-match': '*' } : { 'if-match': `"${expect}"` };
+    const { headers } = await this.request('PUT', key, {}, body, { 'content-type': 'application/octet-stream', ...when });
     return unquote(headers.get('etag') ?? '');
   }
 

@@ -4,10 +4,14 @@
 //
 //   word    词、读音、次数、最近一次的时间、是不是自造词
 //   pair    前词、后词、次数、最近一次的时间
-//   hidden  M-S-d 删掉的系统词（读音 + 词）
+//   hidden  M-S-d 删掉的系统词（读音 + 词）和什么时候删的
+//   mark    删掉的词、学回来的系统词，各在什么时候：别的电脑也要跟着删、跟着恢复
+//   peer    别的电脑学到的那几份（docs/architecture.md 8.3）；word、pair、hidden、mark 只记这台自己的
 //   setting 服务端设置：密码的 scrypt 哈希、配置（第 6 个 PR 加，直接写库，不走批量写回）
 //   app     每个应用进入时的中英设置和上次的状态（第 6 个 PR 加，直接写库）
 //   site    浏览器里每个网站的，和 app 一样；只记切换过的，切回英文就删掉
+//
+// 查到的次数是几台电脑加起来的（合并的规则在 merge.ts）；没有别的电脑时就是这台自己的。
 //
 // 数据不多（几千到几万行），打开时整份读进内存，查词只查内存；改动先改内存、记下哪些行脏了，
 // flush() 在一个事务里写回。什么时候 flush 由 persist.ts 用 RxJS 安排（批量写库），关闭时也会写。
@@ -16,6 +20,9 @@
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { gunzipSync, gzipSync } from 'node:zlib';
+
+import { addPair, addWord, beyond, key2, laterMark, mergeRecords, parseFile, split2, toFile, unpairedAt, type LearnRecord, type Merged, type PeerFile } from './merge.ts';
 
 /** 只让自己读写：里面有学到的词和密码的哈希。文件不存在、文件系统不支持权限时算了，不影响使用。 */
 function ownerOnly(path: string, mode: number): void {
@@ -89,32 +96,52 @@ export interface UserSettings {
   config?: Record<string, unknown>;
 }
 
-const SEP = '\t';
-const key2 = (a: string, b: string) => a + SEP + b;
-const split2 = (k: string) => k.split(SEP) as [string, string];
+const EMPTY: LearnRecord = { epoch: 0, words: [], pairs: [], hidden: [], deleted: [], unpaired: [] };
+
+/** 没有时间的隐藏（合并功能以前记的、导入的）：谁都比它晚。 */
+const LONG_AGO = 1;
 
 function syllableCount(pinyin: string): number {
   return pinyin.split(' ').length;
 }
 
+/** 别的电脑的一份。 */
+export interface Peer {
+  id: string;
+  name: string;
+  /** 取它时云上的 ETag：没变就不用再取。空的是拷来的、不是从云上取的（见 belongTo） */
+  etag: string;
+}
+
 export class UserStore {
   readonly path: string;
   private readonly db: DatabaseSync;
+  private readonly now: () => number;
+  // 查词看的是合起来的结果
   private readonly words = new Map<string, Map<string, UserWord>>();
   private readonly pairMap = new Map<string, UserPair>();
   private readonly hiddenMap = new Map<string, Set<string>>();
+  /** 这台自己的 */
+  private own: Merged = mergeRecords([], 0);
+  /** 别的电脑加起来的 */
+  private others: Merged = mergeRecords([], 0);
+  private readonly peerMap = new Map<string, Peer & { record: LearnRecord }>();
   private readonly dirtyWords = new Set<string>();
   private readonly dirtyPairs = new Set<string>();
   private readonly dirtyHidden = new Set<string>();
+  private readonly dirtyDeleted = new Set<string>();
+  private readonly dirtyUnpaired = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private changes = 0;
+  private ownChanged = 0;
   private madeMax = 0;
   private replaced = 0;
   private closed = false;
 
   /** 打开（没有就新建）user.db；path 是 ':memory:' 时只在内存里，用于测试和评测。 */
-  constructor(path: string) {
+  constructor(path: string, opts: { now?: () => number } = {}) {
     this.path = path;
+    this.now = opts.now ?? (() => Math.floor(Date.now() / 1000));
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     if (path !== ':memory:') ownerOnly(path, 0o600); // 新建的 -wal、-shm 跟着这个文件的权限走，所以先改它
@@ -136,10 +163,13 @@ export class UserStore {
         CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS app (id TEXT PRIMARY KEY, mode TEXT NOT NULL, last TEXT, name TEXT) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS site (id TEXT PRIMARY KEY, mode TEXT NOT NULL, last TEXT) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS mark (kind TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (kind, a, b)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS peer (id TEXT PRIMARY KEY, etag TEXT NOT NULL, data BLOB NOT NULL) WITHOUT ROWID;
       `);
       // name 是 2026-12-23 加的一列。旧版服务端读写时不管它，所以不用改版本号，退回旧版也打得开
-      const columns = this.db.prepare('PRAGMA table_info(app)').all() as { name: string }[];
-      if (!columns.some((c) => c.name === 'name')) this.db.exec('ALTER TABLE app ADD COLUMN name TEXT');
+      const has = (table: string, column: string) => (this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
+      if (!has('app', 'name')) this.db.exec('ALTER TABLE app ADD COLUMN name TEXT');
+      if (!has('hidden', 'at')) this.db.exec(`ALTER TABLE hidden ADD COLUMN at INTEGER NOT NULL DEFAULT ${LONG_AGO}`);
       const v = this.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string } | undefined;
       if (!v) this.db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', ?)").run(String(USERDB_SCHEMA_VERSION));
       else if (v.value === '1') {
@@ -156,17 +186,130 @@ export class UserStore {
   }
 
   private load(): void {
-    for (const r of this.db.prepare('SELECT pinyin, text, count, last, made FROM word').all() as unknown as (Omit<UserWord, 'made'> & { made: number })[]) {
-      this.setWordRow({ pinyin: r.pinyin, text: r.text, count: Number(r.count), last: Number(r.last), made: !!r.made });
+    const all = <T>(sql: string) => this.db.prepare(sql).all() as unknown as T[];
+    this.own = mergeRecords([], 0);
+    for (const r of all<Omit<UserWord, 'made'> & { made: number }>('SELECT pinyin, text, count, last, made FROM word')) {
+      this.own.words.set(key2(r.pinyin, r.text), { pinyin: r.pinyin, text: r.text, count: Number(r.count), last: Number(r.last), made: !!r.made });
     }
-    for (const r of this.db.prepare('SELECT prev, next, count, last FROM pair').all() as unknown as UserPair[]) {
-      this.pairMap.set(key2(r.prev, r.next), { prev: r.prev, next: r.next, count: Number(r.count), last: Number(r.last) });
+    for (const r of all<UserPair>('SELECT prev, next, count, last FROM pair')) {
+      this.own.pairs.set(key2(r.prev, r.next), { prev: r.prev, next: r.next, count: Number(r.count), last: Number(r.last) });
     }
-    for (const r of this.db.prepare('SELECT pinyin, text FROM hidden').all() as unknown as HiddenWord[]) {
-      let s = this.hiddenMap.get(r.pinyin);
-      if (!s) this.hiddenMap.set(r.pinyin, (s = new Set()));
-      s.add(r.text);
+    for (const r of all<HiddenWord & { at: number }>('SELECT pinyin, text, at FROM hidden')) this.own.hidden.set(key2(r.pinyin, r.text), { hidden: true, at: Number(r.at) });
+    for (const r of all<{ kind: string; a: string; b: string; at: number }>('SELECT kind, a, b, at FROM mark')) {
+      if (r.kind === 'word') this.own.deleted.set(key2(r.a, r.b), Number(r.at));
+      else if (r.kind === 'pair') this.own.unpaired.set(r.a, Number(r.at));
+      else if (r.kind === 'shown') this.own.hidden.set(key2(r.a, r.b), { hidden: false, at: Number(r.at) });
     }
+    this.peerMap.clear();
+    for (const r of all<{ id: string; etag: string; data: Uint8Array }>('SELECT id, etag, data FROM peer')) {
+      try {
+        const { record, name } = parseFile(JSON.parse(gunzipSync(r.data).toString('utf8')));
+        this.peerMap.set(r.id, { id: r.id, etag: r.etag, name, record });
+      } catch (err) {
+        // 不能因此起不来；不在 peers 里，下次同步会重新取
+        console.error(`[remote-ime] 另一台电脑的学习记录读不出来，先不算：${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    this.combine();
+  }
+
+  /**
+   * 把这台的和别的电脑的重新合一遍。别的电脑后来删掉的词、后来的整份导入，也要从这台自己的那份里去掉，
+   * 不然这台再打一次，以前的次数又全回来了。join：还没合并过的话，这次就算加入。
+   */
+  private combine(join = false): void {
+    const peers = [...this.peerMap.values()].map((p) => p.record);
+    const mine = this.epoch;
+    const epoch = Math.max(mine ?? 0, ...peers.map((r) => r.epoch));
+    if (mine === null) {
+      // 第一次加入：以前学的全留着，和别的电脑的加在一起
+      if (join && this.merging) {
+        this.setMeta('joined', String(Math.max(this.now(), epoch)));
+        this.setMeta('epoch', String(epoch));
+      }
+    } else if (mine < epoch && epoch <= this.joinedAt) {
+      // 那次导入在这台加入以前，只是现在才看到：和第一次加入一样，以前学的留着
+      this.setMeta('epoch', String(epoch));
+      this.ownChanged++;
+    } else if (mine < epoch) {
+      const { own } = this;
+      const drop = <T>(m: Map<string, T>, at: (v: T) => number, dirty: Set<string>) => {
+        for (const [k, v] of m) if (at(v) <= epoch && m.delete(k)) dirty.add(k);
+      };
+      drop(own.words, (w) => w.last, this.dirtyWords);
+      drop(own.pairs, (p) => p.last, this.dirtyPairs);
+      drop(own.hidden, (h) => h.at, this.dirtyHidden);
+      drop(own.deleted, (at) => at, this.dirtyDeleted);
+      drop(own.unpaired, (at) => at, this.dirtyUnpaired);
+      // 先把去掉的写进库，再改 epoch：中间断电的话，下次打开重做一遍
+      this.flush();
+      this.setMeta('epoch', String(epoch));
+      this.replaced++;
+      this.ownChanged++;
+    }
+    this.others = mergeRecords(peers, epoch, this.own);
+    for (const [k, w] of this.own.words) {
+      if (w.last <= (this.others.deleted.get(k) ?? -1)) this.dropOwn(this.own.words, k, this.dirtyWords);
+    }
+    for (const [k, p] of this.own.pairs) {
+      if (p.last <= unpairedAt(this.others, p)) this.dropOwn(this.own.pairs, k, this.dirtyPairs);
+    }
+    this.words.clear();
+    this.pairMap.clear();
+    this.hiddenMap.clear();
+    this.madeMax = 0;
+    for (const k of this.own.words.keys()) this.showWord(k);
+    for (const k of this.others.words.keys()) if (!this.own.words.has(k)) this.showWord(k);
+    for (const k of this.own.pairs.keys()) this.showPair(k);
+    for (const k of this.others.pairs.keys()) if (!this.own.pairs.has(k)) this.showPair(k);
+    for (const k of this.own.hidden.keys()) this.showHidden(k);
+    for (const k of this.others.hidden.keys()) if (!this.own.hidden.has(k)) this.showHidden(k);
+  }
+
+  private dropOwn(m: Map<string, unknown>, k: string, dirty: Set<string>): void {
+    if (!m.delete(k)) return;
+    dirty.add(k);
+    this.ownChanged++;
+  }
+
+  /** 一个词合起来是什么样，写进查词用的表里。 */
+  private showWord(k: string): void {
+    const own = this.own.words.get(k);
+    const other = this.others.words.get(k);
+    const w = own && other ? addWord(own, other) : own ?? other;
+    if (w) {
+      let m = this.words.get(w.pinyin);
+      if (!m) this.words.set(w.pinyin, (m = new Map()));
+      m.set(w.text, w);
+      if (w.made) this.madeMax = Math.max(this.madeMax, syllableCount(w.pinyin));
+      return;
+    }
+    const [pinyin, text] = split2(k);
+    const m = this.words.get(pinyin);
+    if (m?.delete(text) && m.size === 0) this.words.delete(pinyin);
+  }
+
+  private showPair(k: string): void {
+    const own = this.own.pairs.get(k);
+    const other = this.others.pairs.get(k);
+    const p = own && other ? addPair(own, other) : own ?? other;
+    if (p) this.pairMap.set(k, p);
+    else this.pairMap.delete(k);
+  }
+
+  private hiddenMark(k: string): { hidden: boolean; at: number } | undefined {
+    const own = this.own.hidden.get(k);
+    const other = this.others.hidden.get(k);
+    return own && other ? laterMark(own, other) : own ?? other;
+  }
+
+  private showHidden(k: string): void {
+    const [pinyin, text] = split2(k);
+    let s = this.hiddenMap.get(pinyin);
+    if (this.hiddenMark(k)?.hidden) {
+      if (!s) this.hiddenMap.set(pinyin, (s = new Set()));
+      s.add(text);
+    } else if (s?.delete(text) && s.size === 0) this.hiddenMap.delete(pinyin);
   }
 
   // ---------- 改动通知 ----------
@@ -176,14 +319,14 @@ export class UserStore {
     return this.changes;
   }
 
-  /** 整份替换（导入）过几次；替换以前的学习回执据此作废。 */
+  /** 整份替换（这台或别的电脑导入）过几次；替换以前的学习回执据此作废。 */
   get generation(): number {
     return this.replaced;
   }
 
   /** 有没有还没写进 user.db 的改动。 */
   get dirty(): boolean {
-    return this.dirtyWords.size + this.dirtyPairs.size + this.dirtyHidden.size > 0;
+    return this.dirtyWords.size + this.dirtyPairs.size + this.dirtyHidden.size + this.dirtyDeleted.size + this.dirtyUnpaired.size > 0;
   }
 
   /** 每次改动后调用 fn；返回取消订阅的函数。 */
@@ -224,24 +367,40 @@ export class UserStore {
     return n;
   }
 
-  private setWordRow(w: UserWord): void {
-    let m = this.words.get(w.pinyin);
-    if (!m) this.words.set(w.pinyin, (m = new Map()));
-    m.set(w.text, w);
-    if (w.made) this.madeMax = Math.max(this.madeMax, syllableCount(w.pinyin));
-  }
-
+  /**
+   * 改一个词。count 是合起来的次数：和现在差多少，就加减在这台自己的那份上；减到没有了就去掉。
+   * 撤回学习也走这里，不算删词。
+   */
   putWord(w: UserWord): void {
-    this.setWordRow({ ...w });
-    this.dirtyWords.add(key2(w.pinyin, w.text));
+    const k = key2(w.pinyin, w.text);
+    const own = this.own.words.get(k);
+    const count = (own?.count ?? 0) + w.count - (this.word(w.pinyin, w.text)?.count ?? 0);
+    const last = Math.max(w.last, (this.deletedAt(k) ?? -1) + 1); // 刚删过又打出来的（同一秒、时钟差一点）也要算在删之后
+    if (count > 0) this.own.words.set(k, { ...w, count, last });
+    else this.own.words.delete(k);
+    this.dirtyWords.add(k);
+    this.ownChanged++;
+    this.showWord(k);
     this.touched();
   }
 
+  private deletedAt(k: string): number | undefined {
+    const [a, b] = [this.own.deleted.get(k), this.others.deleted.get(k)];
+    return a !== undefined && b !== undefined ? Math.max(a, b) : a ?? b;
+  }
+
+  /** 删掉一个词，别的电脑学的也一起删。 */
   deleteWord(pinyin: string, text: string): boolean {
-    const m = this.words.get(pinyin);
-    if (!m?.delete(text)) return false;
-    if (m.size === 0) this.words.delete(pinyin);
-    this.dirtyWords.add(key2(pinyin, text));
+    const w = this.word(pinyin, text);
+    if (!w) return false;
+    const k = key2(pinyin, text);
+    this.own.words.delete(k);
+    this.others.words.delete(k);
+    this.own.deleted.set(k, Math.max(this.now(), w.last));
+    this.dirtyWords.add(k);
+    this.dirtyDeleted.add(k);
+    this.ownChanged++;
+    this.showWord(k);
     this.touched();
     return true;
   }
@@ -256,31 +415,38 @@ export class UserStore {
     return this.pairMap.get(key2(prev, next));
   }
 
+  /** 改一条搭配；count 的意思和 putWord 一样。 */
   putPair(p: UserPair): void {
     const k = key2(p.prev, p.next);
-    this.pairMap.set(k, { ...p });
+    const count = (this.own.pairs.get(k)?.count ?? 0) + p.count - (this.pairMap.get(k)?.count ?? 0);
+    const last = Math.max(p.last, unpairedAt(this.own, p) + 1, unpairedAt(this.others, p) + 1);
+    if (count > 0) this.own.pairs.set(k, { ...p, count, last });
+    else this.own.pairs.delete(k);
     this.dirtyPairs.add(k);
+    this.ownChanged++;
+    this.showPair(k);
     this.touched();
   }
 
-  deletePair(prev: string, next: string): boolean {
-    const k = key2(prev, next);
-    if (!this.pairMap.delete(k)) return false;
-    this.dirtyPairs.add(k);
-    this.touched();
-    return true;
-  }
-
-  /** 删掉含这个词的全部搭配（删词时连带）。返回删了几条。 */
+  /** 删掉含这个词的全部搭配（删词时连带），别的电脑学的也一起删。返回删了几条。 */
   deletePairsWith(text: string): number {
     let n = 0;
+    let last = 0;
     for (const [k, p] of this.pairMap) {
       if (p.prev !== text && p.next !== text) continue;
+      last = Math.max(last, p.last);
+      this.own.pairs.delete(k);
+      this.others.pairs.delete(k);
       this.pairMap.delete(k);
       this.dirtyPairs.add(k);
       n++;
     }
-    if (n) this.touched();
+    if (n) {
+      this.own.unpaired.set(text, Math.max(this.now(), last));
+      this.dirtyUnpaired.add(text);
+      this.ownChanged++;
+      this.touched();
+    }
     return n;
   }
 
@@ -294,22 +460,24 @@ export class UserStore {
     return this.hiddenMap.get(pinyin);
   }
 
+  /** 已经隐藏的也再记一次时间：别的电脑可能刚恢复过它，只是还没传过来，后来的为准。 */
   hide(pinyin: string, text: string): void {
-    let s = this.hiddenMap.get(pinyin);
-    if (!s) this.hiddenMap.set(pinyin, (s = new Set()));
-    if (s.has(text)) return;
-    s.add(text);
-    this.dirtyHidden.add(key2(pinyin, text));
-    this.touched();
+    this.markHidden(pinyin, text, true);
   }
 
   unhide(pinyin: string, text: string): boolean {
-    const s = this.hiddenMap.get(pinyin);
-    if (!s?.delete(text)) return false;
-    if (s.size === 0) this.hiddenMap.delete(pinyin);
-    this.dirtyHidden.add(key2(pinyin, text));
-    this.touched();
+    if (!this.isHidden(pinyin, text)) return false;
+    this.markHidden(pinyin, text, false);
     return true;
+  }
+
+  private markHidden(pinyin: string, text: string, hidden: boolean): void {
+    const k = key2(pinyin, text);
+    this.own.hidden.set(k, { hidden, at: Math.max(this.now(), (this.hiddenMark(k)?.at ?? 0) + 1) });
+    this.dirtyHidden.add(k);
+    this.ownChanged++;
+    this.showHidden(k);
+    this.touched();
   }
 
   // ---------- 整份数据 ----------
@@ -335,20 +503,55 @@ export class UserStore {
     return { words, pairs, hidden };
   }
 
+  /** 在一个事务里写库：写到一半出错就什么都没变。 */
+  private transaction(work: () => void): void {
+    this.db.exec('BEGIN');
+    try {
+      work();
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  /** 把这台自己的那份整份换成 r（在事务里用）。 */
+  private writeOwn(r: LearnRecord): void {
+    this.db.exec('DELETE FROM word; DELETE FROM pair; DELETE FROM hidden; DELETE FROM mark;');
+    const iw = this.db.prepare('INSERT OR REPLACE INTO word (pinyin, text, count, last, made) VALUES (?, ?, ?, ?, ?)');
+    for (const w of r.words) iw.run(w.pinyin, w.text, w.count, w.last, w.made ? 1 : 0);
+    const ip = this.db.prepare('INSERT OR REPLACE INTO pair (prev, next, count, last) VALUES (?, ?, ?, ?)');
+    for (const p of r.pairs) ip.run(p.prev, p.next, p.count, p.last);
+    const ih = this.db.prepare('INSERT OR REPLACE INTO hidden (pinyin, text, at) VALUES (?, ?, ?)');
+    const im = this.db.prepare('INSERT OR REPLACE INTO mark (kind, a, b, at) VALUES (?, ?, ?, ?)');
+    for (const h of r.hidden) h.hidden ? ih.run(h.pinyin, h.text, h.at) : im.run('shown', h.pinyin, h.text, h.at);
+    for (const d of r.deleted) im.run('word', d.pinyin, d.text, d.at);
+    for (const d of r.unpaired) im.run('pair', d.text, '', d.at);
+  }
+
+  /** 库里整份换过以后，从头读一遍。 */
+  private reload(): void {
+    this.clearDirty();
+    this.replaced++;
+    this.ownChanged++;
+    this.load();
+    this.touched();
+  }
+
   /**
    * 用 data 整份替换现有数据，并马上写进 user.db（导入用；替换前的备份由调用方做）。
    * 全在一个事务里：写到一半出错就什么都没变。密码不在 data 里，从来不动。
+   *
+   * 开着合并时，几台电脑合起来的结果都换成 data：记下时间，别的电脑在那以前学的都不算了。
+   * 没开（或者还没合并过一次）时只管这台，别的电脑以前拿来的那几份也去掉；以后再开，算第一次加入。
    */
   replaceAll(data: UserData & UserSettings): void {
-    this.db.exec('BEGIN');
-    try {
-      this.db.exec('DELETE FROM word; DELETE FROM pair; DELETE FROM hidden;');
-      const iw = this.db.prepare('INSERT OR REPLACE INTO word (pinyin, text, count, last, made) VALUES (?, ?, ?, ?, ?)');
-      for (const w of data.words) iw.run(w.pinyin, w.text, w.count, w.last, w.made ? 1 : 0);
-      const ip = this.db.prepare('INSERT OR REPLACE INTO pair (prev, next, count, last) VALUES (?, ?, ?, ?)');
-      for (const p of data.pairs) ip.run(p.prev, p.next, p.count, p.last);
-      const ih = this.db.prepare('INSERT OR IGNORE INTO hidden (pinyin, text) VALUES (?, ?)');
-      for (const h of data.hidden) ih.run(h.pinyin, h.text);
+    const everywhere = this.merging && this.epoch !== null;
+    const epoch = everywhere ? Math.max(this.now(), (this.epoch ?? 0) + 1) : null;
+    this.transaction(() => {
+      this.writeOwn({ ...EMPTY, words: data.words, pairs: data.pairs, hidden: data.hidden.map((h) => ({ ...h, hidden: true, at: epoch ?? LONG_AGO })) });
+      if (!everywhere) this.db.exec('DELETE FROM peer');
+      this.setMeta('epoch', epoch === null ? undefined : String(epoch));
       if (data.apps) {
         this.db.exec('DELETE FROM app');
         for (const a of data.apps) this.putApp(a);
@@ -358,21 +561,160 @@ export class UserStore {
         for (const s of data.sites) this.putSite(s);
       }
       if (data.config) this.setSetting(CONFIG_SETTING, Object.keys(data.config).length ? JSON.stringify(data.config) : undefined);
-      this.db.exec('COMMIT');
+    });
+    this.reload();
+  }
+
+  // ---------- 几台电脑合并（docs/architecture.md 8.3） ----------
+
+  /** meta 表里的一项。 */
+  private meta(key: string): string | undefined {
+    return (this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined)?.value;
+  }
+
+  private setMeta(key: string, value: string | undefined): void {
+    if (value === undefined) this.db.prepare('DELETE FROM meta WHERE key = ?').run(key);
+    else this.db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(key, value);
+  }
+
+  /** 最近一次整份换掉是什么时候；还没和别的电脑合并过是 null。 */
+  private get epoch(): number | null {
+    const v = this.meta('epoch');
+    return v === undefined ? null : Number(v);
+  }
+
+  /** 什么时候加入合并的（Unix 秒）；别的电脑在那以前的导入，不用这台跟着换。 */
+  private get joinedAt(): number {
+    return Number(this.meta('joined') ?? 0);
+  }
+
+  /** 合并过没有：没有的话，以前学的都算这台自己的。 */
+  get joined(): boolean {
+    return this.epoch !== null;
+  }
+
+  /** 开着合并没有。关掉以后，别的电脑已经拿来的词留着，只是不再更新。 */
+  get merging(): boolean {
+    return this.meta('merging') === '1';
+  }
+
+  set merging(on: boolean) {
+    this.setMeta('merging', on ? '1' : undefined);
+  }
+
+  /** 上次传上去的那份的随机数：看得出云上的是不是这台写的。 */
+  get stamp(): string | undefined {
+    return this.meta('stamp');
+  }
+
+  set stamp(v: string | undefined) {
+    this.setMeta('stamp', v);
+  }
+
+  /** 这台自己的那份每改一次就加一；据此决定要不要再传。 */
+  get ownVersion(): number {
+    return this.ownChanged;
+  }
+
+  /** 这台自己的那份。 */
+  record(): LearnRecord {
+    const { words, pairs, hidden, deleted, unpaired } = this.own;
+    const pair = (k: string) => {
+      const [pinyin, text] = split2(k);
+      return { pinyin, text };
+    };
+    return {
+      epoch: this.epoch ?? 0,
+      words: [...words.values()],
+      pairs: [...pairs.values()],
+      hidden: [...hidden].map(([k, h]) => ({ ...pair(k), ...h })),
+      deleted: [...deleted].map(([k, at]) => ({ ...pair(k), at })),
+      unpaired: [...unpaired].map(([text, at]) => ({ text, at })),
+    };
+  }
+
+  get peers(): Peer[] {
+    return [...this.peerMap.values()].map(({ id, name, etag }) => ({ id, name, etag }));
+  }
+
+  /**
+   * 换上别的电脑新的那几份，重新合一遍；还没合并过的话就算加入了，所以要把取到的一次给齐。
+   *
+   * 那台整份换掉过（导入、恢复备份），这台在那以前学的就要去掉。里面可能有还没传出去的，去掉就找不回来，
+   * 所以先调用 beforeReplace（name 是那台的名字）让调用方备份；它抛错就什么都不改。
+   */
+  putPeers(files: readonly PeerFile[], beforeReplace?: (name: string) => void): void {
+    if (this.epoch !== null) {
+      const since = Math.max(this.epoch, this.joinedAt);
+      const newest = files.reduce<PeerFile | undefined>((a, f) => (f.record.epoch > (a?.record.epoch ?? since) ? f : a), undefined);
+      if (newest) beforeReplace?.(newest.name);
+    }
+    // 拷来的那份要换成它自己传的了：它没有的部分留在这台自己的里面，不能跟着没了
+    const rests = files.flatMap((f) => {
+      const old = this.peerMap.get(f.id);
+      return old?.etag === '' ? [beyond(old.record, f.record)] : [];
+    });
+    this.flush();
+    try {
+      this.transaction(() => {
+        for (const r of rests) this.addOwn(r);
+        this.writeDirty();
+        const put = this.db.prepare('INSERT OR REPLACE INTO peer (id, etag, data) VALUES (?, ?, ?)');
+        for (const f of files) put.run(f.id, f.etag, f.data);
+      });
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      if (rests.length) this.reload(); // 内存里已经加上了，退回库里的样子
       throw err;
     }
-    this.words.clear();
-    this.pairMap.clear();
-    this.hiddenMap.clear();
-    this.dirtyWords.clear();
-    this.dirtyPairs.clear();
-    this.dirtyHidden.clear();
-    this.madeMax = 0;
-    this.replaced++;
-    this.load();
+    this.clearDirty();
+    for (const { id, etag, name, record } of files) this.peerMap.set(id, { id, etag, name, record });
+    this.combine(true);
     this.touched();
+  }
+
+  /** 把 r 加进这台自己的那份；这台后来跟着别的电脑换过的话，那以前的不加。 */
+  private addOwn(r: LearnRecord): void {
+    const { own, joinedAt } = this;
+    const epoch = this.epoch ?? 0;
+    const since = r.epoch < epoch && epoch > joinedAt ? epoch : -1;
+    const add = <T>(m: Map<string, T>, dirty: Set<string>, k: string, at: number, merge: (old: T | undefined) => T) => {
+      if (at <= since) return;
+      m.set(k, merge(m.get(k)));
+      dirty.add(k);
+    };
+    for (const w of r.words) add(own.words, this.dirtyWords, key2(w.pinyin, w.text), w.last, (old) => addWord(old, w));
+    for (const p of r.pairs) add(own.pairs, this.dirtyPairs, key2(p.prev, p.next), p.last, (old) => addPair(old, p));
+    for (const { pinyin, text, hidden, at } of r.hidden) add(own.hidden, this.dirtyHidden, key2(pinyin, text), at, (old) => laterMark(old, { hidden, at }));
+    for (const { pinyin, text, at } of r.deleted) add(own.deleted, this.dirtyDeleted, key2(pinyin, text), at, (old = 0) => Math.max(old, at));
+    for (const { text, at } of r.unpaired) add(own.unpaired, this.dirtyUnpaired, text, at, (old = 0) => Math.max(old, at));
+    this.ownChanged++;
+  }
+
+  /**
+   * user.db 里“自己的那份”是哪台电脑的。和现在这台对不上（整个目录或 user.db 是从别的电脑拷来的，
+   * 或者两个服务端用了同一个标识，这台换了新的），就把它记成那台的，这台从库里存着的自己那份、或者从零开始：
+   * 合起来的结果不变，也不会算两遍。那台自己传的取下来以后，它没有的部分再算回这台的（putPeers）。
+   * 还没合并过的不用分：以前学的都算这台的，和第一次加入一样。
+   */
+  belongTo(id: string, name = ''): void {
+    const before = this.meta('owner');
+    if (before === id) return;
+    if (before === undefined || !this.joined) {
+      this.setMeta('stamp', undefined);
+      return this.setMeta('owner', id);
+    }
+    this.flush();
+    const old = gzipSync(JSON.stringify(toFile(this.record(), name, '')));
+    const mine = this.peerMap.get(id)?.record ?? { ...EMPTY, epoch: this.epoch ?? 0 };
+    this.transaction(() => {
+      this.db.prepare('INSERT OR REPLACE INTO peer (id, etag, data) VALUES (?, ?, ?)').run(before, '', old);
+      this.db.prepare('DELETE FROM peer WHERE id = ?').run(id);
+      this.writeOwn(mine);
+      this.setMeta('epoch', String(mine.epoch));
+      this.setMeta('owner', id);
+      this.setMeta('stamp', undefined);
+    });
+    this.reload();
   }
 
   // ---------- 设置和每个应用（直接写库） ----------
@@ -450,38 +792,43 @@ export class UserStore {
   /** 把内存里的改动在一个事务里写进 user.db。没有改动时什么都不做。 */
   flush(): void {
     if (!this.dirty || this.closed) return;
-    this.db.exec('BEGIN');
-    try {
-      const upW = this.db.prepare('INSERT OR REPLACE INTO word (pinyin, text, count, last, made) VALUES (?, ?, ?, ?, ?)');
-      const delW = this.db.prepare('DELETE FROM word WHERE pinyin = ? AND text = ?');
-      for (const k of this.dirtyWords) {
-        const [py, text] = split2(k);
-        const w = this.word(py, text);
-        if (w) upW.run(w.pinyin, w.text, w.count, w.last, w.made ? 1 : 0);
-        else delW.run(py, text);
-      }
-      const upP = this.db.prepare('INSERT OR REPLACE INTO pair (prev, next, count, last) VALUES (?, ?, ?, ?)');
-      const delP = this.db.prepare('DELETE FROM pair WHERE prev = ? AND next = ?');
-      for (const k of this.dirtyPairs) {
-        const p = this.pairMap.get(k);
-        if (p) upP.run(p.prev, p.next, p.count, p.last);
-        else delP.run(...split2(k));
-      }
-      const upH = this.db.prepare('INSERT OR IGNORE INTO hidden (pinyin, text) VALUES (?, ?)');
-      const delH = this.db.prepare('DELETE FROM hidden WHERE pinyin = ? AND text = ?');
-      for (const k of this.dirtyHidden) {
-        const [py, text] = split2(k);
-        if (this.isHidden(py, text)) upH.run(py, text);
-        else delH.run(py, text);
-      }
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
+    this.transaction(() => this.writeDirty());
+    this.clearDirty();
+  }
+
+  /** 写改过的那些行（在事务里用）。 */
+  private writeDirty(): void {
+    const upW = this.db.prepare('INSERT OR REPLACE INTO word (pinyin, text, count, last, made) VALUES (?, ?, ?, ?, ?)');
+    const delW = this.db.prepare('DELETE FROM word WHERE pinyin = ? AND text = ?');
+    for (const k of this.dirtyWords) {
+      const w = this.own.words.get(k);
+      if (w) upW.run(w.pinyin, w.text, w.count, w.last, w.made ? 1 : 0);
+      else delW.run(...split2(k));
     }
-    this.dirtyWords.clear();
-    this.dirtyPairs.clear();
-    this.dirtyHidden.clear();
+    const upP = this.db.prepare('INSERT OR REPLACE INTO pair (prev, next, count, last) VALUES (?, ?, ?, ?)');
+    const delP = this.db.prepare('DELETE FROM pair WHERE prev = ? AND next = ?');
+    for (const k of this.dirtyPairs) {
+      const p = this.own.pairs.get(k);
+      if (p) upP.run(p.prev, p.next, p.count, p.last);
+      else delP.run(...split2(k));
+    }
+    const upM = this.db.prepare('INSERT OR REPLACE INTO mark (kind, a, b, at) VALUES (?, ?, ?, ?)');
+    const delM = this.db.prepare('DELETE FROM mark WHERE kind = ? AND a = ? AND b = ?');
+    const mark = (kind: string, [a, b]: [string, string], at: number | undefined) => (at === undefined ? delM.run(kind, a, b) : upM.run(kind, a, b, at));
+    const upH = this.db.prepare('INSERT OR REPLACE INTO hidden (pinyin, text, at) VALUES (?, ?, ?)');
+    const delH = this.db.prepare('DELETE FROM hidden WHERE pinyin = ? AND text = ?');
+    for (const k of this.dirtyHidden) {
+      const h = this.own.hidden.get(k);
+      if (h?.hidden) upH.run(...split2(k), h.at);
+      else delH.run(...split2(k));
+      mark('shown', split2(k), h && !h.hidden ? h.at : undefined);
+    }
+    for (const k of this.dirtyDeleted) mark('word', split2(k), this.own.deleted.get(k));
+    for (const k of this.dirtyUnpaired) mark('pair', [k, ''], this.own.unpaired.get(k));
+  }
+
+  private clearDirty(): void {
+    for (const d of [this.dirtyWords, this.dirtyPairs, this.dirtyHidden, this.dirtyDeleted, this.dirtyUnpaired]) d.clear();
   }
 
   /**

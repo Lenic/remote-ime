@@ -318,28 +318,16 @@ export class Learner {
     return changes;
   }
 
+  /** 次数减到没有了，putWord、putPair 自己会去掉；这不算删词，别的电脑学的不受影响。 */
   private revert(changes: readonly Change[]): void {
     for (const c of [...changes].reverse()) {
-      switch (c.kind) {
-        case 'word': {
-          const cur = this.store.word(c.pinyin, c.text);
-          if (!cur) break;
-          const count = cur.count - c.delta;
-          if (count <= 0) this.store.deleteWord(c.pinyin, c.text);
-          else this.store.putWord({ ...cur, count, last: c.created ? cur.last : c.prevLast });
-          break;
-        }
-        case 'pair': {
-          const cur = this.store.pair(c.prev, c.next);
-          if (!cur) break;
-          const count = cur.count - c.delta;
-          if (count <= 0) this.store.deletePair(c.prev, c.next);
-          else this.store.putPair({ ...cur, count, last: c.created ? cur.last : c.prevLast });
-          break;
-        }
-        case 'unhide':
-          this.store.hide(c.pinyin, c.text);
-          break;
+      if (c.kind === 'unhide') this.store.hide(c.pinyin, c.text);
+      else if (c.kind === 'word') {
+        const cur = this.store.word(c.pinyin, c.text);
+        if (cur) this.store.putWord({ ...cur, count: cur.count - c.delta, last: c.created ? cur.last : c.prevLast });
+      } else {
+        const cur = this.store.pair(c.prev, c.next);
+        if (cur) this.store.putPair({ ...cur, count: cur.count - c.delta, last: c.created ? cur.last : c.prevLast });
       }
     }
   }

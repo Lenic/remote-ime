@@ -9,6 +9,8 @@ import { signRequest, type S3Target } from '../../src/cloud/s3.ts';
 
 export const KEYS = { accessKeyId: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', secretAccessKey: 'f'.repeat(64) };
 export const PASSPHRASE = '正确的马 电池 订书钉 abc';
+/** 测试里算密钥用很弱的，免得每台电脑等零点几秒；正式的强度在 crypt.test.ts 里跑。 */
+export const FAST = { scryptN: 2 ** 10 };
 
 const md5 = (b: Buffer) => createHash('md5').update(b).digest('hex');
 const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -17,8 +19,8 @@ export class FakeR2 {
   readonly objects = new Map<string, { body: Buffer; at: Date }>();
   /** 收到过的请求，如 `PUT remote-ime/v1/…` */
   readonly requests: string[] = [];
-  /** 接下来的请求怎么出错：给出错误码就回它；返回 'drop' 直接断开 */
-  fail: ((method: string, key: string) => [number, string] | 'drop' | null) | null = null;
+  /** 接下来的请求怎么出错：给出错误码就回它；返回 'drop' 直接断开；'lost' 照做，回复之前断开 */
+  fail: ((method: string, key: string) => [number, string] | 'drop' | 'lost' | null) | null = null;
   pageSize = 1000;
   readonly bucket = 'my-ime';
   private readonly http = createServer((req, res) => void this.handle(req, res));
@@ -58,13 +60,14 @@ export class FakeR2 {
 
     const planned = this.fail?.(method, key);
     if (planned === 'drop') return void req.socket.destroy();
-    if (planned) return error(...planned);
+    if (planned && planned !== 'lost') return error(...planned);
 
     const auth = req.headers.authorization ?? '';
     if (!auth.includes(`Credential=${KEYS.accessKeyId}/`)) return error(403, 'InvalidAccessKeyId');
     const t = String(req.headers['x-amz-date']);
     const now = new Date(t.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z'));
-    const extra: Record<string, string> = req.headers['content-type'] ? { 'content-type': req.headers['content-type'] } : {};
+    const extra: Record<string, string> = {};
+    for (const h of ['content-type', 'if-match', 'if-none-match']) if (typeof req.headers[h] === 'string') extra[h] = req.headers[h];
     if (signRequest(this.target, method, url, body, now, extra).authorization !== auth) return error(403, 'SignatureDoesNotMatch');
     if (bucket !== this.bucket) return error(404, 'NoSuchBucket');
 
@@ -72,7 +75,10 @@ export class FakeR2 {
     const found = this.objects.get(key);
     switch (method) {
       case 'PUT':
+        if (extra['if-none-match'] === '*' && found) return error(412, 'PreconditionFailed');
+        if (extra['if-match'] && extra['if-match'] !== (found && `"${md5(found.body)}"`)) return error(412, 'PreconditionFailed');
         this.objects.set(key, { body, at: now });
+        if (planned === 'lost') return void req.socket.destroy();
         res.writeHead(200, { etag: `"${md5(body)}"` });
         return void res.end();
       case 'GET':

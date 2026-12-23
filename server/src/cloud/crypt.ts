@@ -21,7 +21,8 @@ const TAG_BYTES = 16;
 const HEADER_BYTES = MAGIC.length + 1 + SALT_BYTES + NONCE_BYTES;
 
 /** 猜一次口令要 128 MB 内存、零点几秒。 */
-const SCRYPT = { N: 2 ** 17, r: 8, p: 1, maxmem: 256 * 1024 * 1024 };
+const SCRYPT_N = 2 ** 17;
+const SCRYPT = { r: 8, p: 1, maxmem: 256 * 1024 * 1024 };
 
 /** 解不开：口令不对，或者文件坏了、被改过（分不出是哪一种）。 */
 export class SealError extends Error {}
@@ -29,12 +30,15 @@ export class SealError extends Error {}
 export class Sealer {
   private readonly passphrase: string;
   private readonly salt: Buffer;
+  private readonly N: number;
   /** 盐 → 密钥：算一次要零点几秒，记在内存里。 */
   private readonly keys = new Map<string, Promise<Buffer>>();
 
-  constructor(passphrase: string, salt: Buffer) {
+  /** N 只有测试会改小，免得每次等零点几秒；改了就和正式的互相打不开。 */
+  constructor(passphrase: string, salt: Buffer, N = SCRYPT_N) {
     this.passphrase = passphrase;
     this.salt = salt;
+    this.N = N;
   }
 
   /** scrypt 在 Node 的线程池里算，不挡着打字。 */
@@ -42,7 +46,7 @@ export class Sealer {
     const id = salt.toString('hex');
     let key = this.keys.get(id);
     if (!key) {
-      key = new Promise((ok, fail) => scrypt(this.passphrase, salt, 32, SCRYPT, (err, k) => (err ? fail(err) : ok(k))));
+      key = new Promise((ok, fail) => scrypt(this.passphrase, salt, 32, { ...SCRYPT, N: this.N }, (err, k) => (err ? fail(err) : ok(k))));
       this.keys.set(id, key);
     }
     return key;

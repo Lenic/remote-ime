@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { openCore, type Core } from '../../src/core.ts';
 import { ConfigStore, setPassword, startServer, type ImeServer, type ServerMessage, type ServerOptions } from '../../src/net/index.ts';
+import { FAST } from '../cloud/fake-r2.ts';
 import { tempDir, writeGram, writeSysDict } from '../engine/fixtures.ts';
 import { WORDS } from '../learn/fixtures.ts';
 import { EMOJI, ENGLISH } from '../segment/fixtures.ts';
@@ -21,7 +22,7 @@ export function openTestCore(): TestCore {
   const t = tempDir();
   writeSysDict(join(t.dir, 'sysdict.db'), { words: WORDS, english: ENGLISH, emoji: EMOJI, maxSyllables: 3, gramFile: 'test.gram' });
   writeGram(join(t.dir, 'test.gram'), { 我喜欢: 0 });
-  const core = openCore({ dataDir: t.dir, userDb: ':memory:', persist: false, cloud: { machine: () => 'test', log: () => {} } });
+  const core = openCore({ dataDir: t.dir, userDb: ':memory:', persist: false, cloud: { ...FAST, machine: () => 'test', log: () => {} } });
   setPassword(core.store, PASSWORD);
   const config = new ConfigStore(core.store);
   return {
