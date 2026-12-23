@@ -12,7 +12,9 @@
 import { join } from 'node:path';
 import type { Subscription } from 'rxjs';
 
+import { Cloud, type CloudOptions } from './cloud/index.ts';
 import { openEngine, type Engine, type EngineOptions } from './engine/index.ts';
+import { LOCAL_KEEP_WITH_CLOUD } from './learn/backup.ts';
 import { Learner, type LearnReceipt } from './learn/learner.ts';
 import { UserLexicon, unixNow } from './learn/lexicon.ts';
 import { startPersistence, type PersistOptions } from './learn/persist.ts';
@@ -28,8 +30,10 @@ export interface CoreOptions {
   /** user.db 的位置，默认数据目录下的 user.db；':memory:' 只在内存里（测试、评测） */
   userDb?: string;
   engine?: Omit<EngineOptions, 'lexicon'>;
-  /** 自动写库和每日备份；false 关掉（测试、评测） */
+  /** 自动写库和每日备份（本机的和 R2 上的）；false 关掉（测试、评测） */
   persist?: false | Partial<PersistOptions>;
+  /** 测试里换掉网络、机器编号、日志 */
+  cloud?: Partial<Omit<CloudOptions, 'dataDir' | 'store'>>;
   /** 当前时间，Unix 秒（测试用） */
   now?: () => number;
 }
@@ -41,6 +45,8 @@ export interface Core {
   readonly learner: Learner;
   /** 备份放在哪：每日备份和导入前的备份 */
   readonly backupDir: string;
+  /** R2 上的备份；第一次用到时才生成这台电脑的标识 */
+  readonly cloud: Cloud;
   /** 开段用：解码器查叠了用户词库的词库，M-S-d 删进用户词库 */
   readonly segmentDeps: SegmentDeps;
   /** 学一段提交；回执只留在内存里，给上屏后退格撤回学习用 */
@@ -63,10 +69,15 @@ export function openCore(opts: CoreOptions): Core {
   }
   const learner = new Learner(engine.dict, store, { now });
   const backupDir = join(opts.dataDir, BACKUP_DIR);
+  let cloud: Cloud | null = null;
+  const openCloud = () => (cloud ??= new Cloud({ ...opts.cloud, dataDir: opts.dataDir, store }));
   let persist: Subscription | null = null;
   let closed = false;
   if (opts.persist !== false && store.path !== ':memory:') {
-    persist = startPersistence(store, { backupDir, ...opts.persist });
+    // 先看 R2 上有没有靠得住的备份，再决定本机留多少
+    const keep = () => (openCloud().healthy ? { count: LOCAL_KEEP_WITH_CLOUD } : undefined);
+    persist = startPersistence(store, { backupDir, keep, ...opts.persist });
+    persist.add(openCloud().start());
   }
   return {
     engine,
@@ -74,6 +85,9 @@ export function openCore(opts: CoreOptions): Core {
     lexicon,
     learner,
     backupDir,
+    get cloud() {
+      return openCloud();
+    },
     segmentDeps: {
       createDecoder: () => engine.createDecoder(),
       deleteWord: (w) => learner.deleteWord(w),

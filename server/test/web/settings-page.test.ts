@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 
 import { DEFAULT_PANEL_APPS, SETTINGS_PATH } from '../../src/net/index.ts';
+import { FakeR2, PASSPHRASE } from '../cloud/fake-r2.ts';
 import { PASSWORD, startTestServer, TestSocket, type TestServer } from '../net/fixtures.ts';
 import { Chrome, chromePath } from './chrome.ts';
 
@@ -313,6 +314,80 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       await page.waitFor(`${textOf(`${section} .error`)} === '不是 remote-ime 的用户数据导出文件'`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('备份到 R2：填好就连接并备份；填的时候切走再回来不会丢；看得到备份、恢复得了；口令对不上时说清楚；断开', async () => {
+    const { store } = ts.core;
+    const r2 = await FakeR2.start();
+    const section = 'section[aria-label="备份到 R2"]';
+    /** 只打字、不按回车。 */
+    const type = async (name: string, text: string) => {
+      const input = `${section} input[name=${name}]`;
+      await page.waitFor(`!!document.querySelector('${input}')`);
+      await page.eval(`(() => { const e = document.querySelector('${input}'); e.focus(); e.select(); })()`);
+      await page.send('Input.insertText', { text });
+    };
+    const said = (text: string) => page.waitFor(`${textOf(section)}.includes(${JSON.stringify(text)})`);
+    try {
+      await type('endpoint', `${r2.target.endpoint}/${r2.bucket}`);
+      await type('accessKeyId', r2.target.accessKeyId);
+      await type('secretAccessKey', 'wrong');
+      await type('passphrase', PASSPHRASE);
+      // 去 Cloudflare 的页面复制密钥，再切回来
+      await page.eval(`document.dispatchEvent(new Event('visibilitychange'))`);
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(await page.eval(`document.querySelector('${section} input[name=accessKeyId]').value`), r2.target.accessKeyId);
+      assert.equal(await page.eval(`document.querySelector('${section} input[name=passphrase]').type`), 'password');
+      await click(`${section} label`, '显示密钥和口令');
+      await page.waitFor(`document.querySelector('${section} input[name=passphrase]').type === 'text'`);
+      await shots('r2-connect');
+      await click(`${section} button`, '连接并备份');
+      await said('填错了');
+      await type('secretAccessKey', r2.target.secretAccessKey);
+      await click(`${section} button`, '连接并备份');
+      await said('上次备份成功');
+      assert.equal(r2.keys.length, 2);
+      assert.ok(!(await page.eval('document.documentElement.outerHTML')).includes(PASSPHRASE));
+
+      await page.fill(`${section} ${row('这台电脑的名字')} input`, '公司 Mac');
+      await page.waitFor(`${textOf(`${section} ${row('这台电脑的名字')}`)}.includes('已保存')`);
+      await page.fill(`${section} ${row('R2 上留最近几份')} input`, '10');
+      await page.waitFor(`${textOf(`${section} ${row('R2 上留最近几份')}`)}.includes('已保存')`);
+
+      store.putWord({ pinyin: 'li si', text: '李四', count: 1, last: 1, made: true });
+      await click(`${section} button`, '看 R2 上的备份');
+      await said('公司 Mac（这台）');
+      await click(`${section} button`, '恢复…');
+      await page.waitFor(`!!document.querySelector('${section} .confirm')`);
+      await shots('r2-restore');
+      for (const width of [860, 390]) {
+        await page.resize(width);
+        assert.ok(await page.eval(`document.documentElement.scrollWidth <= innerWidth`), `宽 ${width}`);
+      }
+      await click(`${section} button`, '备份并恢复');
+      await said('恢复好了');
+      assert.equal(store.word('li si', '李四'), undefined);
+
+      r2.fail = () => 'drop';
+      await click(`${section} button`, '现在备份');
+      await said('连不上 R2');
+      r2.fail = null;
+
+      await click(`${section} button`, '改连接…');
+      await type('passphrase', 'another passphrase');
+      await click(`${section} button`, '连接并备份');
+      await said('几台电脑要填同一个口令');
+      await click(`${section} button`, '还是用这个口令');
+      await said('上次备份成功');
+
+      await click(`${section} button`, '断开…');
+      await said('R2 上的备份不动');
+      await page.eval(`[...document.querySelectorAll('${section} button')].find((b) => b.innerText === '断开').click()`);
+      await page.waitFor(`!!document.querySelector('${section} input[name=endpoint]')`);
+      assert.equal(ts.core.cloud.view.settings, null);
+    } finally {
+      await r2.stop();
     }
   });
 

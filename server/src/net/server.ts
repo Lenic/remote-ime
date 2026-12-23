@@ -87,7 +87,7 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
 
   const sessions = new WebSessions({ password: () => passwordHash(core.store), ...(opts.now ? { now: opts.now } : {}) });
   const appChanges = new Subject<{ app: string } | { site: string }>();
-  const api = { store: core.store, config, backupDir: core.backupDir, ...(opts.now ? { now: opts.now } : {}), changed: (what: { app: string } | { site: string }) => appChanges.next(what), lockout, sessions, log, server: { name: SERVER_NAME, version: SERVER_VERSION } };
+  const api = { store: core.store, config, backupDir: core.backupDir, cloud: () => core.cloud, ...(opts.now ? { now: opts.now } : {}), changed: (what: { app: string } | { site: string }) => appChanges.next(what), lockout, sessions, log, server: { name: SERVER_NAME, version: SERVER_VERSION } };
   const text = (res: ServerResponse, status: number, line: string) => {
     res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
     res.end(`${line}\n`);

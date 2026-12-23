@@ -1,12 +1,13 @@
 // 服务端核心（server/src/core.ts）：引擎、用户词库和学习接成段状态机的依赖，从开段到学习走一遍。
 
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 
 import { openCore } from '../../src/core.ts';
 import { Segment } from '../../src/segment/index.ts';
+import { FakeR2, PASSPHRASE } from '../cloud/fake-r2.ts';
 import { tempDir, writeGram, writeSysDict } from '../engine/fixtures.ts';
 import { stateOf, type, view } from '../segment/fixtures.ts';
 import { pickText, WORDS } from './fixtures.ts';
@@ -68,7 +69,31 @@ describe('服务端核心', () => {
       core.close();
       assert.ok(!existsSync(join(dir, 'user.db')));
       assert.ok(!existsSync(join(dir, 'backups')));
+      assert.ok(!existsSync(join(dir, 'device.json')));
     } finally {
+      cleanup();
+    }
+  });
+
+  test('R2 上传成功以后，本机只留最近 3 份备份；在那以前照旧按 30 天', async () => {
+    const { dir, cleanup } = dataDir();
+    const r2 = await FakeR2.start();
+    try {
+      const backups = join(dir, 'backups');
+      mkdirSync(backups);
+      for (const d of ['16', '17', '18', '19']) writeFileSync(join(backups, `user-2026-12-${d}.db`), '');
+      const now = new Date(2026, 11, 21, 9);
+      const open = () => openCore({ dataDir: dir, persist: { now: () => now }, cloud: { machine: () => 'm', now: () => now.getTime(), log: () => {} } });
+      let core = open();
+      assert.equal(readdirSync(backups).length, 5);
+      await core.cloud.configure({ ...r2.target, passphrase: PASSPHRASE });
+      await core.cloud.backup();
+      core.close();
+      core = open();
+      core.close();
+      assert.deepEqual(readdirSync(backups).sort(), ['user-2026-12-18.db', 'user-2026-12-19.db', 'user-2026-12-21.db']);
+    } finally {
+      await r2.stop();
       cleanup();
     }
   });

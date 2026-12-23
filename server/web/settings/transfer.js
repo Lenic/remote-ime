@@ -1,4 +1,5 @@
 // 导出和导入：把词库、应用的设置和配置存成一个 JSON 文件，或者用这样一个文件整个换掉现在的。
+// 导入前的对照表和导入后的说明，从 R2 恢复时（cloud.js）也用。
 
 import { html, useRef, useState } from '../vendor/preact-htm.js';
 import * as api from './api.js';
@@ -30,6 +31,41 @@ function today() {
 }
 
 const cell = (tally, part) => (part === 'words' ? `${tally.words}（自造 ${tally.made}）` : tally[part]);
+
+/** 换掉以前先看各有多少。tallies 是服务端检查的结果 { file, now }；children 是问的那句话。 */
+export function Confirm({ label, tallies: { file, now }, act, busy, onYes, onNo, children }) {
+  return html`
+    <div class="confirm" role="group" aria-label=${label}>
+      <p>${children}</p>
+      <table>
+        <thead><tr><th></th><th>现在</th><th>换成</th></tr></thead>
+        <tbody>
+          ${PARTS.map(([part, name]) => html`
+            <tr key=${part}>
+              <th scope="row">${name}</th>
+              <td>${cell(now, part)}</td>
+              <td>${file[part] === null ? '文件里没有，不变' : cell(file, part)}</td>
+            </tr>
+          `)}
+        </tbody>
+      </table>
+      <p class="actions">
+        <button disabled=${busy} onClick=${onYes}>${act}</button>
+        <button class="plain" disabled=${busy} onClick=${onNo}>不${act.slice(-2)}了</button>
+      </p>
+    </div>
+  `;
+}
+
+/** 换掉以后：原来的数据在哪，哪些配置没用上。 */
+export function Replaced({ what, backup, ignored }) {
+  return html`
+    <p role="status">
+      ${what}好了。原来的数据备份在 <code>${backup}</code>，和每日备份放在一起，过些天会一起清掉。
+      ${ignored.length > 0 && `有 ${ignored.length} 项配置这个版本用不上，跳过了：${ignored.join('、')}。`}
+    </p>
+  `;
+}
 
 /** reload：导入以后整页重新取一遍。 */
 export function TransferSection({ checkExpired, reload }) {
@@ -92,32 +128,11 @@ export function TransferSection({ checkExpired, reload }) {
       </div>
       ${error && html`<p class="error" role="alert">${error}</p>`}
       ${asking && html`
-        <div class="confirm" role="group" aria-label="确认导入">
-          <p>用“${asking.name}”换掉现在的数据？${asking.exportedAt && `它是 ${new Date(asking.exportedAt).toLocaleString('zh-CN')} 导出的。`}</p>
-          <table>
-            <thead><tr><th></th><th>现在</th><th>换成</th></tr></thead>
-            <tbody>
-              ${PARTS.map(([part, label]) => html`
-                <tr key=${part}>
-                  <th scope="row">${label}</th>
-                  <td>${cell(asking.now, part)}</td>
-                  <td>${asking.file[part] === null ? '文件里没有，不变' : cell(asking.file, part)}</td>
-                </tr>
-              `)}
-            </tbody>
-          </table>
-          <p class="actions">
-            <button disabled=${busy} onClick=${importAll}>备份并导入</button>
-            <button class="plain" disabled=${busy} onClick=${() => setAsking(null)}>不导入了</button>
-          </p>
-        </div>
+        <${Confirm} label="确认导入" tallies=${asking} act="备份并导入" busy=${busy} onYes=${importAll} onNo=${() => setAsking(null)}>
+          用“${asking.name}”换掉现在的数据？${asking.exportedAt && `它是 ${new Date(asking.exportedAt).toLocaleString('zh-CN')} 导出的。`}
+        <//>
       `}
-      ${done && html`
-        <p role="status">
-          导入好了。原来的数据备份在 <code>${done.backup}</code>，和每日备份一样留 30 天。
-          ${done.ignored.length > 0 && `有 ${done.ignored.length} 项配置这个版本用不上，跳过了：${done.ignored.join('、')}。`}
-        </p>
-      `}
+      ${done && html`<${Replaced} what="导入" ...${done} />`}
     </section>
   `;
 }

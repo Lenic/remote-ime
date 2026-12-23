@@ -47,3 +47,12 @@ export const restoreWords = (words) => request('DELETE', '/api/hidden', onlyKeys
 export const exportData = (sites) => request('GET', `/api/export${sites ? '?sites=1' : ''}`);
 export const checkImport = (text) => request('POST', '/api/import/check', text);
 export const importData = (text) => request('POST', '/api/import', text);
+export const loadCloud = () => request('GET', '/api/cloud');
+export const connectCloud = (input) => request('PUT', '/api/cloud', input);
+export const changeCloud = (patch) => request('PATCH', '/api/cloud', patch);
+export const disconnectCloud = () => request('DELETE', '/api/cloud');
+export const backupToCloud = () => request('POST', '/api/cloud/backup');
+export const listCloudBackups = () => request('GET', '/api/cloud/backups');
+/** which 是 { device, date }。 */
+export const checkRestore = (which) => request('POST', '/api/cloud/restore/check', which);
+export const restore = (which) => request('POST', '/api/cloud/restore', which);

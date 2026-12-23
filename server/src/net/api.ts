@@ -16,13 +16,23 @@
 //   GET    /api/export                 下载用的整份用户数据；?sites=1 带上记下的网站
 //   POST   /api/import/check  导出文件  只检查，不改：{ exportedAt, file, now }，后两个是文件里、现在各有多少
 //   POST   /api/import        导出文件  先备份，再整份替换；回 { backup, ignored }：备份的位置，没用上的配置项
+//   GET    /api/cloud                  R2 上的备份：{ device, settings, status, limits, defaults }；密钥和口令从来不发回来
+//   PUT    /api/cloud    连接设置       连接 R2 或改连接，先试一遍再存；空着的密钥、口令沿用原来的；{ force: true } 换新口令
+//   PATCH  /api/cloud    { name?, keep? }  改这台电脑的名字、R2 上留几份
+//   DELETE /api/cloud                  断开，删掉本机存的密钥和口令
+//   POST   /api/cloud/backup           现在就传一份；上面四个和这个都回和 GET 一样的内容
+//   GET    /api/cloud/backups          { devices }：R2 上每台电脑有哪几天的备份
+//   POST   /api/cloud/restore/check  { device, date }  取下来检查，回的和 /api/import/check 一样
+//   POST   /api/cloud/restore        { device, date }  取下来导入，回的和 /api/import 一样
 //
-// 出错回 { error: 中文说明 }：401 没登录或密码不对，400 值不合法，403 不是设置页发来的，404 没有这个应用，429 密码输错太多次。
+// 出错回 { error: 中文说明 }：401 没登录或密码不对，400 值不合法，403 不是设置页发来的，404 没有这个应用，429 密码输错太多次，
+// 502 R2 那边没成功（code 是 passphrase 时是口令和桶里已有的对不上）。
 // 日志只记登录、改了哪几项、导入导出，不记密码、值和词。
 
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
+import { type Cloud, CLOUD_KEEP_LIMITS, CloudError, DEFAULT_CLOUD_KEEP, MIN_PASSPHRASE_LENGTH, S3Error, SealError } from '../cloud/index.ts';
 import { exportUserData, importUserData, parseExport, type ImportData } from '../learn/backup.ts';
 import { APP_MODES, type AppMode, type HiddenWord, type UserStore } from '../learn/store.ts';
 import { forgetWords, listWords, restoreWords, WORD_KINDS, WORD_SORTS } from '../learn/words.ts';
@@ -83,6 +93,8 @@ export interface ApiDeps {
   config: ConfigStore;
   /** 导入前的备份放在哪 */
   backupDir: string;
+  /** R2 上的备份；用到时才取 */
+  cloud: () => Cloud;
   /** 改了或删了一个应用、一个网站的设置：告诉它正在前台的客户端 */
   changed: (what: { app: string } | { site: string }) => void;
   /** 和 WebSocket 登录共用一份：两边加起来输错太多次就锁 */
@@ -159,6 +171,8 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, deps:
       send(res, err.status, { error: err.message }, err.status === 413 ? { connection: 'close' } : {});
     } else if (err instanceof RangeError) {
       send(res, 400, { error: err.message, ...(err instanceof KeyConflictError ? { conflict: err.conflict } : {}) });
+    } else if (err instanceof CloudError || err instanceof S3Error || err instanceof SealError) {
+      send(res, 502, { error: err.message, ...(err instanceof CloudError && err.code ? { code: err.code } : {}) });
     } else throw err;
   }
   return true;
@@ -252,37 +266,83 @@ async function route(what: string, params: URLSearchParams, req: IncomingMessage
       log(`设置页导出了用户数据${sites ? '，带着网站' : ''}`);
       return send(res, 200, exportUserData(store, new Date(deps.now?.() ?? Date.now()), { config: config.stored(), sites }));
     }
-    case 'POST /api/import/check': {
-      const { data, exportedAt } = await readImport(req);
-      const now = { ...store.snapshot(), apps: store.apps(), sites: store.sites(), config: config.stored() };
-      return send(res, 200, { exportedAt, file: tally(data), now: tally(now) });
+    case 'POST /api/import/check':
+      return send(res, 200, compare(await readImport(req), deps));
+    case 'POST /api/import':
+      return send(res, 200, replaceAll((await readImport(req)).data, deps));
+    case 'GET /api/cloud':
+      return sendCloud(res, deps);
+    case 'PUT /api/cloud': {
+      const { force, ...input } = await readJson(req);
+      await deps.cloud().configure(input, force === true);
+      return sendCloud(res, deps);
     }
-    case 'POST /api/import': {
-      const { data } = await readImport(req);
-      let backup: string;
-      try {
-        backup = importUserData(store, data, deps.backupDir, new Date(deps.now?.() ?? Date.now()));
-      } catch (err) {
-        throw new HttpError(500, `没有导入，现在的数据没有变。原因：${err instanceof Error ? err.message : String(err)}`);
-      }
-      const ignored = data.config ? config.reload() : [];
-      log(`设置页导入了用户数据，导入前的备份是 ${backup}`);
-      return send(res, 200, { backup, ignored });
+    case 'PATCH /api/cloud': {
+      const { name, keep } = await readJson(req);
+      if (name !== undefined) await deps.cloud().rename(name);
+      if (keep !== undefined) await deps.cloud().setKeep(keep);
+      return sendCloud(res, deps);
+    }
+    case 'DELETE /api/cloud':
+      await deps.cloud().disconnect();
+      return sendCloud(res, deps);
+    case 'POST /api/cloud/backup':
+      await deps.cloud().backup();
+      return sendCloud(res, deps);
+    case 'GET /api/cloud/backups':
+      return send(res, 200, { devices: await deps.cloud().list() });
+    case 'POST /api/cloud/restore/check':
+    case 'POST /api/cloud/restore': {
+      const { device, date } = await readJson(req);
+      const got = await fileErrors(() => deps.cloud().download(device, date));
+      return send(res, 200, what.endsWith('/check') ? compare(got, deps) : replaceAll(got.data, deps));
     }
     default:
       throw new HttpError(404, '没有这个接口');
   }
 }
 
+const sendCloud = (res: ServerResponse, { cloud }: ApiDeps) =>
+  send(res, 200, { ...cloud().view, limits: { keep: CLOUD_KEEP_LIMITS, passphrase: MIN_PASSPHRASE_LENGTH }, defaults: { keep: DEFAULT_CLOUD_KEEP } });
+
+interface Imported {
+  data: ImportData;
+  exportedAt: string | null;
+}
+
 /** 读导入文件，检查格式；文件里没有的那几类，结果里也没有。 */
-async function readImport(req: IncomingMessage): Promise<{ data: ImportData; exportedAt: string | null }> {
+async function readImport(req: IncomingMessage): Promise<Imported> {
   const json = await readJson(req, { max: MAX_IMPORT_BYTES, what: '文件' });
+  return fileErrors(() => ({ data: parseExport(json), exportedAt: typeof json.exportedAt === 'string' ? json.exportedAt : null }));
+}
+
+/** 文件格式不对是 400，说明哪里不对。 */
+async function fileErrors<T>(read: () => T | Promise<T>): Promise<T> {
   try {
-    return { data: parseExport(json), exportedAt: typeof json.exportedAt === 'string' ? json.exportedAt : null };
+    return await read();
   } catch (err) {
     if (err instanceof TypeError) throw new HttpError(400, err.message);
     throw err;
   }
+}
+
+/** 导入前的对照：文件里、现在各有多少。 */
+function compare({ data, exportedAt }: Imported, { store, config }: ApiDeps) {
+  const now = { ...store.snapshot(), apps: store.apps(), sites: store.sites(), config: config.stored() };
+  return { exportedAt, file: tally(data), now: tally(now) };
+}
+
+/** 先备份，再整份替换；配置马上推给所有客户端。 */
+function replaceAll(data: ImportData, { store, config, backupDir, log, now }: ApiDeps): { backup: string; ignored: string[] } {
+  let backup: string;
+  try {
+    backup = importUserData(store, data, backupDir, new Date(now?.() ?? Date.now()));
+  } catch (err) {
+    throw new HttpError(500, `没有导入，现在的数据没有变。原因：${err instanceof Error ? err.message : String(err)}`);
+  }
+  const ignored = data.config ? config.reload() : [];
+  log(`设置页导入了用户数据，导入前的备份是 ${backup}`);
+  return { backup, ignored };
 }
 
 /** 每一类各有多少，给导入前的确认看；没有的那几类是 null。 */

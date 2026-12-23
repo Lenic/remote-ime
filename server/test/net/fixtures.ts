@@ -21,7 +21,7 @@ export function openTestCore(): TestCore {
   const t = tempDir();
   writeSysDict(join(t.dir, 'sysdict.db'), { words: WORDS, english: ENGLISH, emoji: EMOJI, maxSyllables: 3, gramFile: 'test.gram' });
   writeGram(join(t.dir, 'test.gram'), { 我喜欢: 0 });
-  const core = openCore({ dataDir: t.dir, userDb: ':memory:', persist: false });
+  const core = openCore({ dataDir: t.dir, userDb: ':memory:', persist: false, cloud: { machine: () => 'test', log: () => {} } });
   setPassword(core.store, PASSWORD);
   const config = new ConfigStore(core.store);
   return {

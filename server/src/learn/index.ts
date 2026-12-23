@@ -12,7 +12,7 @@
 
 export {
   backupFile, backupNow, dailyBackup, DEFAULT_BACKUP_KEEP_DAYS, EXPORT_FORMAT, EXPORT_VERSION, exportUserData,
-  hasBackup, importUserData, localDate, parseExport, pruneBackups, type ExportFile, type ImportData,
+  hasBackup, importUserData, LOCAL_KEEP_WITH_CLOUD, localDate, parseExport, pruneBackups, type ExportFile, type ImportData, type Retention,
 } from './backup.ts';
 export { analyze, Learner, MAX_NEW_WORD_CHARS, MIN_NEW_WORD_CHARS, type Analysis, type LearnerOptions, type LearnChange, type LearnReceipt, type LearnWord } from './learner.ts';
 export {

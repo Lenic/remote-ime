@@ -39,6 +39,7 @@ export const WEB_FILES: Readonly<Record<string, { type: string; file: URL }>> = 
   'settings/login.js': { type: JS, file: local('settings/login.js') },
   'settings/apps.js': { type: JS, file: local('settings/apps.js') },
   'settings/words.js': { type: JS, file: local('settings/words.js') },
+  'settings/cloud.js': { type: JS, file: local('settings/cloud.js') },
   'settings/transfer.js': { type: JS, file: local('settings/transfer.js') },
   'settings/config.js': { type: JS, file: local('settings/config.js') },
   'settings/fields.js': { type: JS, file: local('settings/fields.js') },

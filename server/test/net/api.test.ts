@@ -8,6 +8,7 @@ import { after, before, beforeEach, describe, test } from 'node:test';
 
 import { canonicalKey, checkHost, CONFIG_LIMITS, DEFAULT_CONFIG, Lockout, setPassword, SESSION_TTL_MS, WebSessions } from '../../src/net/index.ts';
 import { UserStore } from '../../src/learn/store.ts';
+import { FakeR2, PASSPHRASE } from '../cloud/fake-r2.ts';
 import { PASSWORD, startTestServer, TestSocket, type TestServer } from './fixtures.ts';
 
 interface Reply {
@@ -315,6 +316,62 @@ describe('设置页的接口', () => {
     store.deleteWord('zhang san feng', '张三丰');
     store.deleteApp('com.example.chat');
     store.deleteSite('zhihu.com');
+  });
+
+  test('备份到 R2：连接、改名、现在备份、列出、恢复、断开；密钥和口令不发回来，日志里也没有', async () => {
+    const { store } = ts.core;
+    const r2 = await FakeR2.start();
+    try {
+      const send = (method: string, path: string, body?: unknown) => call(port, method, path, body, { cookie });
+      const first = await send('GET', '/api/cloud');
+      assert.equal(first.body.settings, null);
+      assert.deepEqual(first.body.limits, { keep: [3, 365], passphrase: 12 });
+      assert.equal((await send('POST', '/api/cloud/backup')).status, 502);
+
+      const input = { ...r2.target, passphrase: PASSPHRASE };
+      assert.equal((await send('PUT', '/api/cloud', { ...input, passphrase: 'short' })).status, 400);
+      const wrong = await send('PUT', '/api/cloud', { ...input, secretAccessKey: 'x' });
+      assert.equal(wrong.status, 502);
+      assert.match(wrong.body.error, /填错了/);
+      const linked = await send('PUT', '/api/cloud', input);
+      assert.deepEqual(linked.body.settings, { endpoint: input.endpoint, bucket: input.bucket, key: `…${input.accessKeyId.slice(-4)}`, keep: 30 });
+      const again = await send('PUT', '/api/cloud', { passphrase: 'another passphrase' });
+      assert.deepEqual([again.status, again.body.code], [502, 'passphrase']);
+
+      const named = await send('PATCH', '/api/cloud', { name: '公司 Mac', keep: 5 });
+      assert.equal(named.body.device.name, '公司 Mac');
+      assert.equal(named.body.settings.keep, 5);
+      assert.equal((await send('PATCH', '/api/cloud', { name: '' })).status, 400);
+      assert.equal((await send('PATCH', '/api/cloud', { keep: 1 })).status, 400);
+
+      store.putWord({ pinyin: 'zhang san feng', text: '张三丰', count: 2, last: 9, made: true });
+      const backed = await send('POST', '/api/cloud/backup');
+      const { date } = backed.body.status.last;
+      const { devices } = (await send('GET', '/api/cloud/backups')).body;
+      assert.deepEqual(devices[0].device, { ...named.body.device, mine: true });
+      store.deleteWord('zhang san feng', '张三丰');
+      const which = { device: devices[0].device.id, date };
+      assert.equal((await send('POST', '/api/cloud/restore/check', which)).body.file.made, 1);
+      assert.equal(store.word('zhang san feng', '张三丰'), undefined, '检查不改东西');
+      const done = await send('POST', '/api/cloud/restore', which);
+      assert.ok(existsSync(done.body.backup));
+      assert.ok(store.word('zhang san feng', '张三丰'));
+      assert.match((await send('POST', '/api/cloud/restore', { ...which, date: '2020-01-01' })).body.error, /没有这份/);
+
+      const said = JSON.stringify([first, wrong, linked, again, named, backed].map((r) => r.body)) + ts.logs.join('\n');
+      for (const secret of [input.accessKeyId, input.secretAccessKey, PASSPHRASE]) assert.ok(!said.includes(secret));
+      assert.ok(!ts.logs.join('\n').includes('张三丰'));
+      const gone = await send('DELETE', '/api/cloud');
+      assert.equal(gone.body.settings, null);
+      for (const [method, path] of [['GET', ''], ['PUT', ''], ['PATCH', ''], ['DELETE', ''], ['POST', '/backup'], ['GET', '/backups'], ['POST', '/restore'], ['POST', '/restore/check']] as const) {
+        const body = method === 'GET' ? undefined : {};
+        assert.equal((await call(port, method, `/api/cloud${path}`, body)).status, 401, path);
+        assert.equal((await call(port, method, `/api/cloud${path}`, body, { cookie, origin: 'https://evil.example' })).status, 403, path);
+      }
+    } finally {
+      store.deleteWord('zhang san feng', '张三丰');
+      await r2.stop();
+    }
   });
 
   test('正文要是 JSON 对象，不能太大；没有的接口是 404', async () => {

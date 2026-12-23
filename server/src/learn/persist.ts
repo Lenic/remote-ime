@@ -8,7 +8,7 @@
 
 import { auditTime, Observable, Subscription, timer } from 'rxjs';
 
-import { dailyBackup, DEFAULT_BACKUP_KEEP_DAYS } from './backup.ts';
+import { dailyBackup, type Retention } from './backup.ts';
 import type { UserStore } from './store.ts';
 
 export interface PersistOptions {
@@ -18,8 +18,8 @@ export interface PersistOptions {
   flushDelayMs?: number;
   /** 多久检查一次今天备份过没有，默认 1 小时 */
   checkEveryMs?: number;
-  /** 备份保留几天，默认 30 */
-  keepDays?: number;
+  /** 每次清旧备份时问一次留多少，默认留 30 天 */
+  keep?: () => Retention | undefined;
   now?: () => Date;
   /** 写库或备份出错时调用（默认打到 stderr）；出错不会停掉后面的写库和备份 */
   onError?: (err: unknown, what: 'flush' | 'backup') => void;
@@ -50,7 +50,7 @@ export function startPersistence(store: UserStore, opts: PersistOptions): Subscr
       .pipe(auditTime(opts.flushDelayMs ?? DEFAULT_FLUSH_DELAY_MS))
       .subscribe(() => run('flush', () => store.flush())),
   );
-  const backup = () => run('backup', () => dailyBackup(store, opts.backupDir, now(), opts.keepDays ?? DEFAULT_BACKUP_KEEP_DAYS));
+  const backup = () => run('backup', () => dailyBackup(store, opts.backupDir, now(), opts.keep?.()));
   backup(); // 启动时马上看一次
   const every = opts.checkEveryMs ?? DEFAULT_BACKUP_CHECK_MS;
   sub.add(timer(every, every).subscribe(backup));
