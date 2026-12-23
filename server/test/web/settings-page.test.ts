@@ -64,7 +64,8 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
   // 等到要点的东西出现再点：配置推给客户端时，页面自己可能还没收到保存的回应、还没画出“恢复默认”
   const click = async (selector: string, text = '') => {
     const target = `[...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.innerText.includes(${JSON.stringify(text)}))`;
-    await page.waitFor(`!!${target}`);
+    // 上一件事还没做完时按钮是灰的，这时点了没有反应
+    await page.waitFor(`((e) => !!e && !e.disabled)(${target})`);
     await page.eval(`${target}.click()`);
   };
   const saved = (label: string) => page.waitFor(`${textOf(row(label))}.includes('已保存')`);
@@ -362,7 +363,8 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       // 另一台电脑学的词合进来
       const words = store.snapshot().words.length;
       const t = tempDir();
-      const other = new UserStore(join(t.dir, 'user.db'));
+      // 它的钟快一分钟：时间只记到秒，它导入和这台加入要是在同一秒，会算成加入以前的导入，这台就不跟着换
+      const other = new UserStore(join(t.dir, 'user.db'), { now: () => Math.floor(Date.now() / 1000) + 60 });
       other.putWord({ pinyin: 'zhao liu', text: '赵六', count: 1, last: 1, made: true });
       const cloud = new Cloud({ ...FAST, dataDir: t.dir, backupDir: join(t.dir, 'backups'), store: other, machine: () => 'other', log: () => {} });
       await cloud.rename('家里 Mac');
