@@ -4,6 +4,7 @@
 import Cocoa
 import InputMethodKit
 import RemoteImeCore
+import RemoteImeUI
 
 @objc(RemoteImeController)
 final class RemoteImeController: IMKInputController, SegmentOwner {
@@ -91,13 +92,16 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
     }
 
     /// 光标处那个字（屏幕坐标），光标旁的中英提示放在它旁边；应用给不出时用段首的，再没有就是零。
-    var caretRect: NSRect {
-        var rect = NSRect.zero
-        _ = textClient?.attributes(forCharacterIndex: caretIndex, lineHeightRectangle: &rect)
-        if rect == .zero && caretIndex > 0 {
-            _ = textClient?.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
-        }
-        return rect
+    var caretRect: NSRect { lineRect(of: [caretIndex, 0]) }
+
+    /// 依次问应用段里第几个字在屏幕哪里，用第一个能用的（LineRect）；都没有就是零，由面板自己找地方放。
+    private func lineRect(of indexes: [Int]) -> NSRect {
+        guard let c = textClient else { return .zero }
+        return LineRect.first(of: indexes, screens: NSScreen.screens.map(\.frame)) { i in
+            var rect = NSRect.zero
+            _ = c.attributes(forCharacterIndex: i, lineHeightRectangle: &rect)
+            return rect
+        } ?? .zero
     }
 
     // MARK: - SegmentOwner
@@ -144,11 +148,11 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
         }
         c.setMarkedText(s, selectionRange: NSRange(location: m.cursor, length: 0), replacementRange: Self.notFound)
         caretIndex = min(m.cursor, max(0, s.length - 1))
-        // 候选条：光标离开段尾时服务端给候选，放在光标处那个字的那一行下面
+        // 候选条：中文候选放在光标处那个字下面，英文候选放在正在打的词的词头下面。
+        // 光标在段尾时光标处没有字，问了应用多半给零（候选条就跑到屏幕左下角），所以不能直接拿 m.cursor 去问
         if let payload = Display.barPayload(state, config: config) {
-            var rect = NSRect.zero
-            _ = c.attributes(forCharacterIndex: m.cursor, lineHeightRectangle: &rect)
-            Ime.shared.panel.show(payload: payload, below: rect)
+            let last = max(0, s.length - 1)
+            Ime.shared.panel.show(payload: payload, below: lineRect(of: [min(m.barIndex, last), caretIndex, 0]))
         } else {
             Ime.shared.panel.hide()
         }

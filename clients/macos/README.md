@@ -29,6 +29,7 @@ remote-ime 的 macOS 客户端：Swift 写的 IMK 输入法，连服务端，截
 | 2026-12-23 | 给了权限后不用重启也能开拦截；菜单写明缺哪个权限，加“重新启动输入法”；1.1 节加对照表和 27.3 要选哪一项；第 1 节写第一次装完名字空白、变灰怎么办 |
 | 2026-12-23 | 打英文时出候选 |
 | 2026-12-23 | 整体检查：密码输错太多次被锁时照样自动重连；“候选条”的按键改成现在默认的 ⌘；写明哪些设置页还不能改；第 4 节补全文件 |
+| 2026-12-23 | 修英文候选条跑到屏幕左下角：改成对着正在打的词的词头；应用给不出位置时放在鼠标旁边 |
 
 ## 目录
 
@@ -209,7 +210,7 @@ security find-identity -p codesigning
   - `defaults write com.github.lenic.inputmethod.RemoteIme lockStyle thick`：原来的粗线
   - `defaults delete com.github.lenic.inputmethod.RemoteIme lockStyle`：回到默认
 - **候选条**：光标离开段尾（⌘B、←）后，光标处那个字的下面浮出候选条（服务端提供的网页），高亮的候选反色，不止一页时最后写页码；回到段尾就收起。⌃F/⌃B（或 ↓ ↑）移高亮，⌘N/⌘P（或 PageDown/PageUp）翻页，空格或数字选。候选条不能用鼠标点。服务端配置 `barOrientation` 是 vertical 时竖排。
-- **英文候选**：在段里打英文时，打到两个字母起出候选，默认没有高亮，所以空格还是空格。数字直接选，或者 ⌃F 移到某个候选再按空格。⌃G 或 Esc 先取消高亮、再收起候选；要打 `mp3` 这样带数字的词，先收起再打数字。规则见需求第 8 节，设置页可以关掉。
+- **英文候选**：在段里打英文时，打到两个字母起出候选，默认没有高亮，所以空格还是空格。数字直接选，或者 ⌃F 移到某个候选再按空格。候选条对着正在打的那个词的词头，接着打字时不动。⌃G 或 Esc 先取消高亮、再收起候选；要打 `mp3` 这样带数字的词，先收起再打数字。规则见需求第 8 节，设置页可以关掉。
 - **点了别处、换了应用**：按现在显示的文字上屏，服务端照常学习。
 - **连接状态**：输入法菜单第一行写着连上没有和最近的提示；“重新连接”马上重连。断线后按 0.5、1、2、4、8 秒的间隔自动重连。密码不对或没设时不自动重连，设好后马上连。
 - **设置页**：输入法菜单（和菜单栏“中/英”的菜单）里选“打开设置页”，用默认浏览器打开服务端的设置页，用服务端密码登录后改配置，改完马上生效。它和“设置服务端…”是两回事：后者只管这台 Mac 连哪个服务端、用什么密码。
@@ -236,7 +237,7 @@ security find-identity -p codesigning
 | 模块 | 内容 |
 | --- | --- |
 | `Sources/RemoteImeCore` | 只用 Foundation，不碰 AppKit：协议（`Protocol.swift`）、按键名和键位表比较（`KeyName.swift`）、段怎么画（`Display.swift`）、客户端状态机（`ImeClient.swift`，照命令行模拟客户端的分工）、WebSocket 连接和计时器（`Runtime.swift`）、密码怎么存（`PasswordDefaults.swift`）、键盘拦截收不收得到键（`TapHealth.swift`） |
-| `Sources/RemoteImeUI` | 浮在应用上面的窗口：候选条面板（`CandidatePanel.swift`，页面是服务端的 `server/web/bar.html`）、光标旁的中英提示（`HintPanel.swift`）、“设置服务端…”的窗口（`SettingsPanel.swift`） |
+| `Sources/RemoteImeUI` | 浮在应用上面的窗口：候选条面板（`CandidatePanel.swift`，页面是服务端的 `server/web/bar.html`）、光标旁的中英提示（`HintPanel.swift`）、应用报的位置能不能用（`LineRect.swift`）、“设置服务端…”的窗口（`SettingsPanel.swift`） |
 | `Sources/RemoteIme` | 输入法本身：IMK 输入控制器（`Controller.swift`）、键盘拦截（`KeyTap.swift`）、共用的连接（`Ime.swift`）、偏好设置（`Settings.swift`）、启动和命令行参数（`main.swift`） |
 
 键盘拦截分两处：开关和截键在 `RemoteIme/KeyTap.swift`；缺哪个权限、什么时候试着开、什么算被收回在 `RemoteImeCore/TapAccess.swift`，不碰系统接口，方便测。
@@ -251,7 +252,7 @@ security find-identity -p codesigning
 - **上下文和撤回**：读不到光标前文字时发 `lastCommit`、什么键让它不算数、上屏后退格撤回学习（时间窗、删完为止、断线上屏的不撤）、终端名单，都有单元测试。
 - **密码**：一个地址一个、改一个不动另一个，有单元测试。`tools/test/macos-settings.test.ts` 用编译好的程序试 `--set-password`：重新签名后照样读得到、文件只有自己能读、程序里没有钥匙串调用。会改偏好设置，所以只在 CI 上跑。
 - **中英文**：单按 Shift 的认法、按应用记中英（`app.focus` / `app.lang`）、段里切换、断线时切换不起作用、什么时候提示，都有单元测试。
-- **候选条和提示**：`Tests/RemoteImeUITests` 用真的 WebKit 从这个服务端加载候选条页面，交一份候选进去，看画出来的候选、高亮、页码、竖排和回报的大小；终端里段画在悬浮条里（粗细线、分隔符、光标）；光标旁的提示显示后会淡出。
+- **候选条和提示**：`Tests/RemoteImeUITests` 用真的 WebKit 从这个服务端加载候选条页面，交一份候选进去，看画出来的候选、高亮、页码、竖排和回报的大小；终端里段画在悬浮条里（粗细线、分隔符、光标）；光标旁的提示显示后会淡出；应用给不出位置时放在鼠标旁边、不跑到屏幕左下角。
 
 也可以单独跑单元测试：`cd clients/macos && swift test`（没有服务端的环境变量时端到端测试跳过）。
 

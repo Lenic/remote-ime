@@ -70,10 +70,7 @@ public final class HintPanel {
         label.textColor = text.contains("断") ? .systemRed : .labelColor
         let size = NSSize(width: max(30, label.intrinsicContentSize.width + 14), height: 24)
         var anchor = caretRect
-        if anchor == .zero {
-            let m = NSEvent.mouseLocation
-            anchor = NSRect(x: m.x + 12, y: m.y - 20, width: 0, height: 16)
-        }
+        if anchor == .zero { anchor = LineRect.beside(mouse: NSEvent.mouseLocation) }
         let screen = NSScreen.screens.first { $0.frame.contains(anchor.origin) } ?? NSScreen.main
         let origin = HintPanel.origin(size: size, anchor: anchor, above: above, avoiding: avoiding, visible: screen?.visibleFrame)
         panel.setFrame(NSRect(origin: origin, size: size), display: true)

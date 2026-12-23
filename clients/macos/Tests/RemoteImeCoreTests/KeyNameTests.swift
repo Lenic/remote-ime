@@ -175,6 +175,27 @@ final class DisplayTests: XCTestCase {
         XCTAssertEqual(m.runs[0].length, 3)
         XCTAssertEqual(Display.marked(SegmentState(), config: Config()).runs, [])
     }
+
+    /// 候选条对着哪个字：中文候选对着光标处的字；英文候选对着正在打的词的词头，光标在段尾时也不越界。
+    func testBarIndex() {
+        func en(_ s: String) -> [RemoteImeCore.Unit] { s.map { Unit(kind: "en", text: String($0)) } }
+        func index(_ units: [RemoteImeCore.Unit], _ cursor: Int, english: Bool, style: LockStyle = .default) -> Int {
+            let bar = CandidateBar(items: [CandidateItem(text: "x")], highlight: english ? -1 : 0, dismiss: english ? true : nil)
+            return Display.marked(SegmentState(units: units, cursor: cursor, candidates: bar), config: Config(), style: style).barIndex
+        }
+        let zh = [Unit(kind: "hanzi", text: "我", keys: "wo"), Unit(kind: "hanzi", text: "喜", keys: "xi", sep: true)]
+        XCTAssertEqual(index(zh, 1, english: false), 2, "我ˌ喜：对着喜，不是分隔符")
+        XCTAssertEqual(index(en("git"), 3, english: true), 0)
+        XCTAssertEqual(index(en("use git"), 7, english: true), 4, "前面的词不算")
+        XCTAssertEqual(index(en("console.lo"), 10, english: true), 8, "符号后面那一截")
+        XCTAssertEqual(index(en("don't"), 5, english: true), 0)
+        XCTAssertEqual(index(zh + en("git"), 5, english: true), 3, "汉字后面，算上分隔符")
+        XCTAssertEqual(index(en("gi") + zh, 2, english: true), 0, "在段中间打英文")
+        XCTAssertEqual(index(en("gi") + zh, 2, english: false), 2, "中文候选仍对着光标处的字")
+        let locked = [Unit(kind: "hanzi", text: "你", keys: "ni", lockId: 1, lockStart: true)] + en("git")
+        XCTAssertEqual(index(locked, 4, english: true), 3, "‹你›git")
+        XCTAssertEqual(index(en("git"), 3, english: true, style: .segment), 1, "‹git›")
+    }
 }
 
 final class ProtocolTests: XCTestCase {

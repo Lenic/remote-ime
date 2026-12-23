@@ -40,6 +40,9 @@ public struct MarkedText: Equatable, Sendable {
     public var runs: [Run]
     /// 光标位置（UTF-16 单位）
     public var cursor: Int
+    /// 候选条对着第几个 UTF-16 单位的那个字：中文候选对着光标处的字，英文候选对着正在打的词的词头
+    /// （光标在段尾时光标处没有字；对着词头，接着打字时候选条也不会跟着往右跑）
+    public var barIndex: Int
     /// 要不要按 runs 分节（NSMarkedClauseSegment）：只有原来的粗线画法分节
     public var clauses: Bool
 }
@@ -52,11 +55,13 @@ public enum Display {
         if state.units.isEmpty, let leader = state.leader {
             let n = (leader as NSString).length
             return MarkedText(text: leader, runs: [.init(location: 0, length: n, locked: false, underline: .thin)],
-                              cursor: n, clauses: false)
+                              cursor: n, barIndex: 0, clauses: false)
         }
         var text = ""
         var runs: [MarkedText.Run] = []
         var cursor: Int?
+        var barIndex: Int?
+        let wordStart = englishWordStart(state)
         var pos = 0
         // 每段的“样式键”：没锁定是 nil，锁定是 lockId；同一个键的相邻部分并在一起
         var runKey: Int?? = .none
@@ -95,6 +100,7 @@ public enum Display {
             if u.sep == true && !closes && !opens { append(separator, key: nil) }
             if i == state.cursor { cursor = pos }
             if opens { append(open, key: u.lockId) }
+            if i == wordStart { barIndex = pos }
             append(u.text, key: u.lockId)
         }
         if style == .brackets, let last = units.last?.lockId { append(close, key: last) }
@@ -105,7 +111,19 @@ public enum Display {
         if style == .brackets, !runs.isEmpty {
             runs = [.init(location: 0, length: pos, locked: runs.contains { $0.locked }, underline: .thin)]
         }
-        return MarkedText(text: text, runs: runs, cursor: end, clauses: style == .thick)
+        return MarkedText(text: text, runs: runs, cursor: end, barIndex: barIndex ?? end, clauses: style == .thick)
+    }
+
+    /// 出着英文候选时，光标左边正在打的那个词从第几个单元开始；没出英文候选时是 nil。
+    /// 只有英文候选带 dismiss（docs/architecture.md 4.5）。
+    private static func englishWordStart(_ state: SegmentState) -> Int? {
+        guard state.candidates?.dismiss == true else { return nil }
+        let units = state.units
+        var i = min(max(state.cursor, 0), units.count)
+        let end = i
+        while i > 0, units[i - 1].kind == "en",
+              units[i - 1].text.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "'") }) { i -= 1 }
+        return i < end ? i : nil
     }
 }
 
