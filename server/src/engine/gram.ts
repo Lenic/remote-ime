@@ -163,6 +163,8 @@ interface Match {
 }
 
 export class Octagram implements Grammar {
+  /** 按文件头算，文件至少该有多少字节；实际更短就是没下全（tools/src/gram-check.ts 用） */
+  readonly byteLength: number;
   private readonly fd: number;
   private readonly src: UnitSource;
   private readonly params: GrammarParams;
@@ -174,6 +176,7 @@ export class Octagram implements Grammar {
     this.fd = openSync(path, 'r');
     try {
       const { units, arrayOffset } = readHeader(this.fd);
+      this.byteLength = arrayOffset + units * 4;
       this.src = opts.load === 'buffer'
         ? new BufferUnits(this.fd, units, arrayOffset)
         : new FdUnits(this.fd, arrayOffset, opts.pageBytes ?? 4096, opts.cacheBytes ?? DEFAULT_GRAM_CACHE_BYTES);

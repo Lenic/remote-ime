@@ -52,8 +52,15 @@ async function main(): Promise<void> {
     try {
       const r = await fetchFiles(WANXIANG_FILES, sourceDir, { log });
       console.log(`下载完成：新下载 ${r.downloaded.length} 个，已有 ${r.kept.length} 个，${seconds(t0)}`);
+      for (const c of r.changed) {
+        console.log(
+          `注意：上游换过 ${c.name}，和测过准确率的那份不一样。检查过能用，已经收下（SHA-256 ${c.sha256}）。\n` +
+            '  想知道准不准，建完库跑一次 pnpm eval --skip-edit，基准是整句 79.42%。',
+        );
+      }
     } catch (err) {
-      console.error(String(err instanceof Error && err.cause ? `${err.message}（${String(err.cause)}）` : err));
+      console.error(err instanceof Error ? err.message : String(err));
+      console.error('已经下好的文件留着，再跑一次 pnpm data 只下剩下的。');
       if ((process.env.HTTPS_PROXY || process.env.https_proxy) && !process.env.NODE_USE_ENV_PROXY) {
         console.error('提示：设置了 HTTPS_PROXY，但 Node 自带的 fetch 默认不走代理；加上 NODE_USE_ENV_PROXY=1 再跑一次。');
       }
@@ -63,7 +70,7 @@ async function main(): Promise<void> {
   } else {
     const bad = await checkFiles(WANXIANG_FILES, sourceDir);
     if (bad.length > 0) {
-      console.error(`这些文件缺失或和固定版本不一致：${bad.join('、')}。先跑 pnpm data fetch。`);
+      console.error(`这些文件缺失或内容不对：${bad.join('、')}。先跑 pnpm data fetch。`);
       process.exitCode = 1;
       return;
     }

@@ -1,8 +1,11 @@
 // 万象数据的固定版本清单（docs/architecture.md 4.1、8 节）。
 // 版本和第 0 步原型、公开评测 rime-schema-compare 2026-12-14 那次跑分用的一致。
 // 升级万象时只改这里：提交号、各文件的 SHA-256 和大小，再跑一遍 `pnpm data`。
+// 语法模型例外：上游会原地换掉它，换了以后不改这里也装得上，见 WANXIANG_FILES 里的说明。
 
 import { join } from 'node:path';
+
+import { checkGram } from './gram-check.ts';
 
 /** 一个要下载的文件：下载地址、期望的 SHA-256 和字节数。 */
 export interface DataFile {
@@ -10,6 +13,13 @@ export interface DataFile {
   url: string;
   sha256: string;
   size: number;
+  /** 以前固定过的版本的 SHA-256：硬盘上已有的是其中之一就接着用，不重下。 */
+  olderSha256?: readonly string[];
+  /**
+   * 上游会在同一个地址换掉的文件才给。下载到的和固定版本不一致时跑这个检查，
+   * 不抛错就照用，不给的一律报错。
+   */
+  acceptChanged?: (path: string) => void;
 }
 
 /** amzxyz/rime_wanxiang 的提交号：词库和 LICENSE 都从这个提交取。 */
@@ -49,10 +59,14 @@ const DICTS: [name: string, sha256: string, size: number][] = [
 export const WANXIANG_FILES: DataFile[] = [
   {
     name: GRAM_FILE,
-    // 万象只在 LTS 这个发布里提供这份语法模型，地址不带版本号；内容由 SHA-256 固定，上游换了文件会校验失败
+    // 万象在 GitHub 上只有 LTS 这个发布提供语法模型，地址不带版本号，更新时直接换掉文件，旧的就下不到了。
+    // 所以这里的 SHA-256 只表示“跑过评测的是这一份”：下载到别的也收，但要像个能用的语法模型（gram-check.ts）
     url: `https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/${GRAM_FILE}`,
-    sha256: '8faf066988a00fdd31e0d80f231e0b8db8ea78f3412b3214c700fd3ebb53af0e',
-    size: 383924268,
+    // 2026-12-22 换上的，pnpm eval 还是 79.42%
+    sha256: 'f524299e34277883f36068ec2cd036bac91d16656c39f66279c91408aa0a742b',
+    size: 383997996,
+    olderSha256: ['8faf066988a00fdd31e0d80f231e0b8db8ea78f3412b3214c700fd3ebb53af0e'],
+    acceptChanged: checkGram,
   },
   ...DICTS.map(([n, sha256, size]) => ({ name: dictFile(n), url: `${RAW}/dicts/${dictFile(n)}`, sha256, size })),
   {
