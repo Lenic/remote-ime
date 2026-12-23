@@ -79,7 +79,7 @@ describe('架构第 8 节 user.db', () => {
     });
   });
 
-  test('不记上屏文字：库里只有学习规则要的四张表，找不到整段文字和标点；英文只有单个的词，关掉英文候选就没有', () => {
+  test('不记上屏文字：库里只有学习规则要的几张表，找不到整段文字和标点；英文只有单个的词，关掉英文候选就没有', () => {
     withDir((dir) => {
       const path = join(dir, 'user.db');
       const h = make(new UserStore(path));
@@ -99,7 +99,7 @@ describe('架构第 8 节 user.db', () => {
       const db = new DatabaseSync(path, { readOnly: true });
       const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((t) => t.name);
       db.close();
-      assert.deepEqual(tables, ['app', 'hidden', 'meta', 'pair', 'setting', 'site', 'word']);
+      assert.deepEqual(tables, ['app', 'hidden', 'mark', 'meta', 'pair', 'peer', 'setting', 'site', 'word']);
       const texts = allText(path);
       assert.ok(!texts.some((t) => t.includes('，') || t.includes('喜欢天气') || t.includes(text)));
       assert.deepEqual(texts.filter((t) => /Secret|PLAN|Hidden/.test(t)).sort(), ['PLAN', 'Secret']);

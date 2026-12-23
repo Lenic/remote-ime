@@ -52,7 +52,8 @@ export const connectCloud = (input) => request('PUT', '/api/cloud', input);
 export const changeCloud = (patch) => request('PATCH', '/api/cloud', patch);
 export const disconnectCloud = () => request('DELETE', '/api/cloud');
 export const backupToCloud = () => request('POST', '/api/cloud/backup');
+export const syncCloud = () => request('POST', '/api/cloud/sync');
 export const listCloudBackups = () => request('GET', '/api/cloud/backups');
-/** which 是 { device, date }。 */
+/** which 是 { device, date }，或者 { undo }：跟着别的电脑换之前的那份，undo 是那次的时间。 */
 export const checkRestore = (which) => request('POST', '/api/cloud/restore/check', which);
 export const restore = (which) => request('POST', '/api/cloud/restore', which);

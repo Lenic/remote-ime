@@ -344,6 +344,14 @@ describe('设置页的接口', () => {
       assert.equal((await send('PATCH', '/api/cloud', { name: '' })).status, 400);
       assert.equal((await send('PATCH', '/api/cloud', { keep: 1 })).status, 400);
 
+      assert.deepEqual(named.body.merge, { on: true, at: null, error: null, peers: [], replaced: [] });
+      assert.equal((await send('POST', '/api/cloud/restore/check', { undo: 5 })).status, 502);
+      const synced = await send('POST', '/api/cloud/sync');
+      assert.ok(synced.body.merge.at);
+      assert.equal(r2.keys.filter((k) => k.endsWith('/learn')).length, 1);
+      assert.equal((await send('PATCH', '/api/cloud', { merge: false })).body.merge.on, false);
+      assert.equal((await send('PATCH', '/api/cloud', { merge: 'x' })).status, 400);
+
       store.putWord({ pinyin: 'zhang san feng', text: '张三丰', count: 2, last: 9, made: true });
       const backed = await send('POST', '/api/cloud/backup');
       const { date } = backed.body.status.last;
@@ -363,7 +371,7 @@ describe('设置页的接口', () => {
       assert.ok(!ts.logs.join('\n').includes('张三丰'));
       const gone = await send('DELETE', '/api/cloud');
       assert.equal(gone.body.settings, null);
-      for (const [method, path] of [['GET', ''], ['PUT', ''], ['PATCH', ''], ['DELETE', ''], ['POST', '/backup'], ['GET', '/backups'], ['POST', '/restore'], ['POST', '/restore/check']] as const) {
+      for (const [method, path] of [['GET', ''], ['PUT', ''], ['PATCH', ''], ['DELETE', ''], ['POST', '/backup'], ['POST', '/sync'], ['GET', '/backups'], ['POST', '/restore'], ['POST', '/restore/check']] as const) {
         const body = method === 'GET' ? undefined : {};
         assert.equal((await call(port, method, `/api/cloud${path}`, body)).status, 401, path);
         assert.equal((await call(port, method, `/api/cloud${path}`, body, { cookie, origin: 'https://evil.example' })).status, 403, path);

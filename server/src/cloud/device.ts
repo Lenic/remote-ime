@@ -46,10 +46,10 @@ const defaultName = () => Array.from(hostname().replace(/\.(local|lan)$/, '')).s
 export class DeviceStore {
   private readonly file: string;
   private device: Device;
+  /** 数据目录是从别的电脑拷来的：那台是谁 */
+  readonly copiedFrom: Device | null = null;
   /** 机器编号的哈希：只用来看是不是同一台，不留原来的编号；这次拿不到时沿用文件里记的 */
   private readonly machine: string | null;
-  /** 数据目录是从别的电脑拷来的：那台的 UUID */
-  readonly copiedFrom: string | null = null;
 
   constructor(dataDir: string, opts: { machine?: () => string | null; log?: (line: string) => void } = {}) {
     this.file = join(dataDir, DEVICE_FILE);
@@ -69,7 +69,7 @@ export class DeviceStore {
     const copied = machine !== null && recorded !== null && machine !== recorded;
     this.machine = machine ?? recorded;
     if (copied) {
-      this.copiedFrom = old!.id as string;
+      this.copiedFrom = { id: old!.id as string, name: typeof old!.name === 'string' ? old!.name : '' };
       opts.log?.('数据目录是从另一台电脑拷来的，这台电脑换一个新标识');
     }
     if (old && !copied) this.device = { id: old.id as string, name: typeof old.name === 'string' && old.name ? old.name : defaultName() };
@@ -86,6 +86,12 @@ export class DeviceStore {
     this.device = { ...this.device, name: checkDeviceName(name) };
     this.save();
     return this.device;
+  }
+
+  /** 换一个新的 UUID，名字不变：发现有另一个服务端也在用现在这个。 */
+  renew(): void {
+    this.device = { ...this.device, id: randomUUID() };
+    this.save();
   }
 
   private save(): void {
