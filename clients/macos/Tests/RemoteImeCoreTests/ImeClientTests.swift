@@ -828,6 +828,156 @@ final class ContextFallbackTests: XCTestCase {
     }
 }
 
+/// 终端里（段画在悬浮条里）按键不能漏进命令行：有段时终端里一直有占位的标记文字。
+final class TerminalTests: XCTestCase {
+    var clock: ManualScheduler!
+    var t: FakeTransport!
+    var client: ImeClient!
+    var term: FakeTerminal!
+
+    override func setUp() {
+        clock = ManualScheduler()
+        client = ImeClient(transport: { [unowned self] in self.t = FakeTransport(); return self.t }, password: { "pw" }, scheduler: clock)
+        term = FakeTerminal(client: client)
+        login()
+        client.focus(app: "com.mitchellh.ghostty")
+        t.reply(["type": "app.lang", "seq": t.lastSeq, "app": "com.mitchellh.ghostty", "lang": "zh"])
+        XCTAssertTrue(client.panelMode)
+    }
+
+    func login() {
+        client.reconnect()
+        t.open()
+        t.reply(["type": "hello.ok", "seq": t.lastSeq, "version": 2, "server": ["name": "x", "version": "1"], "config": [String: Any]()])
+    }
+
+    func state(_ segId: String, _ units: [[String: Any]]) { t.reply(stateMsg(t.lastSeq, segId, units)) }
+    func committed(_ segId: String, _ text: String) {
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": segId, "text": text])
+    }
+
+    func testFirstKeyIsHeldBeforeTheServerAnswers() {
+        term.keyDown("n")
+        XCTAssertEqual(term.marked, Display.panelPlaceholder)
+        XCTAssertEqual(term.leaked, [])
+        XCTAssertEqual(term.events, ["read", "hold"], "先读光标前的文字，再放占位，免得读到占位")
+    }
+
+    func testTypeAndCommit() {
+        for k in ["n", "i", "SPC", "RET"] { term.keyDown(k) }
+        state("s1", [["kind": "pending", "text": "n"]])
+        state("s1", [hz("你", "ni")])
+        state("s1", [hz("你", "ni"), ["kind": "en", "text": " "]])
+        XCTAssertEqual(t.last["op"] as? String, "commit")
+        XCTAssertEqual(term.marked, Display.panelPlaceholder, "上屏的文字回来之前一直占着")
+        committed("s1", "你")
+        XCTAssertEqual(term.leaked, [])
+        XCTAssertEqual(term.received, ["你"], "中文只进去一次，回车没有进去")
+        XCTAssertEqual(term.marked, "")
+        // 没有段了：回车照常给命令行
+        term.keyDown("RET")
+        XCTAssertEqual(term.received, ["你", "<RET>"])
+    }
+
+    func testKeysTypedBeforeTheCommitArrives() {
+        term.keyDown("n")
+        state("s1", [["kind": "pending", "text": "n"]])
+        term.keyDown("RET")
+        term.keyDown("h") // 回车还没回来就接着打：这个键另开一段
+        committed("s1", "你")
+        XCTAssertEqual(term.marked, Display.panelPlaceholder, "新的一段也要占着")
+        term.keyDown("k")
+        XCTAssertEqual(term.leaked, [])
+        XCTAssertEqual(term.received, ["你"])
+    }
+
+    func testPunctuation() {
+        term.keyDown(".")
+        t.reply(stateMsg(t.lastSeq, "s1", []))
+        XCTAssertEqual(t.last["key"] as? String, ".")
+        committed("s1", "。")
+        XCTAssertEqual(term.leaked, [])
+        XCTAssertEqual(term.received, ["。"])
+        XCTAssertEqual(term.marked, "")
+    }
+
+    func testCancelAndBackspace() {
+        term.keyDown("n")
+        state("s1", [["kind": "pending", "text": "n"]])
+        term.keyDown("DEL")
+        t.reply(["type": "seg.cancelled", "seq": t.lastSeq, "segId": "s1"])
+        XCTAssertEqual(term.marked, "")
+        XCTAssertEqual(term.leaked, [])
+        XCTAssertEqual(term.received, [])
+        term.keyDown("DEL")
+        XCTAssertEqual(term.received, ["<DEL>"], "没有段了，退格给命令行")
+    }
+
+    func testTerminalDropsTheMarkedText() {
+        term.keyDown("n")
+        term.dropMarked()
+        term.keyDown("i")
+        XCTAssertEqual(term.marked, Display.panelPlaceholder)
+        // 认不出的键、段里不起作用的键也一样
+        term.dropMarked()
+        term.keyDown("TAB")
+        XCTAssertEqual(term.marked, Display.panelPlaceholder)
+        term.dropMarked()
+        XCTAssertTrue(client.handle(KeyInput(keyCode: 200, characters: nil, mods: []), owner: term))
+        XCTAssertEqual(term.marked, Display.panelPlaceholder)
+        XCTAssertEqual(term.leaked, [])
+    }
+
+    func testOffline() {
+        term.keyDown("n")
+        state("s1", [["kind": "pending", "text": "n"]])
+        t.drop()
+        for k in ["i", "SPC", "DEL"] { term.keyDown(k) } // 断线时不起作用，也不能漏
+        XCTAssertEqual(term.marked, Display.panelPlaceholder)
+        term.keyDown("RET")
+        XCTAssertEqual(term.received, ["n"])
+        XCTAssertEqual(term.marked, "")
+
+        login()
+        t.reply(["type": "app.lang", "seq": t.lastSeq, "app": "com.mitchellh.ghostty", "lang": "zh"])
+        term.keyDown("n")
+        t.drop()
+        term.keyDown("C-g")
+        XCTAssertEqual(term.marked, "")
+        XCTAssertEqual(term.received, ["n"])
+        XCTAssertEqual(term.leaked, [])
+    }
+
+    func testReconnectKeepsHolding() {
+        term.keyDown("n")
+        state("s1", [["kind": "pending", "text": "n"]])
+        t.drop()
+        login()
+        XCTAssertEqual(term.marked, Display.panelPlaceholder)
+        term.keyDown("i")
+        XCTAssertEqual(term.leaked, [])
+        XCTAssertEqual(term.received, [])
+    }
+
+    func testFocusLostBeforeTheServerAnswers() {
+        term.keyDown("n")
+        client.commitComposition(owner: term)
+        XCTAssertEqual(term.received, ["n"])
+        XCTAssertEqual(term.marked, "")
+        XCTAssertEqual(term.leaked, [])
+    }
+
+    func testOtherAppsGetNoPlaceholder() {
+        client.focus(app: "com.apple.TextEdit")
+        t.reply(["type": "app.lang", "seq": t.lastSeq, "app": "com.apple.TextEdit", "lang": "zh"])
+        let owner = FakeOwner()
+        XCTAssertTrue(client.handle(key("n"), owner: owner))
+        state("s1", [["kind": "pending", "text": "n"]])
+        XCTAssertTrue(client.handle(key("i"), owner: owner))
+        XCTAssertEqual(owner.events, ["show n"])
+    }
+}
+
 final class SegmentPayloadTests: XCTestCase {
     func testPayloadWithSegment() throws {
         let state = SegmentState(units: [Unit(kind: "hanzi", text: "你", keys: "ni", lockId: 1, lockStart: true),

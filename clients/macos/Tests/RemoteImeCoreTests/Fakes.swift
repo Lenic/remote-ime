@@ -85,6 +85,7 @@ final class FakeOwner: SegmentOwner {
     var events: [String] = []
 
     func contextBefore(max: Int) -> String? { context.map { String($0.suffix(max)) } }
+    func hold() { events.append("hold") }
     func show(_ state: SegmentState, config: Config) {
         marked = Display.marked(state, config: config).text
         shown = state.text
@@ -99,6 +100,57 @@ final class FakeOwner: SegmentOwner {
         marked = nil
         shown = nil
         doc += text
+        events.append("insert \(text)")
+    }
+}
+
+/// 假终端：照 Ghostty（keyDown 里的 composing）和 iTerm2（shouldPassPostCocoaEventToDelegate）的规则，
+/// 一个键交给输入法之后，按之前、之后都没有标记文字，也没有上屏文字，就当作没在输入，把这个键照样发给命令行，
+/// 不管输入法有没有吃掉它。标记文字的放法和 Controller.swift 一样。
+final class FakeTerminal: SegmentOwner {
+    let client: ImeClient
+    /// 光标前的文字；nil 是读不到（Ghostty）
+    var context: String?
+    private(set) var marked = ""
+    /// 命令行收到的：上屏的文字，和没被输入法吃掉的键（写成 <n>）
+    private(set) var received: [String] = []
+    /// 输入法吃掉了、终端却照样收走的键（应该一直是空的）
+    private(set) var leaked: [String] = []
+    /// 标记文字、上屏和读上下文的先后
+    private(set) var events: [String] = []
+    private var inserted = false
+
+    init(client: ImeClient) { self.client = client }
+
+    func keyDown(_ name: String) {
+        let before = !marked.isEmpty
+        inserted = false
+        let eaten = client.handle(key(name), owner: self)
+        if before || !marked.isEmpty || inserted { return }
+        if eaten { leaked.append(name) } else { received.append("<\(name)>") }
+    }
+
+    /// 终端自己清掉标记文字（kitty 收到退格、Esc 时这样）。
+    func dropMarked() { marked = "" }
+
+    func contextBefore(max: Int) -> String? {
+        events.append("read")
+        return context.map { String($0.suffix(max)) }
+    }
+    func hold() {
+        marked = Display.panelPlaceholder
+        events.append("hold")
+    }
+    func show(_ state: SegmentState, config: Config) { events.append("show \(state.text)") }
+    func clear() {
+        marked = ""
+        events.append("clear")
+    }
+    func insert(_ text: String) {
+        if text.isEmpty { return clear() }
+        marked = ""
+        inserted = true
+        received.append(text)
         events.append("insert \(text)")
     }
 }

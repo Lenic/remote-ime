@@ -121,12 +121,16 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
         return c.string(from: range, actualRange: &actual)
     }
 
+    func hold() {
+        let s = NSAttributedString(string: Display.panelPlaceholder, attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue])
+        textClient?.setMarkedText(s, selectionRange: NSRange(location: 0, length: 0), replacementRange: Self.notFound)
+    }
+
     func show(_ state: SegmentState, config: Config) {
         guard let c = textClient else { return }
         caretIndex = 0
         if Ime.shared.client.panelMode {
-            // 终端：应用里不放未确认的文字，段和候选都画在悬浮条里，放在段开始的地方（光标处）下面
-            c.setMarkedText("", selectionRange: NSRange(location: 0, length: 0), replacementRange: Self.notFound)
+            // 终端：应用里只有占位（hold），段和候选都画在悬浮条里，放在段开始的地方（光标处）下面
             if let payload = Display.barPayload(state, config: config, withSegment: true) {
                 Ime.shared.panel.show(payload: payload, below: caretRect)
             }

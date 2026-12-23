@@ -4,6 +4,8 @@
 //   截键    handle() 当场回答“这个键我要不要”（输入法的回调不能等服务端）：有段时所有键都截下；
 //           没有段时只有中文状态下的小写字母和标点、英文段开启键（反引号）开启一段，其余原样放行；
 //           没连上时一律放行（按键原样当英文输入）
+//   占位    终端里段画在悬浮条里，但终端里没有标记文字时，很多终端（Ghostty、iTerm2 等）把输入法吃掉的键照样收走。
+//           所以有段时应用里一直有一个占位，每次都在 handle() 返回之前当场放好（等服务端回来就晚了，那个键已经漏了）
 //   排队    截下的键排着，一次只有一个请求在路上：上一个回复回来之前后面的键先等着
 //   副本    最近一次收到的段状态；断线时回车按副本上屏，单按 C-g 丢掉，其他键不起作用，
 //           重连后 seg.resume 接着编辑；服务端说没有这一段时用副本重建一次，还不行就按显示的文字上屏
@@ -26,7 +28,10 @@ import Foundation
 public protocol SegmentOwner: AnyObject {
     /// 光标前最多 max 个字；读不到返回 nil，读到了但光标前没有字返回空串
     func contextBefore(max: Int) -> String?
-    /// 画段（marked text）
+    /// 段画在悬浮条里时（终端），在应用里放一个占位的标记文字（Display.panelPlaceholder），让它知道正在输入。
+    /// 只在 panelMode 时调；上屏（insert）和清段（clear）时占位跟着没了
+    func hold()
+    /// 画段（marked text）；段画在悬浮条里时只画悬浮条，应用里的占位归 hold() 管
     func show(_ state: SegmentState, config: Config)
     /// 清掉段，不上屏
     func clear()
@@ -75,7 +80,7 @@ public final class ImeClient {
     /// 现在打字母会是什么：有段时是段的语言，没有段时是应用的状态。
     public var shownLang: Lang { seg?.state.lang ?? mode }
 
-    /// 前台应用的段要不要画在自己的悬浮条里（终端，配置 panelApps），应用里不放未确认的文字。
+    /// 前台应用的段要不要画在自己的悬浮条里（终端，配置 panelApps），应用里只放一个占位，不放未确认的文字。
     public var panelMode: Bool {
         guard let app = currentApp else { return false }
         return config.panelApps.contains(app)
@@ -457,6 +462,7 @@ public final class ImeClient {
     /// 外壳收到一个键：当场回答要不要（true 表示输入法截下，应用收不到）。
     public func handle(_ input: KeyInput, owner: SegmentOwner) -> Bool {
         guard let press = KeyName.describe(input, meta: meta) else {
+            holdInApp()
             return seg != nil // 认不出的键：有段时也截下（段里不起作用），没段时放行
         }
         return handle(press, owner: owner)
@@ -471,6 +477,7 @@ public final class ImeClient {
         if let cur = seg {
             queue.append(.key(press, segId: cur.id, at: now, owner: owner))
             drain()
+            holdInApp()
             return true
         }
         guard let start = startKind(press), !literalAfterDigit(press, owner: owner) else {
@@ -529,6 +536,13 @@ public final class ImeClient {
         lastCommit = nil
         undo = nil
         lastUndoLockAt = -.infinity
+        holdInApp() // 要在读完光标前的文字之后
+    }
+
+    /// 段画在悬浮条里时，把应用里的占位放好。开段时放一次；段里每个键再放一次，因为有的终端会自己清掉
+    /// （kitty 收到退格、Esc 时先清掉标记文字，再把键交给输入法）。
+    private func holdInApp() {
+        if panelMode { seg?.owner?.hold() }
     }
 
     // MARK: - 中英文
