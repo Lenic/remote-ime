@@ -48,18 +48,21 @@ public struct CandidateItem: Codable, Equatable, Sendable {
     }
 }
 
-/// 候选条：当前页的候选、第几页（从 0 开始）、一共几页、高亮第几个（从 0 开始）。
+/// 候选条：当前页的候选、第几页（从 0 开始）、一共几页、高亮第几个（从 0 开始，-1 是没有高亮：英文候选默认不高亮）。
 public struct CandidateBar: Codable, Equatable, Sendable {
     public var items: [CandidateItem]
     public var page: Int
     public var pages: Int
     public var highlight: Int
+    /// 现在按 C-g / Esc 只取消高亮或收起候选条，不算进“连按两次取消整段”
+    public var dismiss: Bool?
 
-    public init(items: [CandidateItem], page: Int = 0, pages: Int = 1, highlight: Int = 0) {
+    public init(items: [CandidateItem], page: Int = 0, pages: Int = 1, highlight: Int = 0, dismiss: Bool? = nil) {
         self.items = items
         self.page = page
         self.pages = pages
         self.highlight = highlight
+        self.dismiss = dismiss
     }
 }
 

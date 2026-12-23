@@ -45,6 +45,8 @@ export const DEFAULT_KEYMAP: Readonly<Required<Keymap>> = {
 export interface Config {
   /** 提交时英文和中文之间自动加空格 */
   autoSpace: boolean;
+  /** 在段里打英文时出候选；关掉时也不学英文词 */
+  englishCandidates: boolean;
   /** 候选条方向 */
   barOrientation: 'horizontal' | 'vertical';
   /** 开启英文段的键 */
@@ -89,6 +91,7 @@ export const DEFAULT_PANEL_APPS: readonly string[] = [
 
 export const DEFAULT_CONFIG: Readonly<Config> = {
   autoSpace: true,
+  englishCandidates: true,
   barOrientation: 'horizontal',
   englishKey: '`',
   endPunct: [...DEFAULT_END_PUNCT],
@@ -128,6 +131,7 @@ const oneChar = (v: unknown) => typeof v === 'string' && Array.from(v).length ==
 
 const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   autoSpace: (v) => typeof v === 'boolean',
+  englishCandidates: (v) => typeof v === 'boolean',
   barOrientation: (v) => v === 'horizontal' || v === 'vertical',
   // 字母、数字、空格当了开启键就打不出来了
   englishKey: (v) => typeof v === 'string' && /^[!-/:-@[-`{-~]$/.test(v),
@@ -228,7 +232,7 @@ export function mergeConfig(patch: ConfigPatch): Config {
 
 /** 段状态机用到的那几项。 */
 export function segmentOptions(c: Config): SegmentOptions {
-  return { perPage: c.perPage, autoSpace: c.autoSpace, endPunct: c.endPunct, englishKey: c.englishKey };
+  return { perPage: c.perPage, autoSpace: c.autoSpace, endPunct: c.endPunct, englishKey: c.englishKey, englishCandidates: c.englishCandidates };
 }
 
 /** 配置存在 user.db 的 setting 表里；改了以后 changes 发出新配置。 */

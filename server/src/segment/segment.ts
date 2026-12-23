@@ -43,20 +43,22 @@ export interface Unit {
 }
 
 export interface CandidateBar {
-  /** 当前页的候选 */
-  items: { text: string; kind: Candidate['kind'] }[];
+  /** 当前页的候选；en 是英文候选 */
+  items: { text: string; kind: Candidate['kind'] | 'en' }[];
   /** 第几页，从 0 开始 */
   page: number;
   pages: number;
-  /** 当前页里高亮的是第几个，从 0 开始 */
+  /** 当前页里高亮的是第几个，从 0 开始；-1 是没有高亮（英文候选默认不高亮，需求第 8 节“英文候选”） */
   highlight: number;
+  /** 现在按 C-g / Esc 只取消高亮或收起这个候选条，客户端不要把它算进“连按两次取消整段” */
+  dismiss?: true;
 }
 
 export interface SegmentState {
   units: Unit[];
   cursor: number;
   lang: Lang;
-  /** 光标在段尾、光标右边不是能出候选的汉字、或者正在打英文时为 null（候选条不显示） */
+  /** 中文候选在光标右边是汉字时出，英文候选在打英文词时出；都没有时为 null（候选条不显示） */
   candidates: CandidateBar | null;
   /**
    * 这一段现在按回车会上屏的文字：显示的文字加上自动加的中英间空格。
@@ -97,6 +99,8 @@ export interface SegmentOptions {
   endPunct: readonly string[];
   /** 开启英文段的键，段里还没有内容时当引导符显示 */
   englishKey: string;
+  /** 打英文时出候选，默认开 */
+  englishCandidates: boolean;
 }
 
 export const DEFAULT_SEGMENT_OPTIONS: Readonly<SegmentOptions> = {
@@ -104,6 +108,7 @@ export const DEFAULT_SEGMENT_OPTIONS: Readonly<SegmentOptions> = {
   autoSpace: true,
   endPunct: DEFAULT_END_PUNCT,
   englishKey: '`',
+  englishCandidates: true,
 };
 
 /** 要从词库删除的词（M-S-d）。 */
@@ -121,6 +126,13 @@ export interface SegmentDeps {
    * 返回后词库里应该已经没有这个词，段里的解码器随即丢掉查词缓存重算。
    */
   deleteWord?(word: DeletedWord): void;
+  /** 英文候选从哪来（server/src/learn/english.ts）；不给就没有英文候选 */
+  english?: {
+    /** 以 prefix 开头的词，不分大小写，好的在前；不含 prefix 本身 */
+    complete(prefix: string, limit: number): readonly string[];
+    /** M-S-d：以后不再出这个候选 */
+    remove(text: string): void;
+  };
 }
 
 export interface SegmentStart {
@@ -128,8 +140,10 @@ export interface SegmentStart {
   lang?: Lang;
   /** 段左侧的上下文：光标前文字，读不到时是上次提交的那段 */
   context?: string;
-  /** 初始编码（Emacs 的 M-j）：按中文双拼键处理；分号只当音节的第二个键，不在第二位就原样留下 */
+  /** 初始编码：按中文双拼键处理；分号只当音节的第二个键，不在第二位就原样留下 */
   keys?: string;
+  /** 从应用里收进段的英文（Emacs 没有段时的 M-j），原样留在段里，接着用 toggleLang 转成中文 */
+  text?: string;
 }
 
 /** 断线重连时客户端发回的副本（docs/architecture.md 第 2 节 seg.resume）。 */
@@ -168,6 +182,22 @@ interface LockRecord {
   cursorItem?: Item | null;
 }
 
+/** 选了一个英文候选：C-g 用来换回打的字母。 */
+interface EnglishPick {
+  before: Item[];
+  after: Item[];
+}
+
+/** 一个英文候选：选中后换掉光标左边从 start 开始的项。 */
+interface EnglishCandidate {
+  text: string;
+  kind: 'en';
+  start: number;
+}
+
+/** 现在显示的候选条：中文的或英文的，不会同时有。 */
+type Bar = { en: false; pages: Candidate[][] } | { en: true; pages: EnglishCandidate[][] };
+
 interface Run {
   /** 项的下标 [start, end) */
   start: number;
@@ -190,6 +220,8 @@ interface Layout {
 
 const HAN = /\p{Script=Han}/u;
 const ALNUM = /^[A-Za-z0-9]$/;
+/** 英文候选一共最多出几个（翻页看）。 */
+const MAX_EN_CANDIDATES = 45;
 /** ASCII 的符号（不是字母、数字、空格）。 */
 const SYMBOL = /^[!-/:-@[-`{-~]$/;
 
@@ -197,6 +229,11 @@ const SYMBOL = /^[!-/:-@[-`{-~]$/;
 function codeKey(it: Item): string | null {
   if (it.kind === 'pending') return it.key;
   return it.kind === 'en' && /^[A-Za-z;]$/.test(it.ch) ? it.ch : null;
+}
+
+/** 这一项是不是英文字母或数字。 */
+function isAlnum(it: Item | undefined): boolean {
+  return it?.kind === 'en' && ALNUM.test(it.ch);
 }
 
 /** 这一项是不是数字。 */
@@ -220,19 +257,26 @@ export class Segment {
   /** 这一段是怎么开始的：光标在段首时用它 */
   private readonly startLang: Lang;
   /**
-   * 正在打英文：手动切成了英文，或者英文状态下已经打了一个字符。这时候选条收起，数字和空格原样输入
-   * （docs/architecture.md 2.3）。
+   * 正在打英文：手动切成了英文，或者英文状态下已经打了一个字符。这时中文候选收起，空格原样输入，
+   * 出的是英文候选（docs/architecture.md 2.3、4.5）。
    */
   private typingEn = false;
+  /**
+   * 正在打的这个英文词的候选：closed 是按 C-g 收起了，打完这个词才再出，这样能打 mp3；
+   * picked 是刚选了一个，接着打字或删字就再出。
+   */
+  private enBar: 'open' | 'closed' | 'picked' = 'open';
   private readonly context: string;
-  private records: LockRecord[] = [];
+  private records: (LockRecord | EnglishPick)[] = [];
   private nextLockId = 1;
   private decoders: SentenceDecoder[] = [];
   private version = 0;
   private layoutCache: Layout | null = null;
   private candCache: { version: number; cursor: number; pages: Candidate[][] } | null = null;
+  private enCache: { version: number; cursor: number; pages: EnglishCandidate[][] } | null = null;
   private page = 0;
-  private highlight = 0;
+  /** 移动过的高亮在当前页第几个；null 是还没移动：中文是第一个，英文是没有高亮 */
+  private highlight: number | null = null;
   private closed = false;
   /** 刚把字母转成中文：再按一次切换键时还原。按了别的键就清掉 */
   private converted: { start: number; count: number; before: Item[] } | null = null;
@@ -247,7 +291,10 @@ export class Segment {
       if (/^[a-z]$/.test(ch) || (ch === ';' && this.items.at(-1)?.kind === 'pending')) this.typeShuangpin(ch);
       else this.insert({ kind: 'en', ch });
     }
-    this.lang = this.startLang = start.lang ?? 'zh';
+    for (const ch of start.text ?? '') this.insert({ kind: 'en', ch });
+    this.lang = start.lang ?? 'zh';
+    // 从应用里收进来的英文是要转成中文的，段首按中文算
+    this.startLang = start.text ? 'zh' : this.lang;
   }
 
   /** 用客户端发回的副本重建一段（重连后接着编辑）。锁定的先后按 lockId 排。 */
@@ -328,8 +375,9 @@ export class Segment {
     this.converted = null;
     if (ch === ' ') return this.space();
     if (/^[\p{Cc}]$/u.test(ch)) return this.result(); // Tab、回车等控制字符不起作用（回车是 commit 操作）
-    // 看得见候选时数字就是选候选，不管现在是中文还是英文
-    if (/^[0-9]$/.test(ch) && this.candidateBar()) return this.pick(Number(ch));
+    // 看得见候选时数字就是选候选，不管现在是中文还是英文；英文候选没有这么多个时照常输入
+    const bar = /^[0-9]$/.test(ch) ? this.bar() : null;
+    if (bar && (!bar.en || bar.pages[this.page]![Number(ch) - 1])) return this.pick(Number(ch));
     if (this.lang === 'en') {
       this.typingEn = true;
       this.insert({ kind: 'en', ch });
@@ -409,7 +457,7 @@ export class Segment {
     this.fixNumberPunct();
     this.version++;
     this.page = 0;
-    this.highlight = 0;
+    this.highlight = null;
   }
 
   private result(): SegmentResult {
@@ -419,6 +467,7 @@ export class Segment {
   private insert(item: Item): void {
     this.items.splice(this.cursor, 0, item);
     this.cursor++;
+    if (this.enBar === 'picked' || !isAlnum(item)) this.enBar = 'open';
     this.changed();
   }
 
@@ -480,8 +529,9 @@ export class Segment {
     if (p === this.cursor) return;
     this.cursor = p;
     this.page = 0;
-    this.highlight = 0;
+    this.highlight = null;
     this.typingEn = false;
+    this.enBar = 'open';
     this.lang = this.langAt(p);
   }
 
@@ -534,6 +584,7 @@ export class Segment {
     if (pos < 0 || pos >= this.items.length) return this.result();
     this.items.splice(pos, 1);
     if (pos < this.cursor) this.cursor--;
+    if (this.enBar === 'picked' || !isAlnum(this.items[this.cursor - 1])) this.enBar = 'open';
     this.changed();
     this.lang = this.langAt(this.cursor);
     if (this.lang === 'zh') this.typingEn = false; // 还是英文时接着打（改打错的字母），候选条不冒出来
@@ -541,11 +592,12 @@ export class Segment {
   }
 
   /**
-   * 空格（需求 5.3）：候选条显示时选高亮的候选。在段尾是输入一个空格，这一段接下来打的是英文；
+   * 空格（需求 5.3）：有高亮的候选时选它（英文候选默认没有高亮，空格就是空格）。在段尾是输入一个空格，这一段接下来打的是英文；
    * 段尾已经是空格时才提交，最后这个空格不上屏。
    */
   private space(): SegmentResult {
-    if (this.candidateBar()) return this.pick(this.highlight + 1);
+    const h = this.candidateBar()?.highlight ?? -1;
+    if (h >= 0) return this.pick(h + 1);
     if (this.cursor < this.items.length && this.lang === 'zh') {
       return this.moveTo(this.cursor + 1); // 光标右边是标点或英文：跳过它（设计选择）
     }
@@ -570,6 +622,7 @@ export class Segment {
   private toggleLang(): SegmentResult {
     const c = this.converted;
     this.converted = null;
+    this.enBar = 'open';
     if (c) {
       this.items.splice(c.start, c.count, ...c.before);
       this.cursor = c.start + c.before.length;
@@ -631,7 +684,9 @@ export class Segment {
     // 数字的一部分：小数点，左右都是数字的逗号、冒号
     if (isDigit(left.at(-1)) && (it.ch === '.' || (/^[,:]$/.test(it.ch) && isDigit(this.items[pos])))) return null;
     const half = left.map((x) => (x.kind === 'en' ? x.ch : ' ')).join('');
-    return convertSymbol(it.ch, half, left.flatMap((x) => (x.kind === 'punct' ? [x.ch] : [])));
+    // 引号出左边还是右边，也看段前面同一行里有没有没配对的左引号（“你好" → “你好”）
+    const line = Array.from(this.context.slice(this.context.lastIndexOf('\n') + 1));
+    return convertSymbol(it.ch, half, [...line, ...left.flatMap((x) => (x.kind === 'punct' ? [x.ch] : []))]);
   }
 
   // ---------- 解码和排版 ----------
@@ -743,7 +798,7 @@ export class Segment {
 
   /** 光标右边那一项是能出候选的汉字、又不是正在打英文时，当前的候选分页；否则 null。 */
   private candidatePages(): Candidate[][] | null {
-    if (this.cursor >= this.items.length || this.typingEn) return null; // 段尾、正在打英文时不出候选条
+    if (this.cursor >= this.items.length || this.typingEn) return null; // 段尾、正在打英文时不出中文候选
     const c = this.candCache;
     if (c && c.version === this.version && c.cursor === this.cursor) return c.pages.length ? c.pages : null;
     const L = this.layout();
@@ -754,51 +809,124 @@ export class Segment {
     return pages.length ? pages : null;
   }
 
+  /**
+   * 正在打的英文词的候选（需求第 8 节“英文候选”，架构 4.5）：光标紧挨在字母后面、又不在一个词中间时，
+   * 拿光标左边的一到三个词当前缀去查，配上的词多的排前面；像 console.log 这样中间有符号的，最后那截也单独查。
+   * 当前缀的词至少两个字母；多个词时最后一个词打一个字母就行。
+   */
+  private englishPages(): EnglishCandidate[][] | null {
+    const source = this.deps.english;
+    if (!source || !this.opts.englishCandidates || !this.typingEn || this.enBar !== 'open') return null;
+    const last = this.items[this.cursor - 1];
+    if (last?.kind !== 'en' || !/^[A-Za-z]$/.test(last.ch) || isAlnum(this.items[this.cursor])) return null;
+    const c = this.enCache;
+    if (c && c.version === this.version && c.cursor === this.cursor) return c.pages.length ? c.pages : null;
+
+    let from = this.cursor;
+    while (from > 0 && this.items[from - 1]!.kind === 'en') from--;
+    const chars = this.items.slice(from, this.cursor).map((it) => (it as En).ch);
+    /** 从第 p 个字符开始的词，跳过开头的括号、引号。 */
+    const skipOpen = (p: number) => {
+      while (!ALNUM.test(chars[p]!)) p++;
+      return p;
+    };
+    const wordAt = chars.lastIndexOf(' ') + 1;
+    const starts: number[] = [];
+    for (let p = wordAt; starts.length < 2 && p >= 2 && chars[p - 2] !== ' '; ) {
+      p = chars.lastIndexOf(' ', p - 2) + 1;
+      if (skipOpen(p) >= wordAt) break; // 前面那串只有符号（-- g），不是词
+      starts.unshift(skipOpen(p));
+    }
+    const word = skipOpen(wordAt);
+    if (chars.length - word >= 2) starts.push(word);
+    let tail = chars.length;
+    while (tail > word && /^[A-Za-z0-9']$/.test(chars[tail - 1]!)) tail--;
+    if (tail > word && chars.length - tail >= 2) starts.push(tail);
+
+    const found = new Map<string, EnglishCandidate>();
+    for (const p of starts) {
+      for (const text of source.complete(chars.slice(p).join(''), MAX_EN_CANDIDATES)) {
+        if (!found.has(text)) found.set(text, { text, kind: 'en', start: from + p });
+      }
+    }
+    const all = [...found.values()].slice(0, MAX_EN_CANDIDATES);
+    const pages: EnglishCandidate[][] = [];
+    for (let i = 0; i < all.length; i += this.opts.perPage) pages.push(all.slice(i, i + this.opts.perPage));
+    this.enCache = { version: this.version, cursor: this.cursor, pages };
+    return pages.length ? pages : null;
+  }
+
+  private bar(): Bar | null {
+    const zh = this.candidatePages();
+    if (zh) return { en: false, pages: zh };
+    const en = this.englishPages();
+    return en && { en: true, pages: en };
+  }
+
+  /** 当前页高亮的是第几个，没有高亮是 -1。 */
+  private highlightOf(bar: Bar): number {
+    return this.highlight ?? (bar.en ? -1 : 0);
+  }
+
   private candidateBar(): CandidateBar | null {
-    const pages = this.candidatePages();
-    if (!pages) return null;
-    const page = pages[this.page]!;
+    const bar = this.bar();
+    if (!bar) return null;
     return {
-      items: page.map((c) => ({ text: c.text, kind: c.kind })),
+      items: bar.pages[this.page]!.map((c) => ({ text: c.text, kind: c.kind })),
       page: this.page,
-      pages: pages.length,
-      highlight: this.highlight,
+      pages: bar.pages.length,
+      highlight: this.highlightOf(bar),
+      ...(bar.en ? { dismiss: true as const } : {}),
     };
   }
 
-  /** C-f / C-b：在候选之间移动高亮，走到页边就翻到下一页 / 上一页的头 / 尾（设计选择）。 */
+  /**
+   * C-f / C-b：在候选之间移动高亮，走到页边就翻到下一页 / 上一页的头 / 尾（设计选择）。
+   * 英文候选从没有高亮开始，在第一个上再按 C-b 回到没有高亮。
+   */
   private moveHighlight(d: 1 | -1): SegmentResult {
-    const pages = this.candidatePages();
-    if (!pages) return this.result();
-    const h = this.highlight + d;
-    if (h >= 0 && h < pages[this.page]!.length) this.highlight = h;
-    else if (d > 0 && this.page + 1 < pages.length) {
+    const bar = this.bar();
+    if (!bar) return this.result();
+    const h = this.highlightOf(bar) + d;
+    if (h >= 0 && h < bar.pages[this.page]!.length) this.highlight = h;
+    else if (d > 0 && this.page + 1 < bar.pages.length) {
       this.page++;
       this.highlight = 0;
     } else if (d < 0 && this.page > 0) {
       this.page--;
-      this.highlight = pages[this.page]!.length - 1;
+      this.highlight = bar.pages[this.page]!.length - 1;
+    } else if (d < 0) this.highlight = null;
+    return this.result();
+  }
+
+  /** M-n / M-p：翻页，高亮回到页首（英文没有高亮时还是没有）；到头就不动。 */
+  private turnPage(d: 1 | -1): SegmentResult {
+    const bar = this.bar();
+    if (!bar) return this.result();
+    const p = this.page + d;
+    if (p >= 0 && p < bar.pages.length) {
+      this.page = p;
+      if (this.highlight !== null) this.highlight = 0;
     }
     return this.result();
   }
 
-  /** M-n / M-p：翻页，高亮回到页首；到头就不动。 */
-  private turnPage(d: 1 | -1): SegmentResult {
-    const pages = this.candidatePages();
-    if (!pages) return this.result();
-    const p = this.page + d;
-    if (p >= 0 && p < pages.length) {
-      this.page = p;
-      this.highlight = 0;
-    }
+  /** 选一个英文候选：换掉打的那几个字母，光标到词尾。候选条收起，不自动加空格。 */
+  private pickEnglish(c: EnglishCandidate): SegmentResult {
+    const after = Array.from(c.text, (ch): Item => ({ kind: 'en', ch }));
+    const before = this.items.splice(c.start, this.cursor - c.start, ...after);
+    this.cursor = c.start + after.length;
+    this.enBar = 'picked';
+    this.records.push({ before, after });
+    this.changed();
     return this.result();
   }
 
   /** 选当前页第 index 个候选（从 1 开始）：插入、锁定、光标到词尾（需求 5.3，架构 4.3）。 */
   private pick(index: number): SegmentResult {
-    const pages = this.candidatePages();
-    const cand = pages?.[this.page]?.[index - 1];
+    const cand = this.bar()?.pages[this.page]?.[index - 1];
     if (!cand) return this.result(); // 候选条没显示或没有这一个：不起作用
+    if (cand.kind === 'en') return this.pickEnglish(cand);
     const L = this.layout();
     const run = L.runs[L.where[this.cursor]![0]]!;
     const p = run.start + cand.start;
@@ -850,10 +978,22 @@ export class Segment {
 
   // ---------- 撤销锁定（需求 5.4） ----------
 
-  /** C-g：撤销最近一次还在的锁定，那个词和光标恢复到选之前的样子。没有锁定时不起作用。 */
+  /**
+   * C-g：撤销最近一次还在的锁定，那个词和光标恢复到选之前的样子。没有锁定时不起作用。
+   * 有英文候选时先取消高亮，没有高亮就收起候选（state 的 dismiss 告诉客户端这一下不算连按）。
+   */
   private undoLock(): SegmentResult {
+    if (this.bar()?.en) {
+      if (this.highlight !== null) this.highlight = null;
+      else this.enBar = 'closed';
+      return this.result();
+    }
     while (this.records.length) {
       const rec = this.records.pop()!;
+      if ('after' in rec) {
+        if (this.undoEnglishPick(rec)) break;
+        continue;
+      }
       const alive = this.items.some((it) => it.kind === 'syl' && it.lockId === rec.id);
       if (!alive) continue;
       for (const it of this.items) {
@@ -878,13 +1018,36 @@ export class Segment {
     return this.result();
   }
 
+  /** 选的英文词还原样在段里时，换回打的字母；候选条不再冒出来，按错数字选了候选时接着打数字就行。 */
+  private undoEnglishPick({ before, after }: EnglishPick): boolean {
+    const at = this.items.indexOf(after[0]!);
+    if (at < 0 || !after.every((it, i) => this.items[at + i] === it)) return false;
+    this.items.splice(at, after.length, ...before);
+    this.cursor = at + before.length;
+    this.lang = 'en';
+    this.typingEn = true;
+    this.enBar = 'closed';
+    this.changed();
+    return true;
+  }
+
   // ---------- 删词（M-S-d，架构 4.3） ----------
 
   /**
    * 删光标所在的词（以分隔符为界；光标在段尾时是左边那个词）：从词库删除、解锁、按删除后的词库重新解码。
-   * 单字不从词库删，不起作用。
+   * 单字不从词库删，不起作用。有英文候选时删高亮的那个候选，没有高亮就不起作用。
    */
   private deleteWord(): SegmentResult {
+    const bar = this.bar();
+    if (bar?.en) {
+      if (this.highlight !== null) {
+        this.deps.english!.remove(bar.pages[this.page]![this.highlight]!.text);
+        this.enCache = null;
+        this.page = 0;
+        this.highlight = null;
+      }
+      return this.result();
+    }
     const L = this.layout();
     const at = this.cursor < this.items.length ? this.cursor : this.cursor - 1;
     const wd = L.word[at];

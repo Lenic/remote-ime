@@ -173,5 +173,38 @@
         (should (= (length (alist-get 'units (plist-get ime--seg :state))) n)))
       (ime-e2e--press "RET"))))
 
+(ert-deftest ime-e2e-m-j-converts-punctuation ()
+  "没有段时 M-j：标点一起转，再按一次还原，整段取消时原文放回去。"
+  (ime-e2e--with
+    (let ((ime-chinese-context-function #'ime-chinese-context-p))
+      (insert "react,nihk")
+      (ime-e2e--press "M-j")
+      (should (equal (ime-e2e--shown) "，你好"))
+      (should (equal (buffer-string) "react"))
+      (ime-e2e--press "M-j")
+      (should (equal (ime-e2e--shown) ",nihk"))
+      (should (equal (alist-get 'lang (plist-get ime--seg :state)) "zh"))
+      (ime-e2e--press "C-g C-g")
+      (should-not ime--seg)
+      (should (equal (buffer-string) "react,nihk"))
+      ;; 只有标点
+      (insert ".")
+      (ime-e2e--press "M-j")
+      (should (equal (ime-e2e--shown) "。"))
+      (ime-e2e--press "w o RET")
+      (should (equal (buffer-string) "react,nihk。我")))))
+
+(ert-deftest ime-e2e-english-candidates ()
+  (ime-e2e--with
+    (ime-e2e--press "` g i t")
+    (should (string-search "1.GitHub 2.GitLab" ime--shown-candidates))
+    ;; 空格是空格；数字选；连按 C-g 先收候选，段还在
+    (ime-e2e--press "SPC g i t 2")
+    (should (equal (ime-e2e--shown) "git GitLab"))
+    (ime-e2e--press "SPC g i C-f C-g C-g 3")
+    (should (equal (ime-e2e--shown) "git GitLab gi3"))
+    (ime-e2e--press "RET")
+    (should (equal (buffer-string) "git GitLab gi3"))))
+
 (provide 'ime-e2e-test)
 ;;; ime-e2e-test.el ends here

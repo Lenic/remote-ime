@@ -19,6 +19,9 @@ export const MAX_MESSAGE_BYTES = 64 * 1024;
 /** 一个连接上同时开着的段最多几个（每个段一个 segId）。 */
 export const MAX_SEGMENTS = 8;
 
+/** 开段时收进来的英文（seg.start 的 text）最多几个字符。 */
+export const MAX_START_TEXT = 100;
+
 /** 开段时光标前文字最多取多少个字；配置里的 contextChars 不能超过它。 */
 export const MAX_CONTEXT_CHARS = 200;
 
@@ -49,8 +52,13 @@ export interface SegStartMsg {
   lang?: Lang;
   context?: string;
   lastCommit?: number;
-  /** 初始编码（Emacs 的 M-j）：光标左边第一段英文字母，按双拼键处理 */
+  /** 初始编码：客户端截下的第一个字母，按双拼键处理 */
   keys?: string;
+  /**
+   * 已经打在应用里、现在收进段里的英文，原样放进段（Emacs 没有段时的 M-j：光标左边的字母和一个英文标点）。
+   * 客户端接着发 toggleLang，怎么转成中文、再按一次怎么还原，就和在段里打的英文完全一样。
+   */
+  text?: string;
 }
 
 /** 在光标处输入一个字符：字母、数字、标点、空格。 */
@@ -296,6 +304,9 @@ export function parseClientMessage(raw: string): ClientMessage {
       if (v.context !== undefined && typeof v.context !== 'string') bad('context 应是字符串');
       if (v.lastCommit !== undefined && !isNat(v.lastCommit)) bad('lastCommit 应是非负整数');
       if (v.keys !== undefined && (typeof v.keys !== 'string' || !/^[a-z;]*$/.test(v.keys))) bad('keys 应是小写字母');
+      if (v.text !== undefined && (typeof v.text !== 'string' || v.text.length > MAX_START_TEXT || !/^[ -~]*$/.test(v.text))) {
+        bad(`text 应是 ${MAX_START_TEXT} 个以内的半角字符`);
+      }
       break;
     case 'seg.key':
       needSegId();

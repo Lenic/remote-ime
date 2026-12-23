@@ -86,7 +86,8 @@
                       (segId . ,(plist-get ime--seg :id))
                       (state . ((units . ,(vconcat (or (alist-get 'units fields) [])))
                                 (cursor . ,(or (alist-get 'cursor fields) 0))
-                                (lang . ,(or (alist-get 'lang fields) "zh")) (candidates . :null)
+                                (lang . ,(or (alist-get 'lang fields) "zh"))
+                                (candidates . ,(or (alist-get 'candidates fields) :null))
                                 ,@(when (alist-get 'leader fields) `((leader . ,(alist-get 'leader fields))))
                                 (text . ,(or (alist-get 'text fields) "")))))))
 
@@ -346,6 +347,29 @@
     (setq ime-test--time (+ ime-test--time 0.8))
     (ime-test--key "C-g")
     (should (equal (alist-get 'op (ime-test--last)) "undoLock"))))
+
+;; 英文候选：第一下 C-g 取消高亮，第二下收起候选，都不算“连按两次”
+(ert-deftest ime-test-c-g-on-english-candidates-does-not-count ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--type ?`)
+    (let* ((unit '(units . [((kind . "en") (text . "g"))]))
+           (bar (lambda (hl) `(candidates . ((items . [((text . "GitHub") (kind . "en"))])
+                                             (page . 0) (pages . 1) (highlight . ,hl) (dismiss . t)))))
+           (press (lambda () (ime-test--key "C-g") (alist-get 'op (ime-test--last)))))
+      (ime-test--state unit '(cursor . 1) '(lang . "en") (funcall bar 0))
+      (should (string-search "1.GitHub" ime--shown-candidates))
+      (should (equal (funcall press) "undoLock"))
+      (ime-test--state unit '(cursor . 1) '(lang . "en") (funcall bar -1))
+      ;; 没有高亮
+      (should-not (cl-loop for i below (length ime--shown-candidates)
+                           thereis (eq (get-text-property i 'face ime--shown-candidates) 'ime-candidate-highlight-face)))
+      (should (equal (funcall press) "undoLock"))
+      (ime-test--state unit '(cursor . 1) '(lang . "en"))
+      ;; 候选收起了，从这里开始才数
+      (should (equal (funcall press) "undoLock"))
+      (ime-test--state unit '(cursor . 1) '(lang . "en"))
+      (should (equal (funcall press) "cancel")))))
 
 (ert-deftest ime-test-seg-map-bindings ()
   (ime-test--with
@@ -671,7 +695,7 @@
       ;; 光标前有字母时 M-j 转换，不切换
       (ime-switch)
       (should (eq ime--lang 'en))
-      (should (equal (alist-get 'keys (ime-test--last)) "w"))
+      (should (equal (alist-get 'text (ime-test--last)) "w"))
       (should (equal (buffer-string) "我")))))
 
 (ert-deftest ime-test-switch-chinese-here ()
@@ -792,32 +816,69 @@
       (should-not (member (ime--indicator-color)
                           (list ime-cursor-color-chinese ime-cursor-color-english ime-cursor-color-disconnected))))))
 
-(ert-deftest ime-test-code-before-point ()
+(ert-deftest ime-test-text-before-point ()
+  "没有段时 M-j 转哪些英文：字母，和左边（没有字母时是光标左边）紧挨着的一个英文标点。"
   (with-temp-buffer
-    (cl-flet ((at (text) (erase-buffer) (insert text) (ime--code-before-point)))
-      (should (equal (at "我说 nihk") '(4 8 "nihk")))
-      (should (equal (at "我说 nihk  ") '(4 10 "nihk")))   ; 先跳过光标前的空白，空白一起换掉
-      (should (equal (at "abc,woxihr") '(5 11 "woxihr")))
-      (should (equal (at "我xk;") '(2 5 "xk;")))          ; 分号是音节的第二个键
-      (should (equal (at ";;wo") '(3 5 "wo")))            ; 开头的分号不算
+    (cl-flet ((at (text &optional after)
+                (erase-buffer) (insert text)
+                (save-excursion (insert (or after "")))
+                (nth 2 (ime--text-before-point))))
+      (erase-buffer)
+      (insert "我说 nihk  ")
+      (should (equal (ime--text-before-point) '(4 10 "nihk"))) ; 先跳过光标前的空白，空白一起换掉
+      (should (equal (at "我说 nihk") "nihk"))
+      (should (equal (at "我xk;") "xk;"))                       ; 分号是音节的第二个键
+      (should (equal (at ";;wo") ";wo"))                        ; 不是第二个键的是普通标点
+      ;; 标点
+      (should (equal (at "abc,woxihr") ",woxihr"))
+      (should (equal (at "nihk,wo ") ",wo"))
+      (should (equal (at "react,") ","))
+      (should (equal (at "wo.") "."))
+      (should (equal (at "wo?") "?"))
+      (should (equal (at "(") "("))
+      (should-not (at "react, "))                              ; 没有字母时标点要紧挨着光标
+      (should-not (at "wo-"))                                  ; 这类符号在中文里也用半角
+      (should (equal (at "a-wo") "wo"))
+      ;; 数字的一部分不转
+      (should-not (at "3."))
+      (should (equal (at "3.wo") "wo"))
+      (should-not (at "10:" "30"))
+      (should (equal (at "10:") ":"))
+      ;; 右括号、引号：左边这一行里有没配对的另一半时不转
+      (should-not (at "foo()"))
+      (should (equal (at "(a) b)") ")"))
+      (should (equal (at "(a\nb)") ")"))
+      (should-not (at "say \"hi\""))
+      (should (equal (at "say \"") "\""))
+      (should (equal (at "don't '") "'"))
+      (should-not (at "don't 'a'"))
+      ;; 不转的
       (should-not (at "我说"))
-      (should-not (at "Hello"))                          ; 带大写的是英文单词
+      (should-not (at "Hello"))                                ; 带大写的是英文单词
+      (should-not (at ",Hello"))
       (should-not (at "我 iPhone"))
+      (should-not (at (make-string 101 ?a)))
       (should-not (at "")))))
 
 (ert-deftest ime-test-convert-at-point ()
-  "光标前有字母时 M-j 把它们转成一段。"
+  "光标前有字母时 M-j 把它们收进一个英文段，再发 toggleLang 转成中文。"
   (ime-test--with
     (ime-test--login)
     (setq ime--lang 'en)                ; 英文状态下也一样
-    (insert "我说 nihk ")
+    (insert "我说 ,nihk ")
     (ime-switch)
     (let ((start (ime-test--last)))
       (should (equal (alist-get 'type start) "seg.start"))
-      (should (equal (alist-get 'keys start) "nihk"))
+      (should (equal (alist-get 'text start) ",nihk"))
+      (should (equal (alist-get 'lang start) "en"))
       (should (equal (alist-get 'context start) "我说 ")))
     (should (equal (buffer-string) "我说 "))
     (should ime--seg)
+    ;; 回复回来以前副本里就有原文，这时断线也不会丢
+    (should (equal (alist-get 'text (plist-get ime--seg :state)) ",nihk"))
+    (ime-test--state '(units . [((kind . "en") (text . ","))]) '(cursor . 1) '(lang . "en"))
+    (should (equal (alist-get 'op (ime-test--last)) "toggleLang"))
+    (ime-test--state `(units . [,(ime-test--hz "你" "ni")]) '(cursor . 1))
     ;; 段在别的 buffer 时不起作用
     (with-temp-buffer
       (ime-mode 1)
@@ -827,6 +888,48 @@
         (should (= (length ime-test--sent) n))
         (should (equal (buffer-string) "wo"))))))
 
+(defun ime-test--convert (text)
+  "buffer 里打好 TEXT，按 M-j 转成一段。"
+  (insert text)
+  (ime-switch)
+  (ime-test--state '(units . [((kind . "en") (text . "n"))]) '(cursor . 1) '(lang . "en"))
+  (ime-test--state `(units . [,(ime-test--hz "你" "ni")]) '(cursor . 1) '(text . "你")))
+
+(ert-deftest ime-test-cancel-restores-converted-text ()
+  "M-j 转成的段整段取消时，原文（连同跳过的空白）放回 buffer；删空了、上屏了不放。"
+  (ime-test--with
+    (ime-test--login)
+    (save-excursion (insert "后面"))
+    (ime-test--convert "ni ")
+    (should (equal (buffer-string) "后面"))
+    (ime-test--key "C-g")
+    (ime-test--state `(units . [,(ime-test--hz "你" "ni")]) '(cursor . 1))
+    (ime-test--key "C-g")
+    (should (equal (alist-get 'op (ime-test--last)) "cancel"))
+    (ime-test--server `((type . "seg.cancelled") (seq . ,(ime-test--last-seq)) (segId . ,(plist-get ime--seg :id))))
+    (should-not ime--seg)
+    (should (equal (buffer-string) "ni 后面"))
+    (should (= (point) 4))
+    ;; 退格删空：不放回
+    (erase-buffer)
+    (ime-test--convert "ni")
+    (ime-test--key "DEL")
+    (ime-test--server `((type . "seg.cancelled") (seq . ,(ime-test--last-seq)) (segId . ,(plist-get ime--seg :id))))
+    (should (equal (buffer-string) ""))
+    ;; 断线时按 C-g、关掉输入法：也放回
+    (ime-test--convert "ni")
+    (setq ime--want-connection nil)
+    (ime--go-offline nil)
+    (ime-test--key "C-g")
+    (should (equal (buffer-string) "ni"))))
+
+(ert-deftest ime-test-turning-mode-off-restores-converted-text ()
+  (ime-test--with
+    (ime-test--login)
+    (ime-test--convert "ni")
+    (ime-mode -1)
+    (should (equal (buffer-string) "ni"))))
+
 (ert-deftest ime-test-convert-turns-mode-on ()
   (ime-test--with
     (ime-test--login)
@@ -834,7 +937,7 @@
     (insert "wo")
     (ime-switch)
     (should ime-mode)
-    (should (equal (alist-get 'keys (ime-test--last)) "wo"))))
+    (should (equal (alist-get 'text (ime-test--last)) "wo"))))
 
 (ert-deftest ime-test-convert-offline-keeps-letters ()
   (ime-test--with

@@ -14,11 +14,11 @@ const OPS = [
   ['candPrev', '上一个候选'],
   ['pageNext', '下一页候选'],
   ['pagePrev', '上一页候选'],
-  ['space', '选中候选（段尾是空格）'],
+  ['space', '选中高亮的候选，没有就是空格'],
   ['deleteLeft', '删光标前一个字'],
   ['deleteRight', '删光标后一个字'],
   ['deleteWord', '把高亮的候选从词库删掉'],
-  ['undoLock', '撤销锁定，连按两次取消整段'],
+  ['undoLock', '撤销锁定、收起英文候选，连按两次取消整段'],
   ['commit', '提交整段'],
   ['toggleLang', '段里切换中英文'],
 ];
@@ -74,6 +74,11 @@ export function ConfigPage({ config, defaults, limits, server, save }) {
       <section>
         <h2>输入</h2>
         <${Toggle} label="中英文之间自动加空格" ...${item('autoSpace')} />
+        <${Toggle}
+          label="打英文时出候选"
+          hint="数字键直接选；要打 mp3 这样带数字的词，先按 C-g 收起候选。关掉以后也不记你打过的英文词"
+          ...${item('englishCandidates')}
+        />
         <${Several} label="打了就提交整段的标点" options=${['。', '？', '！', '……', '；']} ...${item('endPunct')} />
         <${TextField} label="开始英文段的键" hint="还没有段时按它，直接以英文开头" size="3" ...${item('englishKey')} />
         <${NumberField} label="参考光标前多少个字" hint="开始一段时用来猜得更准" unit="字" ...${number('contextChars')} />

@@ -39,6 +39,8 @@ export const WORDS: [string, string, number][] = [
 
 export interface SysDictFixture {
   words?: [string, string, number][];
+  /** 英文词表：[词, 词频] */
+  english?: [string, number][];
   schemaVersion?: string;
   /** 不写就不放 max_syllables，模拟旧库 */
   maxSyllables?: number;
@@ -54,8 +56,12 @@ export function writeSysDict(path: string, f: SysDictFixture = {}): void {
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
     CREATE TABLE word (pinyin TEXT NOT NULL, text TEXT NOT NULL, freq REAL NOT NULL);
     CREATE TABLE syllable (pinyin TEXT PRIMARY KEY) WITHOUT ROWID;
+    CREATE TABLE english (text TEXT PRIMARY KEY, lower TEXT NOT NULL, freq REAL NOT NULL) WITHOUT ROWID;
     CREATE INDEX word_pinyin ON word (pinyin, freq DESC);
+    CREATE INDEX english_lower ON english (lower, freq DESC);
   `);
+  const insE = db.prepare('INSERT INTO english (text, lower, freq) VALUES (?, ?, ?)');
+  for (const [text, freq] of f.english ?? []) insE.run(text, text.toLowerCase(), freq);
   const ins = db.prepare('INSERT INTO word (pinyin, text, freq) VALUES (?, ?, ?)');
   const sylls = new Set<string>();
   for (const [py, text, freq] of words) {

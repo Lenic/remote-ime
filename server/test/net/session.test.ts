@@ -66,6 +66,36 @@ describe('会话', () => {
     assert.equal(s.openSegments, 1);
   });
 
+  test('seg.start 可以带应用里收进来的英文（没有段时的 M-j），接着 toggleLang 转成中文', () => {
+    const send = driver(make());
+    assert.equal(stateOf(send({ type: 'seg.start', segId: 'm', lang: 'en', text: ',nihk' })).text, ',nihk');
+    const s = stateOf(send({ type: 'seg.op', segId: 'm', op: 'toggleLang' }));
+    assert.equal(s.text, '，你好');
+    assert.equal(s.lang, 'zh');
+    assert.equal(stateOf(send({ type: 'seg.op', segId: 'm', op: 'toggleLang' })).text, ',nihk');
+  });
+
+  test('英文候选跟着配置 englishCandidates 开关；关掉时也不学英文词', () => {
+    const send = driver(make());
+    const learned = () => {
+      const r = send({ type: 'query', what: 'learned' });
+      return r.type === 'query.result' ? (r.result as { changes: { text: string }[] }).changes.map((c) => c.text) : null;
+    };
+    send({ type: 'seg.start', segId: 'on', lang: 'en' });
+    assert.deepEqual(stateOf(typeKeys(send, 'on', 'git')).candidates?.items.map((i) => i.text), ['GitHub', 'GitLab', 'GitHub Actions']);
+    send({ type: 'seg.op', segId: 'on', op: 'commit' });
+    assert.deepEqual(learned(), ['git']);
+    tc.config.set({ englishCandidates: false });
+    try {
+      send({ type: 'seg.start', segId: 'off', lang: 'en' });
+      assert.equal(stateOf(typeKeys(send, 'off', 'git')).candidates, null);
+      send({ type: 'seg.op', segId: 'off', op: 'commit' });
+      assert.deepEqual(learned(), []);
+    } finally {
+      tc.config.set({ englishCandidates: true });
+    }
+  });
+
   test('反引号开的英文段带引导符（配置 englishKey），重建后还在；段尾空格提交时上屏文字和学习都不含它', () => {
     tc.config.set({ englishKey: '\\' });
     try {

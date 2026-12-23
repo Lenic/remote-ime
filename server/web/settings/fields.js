@@ -7,7 +7,7 @@
 //   initial 默认值；和现在的值不同时，旁边出现“恢复默认”
 //   onSave  存新值的函数，返回 Promise；存失败时抛错，这一行把原因显示出来
 
-import { html, useEffect, useRef, useState } from '../vendor/preact-htm.js';
+import { html, useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-htm.js';
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -103,7 +103,9 @@ export function Several({ options, ...props }) {
 export function TextField({ show = String, parse = (s) => s, size = 6, unit, ...props }) {
   const shown = show(props.value);
   const [draft, setDraft] = useState(shown);
-  useEffect(() => setDraft(shown), [shown]); // 值从别处变了（恢复默认、别的窗口改的），框里跟着变
+  // 值从别处变了（恢复默认、别的窗口改的），框里跟着变。
+  // 用 useLayoutEffect 和新值一起画：useEffect 要等画完才跑，这中间打的字会被旧值盖掉
+  useLayoutEffect(() => setDraft(shown), [shown]);
 
   return html`
     <${Row}

@@ -111,11 +111,13 @@ func hz(_ text: String, _ keys: String, lock: Int? = nil) -> [String: Any] {
 }
 
 func stateMsg(_ seq: Int, _ segId: String, _ units: [[String: Any]], cursor: Int? = nil, candidates: [String]? = nil,
-              lang: String = "zh", leader: String? = nil) -> [String: Any] {
+              lang: String = "zh", leader: String? = nil, english: [String]? = nil, highlight: Int = -1) -> [String: Any] {
     let text = units.map { $0["text"] as! String }.joined()
     var state: [String: Any] = ["units": units, "cursor": cursor ?? units.count, "lang": lang, "text": text]
     if let c = candidates {
         state["candidates"] = ["items": c.map { ["text": $0, "kind": "word"] }, "page": 0, "pages": 1, "highlight": 0]
+    } else if let c = english {
+        state["candidates"] = ["items": c.map { ["text": $0, "kind": "en"] }, "page": 0, "pages": 1, "highlight": highlight, "dismiss": true]
     } else {
         state["candidates"] = NSNull()
     }

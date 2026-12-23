@@ -39,13 +39,13 @@ describe('需求第 10 节 词频', () => {
     assert.deepEqual(cands(seg)!.slice(0, 2), ['西', '喜']);
   });
 
-  test('只学认得的词：不合法的两键、英文和标点不学', () => {
+  test('中文只学认得的词：不合法的两键和标点不学，英文词单独记（读音是 @en）', () => {
     const h = make();
     h.commit('wofq', (s) => {
       s.op({ op: 'toggleLang' });
       type(s, 'abc');
     });
-    assert.deepEqual(rows(h.store), [['wo', '我', 1, false]]);
+    assert.deepEqual(rows(h.store), [['@en', 'abc', 1, true], ['wo', '我', 1, false]]);
     assert.deepEqual(pairs(h.store), []);
   });
 
@@ -379,11 +379,11 @@ describe('架构第 3 节 上屏后按退格撤回学习', () => {
     });
     assert.equal(text, '我 OK 喜欢天气，');
     h.learner.undo(receipt, 1); // 删掉“，”
-    assert.deepEqual(rows(h.store).map((r) => r[1]), ['天气', '我', '喜欢']);
+    assert.deepEqual(rows(h.store).map((r) => r[1]), ['OK', '天气', '我', '喜欢']);
     h.learner.undo(receipt, 3); // 再删“天气”
-    assert.deepEqual(rows(h.store).map((r) => r[1]), ['我', '喜欢']);
+    assert.deepEqual(rows(h.store).map((r) => r[1]), ['OK', '我', '喜欢']);
     h.learner.undo(receipt, 6); // 再删“喜欢”和它前面自动加的空格
-    assert.deepEqual(rows(h.store).map((r) => r[1]), ['我']);
+    assert.deepEqual(rows(h.store).map((r) => r[1]), ['OK', '我']);
   });
 
   test('数字和符号的一串两边都加了空格，退格数到哪里照样对得上', () => {

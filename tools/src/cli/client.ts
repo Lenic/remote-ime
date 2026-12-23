@@ -18,7 +18,8 @@
 
 import type { ClientMessage, Config, QueryKind, ServerMessage } from '../../../server/src/net/index.ts';
 import type { Lang, SegmentOpName, SegmentState } from '../../../server/src/segment/index.ts';
-import { DEFAULT_CONFIG, PROTOCOL_VERSION, QUERY_KINDS } from '../../../server/src/net/index.ts';
+import { DEFAULT_CONFIG, MAX_START_TEXT, PROTOCOL_VERSION, QUERY_KINDS } from '../../../server/src/net/index.ts';
+import { convertSymbol } from '../../../server/src/segment/punct.ts';
 import { printable } from './keys.ts';
 import { candLine, compact, contextNote, formatResult, lockGroups, segLine, stateLine, unitDetail } from './log.ts';
 
@@ -99,8 +100,11 @@ export interface AppDoc {
 export class ImeClient {
   // ---- 给界面看的状态 ----
   link: Link = 'connecting';
-  /** 开着的段：id、最近一次收到的状态（副本）、开段时的上下文、是否已经用副本重建过 */
-  seg: { id: string; state: SegmentState; context?: string; resumed?: boolean } | null = null;
+  /**
+   * 开着的段：id、最近一次收到的状态（副本）、开段时的上下文、是否已经用副本重建过；
+   * M-j 从文档里收进段的原文（整段取消时放回去）、是否已经发了取消整段
+   */
+  seg: { id: string; state: SegmentState; context?: string; resumed?: boolean; original?: string; cancel?: boolean } | null = null;
   config: Config = structuredClone(DEFAULT_CONFIG) as Config;
   /** 最近一条提示（出错、断线等） */
   notice = '';
@@ -367,7 +371,7 @@ export class ImeClient {
         break;
       case 'seg.cancelled':
         if (this.seg?.id === m.segId) {
-          this.seg = null;
+          this.dropSeg(this.seg.cancel);
           this.log(`${label} → 取消整段${rtt}`);
         }
         break;
@@ -474,7 +478,7 @@ export class ImeClient {
         ];
       case 'cand':
         if (!seg?.state.candidates) return ['没有候选条'];
-        return [candLine(seg.state.candidates), `  高亮第 ${seg.state.candidates.highlight + 1} 个，每页 ${this.config.perPage} 个`];
+        return [candLine(seg.state.candidates), `  ${seg.state.candidates.highlight < 0 ? '没有高亮' : `高亮第 ${seg.state.candidates.highlight + 1} 个`}，每页 ${this.config.perPage} 个`];
       case 'locks': {
         if (!seg) return ['没有段'];
         const groups = lockGroups(seg.state);
@@ -567,9 +571,10 @@ export class ImeClient {
   }
 
   /**
-   * M-j：把光标前的字母转成一段（需求第 8 节，和 Emacs 客户端同一个规则）：先跳过空格和 Tab，
-   * 再往前取连续的字母和分号；开头的分号不算（只能是音节的第二个键）；带大写字母的是英文单词，不转换。
-   * 跳过的空白和字母一起换成段。英文状态下也一样。
+   * M-j：把光标前的英文转成一段（需求第 8 节，和 Emacs 客户端同一个规则）：先跳过空格和 Tab，
+   * 再往前取连续的字母和分号（开头的分号是普通标点；带大写字母的是英文单词，不转换），
+   * 左边紧挨着一个能转的英文标点时一起转；没有字母时标点要紧挨着光标。
+   * 原文收进一个英文段，再在段里切换，所以再按一次还原。英文状态下也一样。
    */
   private convertAtPoint(): void {
     if (!this.online) {
@@ -580,22 +585,39 @@ export class ImeClient {
     const a = this.app;
     let i = a.cursor;
     while (i > 0 && (a.chars[i - 1] === ' ' || a.chars[i - 1] === '\t')) i--;
-    const codeEnd = i;
+    const end = i;
     while (i > 0 && /^[a-zA-Z;]$/.test(a.chars[i - 1]!)) i--;
-    while (i < codeEnd && a.chars[i] === ';') i++;
-    const code = a.chars.slice(i, codeEnd).join('');
-    if (!code || /[A-Z]/.test(code)) {
-      this.notice = '光标前没有要转换的字母';
+    while (i < end && a.chars[i] === ';') i++;
+    const code = a.chars.slice(i, end).join('');
+    if (code ? !/[A-Z]/.test(code) : end === a.cursor) {
+      if (this.punctBefore(i)) i--;
+    } else i = end;
+    const text = a.chars.slice(i, end).join('');
+    if (!text || text.length > MAX_START_TEXT) {
+      this.notice = '光标前没有要转换的英文';
       this.log(`M-j → ${this.notice}`);
       return;
     }
-    a.chars.splice(i, a.cursor - i);
+    const original = a.chars.splice(i, a.cursor - i).join('');
     a.cursor = i;
     a.last = null;
-    this.startSeg({ keys: code }, `M-j「${code}」`);
+    this.startSeg({ lang: 'en', text }, `M-j「${text}」`);
+    this.seg!.original = original;
+    this.queue.unshift(TOGGLE_KEY);
   }
 
-  private startSeg(start: { keys?: string; lang?: Lang }, key: string): void {
+  /** 文档里第 pos 个字左边紧挨着的是不是 M-j 要跟着转的英文标点；看这一行里左边的字，规则和段里一样。 */
+  private punctBefore(pos: number): boolean {
+    const { chars } = this.app;
+    const ch = chars[pos - 1];
+    if (!ch) return false;
+    const line = chars.slice(chars.lastIndexOf('\n', pos - 1) + 1, pos - 1);
+    const digit = (c: string | undefined) => /^[0-9]$/.test(c ?? '');
+    if (digit(line.at(-1)) && (ch === '.' || (/^[,:]$/.test(ch) && digit(chars[pos])))) return false;
+    return convertSymbol(ch, line.join(''), []) !== null;
+  }
+
+  private startSeg(start: { keys?: string; lang?: Lang; text?: string }, key: string): void {
     const id = `s${this.nextSegId++}`;
     const a = this.app;
     let context: string | undefined;
@@ -605,7 +627,11 @@ export class ImeClient {
     a.last = null;
     this.seg = {
       id,
-      state: { units: [], cursor: 0, lang: start.lang ?? 'zh', candidates: null, text: '' },
+      // 收进来的原文先放在副本里：回复回来之前断线也不会丢
+      state: {
+        units: Array.from(start.text ?? '', (ch) => ({ kind: 'en' as const, text: ch })),
+        cursor: start.text?.length ?? 0, lang: start.lang ?? 'zh', candidates: null, text: start.text ?? '',
+      },
       ...(context !== undefined ? { context } : {}),
     };
     this.lastUndoLockAt = -Infinity;
@@ -622,9 +648,15 @@ export class ImeClient {
     if (name === TOGGLE_KEY) return op('toggleLang');
     const bound = this.opOf(name);
     if (bound === 'undoLock') {
+      // 只是取消英文候选的高亮、收起英文候选的那一下，不算连按两次
+      if (this.seg!.state.candidates?.dismiss) {
+        this.lastUndoLockAt = -Infinity;
+        return op('undoLock');
+      }
       const t = this.now();
       if (t - this.lastUndoLockAt <= this.config.doubleCancelMs) {
         this.lastUndoLockAt = -Infinity;
+        this.seg!.cancel = true;
         return op('cancel', `${name}（连按两次）`);
       }
       this.lastUndoLockAt = t;
@@ -647,7 +679,7 @@ export class ImeClient {
       this.insert(text, true);
       this.log(`${name}（断线）→ 按显示的上屏「${text}」`);
     } else if (bound === 'undoLock') {
-      this.seg = null;
+      this.dropSeg(true);
       this.log(`${name}（断线）→ 丢掉段`);
     } else {
       this.log(`${name}（断线）→ 不起作用，重连后接着编辑`);
@@ -722,6 +754,13 @@ export class ImeClient {
         else a.last = null; // 别的键：上次提交的那段不再当上下文
       }
     }
+  }
+
+  /** 结束段，不上屏；restore 时把 M-j 收进段的原文放回文档（段里删空了的不放回）。 */
+  private dropSeg(restore = false): void {
+    const original = this.seg?.original;
+    this.seg = null;
+    if (restore && original) this.insert(original, true);
   }
 
   /** 在文档光标处插入文字；typed 是自己打的（不是服务端提交的），打了就不再用上次提交的那段。 */

@@ -4,6 +4,7 @@
 //   搭配   整段里相邻的两个词（同一串汉字里），次数加一
 //   新词   只从你锁定过的字造：一个锁定词，或者连续几次只锁一个字的选择拼起来；
 //          2 到 6 个字，至少一个字是你改过的，而且不是（没隐藏的）系统词
+//   英文   段里的英文按空格切开，每个词次数加一，词表里没有的记成自造词（规则在 english.ts）
 //
 // 被 M-S-d 删掉的词可以学回来：自造词按新词规则重新造；隐藏的系统词满足新词规则时从隐藏表移除。
 //
@@ -15,6 +16,7 @@
 
 import type { SysDict } from '../engine/sysdict.ts';
 import { committedText, type DeletedWord, type Unit } from '../segment/index.ts';
+import { EN_PINYIN, EnglishLexicon, englishWordIn } from './english.ts';
 import { unixNow } from './lexicon.ts';
 import type { UserStore } from './store.ts';
 
@@ -56,6 +58,8 @@ export interface LearnReceipt {
   readonly ends: readonly number[];
   /** 上屏文字的长度（码点数） */
   readonly length: number;
+  /** 学不学英文词（配置 englishCandidates） */
+  readonly english: boolean;
   /** 现在生效的改动 */
   changes: Change[];
   /** 已经按删掉几个字重学过 */
@@ -70,6 +74,20 @@ const HAN = /^\p{Script=Han}$/u;
 
 function isHanzi(u: Unit): boolean {
   return u.kind === 'hanzi' && !!u.keys && HAN.test(u.text);
+}
+
+/** 段里的英文，按空格和别的单元切开。 */
+export function englishTokens(units: readonly Unit[]): string[] {
+  return units
+    .map((u) => (u.kind === 'en' ? u.text : ' '))
+    .join('')
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+/** 同一个英文词里挨着的两个字符。 */
+function sameEnglishWord(a: Unit | undefined, b: Unit): boolean {
+  return a?.kind === 'en' && b.kind === 'en' && a.text !== ' ' && /^[A-Za-z0-9]$/.test(b.text);
 }
 
 function wordOf(units: readonly Unit[], start: number, end: number): LearnWord {
@@ -143,19 +161,24 @@ export function analyze(units: readonly Unit[]): Analysis {
 export class Learner {
   readonly sys: SysDict;
   readonly store: UserStore;
+  readonly english: EnglishLexicon;
   private readonly now: () => number;
 
   constructor(sys: SysDict, store: UserStore, opts: LearnerOptions = {}) {
     this.sys = sys;
     this.store = store;
     this.now = opts.now ?? unixNow;
+    this.english = new EnglishLexicon(sys, store, { now: this.now });
   }
 
-  /** 学一段提交。units 是段状态机提交时回的单元，autoSpace 是当时的中英间空格设置。 */
-  learn(units: readonly Unit[], autoSpace = true): LearnReceipt {
+  /**
+   * 学一段提交。units 是段状态机提交时回的单元，autoSpace 是当时的中英间空格设置，
+   * english 是英文候选开着没有（关掉时英文词也不学）。
+   */
+  learn(units: readonly Unit[], autoSpace = true, english = true): LearnReceipt {
     const { text, ends } = committedText(units, autoSpace);
-    const receipt: LearnReceipt = { units: units.map((u) => ({ ...u })), ends, length: Array.from(text).length, changes: [], deleted: 0 };
-    receipt.changes = this.apply(receipt.units);
+    const receipt: LearnReceipt = { units: units.map((u) => ({ ...u })), ends, length: Array.from(text).length, english, changes: [], deleted: 0 };
+    receipt.changes = this.apply(receipt.units, english);
     return receipt;
   }
 
@@ -176,7 +199,10 @@ export class Learner {
     if (n < receipt.units.length && isHanzi(receipt.units[n]!) && !receipt.units[n]!.sep) {
       while (n > 0 && isHanzi(receipt.units[n - 1]!) && !receipt.units[n]!.sep) n--;
     }
-    receipt.changes = keep > 0 ? this.apply(receipt.units.slice(0, n)) : [];
+    if (n < receipt.units.length && sameEnglishWord(receipt.units[n - 1], receipt.units[n]!)) {
+      while (n > 0 && receipt.units[n - 1]!.kind === 'en' && receipt.units[n - 1]!.text !== ' ') n--;
+    }
+    receipt.changes = keep > 0 ? this.apply(receipt.units.slice(0, n), receipt.english) : [];
   }
 
   /**
@@ -225,7 +251,7 @@ export class Learner {
       .join(' ');
   }
 
-  private apply(units: readonly Unit[]): Change[] {
+  private apply(units: readonly Unit[], english: boolean): Change[] {
     const changes: Change[] = [];
     const now = this.now();
     const { runs, newWords } = analyze(units);
@@ -277,6 +303,14 @@ export class Learner {
         const cur = this.store.pair(a.text, b.text);
         changes.push({ kind: 'pair', prev: a.text, next: b.text, delta: 1, created: !cur, prevLast: cur?.last ?? 0 });
         this.store.putPair({ prev: a.text, next: b.text, count: (cur?.count ?? 0) + 1, last: now });
+      }
+    }
+
+    if (english) {
+      for (const token of englishTokens(units)) {
+        const word = englishWordIn(token);
+        const t = word && this.english.target(word);
+        if (t) bumpWord(EN_PINYIN, t.text, t.made);
       }
     }
     return changes;

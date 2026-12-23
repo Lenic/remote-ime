@@ -143,6 +143,7 @@ export class Session {
       ...(msg.lang ? { lang: msg.lang } : {}),
       context: this.contextFor(msg, config),
       ...(msg.keys ? { keys: msg.keys } : {}),
+      ...(msg.text ? { text: msg.text } : {}),
     }, segmentOptions(config));
     this.segs.set(msg.segId, seg);
     return { type: 'seg.state', seq: msg.seq, segId: msg.segId, state: seg.state() };
@@ -179,7 +180,8 @@ export class Session {
         return { type: 'seg.cancelled', seq, segId };
       case 'committed': {
         this.segs.delete(segId);
-        const receipt = this.deps.core.learn(r.units, this.deps.config().autoSpace);
+        const { autoSpace, englishCandidates } = this.deps.config();
+        const receipt = this.deps.core.learn(r.units, autoSpace, englishCandidates);
         this.lastLearn = { segId, receipt };
         this.lastCommits.set(this.app, { text: r.text, at: this.now() });
         return { type: 'seg.committed', seq, segId, text: r.text };

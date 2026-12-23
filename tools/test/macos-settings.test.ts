@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
@@ -27,7 +27,8 @@ function ok(cmd: string, args: string[], input?: string): string {
 describe('macOS 客户端的服务端密码', { skip: enabled ? false : '只在 CI 的 macOS 任务里跑' }, () => {
   const dir = enabled ? mkdtempSync(join(tmpdir(), 'remote-ime-settings-')) : '';
   const bin = (app: string) => join(app, 'Contents', 'MacOS', 'RemoteIme');
-  const stored = () => JSON.parse(ok('plutil', ['-extract', 'serverPasswords', 'json', '-o', '-', PLIST]));
+  // 和输入法一样经系统读，不直接读文件：系统什么时候把偏好设置写进文件没有准数，机器忙时会超过 10 秒
+  const stored = () => JSON.parse(ok('plutil', ['-extract', 'serverPasswords', 'json', '-o', '-', '-'], ok('defaults', ['export', DOMAIN, '-'])));
 
   after(() => {
     if (!enabled) return;
@@ -44,19 +45,9 @@ describe('macOS 客户端的服务端密码', { skip: enabled ? false : '只在 
     ok('codesign', ['--force', '--sign', '-', rebuilt]);
     ok(bin(rebuilt), ['--set-server', 'ws://127.0.0.1:9']);
     ok(bin(rebuilt), ['--set-password'], 'secret-2\n');
-    // 系统过一会儿才把偏好设置写进文件
-    const expected = { 'ws://127.0.0.1:17321': 'secret-1', 'ws://127.0.0.1:9': 'secret-2' };
-    let last: unknown;
-    for (let i = 0; i < 50; i++) {
-      try {
-        last = stored();
-        assert.deepEqual(last, expected);
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 200));
-      }
-    }
-    assert.deepEqual(last, expected);
+    assert.deepEqual(stored(), { 'ws://127.0.0.1:17321': 'secret-1', 'ws://127.0.0.1:9': 'secret-2' });
+    // 文件过一会儿才有
+    for (let i = 0; i < 150 && !existsSync(PLIST); i++) await new Promise((r) => setTimeout(r, 200));
     assert.equal((statSync(PLIST).mode & 0o777).toString(8), '600');
   });
 

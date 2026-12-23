@@ -30,7 +30,7 @@ describe('协议消息', () => {
     assert.deepEqual(parse(m), m);
     assert.equal(parse({ type: 'hello', seq: 0, version: 2, client: { name: 'emacs' }, password: 'x' }).type, 'hello');
     assert.equal(parse({ type: 'seg.op', seq: 1, segId: 'a', op: 'pick', index: 2 }).type, 'seg.op');
-    assert.equal(parse({ type: 'seg.start', seq: 1, segId: 'a', lang: 'en', context: '', lastCommit: 3, keys: 'nihk' }).type, 'seg.start');
+    assert.equal(parse({ type: 'seg.start', seq: 1, segId: 'a', lang: 'en', context: '', lastCommit: 3, keys: 'nihk', text: ',Ni ' }).type, 'seg.start');
     assert.equal(parse({ type: 'ping', seq: 9 }).type, 'ping');
     assert.equal(parse({ type: 'app.lang', seq: 9, app: 'x', lang: 'zh' }).type, 'app.lang');
   });
@@ -50,6 +50,8 @@ describe('协议消息', () => {
     rejects({ type: 'seg.op', seq: 1, segId: 'a', op: 'pick', index: 0 }, 'bad_message', /index/);
     rejects({ type: 'seg.start', seq: 1, segId: 'a', lang: 'fr' }, 'bad_message', /lang/);
     rejects({ type: 'seg.start', seq: 1, segId: 'a', keys: 'AB' }, 'bad_message', /keys/);
+    rejects({ type: 'seg.start', seq: 1, segId: 'a', text: 'a\nb' }, 'bad_message', /text/);
+    rejects({ type: 'seg.start', seq: 1, segId: 'a', text: 'a'.repeat(101) }, 'bad_message', /text/);
     rejects({ type: 'seg.start', seq: 1, segId: 'a', lastCommit: 1.5 }, 'bad_message', /lastCommit/);
     rejects({ type: 'seg.resume', seq: 1, segId: 'a', lang: 'zh', cursor: 0, units: [{ kind: 'emoji', text: 'x' }] }, 'bad_message', /units/);
     rejects({ type: 'hello', seq: 1, version: 2, client: {}, password: 'x' }, 'bad_message', /client/);

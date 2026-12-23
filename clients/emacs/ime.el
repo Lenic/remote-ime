@@ -1,7 +1,7 @@
 ;;; ime.el --- remote-ime 的 Emacs 客户端（微软双拼整句）  -*- lexical-binding: t; -*-
 
 ;; Author: Lenic
-;; Version: 0.3.1
+;; Version: 0.4.0
 ;; Package-Requires: ((emacs "29.1") (websocket "1.15"))
 ;; Keywords: i18n, input method
 ;; URL: https://github.com/Lenic/remote-ime
@@ -25,7 +25,7 @@
 ;; 也可以设 `ime-password'。
 ;;
 ;; 中英文都用 M-j（`ime-switch'，代替单按 Shift）：有段时切换段里接下来的输入；
-;; 没有段时，光标前有字母就把它们转成一段，没有就切换光标处的中英文。
+;; 没有段时，光标前有字母或英文标点就把它们转成一段，没有就切换光标处的中英文。
 ;; 光标在汉字后面自动中文、其余英文。光标颜色：中文绿、英文蓝、断开红。
 ;;
 ;; 上屏后 2 秒内退格会撤回这次学习；M-x ime-open-settings 打开设置页；出了毛病用 M-x ime-reset 重来。
@@ -75,7 +75,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   '((t (:inherit shadow)))
   "段里词与词之间的分隔符。")
 
-(defconst ime-version "0.3.1")
+(defconst ime-version "0.4.0")
 
 (defconst ime-protocol-version 2)
 
@@ -102,11 +102,13 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 
 (defvar ime--seg nil
   "开着的段，整个 Emacs 同时只有一个。plist：
-:id      segId
-:buffer  段所在的 buffer
-:marker  段的位置（上屏时插在这里）
-:state   最近一次收到的段状态（副本），alist
-:context 开段时发的光标前文字（重连时随 seg.resume 发回）")
+:id       segId
+:buffer   段所在的 buffer
+:marker   段的位置（上屏时插在这里）
+:state    最近一次收到的段状态（副本），alist
+:context  开段时发的光标前文字（重连时随 seg.resume 发回）
+:original M-j 从 buffer 里收进段的原文；取消整段时放回去
+:cancel   已经发了取消整段（段里删空了也会结束，那时不放回原文）")
 
 (defvar ime--seg-counter 0)
 
@@ -355,7 +357,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
           ("seg.committed"
            (when (equal seg-id cur) (ime--commit-text (alist-get 'text m) seg-id)))
           ("seg.cancelled"
-           (when (equal seg-id cur) (ime--end-seg)))
+           (when (equal seg-id cur) (ime--drop-seg (plist-get ime--seg :cancel))))
           ("error"
            (ime--on-error m seg-id cur))))
       (ime--refresh)
@@ -415,7 +417,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
     (ime--handle (pop ime--queue))))
 
 (defun ime--enqueue (input)
-  "INPUT 是 (op NAME) 或 (key CHAR-STRING)。"
+  "INPUT 是 (op NAME)、(key CHAR-STRING) 或 (undo TIME)：TIME 时按的 C-g / Esc。"
   (setq ime--queue (append ime--queue (list input)))
   (ime--drain))
 
@@ -423,8 +425,27 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   (when ime--seg
     (let ((id (plist-get ime--seg :id)))
       (pcase input
-        (`(op ,name) (ime--request `((type . "seg.op") (segId . ,id) (op . ,name))))
-        (`(key ,ch) (ime--request `((type . "seg.key") (segId . ,id) (key . ,ch))))))))
+        (`(op ,name) (ime--seg-op id name))
+        (`(key ,ch)
+         (setq ime--last-undo-lock nil)
+         (ime--request `((type . "seg.key") (segId . ,id) (key . ,ch))))
+        (`(undo ,at) (ime--handle-undo id at))))))
+
+(defun ime--seg-op (id name)
+  (setq ime--last-undo-lock nil)
+  (ime--request `((type . "seg.op") (segId . ,id) (op . ,name))))
+
+(defun ime--handle-undo (id at)
+  "AT 时按了 C-g / Esc：doubleCancelMs 内连按两次就取消整段（计时在客户端，架构第 2 节）。
+只是取消英文候选的高亮、收起英文候选的那一下（state 的 dismiss）不算，免得手快把整段丢掉。
+轮到这个键时才判断：前面的键都有回复了，副本是准的。"
+  (let ((last ime--last-undo-lock)
+        (dismiss (alist-get 'dismiss (alist-get 'candidates (plist-get ime--seg :state)))))
+    (if (and last (not dismiss) (<= (- at last) (/ (ime--conf 'doubleCancelMs) 1000.0)))
+        (progn (setq ime--seg (plist-put ime--seg :cancel t))
+               (ime--seg-op id "cancel"))
+      (ime--seg-op id "undoLock")
+      (unless dismiss (setq ime--last-undo-lock at)))))
 
 ;;;; 段的开始、上屏、结束
 
@@ -434,15 +455,18 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
     (buffer-substring-no-properties (max (point-min) (- (point) n)) (point))))
 
 (defun ime--start-seg (&rest start)
-  "在光标处开一段。START 是 seg.start 的字段，如 (keys . \"w\") 或 (lang . \"en\")。"
-  (let ((id (format "e%d" (setq ime--seg-counter (1+ ime--seg-counter))))
+  "在光标处开一段。START 是 seg.start 的字段，如 (keys . \"w\") 或 (lang . \"en\")。
+有 text 时（M-j 从 buffer 里收进来的英文）副本里先放上它：回复回来之前断线也不会丢。"
+  (let ((text (alist-get 'text start))
+        (id (format "e%d" (setq ime--seg-counter (1+ ime--seg-counter))))
         (context (ime--context)))
     (setq ime--seg (list :id id :buffer (current-buffer)
                          :marker (copy-marker (point))
                          :context context
-                         :state `((units) (cursor . 0)
+                         :state `((units . ,(mapcar (lambda (ch) `((kind . "en") (text . ,(string ch)))) text))
+                                  (cursor . ,(length text))
                                   (lang . ,(or (alist-get 'lang start) "zh"))
-                                  (text . ""))))
+                                  (text . ,(or text "")))))
     (setq ime--seg-here t ime--last-undo-lock nil ime--zh-here nil)
     ;; 段里切中英的键跟着 ime-mode-map 里 `ime-switch' 的键走，用户改过键位也能马上生效
     (ime--rebuild-seg-map)
@@ -477,12 +501,20 @@ LEARNED-ID 是服务端已经学过的那段的 segId（seg.committed 时给）�
             (ime--send `((type . "commit.undo") (segId . ,learned-id) (deleted . ,len)))))))
     (when (markerp marker) (set-marker marker nil))))
 
-(defun ime--abandon-seg ()
-  "客户端自己丢掉段（比如关掉 ime-mode）：在线时告诉服务端取消，不等回复。"
+(defun ime--abandon-seg (&optional no-restore)
+  "客户端自己丢掉段（比如关掉 ime-mode）：在线时告诉服务端取消，不等回复。
+M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）。"
   (when ime--seg
     (when (eq ime--link 'online)
       (ime--send `((type . "seg.op") (segId . ,(plist-get ime--seg :id)) (op . "cancel"))))
-    (let ((marker (plist-get ime--seg :marker)))
+    (ime--drop-seg (not no-restore))))
+
+(defun ime--drop-seg (restore)
+  "结束段，不上屏。RESTORE 非 nil 时把 M-j 收进段的原文放回原处。"
+  (let ((original (and restore (plist-get ime--seg :original)))
+        (marker (plist-get ime--seg :marker)))
+    (if original
+        (ime--commit-text original)
       (ime--end-seg)
       (when (markerp marker) (set-marker marker nil)))))
 
@@ -669,16 +701,9 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
     (cond
      ;; 断线时（重连后正在重建段时不算，键先排着）
      ((not (eq ime--link 'online)) (ime--offline-seg-input op))
-     ((equal op "undoLock")
-      ;; 连按两次在 doubleCancelMs 内就取消整段（计时在客户端，架构第 2 节）
-      (let ((now (ime--now)))
-        (if (and ime--last-undo-lock
-                 (<= (- now ime--last-undo-lock) (/ (ime--conf 'doubleCancelMs) 1000.0)))
-            (progn (setq ime--last-undo-lock nil) (ime--enqueue '(op "cancel")))
-          (setq ime--last-undo-lock now)
-          (ime--enqueue '(op "undoLock")))))
-     (op (setq ime--last-undo-lock nil) (ime--enqueue (list 'op op)))
-     ((ime--printable ev) (setq ime--last-undo-lock nil) (ime--enqueue (list 'key (ime--printable ev)))))))
+     ((equal op "undoLock") (ime--enqueue (list 'undo (ime--now))))
+     (op (ime--enqueue (list 'op op)))
+     ((ime--printable ev) (ime--enqueue (list 'key (ime--printable ev)))))))
 
 (defun ime--offline-seg-input (op)
   "断线时有段：Enter 按副本原样上屏，单按一次 C-g 丢掉，其他键不起作用（需求 5.6）。"
@@ -805,7 +830,7 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
 (defun ime--seg-buffer-killed ()
   "段所在的 buffer 被关掉：段丢掉（在线时告诉服务端取消）。"
   (when (and ime--seg (eq (plist-get ime--seg :buffer) (current-buffer)))
-    (ime--abandon-seg)))
+    (ime--abandon-seg 'no-restore)))
 
 (defun ime--check-seg-buffer (&rest _)
   "选中的窗口换成了别的 buffer：按现在显示的文字提交这一段（和别的输入法失去焦点时一样）。
@@ -931,33 +956,72 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
 ;;;; M-j：转换或切换中英（`ime-switch'）
 ;;
 ;; 一个键管“变成另一种语言”，代替单按 Shift：
-;;   这个 buffer 没开输入法  先打开；光标前有字母就转成一段，没有就只是打开
+;;   这个 buffer 没开输入法  先打开；光标前有字母或英文标点就转成一段，没有就只是打开
 ;;   有段                    发 toggleLang（由段内键位处理，段不断）：段里是中文就切到英文；是英文就切到中文，
 ;;                           光标左边紧挨着的字母（和一个英文标点）先转成中文，再按一次还原，都由服务端做
-;;   光标前有字母            把它们转成一段（英文状态下也一样，需求第 8 节）
-;;   光标前没有字母          把光标颜色反过来（`ime--flip-lang'）
+;;   光标前有字母、英文标点  把它们转成一段（英文状态下也一样，需求第 8 节）；再按一次还原，整段取消时放回原文
+;;   光标前没有要转的        把光标颜色反过来（`ime--flip-lang'）
 ;;   断开、正在连接          不起作用，只提示（需求第 9 节“Shift 切换无效”）
 
-(defun ime--code-before-point ()
-  "光标前要转换的编码：先跳过空白，再往前取连续的字母（和双拼的 ;），遇到空格、标点、汉字为止；
+(defconst ime--convert-max 100 "M-j 一次最多转几个字符（服务端 seg.start 的 text 的上限）。")
+
+(defconst ime--brackets '((?\) . ?\() (?\] . ?\[) (?} . ?{) (?> . ?<)) "半角的右括号和它的左括号。")
+
+(defun ime--unpaired-p (open close beg end)
+  "BEG 到 END 之间 CLOSE 左边还有没配对的 OPEN。"
+  (let ((depth 0))
+    (dolist (ch (string-to-list (buffer-substring-no-properties beg end)))
+      (cond ((eql ch open) (setq depth (1+ depth)))
+            ((and (eql ch close) (> depth 0)) (setq depth (1- depth)))))
+    (> depth 0)))
+
+(defun ime--convertible-punct-p (pos)
+  "POS 左边紧挨着的是不是 M-j 要跟着转成中文的英文标点。
+规则和段里一样（需求第 8 节“段内切换和转换”，server/src/segment/punct.ts 的 convertSymbol），
+段里看的是段的内容，这里看的是 buffer 里这一行：小数点、10:30 里的冒号不转；
+右括号和引号在左边有没配对的另一半时不转，免得 foo() 变成一半全角。"
+  (let ((ch (char-before pos))
+        (bol (save-excursion (goto-char pos) (line-beginning-position)))
+        (digit (lambda (c) (and c (<= ?0 c ?9)))))
+    (and ch
+         (> pos bol)
+         (memq ch (string-to-list ",.?!:;^'\"()<>[]{}"))
+         (let ((left (char-before (1- pos))))
+           (cond
+            ((eql ch ?.) (not (funcall digit left)))
+            ((memq ch '(?, ?:)) (not (and (funcall digit left) (funcall digit (char-after pos)))))
+            ((assq ch ime--brackets) (not (ime--unpaired-p (cdr (assq ch ime--brackets)) ch bol (1- pos))))
+            ((memq ch '(?\" ?'))
+             ;; 左边有奇数个，说明这个是右边那半；don't 里的撇号不是引号，不数
+             (cl-evenp (cl-count ch (replace-regexp-in-string
+                                     "\\([A-Za-z]\\)'\\([A-Za-z]\\)" "\\1\\2"
+                                     (buffer-substring-no-properties bol (1- pos))))))
+            (t t))))))
+
+(defun ime--text-before-point ()
+  "光标前要转换的英文：先跳过空白，再往前取连续的字母（和双拼的 ;），遇到空格、标点、汉字为止；
+左边紧挨着一个英文标点时一起转。光标紧挨着英文标点、没有字母时只转这个标点。
 这段字母里有大写字母时是英文单词，不转换。
-返回 (起点 终点 编码)，终点是光标（跳过的空白也一起换掉）；没有字母时返回 nil。"
+返回 (起点 终点 英文)，终点是光标（跳过的空白也一起换掉）；没有要转的返回 nil。"
   (save-excursion
-    (let ((end (point)))
+    (let ((end (point)) code-end beg)
       (skip-chars-backward " \t")
-      (let ((code-end (point)))
-        (skip-chars-backward "a-zA-Z;")
-        ;; 分号只能是音节的第二个键：开头的分号不算
-        (while (and (< (point) code-end) (eql (char-after) ?\;)) (forward-char 1))
-        (let ((code (buffer-substring-no-properties (point) code-end)))
-          ;; 带大写字母的是英文单词（Hello），不转换；双拼键都是小写
-          (when (and (> (length code) 0)
-                     (let ((case-fold-search nil)) (not (string-match-p "[A-Z]" code))))
-            (list (point) end code)))))))
+      (setq code-end (point))
+      (skip-chars-backward "a-zA-Z;")
+      ;; 分号只能是音节的第二个键：开头的分号不算编码，是普通的标点
+      (while (and (< (point) code-end) (eql (char-after) ?\;)) (forward-char 1))
+      (setq beg (point))
+      (when (and (if (= beg code-end)
+                     (= code-end end)   ; 没有字母：标点要紧挨着光标
+                   (let ((case-fold-search nil))
+                     (not (string-match-p "[A-Z]" (buffer-substring-no-properties beg code-end)))))
+                 (progn (when (ime--convertible-punct-p beg) (setq beg (1- beg)))
+                        (< 0 (- code-end beg) (1+ ime--convert-max))))
+        (list beg end (buffer-substring-no-properties beg code-end))))))
 
 ;;;###autoload
 (defun ime-switch ()
-  "M-j：有段时切换段里的中英；没有段时把光标前的字母转成一段，没有字母就切换中英（代替单按 Shift）。
+  "M-j：有段时切换段里的中英；没有段时把光标前的字母和英文标点转成一段，没有就切换中英（代替单按 Shift）。
 这个 buffer 没开输入法时先打开。建议绑到全局：(global-set-key (kbd \"M-j\") #\\='ime-switch)"
   (interactive)
   (let ((opening (not ime-mode)))
@@ -973,13 +1037,17 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
           (ime--enqueue '(op "toggleLang"))
         (message "ime: 另一个 buffer 里还有没上屏的段")))
      (t
-      (let ((found (ime--code-before-point)))
+      (let ((found (ime--text-before-point)))
         (cond
          ((and found buffer-read-only) (message "ime: buffer 是只读的"))
          (found
-          (pcase-let ((`(,beg ,end ,code) found))
+          ;; 原文收进一个英文段，再在段里切换：怎么转、再按一次怎么还原，都和段里按 M-j 一样，只有服务端一份规则
+          (pcase-let* ((`(,beg ,end ,text) found)
+                       (original (buffer-substring beg end)))
             (delete-region beg end)
-            (ime--start-seg `(keys . ,code))))
+            (ime--start-seg '(lang . "en") `(text . ,text))
+            (setq ime--seg (plist-put ime--seg :original original))
+            (ime--enqueue '(op "toggleLang"))))
          (opening (message "ime: 已打开（%s）" (if (ime--chinese-p) "中文" "英文")))
          (t (ime--flip-lang))))))))
 

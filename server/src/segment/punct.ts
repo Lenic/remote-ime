@@ -86,7 +86,10 @@ export function convertSymbol(ch: string, half: string, full: readonly string[])
       else if (c === ch && depth > 0) depth--;
     }
     if (depth > 0) return null;
-  } else if ((ch === '"' || ch === "'") && half.split(ch).length % 2 === 0) return null;
+  } else if (ch === '"' || ch === "'") {
+    // 左边有奇数个，说明这个是右边那半；don't 里的撇号不是引号，不数
+    if (half.replace(/([A-Za-z])'(?=[A-Za-z])/g, '$1').split(ch).length % 2 === 0) return null;
+  }
   return fullWidth(ch, full);
 }
 

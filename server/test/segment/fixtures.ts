@@ -7,6 +7,8 @@ import { after } from 'node:test';
 import { SentenceDecoder } from '../../src/engine/decoder.ts';
 import type { PairTable } from '../../src/engine/shuangpin.ts';
 import { SysDict, type Entry, type Lexicon } from '../../src/engine/sysdict.ts';
+import { Learner } from '../../src/learn/learner.ts';
+import { UserStore } from '../../src/learn/store.ts';
 import { Segment, type DeletedWord, type SegmentDeps, type SegmentOptions, type SegmentResult, type SegmentStart, type SegmentState } from '../../src/segment/index.ts';
 import { TableGrammar, tempDir, writeSysDict } from '../engine/fixtures.ts';
 
@@ -28,9 +30,18 @@ export const WORDS: [string, string, number][] = [
   ['a', '啊', 100],
 ];
 
+/** [英文词, 词频]：词频照万象的真数据，同一个词可以有几种大小写。 */
+export const ENGLISH: [string, number][] = [
+  ['window', 8055], ['win', 8053], ['Windows', 6698], ['wind', 5827], ['winter', 5567], ['wine', 4798], ['winning', 3202], ['winner', 2410],
+  ['git', 149], ['GitHub', 7], ['GitLab', 7], ['GitHub Actions', 6],
+  ['Claude', 179], ['Claude Code', 3], ['the', 4709228], ['there', 249594], ['code', 5000], ['cold', 6000],
+  ['MPa', 1], ['MPLS', 7], ['mpeg', 13], ['mpv', 1], ['Node.js', 7], ['node', 584], ['log', 900], ['login', 5], ['logic', 700],
+  ['Yes, I am.', 0], ['yes', 7000], ['AI', 5], ['air', 9000],
+];
+
 const { dir, cleanup } = tempDir();
 const dbPath = join(dir, 'sysdict.db');
-writeSysDict(dbPath, { words: WORDS, maxSyllables: 3 });
+writeSysDict(dbPath, { words: WORDS, english: ENGLISH, maxSyllables: 3 });
 export const dict = new SysDict(dbPath);
 after(() => {
   dict.close();
@@ -60,20 +71,25 @@ export interface Harness {
   deps: SegmentDeps;
   lexicon: HidingLexicon;
   deleted: DeletedWord[];
+  store: UserStore;
+  learner: Learner;
 }
 
 export function make(start: SegmentStart = {}, opts: Partial<SegmentOptions> = {}, table: Record<string, number> = {}): Harness {
   const lexicon = new HidingLexicon(dict);
   const grammar = new TableGrammar(table);
   const deleted: DeletedWord[] = [];
+  const store = new UserStore(':memory:');
+  const learner = new Learner(dict, store, { now: () => 1_766_000_000 });
   const deps: SegmentDeps = {
     createDecoder: () => new SentenceDecoder(lexicon, grammar),
     deleteWord: (w) => {
       deleted.push(w);
       lexicon.hidden.add(w.text);
     },
+    english: learner.english,
   };
-  return { seg: new Segment(deps, start, opts), deps, lexicon, deleted };
+  return { seg: new Segment(deps, start, opts), deps, lexicon, deleted, store, learner };
 }
 
 /** 依次输入一串字符，返回最后一次的结果。 */
