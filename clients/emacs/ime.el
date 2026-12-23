@@ -1,7 +1,7 @@
 ;;; ime.el --- remote-ime 的 Emacs 客户端（微软双拼整句）  -*- lexical-binding: t; -*-
 
 ;; Author: Lenic
-;; Version: 0.5.0
+;; Version: 0.5.1
 ;; Package-Requires: ((emacs "29.1") (websocket "1.15"))
 ;; Keywords: i18n, input method
 ;; URL: https://github.com/Lenic/remote-ime
@@ -75,7 +75,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   '((t (:inherit shadow)))
   "段里词与词之间的分隔符。")
 
-(defconst ime-version "0.5.0")
+(defconst ime-version "0.5.1")
 
 (defconst ime-protocol-version 2)
 
@@ -413,6 +413,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
     (ime--request (append `((type . "seg.resume") (segId . ,(plist-get ime--seg :id))
                             (lang . ,(or (alist-get 'lang state) "zh"))
                             (cursor . ,(or (alist-get 'cursor state) 0)))
+                          (when (alist-get 'typingEn state) '((typingEn . t)))
                           (when context `((context . ,context)))
                           `((units . ,(vconcat units)))))))
 
@@ -869,11 +870,9 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
 
 (defun ime--commit-current ()
   "提交现在的段：在线时走服务端（学习），断线时按副本上屏。"
+  ;; 排着的键是在这一段里按的，先处理完再提交：丢掉的话，M-j 刚收进来的英文会没转换就上屏
   (if (ime--online-p)
-      (progn (setq ime--queue nil ime--last-undo-lock nil)
-             (if ime--pending
-                 (ime--enqueue '(op "commit"))
-               (ime--handle '(op "commit"))))
+      (ime--enqueue '(op "commit"))
     (ime--commit-text (alist-get 'text (plist-get ime--seg :state)))))
 
 (defun ime--web-url (path)
@@ -1033,7 +1032,7 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
   "光标前要转换的英文：先跳过空白，再往前取连续的字母（和双拼的 ;），遇到空格、标点、汉字为止；
 左边紧挨着一个英文标点时一起转。光标紧挨着英文标点、没有字母时只转这个标点。
 这段字母里有大写字母时是英文单词，不转换。
-返回 (起点 终点 英文)，终点是光标（跳过的空白也一起换掉）；没有要转的返回 nil。"
+返回 (起点 终点 英文)，终点是光标（跳过的空白也一起换掉）；没有要转的返回 nil，太长返回 `too-long'。"
   (save-excursion
     (let ((end (point)) code-end beg)
       (skip-chars-backward " \t")
@@ -1047,8 +1046,10 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
                    (let ((case-fold-search nil))
                      (not (string-match-p "[A-Z]" (buffer-substring-no-properties beg code-end)))))
                  (progn (when (ime--convertible-punct-p beg) (setq beg (1- beg)))
-                        (< 0 (- code-end beg) (1+ ime--convert-max))))
-        (list beg end (buffer-substring-no-properties beg code-end))))))
+                        (< beg code-end)))
+        (if (> (- code-end beg) ime--convert-max)
+            'too-long
+          (list beg end (buffer-substring-no-properties beg code-end)))))))
 
 ;;;###autoload
 (defun ime-switch ()
@@ -1071,6 +1072,7 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
       (let ((found (ime--text-before-point)))
         (cond
          ((and found buffer-read-only) (message "ime: buffer 是只读的"))
+         ((eq found 'too-long) (message "ime: 光标前连着的字母超过 %d 个，不转换" ime--convert-max))
          (found
           ;; 原文收进一个英文段，再在段里切换：怎么转、再按一次怎么还原，都和段里按 M-j 一样，只有服务端一份规则
           (pcase-let* ((`(,beg ,end ,text) found)

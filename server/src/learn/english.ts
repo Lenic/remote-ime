@@ -24,6 +24,19 @@ export const MAX_EN_WORD_CHARS = 30;
 /** 自造词：字母开头，中间可以有 . _ - ' + # 连着字母数字，结尾可以是 + #（C++、C#）。 */
 const EN_WORD = /^[A-Za-z][A-Za-z0-9]*(?:[._'+#-][A-Za-z0-9]+)*[+#]*$/;
 
+/** 常见的域名后缀，只认小写：example.com 是网址，ASP.NET 不是。socket.io 这样的产品名和域名分不开，也不记。 */
+const DOMAIN = /\.(?:com|org|net|edu|gov|io|dev|app|ai|co|cn|jp|info)$/;
+
+/**
+ * 像网址、文件名、版本号、哈希的串，不造成新词（词表里有的照样记次数，如 raindrop.io）：
+ * www. 开头、常见域名结尾、中间隔着两个点（file.tar.gz；U.S.A. 这种单个字母的不算）、v1.2.3、a1b2c3d。
+ * 只有一个点的（Node.js、README.md）照记：分不清是名字还是文件名，记错了用 M-S-d 删。
+ */
+export function isAddressLike(word: string): boolean {
+  return /^www\./i.test(word) || DOMAIN.test(word) || /\.[^.]{2,}\./.test(word)
+    || /^v\d+(?:\.\d+)+$/i.test(word) || /^(?=.*\d)[0-9a-f]{7,}$/.test(word);
+}
+
 /**
  * 一串不含空格的英文字符里要学的词：去掉两头的标点；纯数字、网址、路径、很长的串、
  * 数字太多的串（多半是编号、哈希）和单个字母不学，返回 null。
@@ -101,7 +114,11 @@ export class EnglishLexicon {
   target(word: string): { text: string; made: boolean } | null {
     if (!this.known(word)) {
       const lower = word[0]!.toLowerCase() + word.slice(1);
-      if (lower !== word && this.known(lower)) return { text: lower, made: !!this.store.word(EN_PINYIN, lower)?.made };
+      if (lower !== word) {
+        if (this.known(lower)) return { text: lower, made: !!this.store.word(EN_PINYIN, lower)?.made };
+        if (this.store.isHidden(EN_PINYIN, lower)) return null; // 删了 there，句首的 There 也不学回来
+      }
+      if (isAddressLike(word)) return null;
     }
     if (this.store.isHidden(EN_PINYIN, word)) return null;
     return { text: word, made: this.sys.englishFreq(word) === undefined };

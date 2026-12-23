@@ -117,6 +117,36 @@ describe('命令行模拟客户端', () => {
     }
   });
 
+  test('连按两次看的是按键的间隔，服务端慢也不会判断错', async () => {
+    let now = 0;
+    const c = new ImeClient({ url: url(), password: PASSWORD, now: () => now });
+    c.connect();
+    await until(() => c.link === 'online');
+    // 两下 C-g 隔 gap 毫秒按，都排在一个很慢的键后面；第一下的回复又过了 delay 毫秒才来
+    const twice = async (gap: number, delay: number) => {
+      await press(c, ...keys('wo'));
+      const priv = c as unknown as { pending: unknown; drain(): void };
+      const slow = priv.pending = { seq: -1, at: now, key: true, label: '慢' };
+      c.key('C-g');
+      now += gap;
+      c.key('C-g');
+      assert.equal(priv.pending, slow);
+      now += delay;
+      priv.pending = null;
+      priv.drain();
+      now += delay; // 第一下 C-g 已经发出去，还没等到回复
+      await until(() => c.idle);
+    };
+    try {
+      await twice(100, 600);
+      assert.equal(c.seg, null, '间隔 0.1 秒：取消整段');
+      await twice(600, 0);
+      assert.notEqual(c.seg, null, '间隔 0.6 秒：不算连按');
+    } finally {
+      c.stop();
+    }
+  });
+
   test('反引号开英文段：空格照打，第二个空格提交；M-j 把左边的字母转成一段', async () => {
     const c = await connected();
     try {
@@ -406,9 +436,9 @@ describe('命令行模拟客户端', () => {
     try {
       await press(c, ...keys('tmqi'));
       // 模拟按键超时：在等回复时又按了回车，然后判定断开
-      const priv = c as unknown as { queue: string[]; pending: unknown; goOffline(why: string): void };
+      const priv = c as unknown as { queue: { name: string; at: number }[]; pending: unknown; goOffline(why: string): void };
       priv.pending = { seq: 999, at: 0, key: true, label: 'x' };
-      priv.queue.push('RET');
+      priv.queue.push({ name: 'RET', at: 0 });
       priv.goOffline('测试');
       assert.equal(c.link, 'offline');
       assert.equal(c.seg, null);

@@ -325,6 +325,7 @@ export function parseClientMessage(raw: string): ClientMessage {
       if (!Array.isArray(v.units) || !v.units.every((u) => isObj(u) && typeof u.kind === 'string' && UNIT_KINDS.has(u.kind) && typeof u.text === 'string')) {
         bad('units 应是单元列表');
       }
+      if (v.typingEn !== undefined && typeof v.typingEn !== 'boolean') bad('typingEn 应是布尔值');
       break;
     case 'commit.undo':
       needSegId();
@@ -362,5 +363,6 @@ export function resumeOf(m: SegResumeMsg): SegmentResume {
       ...(u.lockId !== undefined ? { lockId: u.lockId } : {}),
       ...(u.edited ? { edited: true as const } : {}),
     })),
+    ...(m.typingEn ? { typingEn: true as const } : {}),
   };
 }

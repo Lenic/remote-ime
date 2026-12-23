@@ -272,6 +272,25 @@ describe('英文候选和数字', () => {
     seg.key('2');
     assert.equal(view(seg), 'git2|');
   });
+
+  it('在段中间打英文时重连：不变成中文候选，接着打字英文候选再出', () => {
+    const h = make();
+    type(h.seg, 'xihr');
+    h.seg.op({ op: 'start' });
+    h.seg.op({ op: 'toggleLang' });
+    type(h.seg, 'gi');
+    const s = h.seg.state();
+    assert.equal(s.typingEn, true);
+    const back = (typingEn: boolean) => Segment.resume(h.deps, { lang: s.lang, cursor: s.cursor, units: s.units, ...(typingEn ? { typingEn: true as const } : {}) });
+    const seg = back(true);
+    assert.equal(bar(seg), null);
+    seg.key('t');
+    assert.deepEqual(cands(seg), ['GitHub', 'GitLab', 'GitHub Actions']);
+    // 只是把光标移到那里：照旧出中文候选
+    const moved = back(false);
+    assert.equal(bar(moved)!.dismiss, undefined);
+    assert.equal(moved.state().typingEn, undefined);
+  });
 });
 
 describe('英文词的学习', () => {
@@ -283,6 +302,14 @@ describe('英文词的学习', () => {
     return h.learner.learn(r.units, true, english);
   };
   const words = (h: ReturnType<typeof make>) => h.store.snapshot().words.map((w) => `${w.text}×${w.count}${w.made ? '造' : ''}`);
+
+  it('裸域名、文件名、版本号、哈希不记；Node.js 这样的名字照记', () => {
+    const h = make();
+    learn(h, 'www.example.org example.com sub.domain.co.jp file.tar.gz v1.2.3 a1b2c3d');
+    assert.deepEqual(words(h), []);
+    learn(h, 'Deno.js README.md ASP.NET U.S.A.');
+    assert.deepEqual(words(h).sort(), ['ASP.NET×1造', 'Deno.js×1造', 'README.md×1造', 'U.S.A×1造']);
+  });
 
   it('词表里没有的记成自造词，保留大小写，下次就出', () => {
     const h = make();
@@ -351,6 +378,34 @@ describe('英文词的学习', () => {
     assert.deepEqual(cands(seg), ['GitLab', 'GitHub Actions']);
     learn(h, 'GitHub');
     assert.deepEqual(cands(seg), ['GitLab', 'GitHub Actions'], '删掉的不会因为又打了一次就回来');
+  });
+
+  it('删掉词表里的词以后，句首大写的也不学回来', () => {
+    const h = make();
+    h.learner.english.remove('window');
+    learn(h, 'Window window');
+    assert.deepEqual(words(h), []);
+  });
+
+  it('正在打英文、候选没开着时 M-S-d 不起作用，不会删旁边的中文词；移开光标以后照旧删', () => {
+    const h = make();
+    const { seg } = h;
+    type(seg, 'woxihr');
+    seg.op({ op: 'wordLeft' });
+    seg.key('1'); // 锁定“喜欢”，左边打了英文也还是一个词
+    seg.op({ op: 'wordLeft' });
+    assert.equal(view(seg), '我·|[喜欢]');
+    seg.op({ op: 'toggleLang' });
+    type(seg, 'git1'); // 刚选完一个候选
+    seg.op({ op: 'deleteWord' });
+    type(seg, ' mp');
+    seg.op({ op: 'undoLock' }); // 收起候选
+    seg.op({ op: 'deleteWord' });
+    assert.equal(view(seg), '我GitHub mp|[喜欢]');
+    assert.equal(h.deleted.length, 0);
+    seg.op({ op: 'right' });
+    seg.op({ op: 'deleteWord' });
+    assert.deepEqual(h.deleted.map((d) => d.text), ['喜欢']);
   });
 });
 

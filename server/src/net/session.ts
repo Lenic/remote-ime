@@ -179,8 +179,9 @@ export class Session {
         this.segs.delete(segId);
         return { type: 'seg.cancelled', seq, segId };
       case 'committed': {
+        // 按这一段自己的配置学，和上屏的文字、出没出过英文候选对得上（段开着时可能刚改过设置）
+        const { autoSpace, englishCandidates } = this.segs.get(segId)!.options;
         this.segs.delete(segId);
-        const { autoSpace, englishCandidates } = this.deps.config();
         // 段已经结束了，学习出错也要把文字回给客户端，不然打的整段就没了
         this.lastLearn = null;
         try {

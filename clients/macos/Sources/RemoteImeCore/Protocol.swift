@@ -75,15 +75,18 @@ public struct SegmentState: Codable, Equatable, Sendable {
     public var text: String
     /// 英文段的引导符（反引号）：段里还没有内容时画它，不是段的内容，不上屏
     public var leader: String?
+    /// 正在打英文：重连时原样发回，服务端才知道该出英文候选还是中文候选
+    public var typingEn: Bool?
 
     public init(units: [Unit] = [], cursor: Int = 0, lang: Lang = .zh, candidates: CandidateBar? = nil, text: String = "",
-                leader: String? = nil) {
+                leader: String? = nil, typingEn: Bool? = nil) {
         self.units = units
         self.cursor = cursor
         self.lang = lang
         self.candidates = candidates
         self.text = text
         self.leader = leader
+        self.typingEn = typingEn
     }
 }
 
@@ -301,6 +304,7 @@ public enum ClientMessage: Equatable {
             o["lang"] = state.lang.rawValue
             o["cursor"] = state.cursor
             if let context = context { o["context"] = Self.wellFormed(context) }
+            if state.typingEn == true { o["typingEn"] = true }
             o["units"] = state.units.map { u -> [String: Any] in
                 var d: [String: Any] = ["kind": u.kind, "text": u.text]
                 if let keys = u.keys { d["keys"] = keys }

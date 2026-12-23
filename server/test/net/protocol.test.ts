@@ -54,6 +54,7 @@ describe('协议消息', () => {
     rejects({ type: 'seg.start', seq: 1, segId: 'a', text: 'a'.repeat(101) }, 'bad_message', /text/);
     rejects({ type: 'seg.start', seq: 1, segId: 'a', lastCommit: 1.5 }, 'bad_message', /lastCommit/);
     rejects({ type: 'seg.resume', seq: 1, segId: 'a', lang: 'zh', cursor: 0, units: [{ kind: 'emoji', text: 'x' }] }, 'bad_message', /units/);
+    rejects({ type: 'seg.resume', seq: 1, segId: 'a', lang: 'zh', cursor: 0, units: [], typingEn: 1 }, 'bad_message', /typingEn/);
     rejects({ type: 'hello', seq: 1, version: 2, client: {}, password: 'x' }, 'bad_message', /client/);
     rejects({ type: 'commit.undo', seq: 1, segId: 'a' }, 'bad_message', /deleted/);
     rejects({ type: 'app.focus', seq: 1, app: '' }, 'bad_message', /app/);
@@ -66,12 +67,13 @@ describe('协议消息', () => {
 
   test('seg.resume 只把段状态机要的字段传下去', () => {
     const m = parse({
-      type: 'seg.resume', seq: 1, segId: 'a', lang: 'zh', cursor: 1, context: '前',
+      type: 'seg.resume', seq: 1, segId: 'a', lang: 'zh', cursor: 1, context: '前', typingEn: true,
       units: [{ kind: 'hanzi', text: '我', keys: 'wo', lockId: 1, lockStart: true, sep: true, edited: true, junk: 1 }, { kind: 'pending', text: 'x' }],
     }) as SegResumeMsg;
     assert.deepEqual(resumeOf(m), {
       lang: 'zh', cursor: 1, context: '前',
       units: [{ kind: 'hanzi', text: '我', keys: 'wo', lockId: 1, edited: true }, { kind: 'pending', text: 'x' }],
+      typingEn: true,
     });
   });
 });
