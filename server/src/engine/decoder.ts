@@ -29,9 +29,13 @@ export interface DecoderOptions {
 
 export const DEFAULT_DECODER_OPTIONS: Readonly<DecoderOptions> = { maxHomophones: 8, beam: 7, wholeWordEdge: false };
 
-/** 候选条里每种长度的词最多取几个、单字最多取几个。 */
-export const CANDIDATE_WORDS_PER_LENGTH = 8;
-export const CANDIDATE_CHARS = 16;
+/** 候选要能翻到词库里的每个字、每个同音词，查词时不限个数（一个音最多八百多个字）。 */
+const ALL_ENTRIES = 1_000_000;
+/**
+ * 一个音有几百个字，每个都打全分太慢：先粗打一遍分（词频加上左侧上下文），最好的这么多个再打全分，
+ * 其余的按粗打的分排在后面。光标左移时，全分多算右边的编码；段尾时，全分多看前面的几条部分句子，粗分只看最好的一条。
+ */
+export const FULL_SCORE_CHARS = 16;
 
 /** 段尾往后猜的词：最多从光标左边几个音节猜起，每个起点取几个词来打分。 */
 export const GUESS_TYPED_SYLLABLES = 4;
@@ -101,6 +105,8 @@ type State = Map<string, Line>;
 type Tops = (i: number) => readonly Line[] | null;
 
 const START: Line = { prev: null, word: '', start: 0, end: 0, weight: 0, raw: false };
+
+const byScore = (a: Candidate, b: Candidate): number => b.score - a.score;
 
 function charCount(s: string): number {
   return Array.from(s).length;
@@ -415,28 +421,34 @@ export class SentenceDecoder {
     const rearAtEnd = end === n;
     const spans = this.spans.filter((s) => s.end <= cursor || s.start >= end);
     const scored: Candidate[] = [];
+    let restChars: Candidate[] = [];
     let longestLen = 0;
     for (let len = end - cursor; len >= 1; len--) {
       if (this.codes.slice(cursor, cursor + len).some((p) => !this.lexicon.pairs.has(p))) continue;
-      const entries = this.lexiconLookup(cursor, cursor + len, len === 1 ? CANDIDATE_CHARS : CANDIDATE_WORDS_PER_LENGTH);
+      const entries = this.lexiconLookup(cursor, cursor + len, ALL_ENTRIES);
       if (entries.length === 0) continue;
       if (!longestLen) longestLen = len;
       const isEnd = cursor + len === end;
-      for (const e of entries) {
+      // 先只看左边
+      let own = entries.map((e): Candidate => {
         const q = this.query(left, e.text);
-        const own = e.weight + (isEnd && rearAtEnd ? q[1] : q[0]) + (this.lexicon.pairBonus ? this.lexicon.pairBonus(prevText, e.text) : 0);
-        const rest = this.suffixBest(cursor + len, end, left + e.text, e.text, rearAtEnd, spans);
-        scored.push({ text: e.text, start: cursor, end: cursor + len, score: own + rest, kind: len === 1 ? 'char' : 'word' });
+        const score = e.weight + (isEnd && rearAtEnd ? q[1] : q[0]) + (this.lexicon.pairBonus ? this.lexicon.pairBonus(prevText, e.text) : 0);
+        return { text: e.text, start: cursor, end: cursor + len, score, kind: len === 1 ? 'char' : 'word' };
+      });
+      if (len === 1 && !isEnd && own.length > FULL_SCORE_CHARS) {
+        own.sort(byScore);
+        restChars = own.slice(FULL_SCORE_CHARS);
+        own = own.slice(0, FULL_SCORE_CHARS);
       }
+      for (const c of own) scored.push({ ...c, score: c.score + this.suffixBest(c.end, end, left + c.text, c.text, rearAtEnd, spans) });
     }
     if (!longestLen) return [];
-    const byScore = (a: Candidate, b: Candidate) => b.score - a.score;
     let longest: Candidate | undefined;
     for (const c of scored) if (c.end - c.start === longestLen && (!longest || c.score > longest.score)) longest = c;
     const others = scored.filter((c) => c !== longest);
     const words = others.filter((c) => c.kind === 'word').sort(byScore);
     const chars = others.filter((c) => c.kind === 'char').sort(byScore);
-    return [{ ...longest!, kind: 'longest' }, ...words, ...chars];
+    return [{ ...longest!, kind: 'longest' }, ...words, ...chars, ...restChars];
   }
 
   /**
@@ -451,10 +463,12 @@ export class SentenceDecoder {
     const n = this.codes.length;
     const from = Math.max(0, ...this.spans.map((s) => s.end));
     const words: Candidate[] = [];
-    const chars: Candidate[] = [];
+    let chars: Candidate[] = [];
+    let restChars: Candidate[] = [];
     const guesses: Candidate[] = [];
-    const score = (i: number, text: string, weight: number, grammar: (q: readonly [number, number]) => number) =>
-      Math.max(...this.tops[i]!.map((l) => l.weight + weight + grammar(this.query(this.contextOf(l, this.preceding), text)) + this.bonus(l, text)));
+    const rear = (q: readonly [number, number]) => q[1];
+    const score = (i: number, text: string, weight: number, grammar = rear, lines = this.tops[i]!) =>
+      Math.max(...lines.map((l) => l.weight + weight + grammar(this.query(this.contextOf(l, this.preceding), text)) + this.bonus(l, text)));
     /** 从段尾往左 max 个音节以内、能接在前面的起点；碰到不合法的两键就停 */
     const starts = (max: number) => {
       const out: number[] = [];
@@ -463,11 +477,16 @@ export class SentenceDecoder {
     };
     for (const i of starts(this.lexicon.maxSyllables)) {
       const shown = cur.units.slice(i).join('');
-      const one = i === n - 1;
-      for (const e of this.lexiconLookup(i, n, one ? CANDIDATE_CHARS : CANDIDATE_WORDS_PER_LENGTH)) {
-        if (e.text === shown) continue;
-        (one ? chars : words).push({ text: e.text, start: i, end: n, score: score(i, e.text, e.weight, (q) => q[1]), kind: one ? 'char' : 'word' });
+      const entries = this.lexiconLookup(i, n, ALL_ENTRIES).filter((e) => e.text !== shown);
+      if (i < n - 1) {
+        for (const e of entries) words.push({ text: e.text, start: i, end: n, score: score(i, e.text, e.weight), kind: 'word' });
+        continue;
       }
+      const best = this.tops[i]!.slice(0, 1);
+      const rough = entries.map((e) => ({ e, score: score(i, e.text, e.weight, rear, best) })).sort((a, b) => b.score - a.score);
+      const all = rough.map((r): Candidate => ({ text: r.e.text, start: i, end: n, score: r.score, kind: 'char' }));
+      chars = all.slice(0, FULL_SCORE_CHARS).map((c, k) => ({ ...c, score: score(i, c.text, rough[k]!.e.weight) }));
+      restChars = all.slice(FULL_SCORE_CHARS);
     }
     if (words.length < slots && this.lexicon.complete) {
       for (const i of starts(GUESS_TYPED_SYLLABLES)) {
@@ -479,7 +498,6 @@ export class SentenceDecoder {
         }
       }
     }
-    const byScore = (a: Candidate, b: Candidate) => b.score - a.score;
-    return [...words.sort(byScore), ...guesses.sort(byScore).slice(0, Math.max(0, slots - words.length)), ...chars.sort(byScore)];
+    return [...words.sort(byScore), ...guesses.sort(byScore).slice(0, Math.max(0, slots - words.length)), ...chars.sort(byScore), ...restChars];
   }
 }

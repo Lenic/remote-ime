@@ -16,7 +16,7 @@ import { SysDict, type Lexicon } from './sysdict.ts';
 
 export { hanziContext } from './context.ts';
 export {
-  CANDIDATE_CHARS, CANDIDATE_WORDS_PER_LENGTH, DEFAULT_DECODER_OPTIONS, RAW_PAIR_WEIGHT, SentenceDecoder,
+  DEFAULT_DECODER_OPTIONS, FULL_SCORE_CHARS, RAW_PAIR_WEIGHT, SentenceDecoder,
   type Candidate, type CandidateKind, type Decoded, type DecoderOptions, type Lock, type Word,
 } from './decoder.ts';
 export { DEFAULT_GRAM_CACHE_BYTES, encodeChars, Octagram, WANXIANG_GRAMMAR, type Grammar, type GrammarParams, type OctagramOptions } from './gram.ts';

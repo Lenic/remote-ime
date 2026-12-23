@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 
-import { SentenceDecoder, type Lock } from '../../src/engine/decoder.ts';
+import { FULL_SCORE_CHARS, SentenceDecoder, type Lock } from '../../src/engine/decoder.ts';
+import { paginate } from '../../src/engine/pages.ts';
 import { SysDict } from '../../src/engine/sysdict.ts';
 import { splitKeys } from '../../src/engine/shuangpin.ts';
 import { TableGrammar, tempDir, writeSysDict } from './fixtures.ts';
@@ -282,5 +283,64 @@ describe('段尾候选', () => {
     assert.deepEqual(texts(d), []);
     assert.deepEqual(texts(decoder('nizz')), []);
     assert.deepEqual(texts(decoder('')), []);
+  });
+});
+
+describe('同音字、同音词很多时', () => {
+  // shi 有 60 个字，shi shi 有 20 个词，词频从高到低
+  const han = (from: number, n: number) => Array.from({ length: n }, (_, i) => String.fromCodePoint(from + i));
+  const chars = han(0x4e00, 60);
+  const words = han(0x5000, 20).map((c) => c + '事');
+  const path = join(dir, 'many.db');
+  writeSysDict(path, {
+    maxSyllables: 2,
+    words: [
+      ...chars.map((c, i): [string, string, number] => ['shi', c, 10000 - i * 100]),
+      ...words.map((w, i): [string, string, number] => ['shi shi', w, 5e6 - i * 1e5]),
+      ['kao', '考', 1000],
+    ],
+  });
+  const many = new SysDict(path);
+  after(() => many.close());
+  const typed = (keys: string, table: Record<string, number> = {}) => {
+    const d = new SentenceDecoder(many, new TableGrammar(table));
+    for (const p of splitKeys(keys).pairs) d.push(p);
+    return d;
+  };
+  const of = (list: { kind: string; text: string }[], ...kinds: string[]) => list.filter((c) => kinds.includes(c.kind)).map((c) => c.text);
+
+  test('光标左移后：每个字、每个词都翻得到，各出一次，按词频排', () => {
+    const list = typed('uiuikk').candidates(0);
+    assert.deepEqual(of(list, 'longest', 'word'), words);
+    assert.deepEqual(of(list, 'char'), chars);
+    assert.deepEqual(paginate(list).flat().map((c) => c.text).sort(), [...words, ...chars].sort());
+  });
+
+  test('段尾：除了显示着的那个，都翻得到', () => {
+    const d = typed('ui');
+    const list = d.tailCandidates(3);
+    assert.equal(d.decode().text, chars[0]);
+    assert.deepEqual(of(list, 'char'), chars.slice(1));
+    const two = typed('uiui');
+    assert.deepEqual(of(two.tailCandidates(3), 'word'), words);
+    assert.equal(of(two.tailCandidates(3), 'char').length, chars.length - 1);
+  });
+
+  test('词频靠后的字，和左边搭得上就排到前面', () => {
+    const rare = chars[50]!;
+    const d = typed('kkuikk', { [`考|${rare}`]: 20 });
+    assert.equal(of(d.candidates(1), 'longest', 'char')[0], rare);
+    const tail = typed('kkui', { [`考|${rare}`]: 20 });
+    assert.equal(tail.decode().text, `考${chars[0]}`, '整句每条边仍只看 8 个同音字');
+    assert.equal(of(tail.tailCandidates(3), 'char')[0], rare);
+  });
+
+  test('排在前面的才算右边的编码：其余的字不增加整段解码的次数', () => {
+    const g = new TableGrammar();
+    const d = new SentenceDecoder(many, g);
+    for (const p of ['ui', 'kk']) d.push(p);
+    d.candidates(0);
+    const right = new Set(g.calls.filter(([, w]) => w === '考').map(([ctx]) => ctx));
+    assert.equal(right.size, FULL_SCORE_CHARS);
   });
 });

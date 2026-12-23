@@ -3,9 +3,11 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
+import { SentenceDecoder } from '../../src/engine/decoder.ts';
 import { analyze } from '../../src/learn/learner.ts';
 import { Segment, type SegmentOpName, type SegmentState } from '../../src/segment/index.ts';
-import { cands, make, stateOf, type, view } from './fixtures.ts';
+import { TableGrammar } from '../engine/fixtures.ts';
+import { cands, dict, make, stateOf, type, view } from './fixtures.ts';
 
 const op = (s: Segment, ...ops: Exclude<SegmentOpName, 'pick'>[]): SegmentState => {
   let st = s.state();
@@ -73,6 +75,15 @@ describe('出在哪', () => {
     op(t, 'pagePrev', 'pageNext');
     pick(t, '🪡');
     assert.equal(view(t), '🪡|');
+  });
+
+  test('排得太后的单字不带 emoji', () => {
+    const { deps } = make();
+    const texts = Array.from({ length: 30 }, (_, i) => String.fromCodePoint(0x4e00 + i));
+    const lexicon = { pairs: dict.pairs, maxSyllables: 1, lookup: (_: readonly string[], n: number) => texts.map((text, i) => ({ text, weight: -i })).slice(0, n) };
+    const t = new Segment({ ...deps, createDecoder: () => new SentenceDecoder(lexicon, new TableGrammar()), emoji: (w) => (w === texts[16] ? ['🎲'] : w === texts[17] ? ['🪨'] : []) });
+    type(t, 'xi');
+    assert.deepEqual(emojiOfPages(t).filter(Boolean), ['🎲'], '显示着的是 texts[0]，候选里第 16 个是 texts[16]');
   });
 
   test('往后猜的词、词中间的字不出 emoji', () => {
