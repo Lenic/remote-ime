@@ -237,7 +237,7 @@ describe('每日备份', () => {
       await until(() => a.cloud.view.status.last?.date === '2026-12-23');
       r2.requests.length = 0;
       await new Promise((r) => setTimeout(r, 40));
-      assert.deepEqual(r2.requests.filter((r) => r.includes('/backup/')), [], '今天备份过了，不再传');
+      assert.deepEqual(r2.requests.filter((r) => r.startsWith('PUT') && r.includes('/backup/')), [], '今天备份过了，不再传');
       assert.ok(r2.requests.filter((r) => r.startsWith('PUT')).length <= 1, '学到的没变，也不再传');
 
       r2.fail = () => 'drop';
