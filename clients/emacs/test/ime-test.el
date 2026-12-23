@@ -1556,5 +1556,195 @@
     (ime-test--key "x")
     (should (= (point) 3))))
 
+;;;; minibuffer（M-x、swiper 的搜索框）
+
+(defvar ime-test--updates nil "minibuffer 里的列表更新时看到的输入，最新的在最前。")
+
+(defun ime-test--prompt (text)
+  "像 ivy 那样把提示文字整个删掉重写成 TEXT。"
+  (let ((inhibit-read-only t))
+    (save-excursion
+      (goto-char (point-min))
+      (delete-region (point-min) (minibuffer-prompt-end))
+      (insert (propertize text 'front-sticky t 'rear-nonsticky t 'field t 'read-only t)))
+    (constrain-to-field nil (point-max))))
+
+(defun ime-test--input ()
+  (buffer-substring-no-properties (minibuffer-prompt-end) (point-max)))
+
+(defmacro ime-test--with-minibuffer (input &rest body)
+  "在 minibuffer 里跑 BODY：提示文字是 \"Swiper: \"，已经打了 INPUT，光标在末尾。"
+  (declare (indent 1))
+  `(ime-test--with
+     (ime-test--login)
+     (let ((ime-chinese-context-function #'ime-chinese-context-p)
+           (ime-test--updates nil))
+       (cl-letf (((symbol-function 'active-minibuffer-window) #'minibuffer-window))
+         (with-selected-window (minibuffer-window)
+           (unwind-protect
+               (progn
+                 (ime-test--prompt "Swiper: ")
+                 (goto-char (point-max))
+                 (insert ,input)
+                 (add-hook 'post-command-hook (lambda () (push (ime-test--input) ime-test--updates)) nil t)
+                 (ime-mode 1)
+                 ,@body)
+             (when (timerp ime--minibuffer-timer) (cancel-timer ime--minibuffer-timer))
+             (setq ime--seg nil)
+             (ime-mode -1)
+             (kill-all-local-variables)
+             (let ((inhibit-read-only t)) (erase-buffer))))))))
+
+(defconst ime-test--mini-bar
+  '((items . [((text . "喜欢") (kind . "word")) ((text . "西环") (kind . "word"))])
+    (highlight . -1) (page . 0) (pages . 2)))
+
+(defun ime-test--mini-convert ()
+  "光标前的字母用 M-j 转成一段：开段、切中文各等一个回复，回一样的。"
+  (ime-switch)
+  (ime-test--state '(lang . "en") '(text . "xihr")))
+
+(defun ime-test--committed (text)
+  (ime-test--server `((type . "seg.committed") (seq . ,(ime-test--last-seq))
+                      (segId . ,(plist-get ime--seg :id)) (text . ,text))))
+
+(defun ime-test--seg-string () (overlay-get ime--overlay 'after-string))
+
+(ert-deftest ime-test-minibuffer-prompt-redrawn ()
+  "ivy 每个命令之后重写提示文字：段还在提示文字后面，上屏插进输入里。"
+  (ime-test--with-minibuffer "xihr"
+    (ime-test--mini-convert)
+    (should (equal (ime-test--input) ""))
+    (ime-test--prompt "3    Swiper: ")
+    (ime-test--state (list 'units (ime-test--hz "喜" "xi") (ime-test--hz "欢" "hr")) '(cursor . 2) '(text . "喜欢"))
+    (should (= (overlay-start ime--overlay) (minibuffer-prompt-end)))
+    ;; 不等命令结束就重写的（异步搜索）：下一次重画之前放回去
+    (ime-test--prompt "10   Swiper: ")
+    (should (= (overlay-start ime--overlay) (point-min)))
+    (run-hook-with-args 'pre-redisplay-functions (selected-window))
+    (should (= (overlay-start ime--overlay) (minibuffer-prompt-end)))
+    (ime-test--state (list 'units (ime-test--hz "喜" "xi") (ime-test--hz "欢" "hr")) '(cursor . 2) '(text . "喜欢"))
+    (ime-test--prompt "5    Swiper: ")
+    (ime-test--key "RET")
+    (ime-test--committed "喜欢")
+    (should-not ime--seg)
+    (should (equal (buffer-substring-no-properties (point-min) (point-max)) "5    Swiper: 喜欢"))
+    (should (= (point) (point-max)))
+    (should-not (memq #'ime--settle-seg pre-redisplay-functions))))
+
+(ert-deftest ime-test-minibuffer-list-updates-after-commit ()
+  "上屏的文字不是命令插进去的：替 minibuffer 里的列表跑一遍更新，不用再按一个键。"
+  (ime-test--with-minibuffer "xi"
+    (ime-test--mini-convert)
+    (ime-test--state (list 'units (ime-test--hz "喜" "xi")) '(cursor . 1) '(text . "喜"))
+    (ime-test--key "RET")
+    (setq ime-test--updates nil)
+    (ime-test--committed "喜")
+    (should (timerp ime--minibuffer-timer))
+    (timer-event-handler ime--minibuffer-timer)
+    (should (equal ime-test--updates '("喜")))))
+
+(ert-deftest ime-test-minibuffer-ignores-prompt ()
+  "提示文字不是光标前的字：不当成英文转，不当上下文，也不影响中英判断。"
+  (ime-test--with-minibuffer ""
+    (ime-test--prompt "M-x ")
+    (goto-char (point-max))
+    (should-not (ime--text-before-point))
+    (ime-test--prompt "搜索")
+    (goto-char (point-max))
+    (should-not (ime--chinese-p))
+    (insert "3")
+    (should-not (ime--chinese-p))
+    (insert "好")
+    (should (ime--chinese-p))
+    (should (equal (ime--context) "3好"))
+    ;; 在行首用 M-j 切成中文：提示文字变长了也还算在原地
+    (delete-region (minibuffer-prompt-end) (point-max))
+    (ime--flip-lang)
+    (should (ime--chinese-p))
+    (ime-test--prompt "搜索更多")
+    (ime--post-command)
+    (should (ime--chinese-p))))
+
+(ert-deftest ime-test-minibuffer-candidates-on-input-line ()
+  "候选画在输入那一行后面，不用 echo area；光标停在段尾，不跑到候选后面。"
+  (ime-test--with-echo
+    (ime-test--with-minibuffer "xihr"
+      (ime-test--mini-convert)
+      (ime-test--state (list 'units (ime-test--hz "喜" "xi") (ime-test--hz "欢" "hr")) '(cursor . 2)
+                       '(text . "喜欢") `(candidates . ,ime-test--mini-bar))
+      (should (equal (substring-no-properties (ime-test--seg-string)) "喜欢  [xi hr |]  1.喜欢 2.西环  1/2"))
+      (should (equal (get-text-property 2 'cursor (ime-test--seg-string)) 1))
+      (should-not (equal (current-message) ime--shown-candidates))
+      ;; 竖排的设置在这里不管用：每个候选占一行会把列表推下去
+      (setf (alist-get 'barOrientation ime--config) "vertical")
+      (ime--show-candidates)
+      (should-not (string-search "\n" (ime-test--seg-string)))
+      ;; 没有候选时光标照样有地方停
+      (ime-test--key "M-j")
+      (ime-test--state (list 'units (ime-test--hz "喜" "xi")) '(cursor . 1) '(text . "喜"))
+      (should (equal (substring-no-properties (ime-test--seg-string)) "喜 "))
+      (should (equal (get-text-property 1 'cursor (ime-test--seg-string)) 1))
+      (should-not ime--shown-candidates))))
+
+(ert-deftest ime-test-minibuffer-candidates-after-rest-of-input ()
+  "段在输入中间时，候选画在这一行的末尾，不把后面的字隔开；下面的列表还在下一行。"
+  (ime-test--with-minibuffer "xi abc"
+    (save-excursion (goto-char (point-max)) (insert "\n第一行\n第二行"))
+    (goto-char (+ (minibuffer-prompt-end) 2))
+    (ime-test--mini-convert)
+    (ime-test--state (list 'units (ime-test--hz "喜" "xi")) '(cursor . 1) '(text . "喜")
+                     `(candidates . ,ime-test--mini-bar))
+    (should (equal (ime-test--seg-string) "喜"))
+    (should (= (overlay-start ime--bar-overlay) (save-excursion (goto-char (point-min)) (search-forward " abc") (point))))
+    (should (string-prefix-p "  [xi |]" (overlay-get ime--bar-overlay 'after-string)))
+    (ime-test--key "RET")
+    (ime-test--committed "喜")
+    (should-not ime--bar-overlay)
+    (should (equal (ime-test--input) "喜 abc\n第一行\n第二行"))))
+
+(ert-deftest ime-test-fit-line ()
+  "放不下时在两个候选之间换行，不拆开候选。"
+  (should (equal (ime--fit-line '("[bm ji |]" "1.编辑" "2.边际" "1/2") 0 40) "  [bm ji |]  1.编辑 2.边际  1/2"))
+  (should (equal (ime--fit-line '("[bm ji |]" "1.编辑" "2.边际" "1/2") 5 25) "  [bm ji |]  1.编辑\n2.边际  1/2"))
+  (should (equal (ime--fit-line '("[bm ji |]" "1.编辑") 38 40) "\n[bm ji |]  1.编辑")))
+
+(ert-deftest ime-test-minibuffer-allows-wrapped-lines ()
+  "ivy 限死了 minibuffer 的高度：候选折行时放宽，段结束后还原。"
+  (ime-test--with-minibuffer "xi"
+    (setq-local max-mini-window-height 10)
+    (ime-test--mini-convert)
+    (cl-letf (((symbol-function 'window-width) (lambda (&rest _) 25)))
+      (ime-test--state (list 'units (ime-test--hz "喜" "xi")) '(cursor . 1) '(text . "喜")
+                       `(candidates . ,ime-test--mini-bar)))
+    (should (> max-mini-window-height 10))
+    (ime-test--key "RET")
+    (ime-test--committed "喜")
+    (should (= max-mini-window-height 10))))
+
+(ert-deftest ime-test-minibuffer-exit-drops-segment ()
+  "minibuffer 带着段退出：文字没有地方去了，段丢掉，告诉服务端取消。"
+  (ime-test--with-minibuffer "xi"
+    (ime-test--mini-convert)
+    (ime-test--state (list 'units (ime-test--hz "喜" "xi")) '(cursor . 1) '(text . "喜"))
+    (run-hooks 'minibuffer-exit-hook)
+    (should-not ime--seg)
+    (should (equal (alist-get 'op (ime-test--last)) "cancel"))))
+
+(ert-deftest ime-test-minibuffer-backspace-undoes-learning ()
+  "在 minibuffer 里上屏后退格也撤回学习：提示文字、下面的列表跟着变，不算按了别的。"
+  (ime-test--with-minibuffer "xihr"
+    (ime-test--mini-convert)
+    (ime-test--state (list 'units (ime-test--hz "喜" "xi") (ime-test--hz "欢" "hr")) '(cursor . 2) '(text . "喜欢"))
+    (ime-test--key "RET")
+    (ime-test--committed "喜欢")
+    (delete-char -1)
+    (ime-test--prompt "12345 Swiper: ")
+    (save-excursion (goto-char (point-max)) (insert "\n第一行"))
+    (let ((this-command 'ivy-backward-delete-char) (last-command-event ?\d))
+      (ime--watch-undo))
+    (should (equal (alist-get 'type (ime-test--last)) "commit.undo"))
+    (should (equal (alist-get 'deleted (ime-test--last)) 1))))
+
 (provide 'ime-test)
 ;;; ime-test.el ends here

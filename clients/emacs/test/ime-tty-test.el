@@ -1,4 +1,4 @@
-;;; ime-tty-test.el --- 终端里的 Emacs（emacs -nw）连真的服务端，试鼠标  -*- lexical-binding: t; -*-
+;;; ime-tty-test.el --- 终端里的 Emacs（emacs -nw）连真的服务端，试鼠标和 swiper  -*- lexical-binding: t; -*-
 
 ;; 由 tools/test/emacs.test.ts 启动：在一个伪终端里跑 `emacs -nw'，调 `ime-tty-run'。
 ;; 鼠标按终端实际发来的转义序列送（SGR 格式，ESC [ < 键 ; 列 ; 行 M / m），经过 xterm-mouse-mode 解析，
@@ -77,6 +77,79 @@
     (should (equal (ime-e2e--shown) "你好"))
     (ime-e2e--press "RET")
     (should (string-prefix-p "头你好\n1\n" (buffer-string)))))
+
+;;;; swiper 的搜索框：要真的命令循环和真的 ivy，它每个命令之后重写提示文字、更新列表
+
+(defvar ivy-text)
+(defvar ivy--length)
+(declare-function swiper "swiper")
+
+(defun ime-tty--in-minibuffer (command steps)
+  "调 COMMAND 打开 minibuffer，再一步步做 STEPS，最后按 C-g 退出（已经退出就不按）。
+每一步是 (按键 等到什么 检查)：按键用 kbd 写法，后两个是在 minibuffer 里调的函数。
+检查出错、5 秒没等到都算失败，返回错误。"
+  (let ((failure nil) (sent nil) (deadline (+ (float-time) 5)) timer)
+    (setq timer
+          (run-with-timer
+           0.05 0.02
+           (lambda ()
+             (condition-case err
+                 (cond
+                  ((not (active-minibuffer-window)))
+                  ((or failure (null steps))
+                   (cancel-timer timer)
+                   (ime--abandon-seg)
+                   (setq unread-command-events (listify-key-sequence (kbd "C-g"))))
+                  (t
+                   (with-selected-window (active-minibuffer-window)
+                     (pcase-let ((`(,keys ,ready ,check) (car steps)))
+                       (cond
+                        ((not sent)
+                         (setq sent t deadline (+ (float-time) 5))
+                         (setq unread-command-events (listify-key-sequence (kbd keys))))
+                        (unread-command-events)
+                        ((and (ime-e2e--idle-p) (funcall ready))
+                         (setq sent nil)
+                         (pop steps)
+                         (funcall check))
+                        ((> (float-time) deadline)
+                         (error "按 %s 以后没等到，输入是 %S" keys (minibuffer-contents))))))))
+               (error (setq failure err))))))
+    (unwind-protect
+        (condition-case nil (funcall command) (quit nil))
+      (cancel-timer timer))
+    (when (and steps (not failure)) (setq failure (list 'error "minibuffer 提前退出" steps)))
+    failure))
+
+(ert-deftest ime-tty-swiper ()
+  "swiper 里打中文：段和候选都在“Swiper: ”后面，回车上屏后列表马上更新，不用再按键；C-g 先丢段，不退出。"
+  (unless (require 'swiper nil t)
+    (if (equal (getenv "REMOTE_IME_EMACS_E2E") "1") (error "找不到 swiper 包") (ert-skip "找不到 swiper 包")))
+  (ime-tty--with
+    (insert "第一行\n我喜欢这个\n你好\n最后一行")
+    (goto-char (point-min))
+    (let* ((default-input-method "remote-ime")
+           (ime-chinese-context-function #'ime-chinese-context-p)
+           (in-place (lambda ()
+                       (should (= (overlay-start ime--overlay) (minibuffer-prompt-end)))
+                       (should (string-suffix-p "Swiper: " (minibuffer-prompt)))))
+           (failure
+            (ime-tty--in-minibuffer
+             #'swiper
+             `(;; ivy 自己占了 M-j，先用 C-\\ 打开输入法
+               ("C-\\ w o x i M-j" ,(lambda () (equal (ime-e2e--shown) "我喜")) ,in-place)
+               ("h r" ,(lambda () (and (equal (ime-e2e--shown) "我喜欢") ime--shown-candidates))
+                ,(lambda ()
+                   (funcall in-place)
+                   (should (string-prefix-p "我ˌ喜欢  [wo xi hr |]  1."
+                                            (substring-no-properties (overlay-get ime--overlay 'after-string))))
+                   (should (equal ivy-text ""))))
+               ("RET" ,(lambda () (and (not ime--seg) (equal ivy-text "我喜欢")))
+                ,(lambda () (should (= ivy--length 1))))
+               ("n i" ,(lambda () (equal (ime-e2e--shown) "你")) ,#'ignore)
+               ("C-g C-g" ,(lambda () (not ime--seg))
+                ,(lambda () (should (equal ivy-text "我喜欢"))))))))
+      (when failure (signal (car failure) (cdr failure))))))
 
 (defun ime-tty-run ()
   "跑这个文件里的测试，结果写进文件，退出 Emacs（全过退出码是 0）。"

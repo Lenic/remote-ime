@@ -1,7 +1,7 @@
 ;;; ime.el --- remote-ime 的 Emacs 客户端（微软双拼整句）  -*- lexical-binding: t; -*-
 
 ;; Author: Lenic
-;; Version: 0.5.3
+;; Version: 0.5.4
 ;; Package-Requires: ((emacs "29.1") (websocket "1.15"))
 ;; Keywords: i18n, input method
 ;; URL: https://github.com/Lenic/remote-ime
@@ -14,6 +14,7 @@
 ;;   截键  有段时这个 buffer 里所有键都截下（需求 5.2）；没有段时中文状态下的字母、反引号开启一段
 ;;   显示  段用 overlay 画在光标处，不改 buffer；没锁定的字细下划线，锁定的字粗下划线，词间画分隔符
 ;;   上屏  服务端回 seg.committed 时才把文字插进 buffer
+;;         在 minibuffer 里（M-x、swiper 的搜索框）打字时，候选画在输入的那一行后面
 ;;   副本  最近一次收到的段状态；断线时 Enter 按它原样上屏，单按 C-g 丢掉，重连后 seg.resume 接着编辑
 ;;
 ;; 用法：
@@ -75,7 +76,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   '((t (:inherit shadow)))
   "段里词与词之间的分隔符。")
 
-(defconst ime-version "0.5.3")
+(defconst ime-version "0.5.4")
 
 (defconst ime-protocol-version 2)
 
@@ -115,7 +116,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 
 (defvar ime--zh-here nil
   "M-j 在英文（蓝色）光标处切成中文时记下的位置 (BUFFER . POS)：光标还在这里时打字母开中文段，
-光标一离开就失效（`ime--post-command'），开了段也清掉。")
+光标一离开就失效（`ime--post-command'），开了段也清掉。minibuffer 里 POS 从提示文字后面算起。")
 
 (defvar ime-mode)
 
@@ -146,7 +147,8 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 (defvar-local ime--seg-here nil
   "非 nil 表示这个 buffer 里有段：段内键位（`ime--seg-map'）只在这时生效。")
 
-(defvar ime--overlay nil)
+(defvar ime--overlay nil "画段的 overlay。")
+(defvar ime--bar-overlay nil "段在 minibuffer 里、后面还有字时，画候选的 overlay（在输入那一行的末尾）。")
 
 ;;;; 可以替换的底层（测试里换成假的）
 
@@ -472,7 +474,8 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
            (start (apply #'ime--start-seg start))
            ((and ch (not buffer-read-only))
             (setq ime--undo-watch nil)
-            (insert ch)))))
+            (insert ch)
+            (ime--minibuffer-changed buf)))))
       (when ime--seg
         (setq ime--queue (append ime--queue inputs))))))
 
@@ -510,6 +513,64 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
       (ime--seg-op id "undoLock" unseen)
       (unless dismiss (setq ime--last-undo-lock at)))))
 
+;;;; minibuffer（M-x、swiper 的搜索框这类）
+;;
+;; minibuffer 开头是只读的提示文字（“Swiper: ”），后面才是输入。ivy 每个命令之后都把提示文字整个删掉重写，
+;; 紧贴在它后面的位置会被带到最前面，用之前要先拉回来（`ime--settle-seg'）。
+
+(defun ime--input-start ()
+  "这个 buffer 里能打字的地方从哪里开始：minibuffer 是提示文字后面，其余是 buffer 开头。"
+  (if (minibufferp) (minibuffer-prompt-end) (point-min)))
+
+(defmacro ime--with-input (&rest body)
+  "执行 BODY，在 minibuffer 里只看得见输入，看不见提示文字。光标不动。"
+  (declare (indent 0) (debug t))
+  `(save-excursion
+     (save-restriction
+       (when (minibufferp) (narrow-to-region (minibuffer-prompt-end) (point-max)))
+       ,@body)))
+
+(defun ime--seg-in-minibuffer-p ()
+  (let ((buf (plist-get ime--seg :buffer)))
+    (and (buffer-live-p buf) (minibufferp buf))))
+
+(defun ime--settle-seg (&rest _)
+  "段在 minibuffer 里时，提示文字重写以后把段的位置和画出来的段放回提示文字后面。
+ivy 的异步搜索（counsel-rg 这类）不等命令结束就会重写，所以每次重画之前也调一次（`pre-redisplay-functions'）。"
+  (when (ime--seg-in-minibuffer-p)
+    (let ((marker (plist-get ime--seg :marker)))
+      (with-current-buffer (plist-get ime--seg :buffer)
+        (when (< marker (ime--input-start))
+          (set-marker marker (ime--input-start)))
+        (when (and (overlayp ime--overlay) (/= (overlay-start ime--overlay) marker))
+          (move-overlay ime--overlay marker marker))
+        (when (and (overlayp ime--bar-overlay) (< (overlay-start ime--bar-overlay) marker))
+          (move-overlay ime--bar-overlay marker marker))))))
+
+(defvar ime--minibuffer-timer nil)
+
+(defun ime--minibuffer-changed (buf)
+  "文字插进了 minibuffer BUF：让里面的列表按新的输入更新。
+swiper、ivy、vertico、icomplete 都在命令之后（`post-command-hook'）才更新，上屏的文字是服务端回复时插进去的，
+不算命令。等这条回复处理完（计时器）再替它们跑一遍；只跑这个 minibuffer 自己加的，全局的不跑。"
+  (when (and (buffer-live-p buf) (minibufferp buf))
+    (when (timerp ime--minibuffer-timer) (cancel-timer ime--minibuffer-timer))
+    (setq ime--minibuffer-timer (run-at-time 0 nil #'ime--update-minibuffer buf))))
+
+(defun ime--update-minibuffer (buf)
+  (setq ime--minibuffer-timer nil)
+  (let ((win (active-minibuffer-window)))
+    (when (and win (eq (window-buffer win) buf))
+      (with-selected-window win
+        (let ((this-command 'self-insert-command))
+          (dolist (f (buffer-local-value 'post-command-hook buf))
+            (unless (eq f t)
+              ;; 计时器里默认不能中断；搜索慢的时候要能接着打字、按 C-g
+              (with-local-quit
+                (condition-case err
+                    (funcall f)
+                  (error (message "ime: 更新列表时出错：%s" (error-message-string err))))))))))))
+
 ;;;; 段的开始、上屏、结束
 
 (defun ime--context ()
@@ -520,7 +581,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
              (lambda (ch) (or (<= #xD800 ch #xDFFF) (> ch #x10FFFF)))
              (string-to-list
               (string-to-multibyte
-               (buffer-substring-no-properties (max (point-min) (- (point) n)) (point))))))))
+               (buffer-substring-no-properties (max (ime--input-start) (- (point) n)) (point))))))))
 
 (defun ime--start-seg (&rest start)
   "在光标处开一段。START 是 seg.start 的字段，如 (keys . \"w\") 或 (lang . \"en\")。
@@ -537,6 +598,8 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
                                   (lang . ,(or (alist-get 'lang start) "zh"))
                                   (text . ,(or text "")))))
     (setq ime--seg-here t ime--last-undo-lock nil ime--zh-here nil)
+    (when (minibufferp)
+      (add-hook 'pre-redisplay-functions #'ime--settle-seg nil t))
     (ime--touch-bar nil)
     ;; 段里切中英的键跟着 ime-mode-map 里 `ime-switch' 的键走，用户改过键位也能马上生效
     (ime--rebuild-seg-map)
@@ -549,6 +612,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   "把 TEXT 插到段的位置，结束这一段。光标原来在段那里就跟到上屏文字后面。
 LEARNED-ID 是服务端已经学过的那段的 segId（seg.committed 时给）：插入后开始记上屏后的退格，
 插不进去（buffer 只读、已关掉）就告诉服务端整段撤回学习，文字放进 kill-ring，不让它丢掉。"
+  (ime--settle-seg)
   (let* ((buf (plist-get ime--seg :buffer))
          (win (plist-get ime--seg :window))
          (marker (plist-get ime--seg :marker))
@@ -578,7 +642,8 @@ LEARNED-ID 是服务端已经学过的那段的 segId（seg.committed 时给）�
         (when learned-id
           (if inserted
               (ime--start-undo-watch learned-id buf (+ marker 0) len)
-            (ime--send `((type . "commit.undo") (segId . ,learned-id) (deleted . ,len)))))))
+            (ime--send `((type . "commit.undo") (segId . ,learned-id) (deleted . ,len)))))
+        (when inserted (ime--minibuffer-changed buf))))
     (when (markerp marker) (set-marker marker nil))))
 
 (defun ime--abandon-seg (&optional no-restore)
@@ -601,7 +666,10 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
 (defun ime--end-seg ()
   (let ((buf (plist-get ime--seg :buffer)))
     (when (buffer-live-p buf)
-      (with-current-buffer buf (setq ime--seg-here nil))))
+      (with-current-buffer buf
+        (setq ime--seg-here nil)
+        (ime--allow-lines 0)
+        (remove-hook 'pre-redisplay-functions #'ime--settle-seg t))))
   (setq ime--seg nil ime--queue nil ime--last-undo-lock nil)
   (ime--cancel-bar-timer)
   (ime--refresh))
@@ -633,16 +701,20 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
 (defun ime--refresh ()
   "按副本重画段和 minibuffer 里的候选。"
   (when (overlayp ime--overlay) (delete-overlay ime--overlay))
-  (setq ime--overlay nil)
+  (when (overlayp ime--bar-overlay) (delete-overlay ime--bar-overlay))
+  (setq ime--overlay nil ime--bar-overlay nil)
+  (ime--settle-seg)
   (when ime--seg
     (let ((buf (plist-get ime--seg :buffer))
           (marker (plist-get ime--seg :marker)))
       (when (buffer-live-p buf)
         (with-current-buffer buf
           (setq ime--overlay (make-overlay marker marker buf))
-          (overlay-put ime--overlay 'before-string
-                       (ime--segment-string (plist-get ime--seg :state)))
-          (overlay-put ime--overlay 'priority 100)))))
+          (overlay-put ime--overlay 'priority 100)
+          (if (minibufferp)
+              (ime--draw-in-minibuffer nil)
+            (overlay-put ime--overlay 'before-string
+                         (ime--segment-string (plist-get ime--seg :state))))))))
   (ime--show-candidates)
   (when (fboundp 'ime--indicator) (ime--indicator)))
 
@@ -683,13 +755,12 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
     (when (>= cursor (length units)) (push "|" tokens))
     (substring-no-properties (string-join (nreverse tokens) " "))))
 
-(defun ime--candidates-string (state)
-  "候选条在 minibuffer 里的样子；候选条不显示时为 nil。"
+(defun ime--candidate-parts (state)
+  "候选条的各部分：(编码 候选 … 页码)；候选条不显示时为 nil。"
   (let ((bar (alist-get 'candidates state)))
     (when bar
       (let* ((items (append (alist-get 'items bar) nil))
              (hl (or (alist-get 'highlight bar) 0))
-             (vertical (equal (ime--conf 'barOrientation) "vertical"))
              (cands (cl-loop for item in items
                              for i from 0
                              collect (let ((s (format "%d.%s" (1+ i) (alist-get 'text item))))
@@ -698,9 +769,77 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
              (page (propertize (format "%d/%d" (1+ (or (alist-get 'page bar) 0)) pages)
                                'face 'ime-candidate-code-face))
              (code (propertize (format "[%s]" (ime--code-string state)) 'face 'ime-candidate-code-face)))
-        (if vertical
-            (string-join (append (list code) cands (list page)) "\n")
-          (concat code "  " (string-join cands " ") "  " page))))))
+        (append (list code) cands (list page))))))
+
+(defun ime--candidates-string (state)
+  "候选条在 echo area 里的样子；候选条不显示时为 nil。"
+  (let ((parts (ime--candidate-parts state)))
+    (cond
+     ((null parts) nil)
+     ((equal (ime--conf 'barOrientation) "vertical") (string-join parts "\n"))
+     (t (concat (car parts) "  " (string-join (butlast (cdr parts)) " ") "  " (car (last parts)))))))
+
+(defun ime--fit-line (parts column width)
+  "把候选条的各部分 PARTS 接在已经占了 COLUMN 列的一行后面，放不下 WIDTH 列就在两个候选之间换行。
+不靠窗口自己折行：ivy 的 minibuffer 不折行，长出来的部分会看不见。"
+  (let ((out "") (n (length parts)))
+    (cl-loop for part in parts
+             for i from 0
+             ;; 和 echo area 里一样：编码后面、页码前面空两格，候选之间空一格
+             for gap = (if (or (= i 0) (= i 1) (= i (1- n))) 2 1)
+             for w = (string-width part)
+             do (if (and (> column 0) (> (+ column gap w) width))
+                    (setq out (concat out "\n" part) column w)
+                  (setq out (concat out (make-string gap ?\s) part) column (+ column gap w))))
+    out))
+
+(defvar-local ime--mini-height nil "候选折行、放宽 `max-mini-window-height' 之前它的值。")
+
+(defun ime--allow-lines (n)
+  "候选折行多出 N 行时让 minibuffer 多长 N 行。
+ivy 把高度限死在它的列表那么高，不放宽的话 Emacs 会把最上面的提示文字滚出去。N 是 0 时还原。"
+  (when (or ime--mini-height (and (> n 0) (integerp max-mini-window-height)))
+    (unless ime--mini-height (setq ime--mini-height max-mini-window-height))
+    (setq-local max-mini-window-height (+ ime--mini-height n))
+    (when (= n 0) (setq ime--mini-height nil))))
+
+(defun ime--line-width (bol eol)
+  "BOL 到 EOL 这一行现在占几列，算上别的包画在行里的字（vertico 的“1/5”）。"
+  (apply #'+ (string-width (buffer-substring bol eol))
+         (cl-loop for o in (overlays-in bol (1+ eol))
+                  for s = (overlay-get o 'before-string)
+                  when (stringp s) collect (string-width s))))
+
+(defun ime--draw-in-minibuffer (parts)
+  "段在 minibuffer 里：把段画在光标处，候选 PARTS（nil 是不显示）画在输入那一行的末尾（2026-12-23 Lenic 定）。
+下面的列表不动。都用 after-string：vertico、icomplete 的列表也是同一个地方的 after-string，
+优先级高的才排在前面。返回画出来的候选。"
+  (when (overlayp ime--bar-overlay) (delete-overlay ime--bar-overlay))
+  (setq ime--bar-overlay nil)
+  (let* ((marker (plist-get ime--seg :marker))
+         (seg (ime--segment-string (plist-get ime--seg :state)))
+         (win (or (get-buffer-window (current-buffer) t) (minibuffer-window)))
+         (inhibit-field-text-motion t)
+         (eol (save-excursion (goto-char marker) (line-end-position)))
+         (bol (save-excursion (goto-char marker) (line-beginning-position)))
+         (bar (and parts
+                   (ime--fit-line parts
+                                  (+ (ime--line-width bol eol) (string-width seg))
+                                  (1- (window-width win))))))
+    (cond
+     ((= eol marker)
+      ;; 后面没有字：接在同一个 overlay 里，前后次序才是定的。光标在段尾时要有个字给它停，不然会跑到候选后面
+      (let ((rest (if (and bar (/= (aref bar 0) ?\n)) (copy-sequence bar) (concat " " bar))))
+        (unless (text-property-not-all 0 (length seg) 'cursor nil seg)
+          (put-text-property 0 1 'cursor 1 rest))
+        (setq seg (concat seg rest))))
+     (bar
+      (setq ime--bar-overlay (make-overlay eol eol))
+      (overlay-put ime--bar-overlay 'priority 100)
+      (overlay-put ime--bar-overlay 'after-string bar)))
+    (overlay-put ime--overlay 'after-string seg)
+    (ime--allow-lines (if bar (cl-count ?\n bar) 0))
+    bar))
 
 (defun ime--visible-bar ()
   "现在该显示的候选条（state 的 candidates）；没有候选，或者边打边出的还在等停顿时是 nil。"
@@ -743,10 +882,16 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
   (ime--show-candidates))
 
 (defun ime--show-candidates ()
-  "按副本在 echo area 显示或清掉候选。"
-  (let ((s (and (ime--visible-bar) (ime--candidates-string (plist-get ime--seg :state)))))
+  "按副本显示或清掉候选：段在 minibuffer 里时画在输入那一行后面，其余在 echo area。"
+  (let* ((inside (and (overlayp ime--overlay) (ime--seg-in-minibuffer-p)))
+         (parts (and (ime--visible-bar) (ime--candidate-parts (plist-get ime--seg :state))))
+         (s (and parts (not inside) (ime--candidates-string (plist-get ime--seg :state)))))
+    (when inside
+      (with-current-buffer (plist-get ime--seg :buffer)
+        (setq s (ime--draw-in-minibuffer parts))))
     (setq ime--bar-shown-at (and s (or ime--bar-shown-at (ime--now))))
     (cond
+     (inside (setq ime--shown-candidates s))
      (s
       (unless (equal s (current-message))
         (let ((message-log-max nil)) (message "%s" s)))
@@ -760,12 +905,14 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
   "每个命令之后：按键会清掉 echo area，有候选时画回来；光标离开 M-j 切中文的地方就不再算中文。"
   (when (and ime--zh-here (not (ime--zh-here-p)))
     (setq ime--zh-here nil))
+  (ime--settle-seg)
   (when (and ime--seg ime--shown-candidates)
     (ime--show-candidates)))
 
 (add-hook 'post-command-hook #'ime--post-command)
 (add-hook 'post-command-hook #'ime--watch-undo)
 (add-hook 'kill-buffer-hook #'ime--seg-buffer-killed)
+(add-hook 'minibuffer-exit-hook #'ime--seg-buffer-killed)
 (add-hook 'window-selection-change-functions #'ime--check-seg-buffer)
 (add-hook 'window-buffer-change-functions #'ime--check-seg-buffer)
 
@@ -838,6 +985,7 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
 
 (defun ime--back-to-seg ()
   "滚动会把光标带离段，接着按键时先回到段那里。"
+  (ime--settle-seg)
   (let ((marker (plist-get ime--seg :marker)))
     (when (and (eq (plist-get ime--seg :buffer) (current-buffer)) (/= (point) marker))
       (goto-char marker))))
@@ -985,29 +1133,40 @@ EV 里的位置是上屏前的，上屏的文字会把后面的字往后推，�
   "最近一次上屏的那段：plist :id :buffer :point（期望的光标）:size（期望的 buffer 大小）
 :length :deleted :at（上屏或上次退格的时间）。")
 
+(defun ime--undo-place (pos)
+  "POS 和 buffer 大小，用来认出“正好退格删了一个字”。
+minibuffer 里只看输入那一行，从提示文字后面算起：提示文字和下面的列表随时会变。"
+  (if (minibufferp)
+      (let ((start (minibuffer-prompt-end))
+            (inhibit-field-text-motion t))
+        (cons (- pos start) (- (save-excursion (goto-char pos) (line-end-position)) start)))
+    (cons pos (buffer-size))))
+
 (defun ime--start-undo-watch (id buf start len)
   (with-current-buffer buf
-    (setq ime--undo-watch (list :id id :buffer buf :point (+ start len) :size (buffer-size)
-                                :length len :deleted 0 :at (ime--now)))))
+    (pcase-let ((`(,point . ,size) (ime--undo-place (+ start len))))
+      (setq ime--undo-watch (list :id id :buffer buf :point point :size size
+                                  :length len :deleted 0 :at (ime--now))))))
 
 (defconst ime--backspace-events '(?\d backspace))
 
 (defun ime--watch-undo ()
   "每个命令之后：刚才是不是从上屏那段末尾退格删了一个字。"
-  (let ((w ime--undo-watch))
+  (let ((w ime--undo-watch)
+        (place (and ime--undo-watch (ime--undo-place (point)))))
     (when (and w (not (memq this-command '(ime-seg-key ime-seg-other))))
       (if (and (eq (current-buffer) (plist-get w :buffer))
                (memq last-command-event ime--backspace-events)
                (eq ime--link 'online)
                (<= (- (ime--now) (plist-get w :at)) (/ (ime--conf 'undoWindowMs) 1000.0))
                (< (plist-get w :deleted) (plist-get w :length))
-               (= (point) (1- (plist-get w :point)))
-               (= (buffer-size) (1- (plist-get w :size))))
+               (= (car place) (1- (plist-get w :point)))
+               (= (cdr place) (1- (plist-get w :size))))
           (let ((deleted (1+ (plist-get w :deleted))))
             (setq ime--undo-watch
                   (plist-put (plist-put (plist-put (plist-put w :deleted deleted)
-                                                   :point (point))
-                                        :size (buffer-size))
+                                                   :point (car place))
+                                        :size (cdr place))
                              :at (ime--now)))
             (ime--send `((type . "commit.undo") (segId . ,(plist-get w :id)) (deleted . ,deleted))))
         (setq ime--undo-watch nil)))))
@@ -1015,7 +1174,7 @@ EV 里的位置是上屏前的，上屏的文字会把后面的字往后推，�
 ;;;; 兜底：段所在的 buffer 关掉或不再显示、M-x ime-reset
 
 (defun ime--seg-buffer-killed ()
-  "段所在的 buffer 被关掉：段丢掉（在线时告诉服务端取消）。"
+  "段所在的 buffer 被关掉、所在的 minibuffer 退出：段丢掉（在线时告诉服务端取消）。"
   (when (and ime--seg (eq (plist-get ime--seg :buffer) (current-buffer)))
     (ime--abandon-seg 'no-restore)))
 
@@ -1080,14 +1239,19 @@ EV 里的位置是上屏前的，上屏的文字会把后面的字往后推，�
   "光标前是汉字或中文标点就是中文，行首（缩进以内）和其余地方是英文。
 数字和中文里也用半角的符号跳过，看它们前面：“有3”“六合彩-”后面接着是中文（和段里、macOS 一样，
 符号和 server/src/segment/punct.ts 的 HALF_WIDTH 一致）。逗号、句号、括号这些不跳过，后面是英文。"
-  (unless (<= (point) (save-excursion (back-to-indentation) (point)))
-    (save-excursion
-      (skip-chars-backward "-*#+=%&@|~0-9")
-      (let ((ch (char-before)))
-        (and ch (string-match-p "\\cc" (string ch)))))))
+  (ime--with-input
+    (unless (<= (point) (save-excursion (back-to-indentation) (point)))
+      (save-excursion
+        (skip-chars-backward "-*#+=%&@|~0-9")
+        (let ((ch (char-before)))
+          (and ch (string-match-p "\\cc" (string ch))))))))
 
 (defun ime--zh-here-p ()
-  (and ime--zh-here (eq (car ime--zh-here) (current-buffer)) (= (cdr ime--zh-here) (point))))
+  (and ime--zh-here (eq (car ime--zh-here) (current-buffer)) (= (cdr ime--zh-here) (ime--input-offset))))
+
+(defun ime--input-offset ()
+  "光标离能打字的地方的开头多远（minibuffer 里的提示文字会变长变短，不能记绝对位置）。"
+  (- (point) (if (minibufferp) (minibuffer-prompt-end) 0)))
 
 (defun ime--chinese-p ()
   "现在在光标处打字母会不会开一段中文。"
@@ -1125,7 +1289,7 @@ EV 里的位置是上屏前的，上屏的文字会把后面的字往后推，�
 不管光标前是不是汉字（不然行首、空格后面切了也还是蓝的）。"
   (if (ime--chinese-p)
       (setq ime--lang 'en ime--zh-here nil)
-    (setq ime--lang 'zh ime--zh-here (cons (current-buffer) (point))))
+    (setq ime--lang 'zh ime--zh-here (cons (current-buffer) (ime--input-offset))))
   (message "ime: %s" (if (ime--chinese-p) "中文" "英文"))
   (ime--indicator))
 
@@ -1209,23 +1373,24 @@ EV 里的位置是上屏前的，上屏的文字会把后面的字往后推，�
 左边紧挨着一个英文标点时一起转。光标紧挨着英文标点、没有字母时只转这个标点。
 这段字母里有大写字母时是英文单词，不转换。
 返回 (起点 终点 英文)，终点是光标（跳过的空白也一起换掉）；没有要转的返回 nil，太长返回 `too-long'。"
-  (save-excursion
-    (let ((end (point)) code-end beg)
-      (skip-chars-backward " \t")
-      (setq code-end (point))
-      (skip-chars-backward "a-zA-Z;")
-      ;; 分号只能是音节的第二个键：开头的分号不算编码，是普通的标点
-      (while (and (< (point) code-end) (eql (char-after) ?\;)) (forward-char 1))
-      (setq beg (point))
-      (when (and (if (= beg code-end)
-                     (= code-end end)   ; 没有字母：标点要紧挨着光标
-                   (let ((case-fold-search nil))
-                     (not (string-match-p "[A-Z]" (buffer-substring-no-properties beg code-end)))))
-                 (progn (when (ime--convertible-punct-p beg) (setq beg (1- beg)))
-                        (< beg code-end)))
-        (if (> (- code-end beg) ime--convert-max)
-            'too-long
-          (list beg end (buffer-substring-no-properties beg code-end)))))))
+  (ime--with-input
+    (save-excursion
+      (let ((end (point)) code-end beg)
+        (skip-chars-backward " \t")
+        (setq code-end (point))
+        (skip-chars-backward "a-zA-Z;")
+        ;; 分号只能是音节的第二个键：开头的分号不算编码，是普通的标点
+        (while (and (< (point) code-end) (eql (char-after) ?\;)) (forward-char 1))
+        (setq beg (point))
+        (when (and (if (= beg code-end)
+                       (= code-end end)   ; 没有字母：标点要紧挨着光标
+                     (let ((case-fold-search nil))
+                       (not (string-match-p "[A-Z]" (buffer-substring-no-properties beg code-end)))))
+                   (progn (when (ime--convertible-punct-p beg) (setq beg (1- beg)))
+                          (< beg code-end)))
+          (if (> (- code-end beg) ime--convert-max)
+              'too-long
+            (list beg end (buffer-substring-no-properties beg code-end))))))))
 
 ;;;###autoload
 (defun ime-switch ()
