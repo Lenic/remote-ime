@@ -91,7 +91,7 @@ export async function syncOnce({ store, devices, s3, sealer, save, log, ...deps 
       store.putPeers([{ id: o.id, etag: file.etag, data: await sealer.open(o.key, file.body) }]);
     } catch (err) {
       if (!(err instanceof SealError || err instanceof TypeError)) throw err;
-      problems.push(`“${have.get(o.id)?.name || '另一台电脑'}”学到的词读不了（${err instanceof SealError ? '口令和这台不同' : err.message}）`);
+      problems.push(`“${have.get(o.id)?.name || '另一台电脑'}”学到的词读不了（${err instanceof TypeError ? err.message : '口令和这台不同'}）`);
     }
   }
 
