@@ -89,7 +89,7 @@ describe('命令行模拟客户端', () => {
       assert.equal(c.seg!.state.candidates, null);
       await press(c, 'C-g', '2');
       assert.equal(view(c), '你2|');
-      await press(c, ...keys('wo'));
+      await press(c, ...keys('xi'));
       assert.ok(c.seg!.state.candidates);
       await press(c, 'C-g', 'C-g');
       assert.equal(c.seg, null);
