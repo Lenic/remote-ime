@@ -65,9 +65,17 @@ describe('出在哪', () => {
     assert.deepEqual(emojiOfPages(t).filter(Boolean), ['🏔️'], '词里的单字不算');
   });
 
-  test('候选里的单字、往后猜的词、词中间的字都不出 emoji', () => {
-    assert.ok(cands(seg('fz'))!.includes('飞'));
-    assert.deepEqual(emojiOfPages(seg('fz')).filter(Boolean), []);
+  test('候选里的单字的 emoji 从第二页起才放', () => {
+    const { deps } = make();
+    const t = new Segment({ ...deps, emoji: (w) => (w === '细' ? ['🪡'] : []) });
+    type(t, 'xi');
+    assert.deepEqual(emojiOfPages(t), [undefined, '🪡']);
+    op(t, 'pagePrev', 'pageNext');
+    pick(t, '🪡');
+    assert.equal(view(t), '🪡|');
+  });
+
+  test('往后猜的词、词中间的字不出 emoji', () => {
     assert.ok(cands(seg('tm'))!.includes('天气'));
     assert.deepEqual(emojiOfPages(seg('tm')).filter(Boolean), []);
     const s = seg('kafz');

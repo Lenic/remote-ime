@@ -875,11 +875,11 @@ export class Segment {
   }
 
   /**
-   * 能出的 emoji，好的在前：先是显示着的文字里挨着光标的那几个字的，长的在前（生日快乐 → 快乐），不管分词怎么切
+   * 每页放哪个 emoji，好的在前：先是显示着的文字里挨着光标的那几个字的，长的在前（生日快乐 → 快乐），不管分词怎么切
    * （“喝咖啡”是一个词，也出 ☕）；单字只有自己是一个词时才算（“关心”不出 ❤️）。再是候选里的词的；
-   * 候选里的单字和往后猜的词不出，不然打几个音节就冒一个不相干的（架构 4.3）。
+   * 候选里的单字的从第二页起才放，不然第一页打几个音节就冒一个不相干的；往后猜的词不出（架构 4.3）。
    */
-  private emojiFor(L: Layout, run: Run, found: readonly Candidate[]): EmojiCandidate[] {
+  private emojiFor(L: Layout, run: Run, found: readonly Candidate[]): (EmojiCandidate | undefined)[] {
     const emoji = this.deps.emoji;
     if (!emoji || !this.opts.emojiCandidates) return [];
     const out = new Map<string, EmojiCandidate>();
@@ -901,14 +901,17 @@ export class Segment {
     } else {
       for (let e = run.end; e > at; e--) shown(at, e);
     }
-    for (const c of found) if (c.kind === 'word' || c.kind === 'longest') add(c.text, run.start + c.start, run.start + c.end);
-    return [...out.values()];
+    const from = (c: Candidate) => add(c.text, run.start + c.start, run.start + c.end);
+    for (const c of found) if (c.kind === 'word' || c.kind === 'longest') from(c);
+    const first = out.size > 0;
+    for (const c of found) if (c.kind === 'char') from(c);
+    return first ? [...out.values()] : [undefined, ...out.values()];
   }
 
   /** 每页最后放一个 emoji，占掉一个单字的位置；页不够多时剩下的不出。一个候选都没有时 emoji 自己一页。 */
-  private withEmoji(found: readonly Candidate[], emoji: readonly EmojiCandidate[]): ChineseCandidate[][] {
-    const pages: ChineseCandidate[][] = paginate(found, this.opts.perPage, emoji.length);
-    if (!pages.length && emoji.length) pages.push([]);
+  private withEmoji(found: readonly Candidate[], emoji: readonly (EmojiCandidate | undefined)[]): ChineseCandidate[][] {
+    const pages: ChineseCandidate[][] = paginate(found, this.opts.perPage, (p) => !!emoji[p]);
+    if (!pages.length && emoji[0]) pages.push([]);
     return pages.map((p, i) => (emoji[i] ? [...p, emoji[i]] : p));
   }
 
