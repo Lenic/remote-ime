@@ -1,7 +1,7 @@
 // 客户端和服务端之间的协议（docs/architecture.md 第 3 节）：WebSocket，一帧一条 JSON 消息，协议主版本 2。
 //
 // 通用约定：
-//   - 客户端发的每条消息带 type 和递增的 seq，服务端的回复原样带回 seq；服务端主动推的 config 不带 seq
+//   - 客户端发的每条消息带 type 和递增的 seq，服务端的回复原样带回 seq；服务端主动推的 config、app.lang 不带 seq
 //   - 只加字段、不改已有字段的含义；收到不认识的字段就忽略
 //   - 单条消息上限 64 KB，超过就断开连接
 //
@@ -110,6 +110,8 @@ export interface AppFocusMsg {
   seq: number;
   /** 应用标识：macOS 是 bundle id */
   app: string;
+  /** 应用的名字，设置页里显示用；旧客户端不带 */
+  name?: string;
   /** 浏览器才有：现在这个网页的域名，问的是这个网站的状态；不在哪个网站上（地址栏、新标签页）时是空串 */
   site?: string;
 }
@@ -190,9 +192,13 @@ export interface SegCancelledMsg {
   segId: string;
 }
 
+/**
+ * 一个应用现在该是中文还是英文。回 app.focus 时带 seq；设置页改了前台这个应用的设置时服务端主动推，不带 seq
+ * （2026-12-23 加；旧客户端收到不带 seq 的就不管，下次切进这个应用时才用上新的）。
+ */
 export interface AppLangOutMsg {
   type: 'app.lang';
-  seq: number;
+  seq?: number;
   app: string;
   /** 问的是哪个网站，原样带回 */
   site?: string;
@@ -353,9 +359,10 @@ export function parseClientMessage(raw: string): ClientMessage {
     case 'app.lang':
       if (typeof v.app !== 'string' || !v.app || v.app.length > 256) bad('app 应是 1 到 256 个字符的字符串');
       // 不在哪个网站上（空串）时没有状态可记，所以只有 app.focus 能带
-      if (v.site !== undefined && !(v.site === '' && v.type === 'app.focus') && (typeof v.site !== 'string' || !/^[^\s/]{1,253}$/.test(v.site))) {
+      if (v.site !== undefined && !(v.site === '' && v.type === 'app.focus') && !isSite(v.site)) {
         bad('site 应是域名');
       }
+      if (v.type === 'app.focus' && v.name !== undefined && (typeof v.name !== 'string' || v.name.length > 256)) bad('name 应是 256 个字符以内的字符串');
       if (v.type === 'app.lang' && !isLang(v.lang)) bad("lang 应是 'zh' 或 'en'");
       break;
     case 'ping':
@@ -369,6 +376,9 @@ export function parseClientMessage(raw: string): ClientMessage {
   }
   return v as unknown as ClientMessage;
 }
+
+/** 像不像一个域名（只挡掉带路径、空白的，不管它存不存在）。 */
+export const isSite = (v: unknown): v is string => typeof v === 'string' && /^[^\s/]{1,253}$/.test(v);
 
 /** 只取 SegmentResume 用到的字段（seg.resume 里别的字段不传进段状态机）。 */
 export function resumeOf(m: SegResumeMsg): SegmentResume {

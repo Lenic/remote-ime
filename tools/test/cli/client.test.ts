@@ -620,6 +620,13 @@ describe('命令行模拟客户端', () => {
       assert.equal(c.mode, 'zh'); // 记住了上次的中文
       assert.equal(c.doc, '你好');
       await logged(c, new RegExp(`前台应用 ${a.replace(/\./g, '\\.')} → 进入时中文`));
+      const web = `http://127.0.0.1:${server.port}`;
+      const post = (method: string, path: string, body: object, headers = {}) =>
+        fetch(web + path, { method, headers: { origin: web, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+      const cookie = (await post('POST', '/api/session', { password: PASSWORD })).headers.getSetCookie()[0]!.split(';')[0]!;
+      assert.equal((await post('PATCH', '/api/apps', { id: a, mode: 'en' }, { cookie })).status, 200);
+      await until(() => c.mode === 'en'); // 设置页改了前台应用的设置：马上跟着变
+      await logged(c, /设置页改了 .* → 现在英文/);
     } finally {
       c.stop();
     }

@@ -6,6 +6,7 @@
 //   value   现在的值
 //   initial 默认值；和现在的值不同时，旁边出现“恢复默认”
 //   onSave  存新值的函数，返回 Promise；存失败时抛错，这一行把原因显示出来
+//   extra   排在最右边的别的按钮（比如“删除”），可以没有
 
 import { html, useEffect, useLayoutEffect, useRef, useState } from '../vendor/preact-htm.js';
 
@@ -15,7 +16,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
  * 一行的外壳，所有控件共用：名字、说明、恢复默认、“已保存”和出错的原因。
  * children 是一个函数：收到 save(新值)，返回右边的控件。
  */
-function Row({ label, hint, value, initial, onSave, children }) {
+function Row({ label, hint, value, initial, onSave, extra, children }) {
   const [state, setState] = useState({ kind: 'idle' });
   const timer = useRef(0);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -43,10 +44,14 @@ function Row({ label, hint, value, initial, onSave, children }) {
         <span class="saved" role="status">${state.kind === 'saved' && '已保存'}</span>
         ${!same(value, initial) && html`<button class="plain" onClick=${() => save(initial)}>恢复默认</button>`}
         ${children(save)}
+        ${extra}
       </div>
     </div>
   `;
 }
+
+/** 列表里的一行，或者往列表里加一个：值是整个列表，右边的控件自己给。 */
+export const ListRow = Row;
 
 /** 开关。 */
 export function Toggle(props) {

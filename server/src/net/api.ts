@@ -4,17 +4,24 @@
 //   DELETE /api/session                退出
 //   GET    /api/config                 { config, defaults, limits, server }
 //   PATCH  /api/config   局部配置       改几项，存进 user.db 并推给所有客户端；回 { config }
+//   GET    /api/apps                   { apps, terminals }：记过的应用，自带的终端名单（bundle id → 名字）
+//   PATCH  /api/apps     { id, mode }  改一个应用进入时的中英设置；回 { app }
+//   DELETE /api/apps     { id }        忘掉一个应用
+//   GET    /api/sites                  { sites }：浏览器里切换过中英的网站，id 是域名
+//   PATCH  /api/sites    { id, mode }  改一个网站的，和应用一样
+//   DELETE /api/sites    { id }        忘掉一个网站；{ all: true } 忘掉全部
 //
-// 出错回 { error: 中文说明 }：401 没登录或密码不对，400 值不合法，403 不是设置页发来的，429 密码输错太多次。
+// 出错回 { error: 中文说明 }：401 没登录或密码不对，400 值不合法，403 不是设置页发来的，404 没有这个应用，429 密码输错太多次。
 // 日志只记登录和改了哪几项，不记密码和值。
 
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
-import type { UserStore } from '../learn/store.ts';
+import { APP_MODES, type AppMode, type UserStore } from '../learn/store.ts';
 import { checkPassword, type Lockout } from './auth.ts';
-import { CONFIG_LIMITS, DEFAULT_CONFIG, KeyConflictError, type ConfigPatch, type ConfigStore } from './config.ts';
+import { BUILTIN_TERMINALS, CONFIG_LIMITS, DEFAULT_CONFIG, KeyConflictError, type ConfigPatch, type ConfigStore } from './config.ts';
 import { checkSameOrigin } from './origin.ts';
+import { isSite } from './protocol.ts';
 
 export const API_PREFIX = '/api/';
 
@@ -60,6 +67,8 @@ export class WebSessions {
 export interface ApiDeps {
   store: UserStore;
   config: ConfigStore;
+  /** 改了或删了一个应用、一个网站的设置：告诉它正在前台的客户端 */
+  changed: (what: { app: string } | { site: string }) => void;
   /** 和 WebSocket 登录共用一份：两边加起来输错太多次就锁 */
   lockout: Lockout;
   sessions: WebSessions;
@@ -138,7 +147,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, deps:
 }
 
 async function route(what: string, req: IncomingMessage, res: ServerResponse, deps: ApiDeps): Promise<void> {
-  const { config, sessions, log } = deps;
+  const { config, sessions, store, log } = deps;
 
   if (what === 'POST /api/session') {
     const { password } = await readJson(req);
@@ -161,9 +170,55 @@ async function route(what: string, req: IncomingMessage, res: ServerResponse, de
       log(`设置页改了配置：${Object.keys(patch).join('、')}`);
       return send(res, 200, { config: next });
     }
+    case 'GET /api/apps':
+      return send(res, 200, { apps: store.apps(), terminals: BUILTIN_TERMINALS });
+    case 'PATCH /api/apps': {
+      const { id, mode } = await readJson(req);
+      const row = typeof id === 'string' ? store.app(id) : undefined;
+      if (!row) throw new HttpError(404, '没有记过这个应用，可能已经在别处删掉了');
+      const app = { ...row, mode: checkMode(mode) };
+      store.putApp(app);
+      deps.changed({ app: app.id });
+      log('设置页改了一个应用的中英设置');
+      return send(res, 200, { app });
+    }
+    case 'DELETE /api/apps': {
+      const { id } = await readJson(req);
+      if (typeof id !== 'string') throw new HttpError(400, 'id 应是字符串');
+      store.deleteApp(id);
+      deps.changed({ app: id });
+      log('设置页删了一个应用的记录');
+      return send(res, 200, {});
+    }
+    case 'GET /api/sites':
+      return send(res, 200, { sites: store.sites() });
+    case 'PATCH /api/sites': {
+      const { id, mode } = await readJson(req);
+      if (!isSite(id)) throw new HttpError(400, 'id 应是域名');
+      store.setSiteMode(id, checkMode(mode));
+      deps.changed({ site: id });
+      log('设置页改了一个网站的中英设置');
+      return send(res, 200, {});
+    }
+    case 'DELETE /api/sites': {
+      const { id, all } = await readJson(req);
+      if (all !== true && !isSite(id)) throw new HttpError(400, '要给 id（域名），或者 all: true');
+      const ids = all === true ? store.sites().map((r) => r.id) : [id as string];
+      for (const site of ids) {
+        store.deleteSite(site);
+        deps.changed({ site });
+      }
+      log(all === true ? '设置页删掉了全部网站的记录' : '设置页删了一个网站的记录');
+      return send(res, 200, {});
+    }
     default:
       throw new HttpError(404, '没有这个接口');
   }
+}
+
+function checkMode(mode: unknown): AppMode {
+  if (!(APP_MODES as readonly unknown[]).includes(mode)) throw new HttpError(400, `mode 应是 ${APP_MODES.join('、')} 之一`);
+  return mode as AppMode;
 }
 
 /** 核对密码；不对就抛错，错太多次锁住这个来源。 */

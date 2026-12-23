@@ -5,7 +5,7 @@ import { describe, test } from 'node:test';
 
 import { UserStore } from '../../src/learn/store.ts';
 import {
-  checkConfig, checkPassword, ConfigStore, DEFAULT_CONFIG, DEFAULT_KEYMAP, hashPassword, hasPassword, Lockout,
+  checkConfig, checkPassword, ConfigStore, DEFAULT_CONFIG, DEFAULT_KEYMAP, DEFAULT_PANEL_APPS, hashPassword, hasPassword, Lockout,
   parseClientMessage, ProtocolError, resumeOf, setPassword, verifyPassword, type Config, type SegResumeMsg,
 } from '../../src/net/index.ts';
 
@@ -60,6 +60,7 @@ describe('协议消息', () => {
     rejects({ type: 'hello', seq: 1, version: 2, client: {}, password: 'x' }, 'bad_message', /client/);
     rejects({ type: 'commit.undo', seq: 1, segId: 'a' }, 'bad_message', /deleted/);
     rejects({ type: 'app.focus', seq: 1, app: '' }, 'bad_message', /app/);
+    rejects({ type: 'app.focus', seq: 1, app: 'x', name: 3 }, 'bad_message', /name/);
     rejects({ type: 'app.lang', seq: 1, app: 'x', site: '', lang: 'zh' }, 'bad_message', /site/);
     rejects({ type: 'app.lang', seq: 1, app: 'x', site: 'https://a.com/b', lang: 'zh' }, 'bad_message', /site/);
     rejects({ type: 'app.lang', seq: 1, app: 'x', site: 'a.com' }, 'bad_message', /lang/);
@@ -154,6 +155,34 @@ describe('配置', () => {
     assert.deepEqual(c.keymap.left, ['<left>']);
     assert.deepEqual(c.keymap.undoLock, ['C-g', '<escape>']);
     assert.deepEqual(c.keymap.toggleLang, ['M-j']); // 段里切换中英；macOS 另外认单按 Shift
+  });
+
+  test('终端名单只存增减：以后自带的名单加了新的，改过名单的人也有', () => {
+    const store = new UserStore(':memory:');
+    const stored = () => JSON.parse(store.setting('config') ?? '{}').panelApps;
+    const cs = new ConfigStore(store);
+    const without = DEFAULT_PANEL_APPS.filter((a) => a !== 'com.apple.Terminal');
+    cs.set({ panelApps: ['com.example.term', ...without, 'com.example.term'] });
+    assert.deepEqual(stored(), { added: ['com.example.term'], removed: ['com.apple.Terminal'] });
+    assert.deepEqual(cs.get().panelApps, [...without, 'com.example.term'], '自带的在前，不重复');
+    cs.set({ perPage: 6 }); // 改别的项不影响
+    assert.deepEqual(new ConfigStore(store).get().panelApps, [...without, 'com.example.term'], '重开后一样');
+    // 名单里少存了一个自带的（相当于我们后来加进去的）：照样有
+    store.setSetting('config', JSON.stringify({ panelApps: { added: ['com.example.term'], removed: [] } }));
+    assert.deepEqual(new ConfigStore(store).get().panelApps, [...DEFAULT_PANEL_APPS, 'com.example.term']);
+    // 加回来、移走以后和默认一样，就不存了
+    cs.set({ perPage: 5, panelApps: [...without, 'com.apple.Terminal'] });
+    assert.equal(store.setting('config'), undefined);
+
+    // 旧版存的整份名单：打开时换成增减
+    store.setSetting('config', JSON.stringify({ perPage: 7, panelApps: [...without, 'com.example.term'] }));
+    assert.deepEqual(new ConfigStore(store).get().panelApps, [...without, 'com.example.term']);
+    assert.deepEqual(stored(), { added: ['com.example.term'], removed: ['com.apple.Terminal'] });
+    assert.equal(JSON.parse(store.setting('config')!).perPage, 7);
+    // 存坏了就用默认的
+    store.setSetting('config', JSON.stringify({ panelApps: { added: [3], removed: [] } }));
+    assert.deepEqual(new ConfigStore(store).get().panelApps, DEFAULT_PANEL_APPS);
+    store.close();
   });
 
   test('改配置：检查、只存和默认不同的项、推给订阅者；重开后还在', () => {

@@ -39,6 +39,8 @@ export class Session {
   private readonly now: () => number;
   private readonly segs = new Map<string, Segment>();
   private app = '';
+  /** 浏览器里现在的网站；不是浏览器时没有 */
+  private site: string | undefined;
   private readonly lastCommits = new Map<string, { text: string; at: number }>();
   private lastLearn: { segId: string; receipt: LearnReceipt } | null = null;
 
@@ -112,19 +114,20 @@ export class Session {
       }
       case 'app.focus':
         this.app = msg.app;
+        this.site = msg.site;
         if (msg.site !== undefined) {
           // 浏览器自己不存状态；以前按应用记下的那一行用不着了
           core.store.deleteApp(msg.app);
           return { type: 'app.lang', seq: msg.seq, app: msg.app, site: msg.site, lang: this.siteLang(msg.site) };
         }
+        this.remember(msg.app, msg.name);
         return { type: 'app.lang', seq: msg.seq, app: msg.app, lang: this.enterLang(msg.app) };
       case 'app.lang': {
         if (msg.site !== undefined) {
           core.store.setSiteLang(msg.site, msg.lang);
           return { type: 'ack', seq: msg.seq };
         }
-        const row = core.store.app(msg.app);
-        core.store.putApp({ id: msg.app, mode: row?.mode ?? 'last', last: msg.lang });
+        core.store.putApp({ id: msg.app, mode: 'last', ...core.store.app(msg.app), last: msg.lang });
         return { type: 'ack', seq: msg.seq };
       }
       case 'query': {
@@ -134,13 +137,27 @@ export class Session {
     }
   }
 
+  /** 设置页改了一个应用的设置：它正在前台，就回要推给客户端的消息（不带 seq），不用等下次切换应用。 */
+  appChanged(app: string): ServerMessage | null {
+    return app === this.app && this.site === undefined ? { type: 'app.lang', app, lang: this.enterLang(app) } : null;
+  }
+
+  /** 和 appChanged 一样，改的是一个网站。 */
+  siteChanged(site: string): ServerMessage | null {
+    return site === this.site ? { type: 'app.lang', app: this.app, site, lang: this.siteLang(site) } : null;
+  }
+
+  /** 记下用过这个应用（设置页的列表从这里来）；名字变了（换了系统语言）跟着改。 */
+  private remember(app: string, name: string | undefined): void {
+    const { store } = this.deps.core;
+    const row = store.app(app);
+    if (!row || (name && name !== row.name)) store.putApp({ id: app, mode: 'last', last: null, ...row, ...(name ? { name } : {}) });
+  }
+
   /** 进入一个应用时的中英状态：按这个应用的设置；记住上次状态而又没记过时是英文（需求、架构 6.1）。 */
   private enterLang(app: string): Lang {
     const row = this.deps.core.store.app(app);
-    if (!row) {
-      this.deps.core.store.putApp({ id: app, mode: 'last', last: null });
-      return 'en';
-    }
+    if (!row) return 'en';
     if (row.mode === 'zh' || row.mode === 'en') return row.mode;
     return row.last ?? 'en';
   }

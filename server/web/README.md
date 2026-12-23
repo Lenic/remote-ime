@@ -6,7 +6,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 状态 | 现行：候选条；设置页的登录和配置 |
+| 状态 | 现行：候选条；设置页的登录、配置、应用、网站和终端 |
 | 本文职责 | 网页的文件怎么分、浏览器怎么加载、怎么改 |
 | 细节去向 | 设置页的接口和设计选择见[架构方案](../../docs/architecture.md) 3.3，安全见 7.1 |
 
@@ -18,6 +18,7 @@
 | 2026-12-22 | 设置页的登录和配置：写明不打包怎么加载、怎么改 |
 | 2026-12-23 | 候选条的皮肤：加第 5 节 |
 | 2026-12-23 | 候选条的文件改成服务端启动时读好，“简洁”并进 `bar.html`：改第 4、5 节 |
+| 2026-12-23 | 设置页加应用、网站的中英状态和终端名单（`apps.js`） |
 
 ## 目录
 
@@ -34,9 +35,10 @@ server/web/
 ├── settings.html      设置页的外壳：标题、样式、一行 <script type="module">
 ├── settings/
 │   ├── app.js         入口：没登录显示登录框，登录了显示配置
-│   ├── api.js         和服务端说话：登录、退出、读配置、改配置
+│   ├── api.js         和服务端说话：登录、退出、读改配置、应用和网站
 │   ├── login.js       登录框
 │   ├── config.js      配置页：有哪些配置、怎么分组、怎么说明
+│   ├── apps.js        应用和网站的中英状态、终端名单
 │   ├── fields.js      输入控件：开关、几选一、多选、文字、数字
 │   └── style.css      样式，深色模式换一套颜色
 ├── bar.html           候选条，里面带着“简洁”皮肤
@@ -55,8 +57,8 @@ server/web/
 打开 `http://127.0.0.1:17321/web/settings.html` 后：
 
 1. 浏览器读到 `<script type="module" src="settings/app.js">`，去取 `app.js`。
-2. `app.js` 开头 `import` 了 `../vendor/preact-htm.js`、`./api.js`、`./config.js`、`./login.js`，浏览器接着去取，取到的文件里再有 `import` 就再取，每个文件只取一次。
-3. 全取到了才开始执行，最后一行 `render(…, document.body)` 把页面画出来。
+2. `app.js` 开头 `import` 了 `../vendor/preact-htm.js`、`./api.js`、`./apps.js`、`./config.js`、`./login.js`，浏览器接着去取，取到的文件里再有 `import` 就再取，每个文件只取一次。
+3. 全取到了才开始执行，最后两行去掉 `settings.html` 里那句“没有加载完整”，再用 `render(…, document.body)` 把页面画出来。
 
 **`vendor/preact-htm.js` 在哪**：仓库里没有这个文件。它是 npm 的 `htm` 包里现成的 `preact/standalone.module.js`，Preact、它的 hooks 和 htm 合在一起，13 KB。`pnpm install` 装好后，服务端（`server/src/net/web.ts`）把这个地址对应到 `node_modules` 里的那个文件。不从外面的 CDN 取，断网也能用。
 
@@ -64,11 +66,11 @@ server/web/
 
 - **写错属性名没人提醒**：模板是字符串，TypeScript 查不到里面。所以有一个测试用真的 Chrome 把页面点一遍（`server/test/web/settings-page.test.ts`）。
 - **Preact 的版本跟着 `htm` 包走**：合在里面的是 2022 年发 `htm` 3.1.1 时的 Preact 10，不能单独升级。这个页面只用到 `useState`、`useEffect`、`useLayoutEffect`、`useRef`，够用；哪天要用新功能，再单独装 `preact`，在 `settings.html` 里加一段 `<script type="importmap">` 告诉浏览器包名对应哪个地址（内容安全策略也要放行这一段）。
-- **文件多了会慢**：每个文件一次请求。现在一共 8 个，又在本机，感觉不到。
+- **文件多了会慢**：每个文件一次请求。现在一共 9 个，又在本机，感觉不到。
 
 ## 3. 怎么改设置页
 
-改完存盘，刷新浏览器就能看到，不用重启服务端（服务端每次请求都重读文件）。出错了看浏览器的控制台，行号就是源文件的行号。
+改完存盘，刷新浏览器就能看到，不用重启服务端（服务端每次请求都重读文件）。出错了看浏览器的控制台，行号就是源文件的行号。更新代码以后要重启服务端：旧的服务端会发出新页面，却没有新页面要的文件和接口，这时页面上会写着要重启。
 
 - **改说明文字、换顺序、挪分组**：只改 `settings/config.js`。
 - **加一项已有类型的配置**：先在 `server/src/net/config.ts` 加默认值和检查（这个要重启服务端），再在 `settings/config.js` 里加一个控件，例如：

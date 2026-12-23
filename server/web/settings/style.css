@@ -60,20 +60,25 @@ section, details, .login {
   border-radius: 12px;
 }
 summary { cursor: pointer; font-weight: 600; }
+/* 卡片里的折叠栏：和上下的行一样，不再套一层卡片 */
+section details { margin: 0; padding: .7rem 0 0; background: none; border: 0; border-top: 1px solid var(--line); border-radius: 0; }
+section summary { font-weight: inherit; color: var(--muted); }
 
 /* 一行设置 */
 .row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem 1.5rem; padding: .7rem 0; }
 .row + .row { border-top: 1px solid var(--line); }
-.about { flex: 1 1 14rem; }
+.about { flex: 1 1 14rem; overflow-wrap: anywhere; }
 .control { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: .4rem .6rem; margin-left: auto; }
 .hint { color: var(--muted); font-size: .85rem; }
 .unit { color: var(--muted); }
 .saved { color: var(--ok); font-size: .85rem; }
 .error { color: var(--error); font-size: .9rem; }
 
+.actions { display: flex; justify-content: flex-end; gap: .6rem; margin: .5rem 0 0; }
+
 /* 控件 */
-input, button { font: inherit; color: inherit; }
-input[type="text"], input[type="password"] {
+input, button, select { font: inherit; color: inherit; }
+input[type="text"], input[type="password"], select {
   padding: .3rem .55rem;
   background: var(--field);
   border: 1px solid var(--field-line);
@@ -87,6 +92,7 @@ button {
   border-radius: 7px;
   cursor: pointer;
 }
+select { max-width: 14rem; }
 button:disabled { opacity: .6; cursor: default; }
 button.plain { padding: .15rem .3rem; background: none; color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -116,6 +122,10 @@ input[role="switch"]::before {
 }
 input[role="switch"]:checked { background: var(--accent); }
 input[role="switch"]:checked::before { translate: 1.1rem; }
+
+/* 页面没加载完整时的提示：等两秒再出，正常打开时看不到 */
+.stuck { animation: appear 0s 2s both; }
+@keyframes appear { from { visibility: hidden; } to { visibility: visible; } }
 
 /* 登录框 */
 .login { display: grid; gap: 1rem; max-width: 22rem; margin: 12vh auto 0; padding: 1.5rem; }

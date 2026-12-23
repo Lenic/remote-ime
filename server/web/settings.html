@@ -12,5 +12,8 @@
 -->
 <script type="module" src="settings/app.js"></script>
 </head>
-<body></body>
+<body>
+<!-- 页面能跑起来时 app.js 会去掉这一句。过了两秒还在，说明有文件没取到（style.css 里 .stuck） -->
+<p class="stuck">页面没有加载完整。多半是更新了代码，服务端还没有重启：重启 <code>pnpm server</code>，再刷新这一页。</p>
+</body>
 </html>

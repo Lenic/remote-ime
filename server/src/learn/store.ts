@@ -30,7 +30,8 @@ function ownerOnly(path: string, mode: number): void {
 export const USERDB_SCHEMA_VERSION = 2;
 
 /** 每个应用进入时的中英设置：记住上次（默认）、默认中文、默认英文（docs/architecture.md 6.1）。 */
-export type AppMode = 'last' | 'zh' | 'en';
+export const APP_MODES = ['last', 'zh', 'en'] as const;
+export type AppMode = (typeof APP_MODES)[number];
 
 /** app 表里的一行；site 表也一样，id 是域名。 */
 export interface AppRow {
@@ -39,6 +40,8 @@ export interface AppRow {
   mode: AppMode;
   /** 上次的中英状态，没记过是 null */
   last: 'zh' | 'en' | null;
+  /** 应用的名字，给设置页看；客户端没报过就没有 */
+  name?: string;
 }
 
 /** 用户词表里的一行：学到的词频，或者自造词。 */
@@ -119,9 +122,12 @@ export class UserStore {
           PRIMARY KEY (prev, next)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS hidden (pinyin TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (pinyin, text)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS app (id TEXT PRIMARY KEY, mode TEXT NOT NULL, last TEXT) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS app (id TEXT PRIMARY KEY, mode TEXT NOT NULL, last TEXT, name TEXT) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS site (id TEXT PRIMARY KEY, mode TEXT NOT NULL, last TEXT) WITHOUT ROWID;
       `);
+      // name 是 2026-12-23 加的一列。旧版服务端读写时不管它，所以不用改版本号，退回旧版也打得开
+      const columns = this.db.prepare('PRAGMA table_info(app)').all() as { name: string }[];
+      if (!columns.some((c) => c.name === 'name')) this.db.exec('ALTER TABLE app ADD COLUMN name TEXT');
       const v = this.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string } | undefined;
       if (!v) this.db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', ?)").run(String(USERDB_SCHEMA_VERSION));
       else if (v.value === '1') {
@@ -349,19 +355,15 @@ export class UserStore {
   }
 
   private modeRow(table: 'app' | 'site', id: string): AppRow | undefined {
-    const r = this.db.prepare(`SELECT id, mode, last FROM ${table} WHERE id = ?`).get(id) as { id: string; mode: string; last: string | null } | undefined;
+    const r = this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as { id: string; mode: string; last: string | null; name?: string | null } | undefined;
     if (!r) return undefined;
     const mode: AppMode = r.mode === 'zh' || r.mode === 'en' ? r.mode : 'last';
-    return { id: r.id, mode, last: r.last === 'zh' || r.last === 'en' ? r.last : null };
+    return { id: r.id, mode, last: r.last === 'zh' || r.last === 'en' ? r.last : null, ...(r.name ? { name: r.name } : {}) };
   }
 
   /** 记过的全部应用，按标识排（设置页用）。 */
   apps(): AppRow[] {
     return (this.db.prepare('SELECT id FROM app ORDER BY id').all() as { id: string }[]).map((r) => this.app(r.id)!);
-  }
-
-  deleteApp(id: string): void {
-    this.db.prepare('DELETE FROM app WHERE id = ?').run(id);
   }
 
   /** 一个网站（域名）的设置；没记过是 undefined。 */
@@ -374,15 +376,33 @@ export class UserStore {
     return (this.db.prepare('SELECT id FROM site ORDER BY id').all() as { id: string }[]).map((r) => this.site(r.id)!);
   }
 
-  /** 在一个网站上切换了中英。没有另外设置的网站切回英文就删掉这一行：没记过的本来就是英文，不多留一条去过哪里。 */
+  /** 在一个网站上切换了中英。 */
   setSiteLang(id: string, last: 'zh' | 'en'): void {
-    const mode = this.site(id)?.mode ?? 'last';
-    if (mode === 'last' && last === 'en') this.db.prepare('DELETE FROM site WHERE id = ?').run(id);
+    this.putSite({ id, mode: 'last', ...this.site(id), last });
+  }
+
+  /** 在设置页改了一个网站进入时的中英。 */
+  setSiteMode(id: string, mode: AppMode): void {
+    this.putSite({ id, last: null, ...this.site(id), mode });
+  }
+
+  /** 没有另外设置、上次又是英文的网站不留：没记过的本来就是英文，不多留一条去过哪里。 */
+  private putSite({ id, mode, last }: AppRow): void {
+    if (mode === 'last' && last !== 'zh') this.deleteSite(id);
     else this.db.prepare('INSERT OR REPLACE INTO site (id, mode, last) VALUES (?, ?, ?)').run(id, mode, last);
   }
 
+  deleteSite(id: string): void {
+    this.db.prepare('DELETE FROM site WHERE id = ?').run(id);
+  }
+
   putApp(row: AppRow): void {
-    this.db.prepare('INSERT OR REPLACE INTO app (id, mode, last) VALUES (?, ?, ?)').run(row.id, row.mode, row.last);
+    this.db.prepare('INSERT OR REPLACE INTO app (id, mode, last, name) VALUES (?, ?, ?, ?)').run(row.id, row.mode, row.last, row.name ?? null);
+  }
+
+  /** 忘掉一个应用；下次用到它时重新从英文开始记。 */
+  deleteApp(id: string): void {
+    this.db.prepare('DELETE FROM app WHERE id = ?').run(id);
   }
 
   // ---------- 写回 ----------
