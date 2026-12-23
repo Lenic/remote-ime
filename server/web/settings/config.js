@@ -2,6 +2,7 @@
 
 import { html } from '../vendor/preact-htm.js';
 import { AppsSection, SitesSection, TerminalsSection } from './apps.js';
+import { CloudSection } from './cloud.js';
 import { Choice, NumberField, Several, TextField, Toggle } from './fields.js';
 import { TransferSection } from './transfer.js';
 import { WordsSection } from './words.js';
@@ -146,6 +147,7 @@ export function ConfigPage({ config, defaults, limits, server, apps, terminals, 
         `)}
       </section>
 
+      <${CloudSection} stamp=${stamp} checkExpired=${checkExpired} reload=${reload} />
       <${TransferSection} checkExpired=${checkExpired} reload=${reload} />
 
       <details>

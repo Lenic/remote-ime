@@ -141,6 +141,12 @@ th, td { padding: .3rem .5rem .3rem 0; text-align: left; font-weight: inherit; }
 thead th { color: var(--muted); font-size: .85rem; }
 tbody tr { border-top: 1px solid var(--line); }
 
+/* 连接 R2 的几个框 */
+.connect { display: grid; gap: .7rem; margin-top: .7rem; padding-top: .7rem; border-top: 1px solid var(--line); }
+.connect label:not(.check) { display: grid; gap: .2rem; }
+.connect input:not([type="checkbox"]) { width: 100%; }
+.actions { flex-wrap: wrap; align-items: center; }
+
 /* 页面没加载完整时的提示：等两秒再出，正常打开时看不到 */
 .stuck { animation: appear 0s 2s both; }
 @keyframes appear { from { visibility: hidden; } to { visibility: visible; } }
