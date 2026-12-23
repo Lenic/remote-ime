@@ -297,8 +297,9 @@ test('随机按键：规则处处成立', () => {
           assert.equal(r.state.lang, 'zh');
           picked++;
         } else if (bar && bar.highlight >= 0 && /[ 1-3]/.test(ch)) {
-          // 候选条显示着：段里的单元个数不变，没有多出字符
-          assert.equal(r.state.units.length, before.units.length);
+          // 候选条显示着：段里的单元个数不变，没有多出字符；emoji 把一个词换成一个
+          const emoji = bar.items[Number(ch) - 1]?.kind === 'emoji';
+          assert.ok(emoji ? r.state.units.length <= before.units.length : r.state.units.length === before.units.length);
           // 候选不到 3 个时按 3 不起作用，中英文也不变
           assert.equal(r.state.lang, Number(ch) > bar.items.length ? before.lang : 'zh');
           picked++;

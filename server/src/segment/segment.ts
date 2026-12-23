@@ -6,9 +6,10 @@
 //   未完成 只敲了一个键，显示这个字母
 //   英文   一个原样的字符（英文状态下的字母、空格、符号，段尾按的空格，中文状态下的大写字母和数字）
 //   标点   中文状态下的全角标点
+//   emoji  选 emoji 候选换上来的，几个码点也算一项
 //
 // 连续的音节是一个“中文串”，每个中文串由一个引擎的解码器整句解码；串的左侧上下文是
-// 段左侧的上下文加上段里它前面的文字（只留汉字）。标点和英文把段切成几串，不参与解码。
+// 段左侧的上下文加上段里它前面的文字（只留汉字）。标点、英文和 emoji 把段切成几串，不参与解码。
 //
 // 锁定记在音节上：fixed 是固定成的字，lockId 是哪一次选择锁的（越大越晚）。
 // 同一个 lockId 的连续几个字在引擎里是一个锁定段，也就是一个词；
@@ -23,12 +24,12 @@ import { convertSymbol, DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isHalfWidthSy
 
 export type Lang = 'zh' | 'en';
 
-export type UnitKind = 'hanzi' | 'raw' | 'pending' | 'en' | 'punct';
+export type UnitKind = 'hanzi' | 'raw' | 'pending' | 'en' | 'punct' | 'emoji';
 
 /** 段里的一个单元，一项对一个单元。光标用“在第几个单元前面”表示。 */
 export interface Unit {
   kind: UnitKind;
-  /** 显示的文字：汉字一个字；raw 是不合法两键的两个字母；pending 是一个字母；en 一个字符；punct 一个全角标点 */
+  /** 显示的文字：汉字一个字；raw 是不合法两键的两个字母；pending 是一个字母；en 一个字符；punct 一个全角标点；emoji 一个 emoji，可能有几个码点 */
   text: string;
   /** hanzi / raw：这个音节的两个双拼键 */
   keys?: string;
@@ -43,8 +44,8 @@ export interface Unit {
 }
 
 export interface CandidateBar {
-  /** 当前页的候选；en 是英文候选 */
-  items: { text: string; kind: Candidate['kind'] | 'en' }[];
+  /** 当前页的候选；en 是英文候选；emoji 每页最多一个，在最后 */
+  items: { text: string; kind: Candidate['kind'] | 'en' | 'emoji' }[];
   /** 第几页，从 0 开始 */
   page: number;
   pages: number;
@@ -105,6 +106,8 @@ export interface SegmentOptions {
   englishCandidates: boolean;
   /** 在段尾打中文时出候选，默认开；光标左移以后的候选不归它管 */
   chineseCandidates: boolean;
+  /** 中文候选里带 emoji，默认开 */
+  emojiCandidates: boolean;
 }
 
 export const DEFAULT_SEGMENT_OPTIONS: Readonly<SegmentOptions> = {
@@ -114,6 +117,7 @@ export const DEFAULT_SEGMENT_OPTIONS: Readonly<SegmentOptions> = {
   englishKey: '`',
   englishCandidates: true,
   chineseCandidates: true,
+  emojiCandidates: true,
 };
 
 /** 要从词库删除的词（M-S-d）。 */
@@ -138,6 +142,8 @@ export interface SegmentDeps {
     /** M-S-d：以后不再出这个候选 */
     remove(text: string): void;
   };
+  /** 一个词的 emoji，好的在前（系统词库的 emoji 表）；不给就没有 emoji 候选 */
+  emoji?(word: string): readonly string[];
 }
 
 export interface SegmentStart {
@@ -178,7 +184,8 @@ interface En {
   number?: true;
 }
 interface Punct { kind: 'punct'; ch: string }
-type Item = Syl | Pending | En | Punct;
+interface Emoji { kind: 'emoji'; text: string }
+type Item = Syl | Pending | En | Punct | Emoji;
 
 /** 一次选择锁定：撤销时用来恢复选之前的样子。 */
 interface LockRecord {
@@ -191,10 +198,13 @@ interface LockRecord {
   guessed?: { added: Syl[]; pending: Pending | undefined };
 }
 
-/** 选了一个英文候选：C-g 用来换回打的字母。 */
-interface EnglishPick {
+/** 选了一个英文或 emoji 候选，把 before 换成了 after：C-g 用来换回去。 */
+interface ReplacePick {
+  kind: 'en' | 'emoji';
   before: Item[];
   after: Item[];
+  /** emoji：选之前光标在段尾，撤销后回到段尾；否则停在换回来的词前面 */
+  atEnd?: boolean;
 }
 
 /** 一个英文候选：选中后换掉光标左边从 start 开始的项。 */
@@ -204,11 +214,21 @@ interface EnglishCandidate {
   start: number;
 }
 
+/** 一个 emoji 候选：选中后换掉 [start, end) 这几个音节。 */
+interface EmojiCandidate {
+  text: string;
+  kind: 'emoji';
+  start: number;
+  end: number;
+}
+
+type ChineseCandidate = Candidate | EmojiCandidate;
+
 /**
  * 现在显示的候选条：mid 是光标右边的中文候选，tail 是在段尾打中文时的候选，en 是英文候选，不会同时有。
  * 只有 mid 默认高亮第一个；另外两种边打边出，不去动空格，也只有它们能按 C-g 收起。
  */
-type Bar = { kind: 'mid' | 'tail'; pages: Candidate[][] } | { kind: 'en'; pages: EnglishCandidate[][] };
+type Bar = { kind: 'mid' | 'tail'; pages: ChineseCandidate[][] } | { kind: 'en'; pages: EnglishCandidate[][] };
 
 interface Run {
   /** 项的下标 [start, end) */
@@ -281,12 +301,12 @@ export class Segment {
   /** 段尾的中文候选开着没有：打完一个音节就开，按 C-g、挪光标、撤销锁定就收起，再打完一个音节才再开 */
   private tailOpen = false;
   private readonly context: string;
-  private records: (LockRecord | EnglishPick)[] = [];
+  private records: (LockRecord | ReplacePick)[] = [];
   private nextLockId = 1;
   private decoders: SentenceDecoder[] = [];
   private version = 0;
   private layoutCache: Layout | null = null;
-  private candCache: { version: number; cursor: number; pages: Candidate[][] } | null = null;
+  private candCache: { version: number; cursor: number; pages: ChineseCandidate[][] } | null = null;
   private enCache: { version: number; cursor: number; pages: EnglishCandidate[][] } | null = null;
   private page = 0;
   /** 移动过的高亮在当前页第几个；null 是还没移动：光标右边的中文候选是第一个，别的是没有高亮 */
@@ -343,6 +363,9 @@ export class Segment {
           break;
         case 'punct':
           seg.items.push({ kind: 'punct', ch: u.text });
+          break;
+        case 'emoji':
+          seg.items.push({ kind: 'emoji', text: u.text });
           break;
         default:
           throw new RangeError(`不认识的单元：${JSON.stringify(u)}`);
@@ -561,7 +584,7 @@ export class Segment {
   // ---------- 中英文跟着光标走（需求第 8 节，架构 2.3） ----------
 
   /**
-   * 光标停在 pos 时接下来打什么：左边是汉字、全角标点、没打完的双拼键是中文，英文字母、空格、别的半角符号是英文；
+   * 光标停在 pos 时接下来打什么：左边是汉字、全角标点、emoji、没打完的双拼键是中文，英文字母、空格、别的半角符号是英文；
    * 数字（含 3.14、10:30 里的点和冒号）和中文里也用半角的符号（5%、3-5）跳过，看它们前面；段首看这一段是怎么开始的。
    */
   private langAt(pos: number): Lang {
@@ -579,10 +602,10 @@ export class Segment {
   /**
    * M-b：往左到词首（需求 5.2）。光标在词中间时先到这个词的词首，已经在词首就到左边那个词的词首。
    * 词按显示的分词（分隔符）算；一串连着的英文字符（不含空格）算一个词，没打完的键自己算一个；
-   * 标点、空格和只有半角符号的一串（“你-我”的 -）跳过，不停在它们前面（那里没有候选可改，设计选择）。
+   * 标点、emoji、空格和只有半角符号的一串（“你-我”的 -）跳过，不停在它们前面（那里没有候选可改，设计选择）。
    */
   private wordLeftOf(pos: number): number {
-    const gap = (it: Item) => it.kind === 'punct' || (it.kind === 'en' && it.ch === ' ');
+    const gap = (it: Item) => it.kind === 'punct' || it.kind === 'emoji' || (it.kind === 'en' && it.ch === ' ');
     let p = pos;
     for (;;) {
       while (p > 0 && gap(this.items[p - 1]!)) p--;
@@ -732,7 +755,7 @@ export class Segment {
     for (let i = 0; i < n; ) {
       const it = this.items[i]!;
       if (it.kind !== 'syl') {
-        text[i] = it.kind === 'pending' ? it.key : it.ch;
+        text[i] = it.kind === 'pending' ? it.key : it.kind === 'emoji' ? it.text : it.ch;
         before += text[i];
         i++;
         continue;
@@ -828,7 +851,7 @@ export class Segment {
    * 中文候选的分页，没有时是 null；正在打英文时不出。光标右边是汉字时从那个字开始选；
    * 在段尾打中文时出光标左边的（tailRun）。
    */
-  private candidatePages(): Candidate[][] | null {
+  private candidatePages(): ChineseCandidate[][] | null {
     if (this.typingEn) return null;
     const atEnd = this.cursor === this.items.length;
     if (atEnd && (!this.opts.chineseCandidates || !this.tailOpen)) return null;
@@ -836,16 +859,58 @@ export class Segment {
     if (c && c.version === this.version && c.cursor === this.cursor) return c.pages.length ? c.pages : null;
     const L = this.layout();
     let found: Candidate[] = [];
+    let run: Run | undefined;
     if (atEnd) {
-      const { run, pending } = this.tailRun(L);
-      if (run) found = run.decoder.tailCandidates(wordsPerPage(this.opts.perPage), pending?.key);
+      const tail = this.tailRun(L);
+      run = tail.run;
+      if (run) found = run.decoder.tailCandidates(wordsPerPage(this.opts.perPage), tail.pending?.key);
     } else {
       const w = L.where[this.cursor];
-      if (w) found = L.runs[w[0]]!.decoder.candidates(w[1]);
+      run = w && L.runs[w[0]]!;
+      if (run) found = run.decoder.candidates(w![1]);
     }
-    const pages = paginate(found, this.opts.perPage);
+    const pages = run ? this.withEmoji(found, this.emojiFor(L, run, found)) : [];
     this.candCache = { version: this.version, cursor: this.cursor, pages };
     return pages.length ? pages : null;
+  }
+
+  /**
+   * 每页放哪个 emoji，好的在前：先是显示着的文字里挨着光标的那几个字的，长的在前（生日快乐 → 快乐），不管分词怎么切
+   * （“喝咖啡”是一个词，也出 ☕）；单字只有自己是一个词时才算（“关心”不出 ❤️）。再是候选里的词的；
+   * 候选里的单字的从第二页起才放，不然第一页打几个音节就冒一个不相干的；往后猜的词不出（架构 4.3）。
+   */
+  private emojiFor(L: Layout, run: Run, found: readonly Candidate[]): (EmojiCandidate | undefined)[] {
+    const emoji = this.deps.emoji;
+    if (!emoji || !this.opts.emojiCandidates) return [];
+    const out = new Map<string, EmojiCandidate>();
+    const lockOf = (i: number) => (this.items[i] as Syl | undefined)?.lockId;
+    const add = (word: string, start: number, end: number) => {
+      // 和别的候选一样不盖住后面的锁定词；也不把一个锁定词从中间切开
+      if (lockOf(end) !== undefined && lockOf(end) === lockOf(end - 1)) return;
+      for (let i = start + 1; i < end; i++) if (lockOf(i) !== undefined && lockOf(i) !== lockOf(start)) return;
+      for (const text of emoji(word)) if (!out.has(text)) out.set(text, { text, kind: 'emoji', start, end });
+    };
+    const shown = (start: number, end: number) => {
+      if (end - start > 1 || (L.word[start]![0] === start && L.word[start]![1] === end)) add(L.text.slice(start, end).join(''), start, end);
+    };
+    const at = this.cursor;
+    if (at >= run.end) {
+      let from = run.end;
+      while (from > run.start && lockOf(from - 1) === undefined) from--;
+      for (let i = from; i < run.end; i++) shown(i, run.end);
+    } else {
+      for (let e = run.end; e > at; e--) shown(at, e);
+    }
+    const from = (c: Candidate) => add(c.text, run.start + c.start, run.start + c.end);
+    for (const c of found) if (c.kind === 'word' || c.kind === 'longest') from(c);
+    const first = out.size > 0;
+    for (const c of found) if (c.kind === 'char') from(c);
+    return first ? [...out.values()] : [undefined, ...out.values()];
+  }
+
+  /** 每页最后放一个 emoji，占掉一个单字的位置；页不够多时剩下的不出；一个候选都没有时也不出，免得它成了第一个。 */
+  private withEmoji(found: readonly Candidate[], emoji: readonly (EmojiCandidate | undefined)[]): ChineseCandidate[][] {
+    return paginate(found, this.opts.perPage, (p) => !!emoji[p]).map((p, i) => (emoji[i] ? [...p, emoji[i]] : p));
   }
 
   /**
@@ -968,7 +1033,19 @@ export class Segment {
     const before = this.items.splice(c.start, this.cursor - c.start, ...after);
     this.cursor = c.start + after.length;
     this.enBar = 'picked';
-    this.records.push({ before, after });
+    this.records.push({ kind: 'en', before, after });
+    this.changed();
+    return this.result();
+  }
+
+  /** 选一个 emoji：换掉那个词，光标到它后面（在段尾选的还在段尾）。换掉的字不上屏，也就不会学。 */
+  private pickEmoji(c: EmojiCandidate): SegmentResult {
+    const atEnd = this.cursor === this.items.length;
+    const after: Item[] = [{ kind: 'emoji', text: c.text }];
+    const before = this.items.splice(c.start, c.end - c.start, ...after);
+    this.cursor = atEnd ? this.items.length : c.start + 1;
+    this.lang = 'zh';
+    this.records.push({ kind: 'emoji', before, after, atEnd });
     this.changed();
     return this.result();
   }
@@ -981,6 +1058,7 @@ export class Segment {
     const cand = this.bar()?.pages[this.page]?.[index - 1];
     if (!cand) return this.result(); // 候选条没显示或没有这一个：不起作用
     if (cand.kind === 'en') return this.pickEnglish(cand);
+    if (cand.kind === 'emoji') return this.pickEmoji(cand);
     const L = this.layout();
     const atEnd = this.cursor === this.items.length;
     const tail = this.tailRun(L);
@@ -1056,7 +1134,7 @@ export class Segment {
     while (this.records.length) {
       const rec = this.records.pop()!;
       if ('after' in rec) {
-        if (this.undoEnglishPick(rec)) break;
+        if (this.undoReplace(rec)) break;
         continue;
       }
       const alive = this.items.some((it) => it.kind === 'syl' && it.lockId === rec.id);
@@ -1095,11 +1173,17 @@ export class Segment {
     this.items = this.items.filter((it) => !gone.has(it));
   }
 
-  /** 选的英文词还原样在段里时，换回打的字母；候选条不再冒出来，按错数字选了候选时接着打数字就行。 */
-  private undoEnglishPick({ before, after }: EnglishPick): boolean {
+  /** 选的英文词或 emoji 还原样在段里时，换回原来打的；候选条不再冒出来，按错数字选了候选时接着打数字就行。 */
+  private undoReplace({ kind, before, after, atEnd }: ReplacePick): boolean {
     const at = this.items.indexOf(after[0]!);
     if (at < 0 || !after.every((it, i) => this.items[at + i] === it)) return false;
     this.items.splice(at, after.length, ...before);
+    if (kind === 'emoji') {
+      this.cursor = -1; // 光标可能没挪，也要重新判断中英文
+      this.setCursor(atEnd ? this.items.length : at);
+      this.changed();
+      return true;
+    }
     this.cursor = at + before.length;
     this.lang = 'en';
     this.typingEn = true;

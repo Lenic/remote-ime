@@ -85,3 +85,20 @@ test('往后猜：以打出来的音节开头、比它们长的词，词频高�
     d.close();
   }
 });
+
+test('emoji：按词查，顺序照词库；旧库没有这张表时没有 emoji，照样能打开', () => {
+  const p = join(dir, 'emoji.db');
+  writeSysDict(p, { emoji: { 天气: ['⛅', '☀️'] } });
+  const d = new SysDict(p);
+  const old = new SysDict(path);
+  try {
+    assert.equal(d.hasEmoji, true);
+    assert.deepEqual(d.emoji('天气'), ['⛅', '☀️']);
+    assert.deepEqual(d.emoji('天'), []);
+    assert.equal(old.hasEmoji, false);
+    assert.deepEqual(old.emoji('天气'), []);
+  } finally {
+    d.close();
+    old.close();
+  }
+});

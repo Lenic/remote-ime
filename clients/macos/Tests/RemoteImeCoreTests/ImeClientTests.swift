@@ -805,6 +805,24 @@ final class ContextFallbackTests: XCTestCase {
         XCTAssertEqual(t.sent.count, k)
     }
 
+    /// 退格一下删掉整个 emoji，服务端按码点数：删掉的个数要报对，不然少撤了学习。
+    func testCommitUndoCountsEmojiByCodePoints() {
+        XCTAssertTrue(press("n"))
+        t.reply(stateMsg(t.lastSeq, "s1", [hz("你", "ni")]))
+        XCTAssertTrue(press("RET"))
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s1", "text": "你❤️🙆‍♂️"])
+        XCTAssertEqual(client.lastCommit?.keep, 3)
+        _ = press("DEL")
+        XCTAssertEqual(t.last["type"] as? String, "commit.undo")
+        XCTAssertEqual(t.last["deleted"] as? Int, 4)
+        t.reply(["type": "ack", "seq": t.lastSeq])
+        _ = press("DEL")
+        XCTAssertEqual(t.last["deleted"] as? Int, 6)
+        t.reply(["type": "ack", "seq": t.lastSeq])
+        _ = press("n")
+        XCTAssertEqual(t.last["lastCommit"] as? Int, 1)
+    }
+
     func testOfflineCommitNotUndoable() {
         XCTAssertTrue(press("n"))
         t.reply(stateMsg(t.lastSeq, "s1", [hz("你", "ni")]))

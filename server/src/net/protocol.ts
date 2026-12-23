@@ -240,7 +240,7 @@ export const SEGMENT_OPS: ReadonlySet<SegmentOpName> = new Set<SegmentOpName>([
   'deleteLeft', 'deleteRight', 'deleteWord', 'undoLock', 'cancel', 'commit', 'toggleLang',
 ]);
 
-const UNIT_KINDS = new Set(['hanzi', 'raw', 'pending', 'en', 'punct']);
+const UNIT_KINDS = new Set(['hanzi', 'raw', 'pending', 'en', 'punct', 'emoji']);
 
 export class ProtocolError extends Error {
   readonly code: ErrorCode;

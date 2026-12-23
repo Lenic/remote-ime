@@ -41,6 +41,8 @@ export interface SysDictFixture {
   words?: [string, string, number][];
   /** 英文词表：[词, 词频] */
   english?: [string, number][];
+  /** 词 → emoji；不写就不建这张表，模拟旧库 */
+  emoji?: Record<string, string[]>;
   schemaVersion?: string;
   /** 不写就不放 max_syllables，模拟旧库 */
   maxSyllables?: number;
@@ -62,6 +64,11 @@ export function writeSysDict(path: string, f: SysDictFixture = {}): void {
   `);
   const insE = db.prepare('INSERT INTO english (text, lower, freq) VALUES (?, ?, ?)');
   for (const [text, freq] of f.english ?? []) insE.run(text, text.toLowerCase(), freq);
+  if (f.emoji) {
+    db.exec('CREATE TABLE emoji (word TEXT PRIMARY KEY, emoji TEXT NOT NULL) WITHOUT ROWID');
+    const insM = db.prepare('INSERT INTO emoji (word, emoji) VALUES (?, ?)');
+    for (const [word, list] of Object.entries(f.emoji)) insM.run(word, list.join(' '));
+  }
   const ins = db.prepare('INSERT INTO word (pinyin, text, freq) VALUES (?, ?, ?)');
   const sylls = new Set<string>();
   for (const [py, text, freq] of words) {

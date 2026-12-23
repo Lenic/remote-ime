@@ -98,6 +98,24 @@ describe('命令行模拟客户端', () => {
     }
   });
 
+  test('emoji 候选：按数字换成 emoji，C-g 换回去；回车上屏', async () => {
+    const c = await connected();
+    try {
+      await press(c, ...keys('nihktmqi'));
+      const n = c.seg!.state.candidates!.items.length;
+      assert.equal(c.seg!.state.candidates!.items[n - 1]!.text, '🌈');
+      await press(c, String(n));
+      assert.equal(view(c), '🌈|');
+      await press(c, 'C-g');
+      assert.equal(view(c), '你好·天气|');
+      await press(c, ...keys('wotmqi'));
+      await press(c, String(c.seg!.state.candidates!.items.length), 'RET');
+      assert.equal(c.doc, '你好天气我⛅');
+    } finally {
+      c.stop();
+    }
+  });
+
   test('段里的键按服务端下发的键位表发：C-a、C-f、M-n、C-d、退格、Tab 不起作用', async () => {
     const c = await connected();
     try {

@@ -4,6 +4,7 @@
 //   word(pinyin, text, freq)   中文词；pinyin 是空格分隔的无调全拼，同一词同一读音只留词频最大的
 //   syllable(pinyin)           词库里出现过的音节，引擎据此建双拼两键到音节的表
 //   english(text, lower, freq) 英文词，保留大小写；lower 用来做不分大小写的前缀查询
+//   emoji(word, emoji)         词 → 它的 emoji，空格分隔，好的在前（emoji.ts）。后加的表，旧库没有时服务端只是不出 emoji
 //   meta(key, value)           版本、来源、授权、语法模型的位置、条数
 //
 // 不改原始数据，只做去声调、去重和过滤：音节数和字数对不上、或有不合法音节的条目跳过
@@ -14,6 +15,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { parseDictYaml, parseWeight } from './dict-yaml.ts';
+import { parseEmoji } from './emoji.ts';
 import { normalizePinyin } from './pinyin.ts';
 import { dictFile } from './wanxiang.ts';
 
@@ -27,6 +29,8 @@ export interface BuildInput {
   zhTables: readonly string[];
   /** 英文词表名 */
   enTable: string;
+  /** emoji 词表的文件名，在 sourceDir 里；不给就建一张空表 */
+  emojiFile?: string;
   /** 输出的 SQLite 文件；先写到 `.part`，建好再改名 */
   outFile: string;
   /** 额外写进 meta 表的键值（来源、版本、语法模型位置等） */
@@ -42,6 +46,8 @@ export interface BuildStats {
   maxSyllables: number;
   englishLines: number;
   english: number;
+  /** 有 emoji 的词 */
+  emoji: number;
 }
 
 interface Word {
@@ -96,6 +102,7 @@ export function readEnTable(sourceDir: string, table: string) {
 export function buildSysDict(input: BuildInput): BuildStats {
   const zh = readZhTables(input.sourceDir, input.zhTables);
   const en = readEnTable(input.sourceDir, input.enTable);
+  const emoji = parseEmoji(input.emojiFile ? readFileSync(join(input.sourceDir, input.emojiFile), 'utf8') : '');
 
   // 按读音、词频从高到低插入，查询时顺着索引读
   zh.words.sort((a, b) => (a.pinyin < b.pinyin ? -1 : a.pinyin > b.pinyin ? 1 : b.freq - a.freq || (a.text < b.text ? -1 : 1)));
@@ -112,6 +119,7 @@ export function buildSysDict(input: BuildInput): BuildStats {
       CREATE TABLE word (pinyin TEXT NOT NULL, text TEXT NOT NULL, freq REAL NOT NULL);
       CREATE TABLE syllable (pinyin TEXT PRIMARY KEY) WITHOUT ROWID;
       CREATE TABLE english (text TEXT PRIMARY KEY, lower TEXT NOT NULL, freq REAL NOT NULL) WITHOUT ROWID;
+      CREATE TABLE emoji (word TEXT PRIMARY KEY, emoji TEXT NOT NULL) WITHOUT ROWID;
     `);
     db.exec('BEGIN');
     const insWord = db.prepare('INSERT INTO word (pinyin, text, freq) VALUES (?, ?, ?)');
@@ -120,6 +128,8 @@ export function buildSysDict(input: BuildInput): BuildStats {
     for (const s of zh.syllables) insSyll.run(s);
     const insEn = db.prepare('INSERT INTO english (text, lower, freq) VALUES (?, ?, ?)');
     for (const w of en.words) insEn.run(w.text, w.text.toLowerCase(), w.freq);
+    const insEmoji = db.prepare('INSERT INTO emoji (word, emoji) VALUES (?, ?)');
+    for (const [word, list] of emoji) insEmoji.run(word, list.join(' '));
 
     const stats: BuildStats = {
       zhLines: zh.lines,
@@ -129,6 +139,7 @@ export function buildSysDict(input: BuildInput): BuildStats {
       maxSyllables: zh.maxSyllables,
       englishLines: en.lines,
       english: en.words.length,
+      emoji: emoji.size,
     };
     const meta: Record<string, string> = {
       ...input.meta,
@@ -139,6 +150,7 @@ export function buildSysDict(input: BuildInput): BuildStats {
       syllable_count: String(stats.syllables),
       max_syllables: String(stats.maxSyllables),
       english_count: String(stats.english),
+      emoji_count: String(stats.emoji),
     };
     const insMeta = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)');
     for (const [k, v] of Object.entries(meta)) insMeta.run(k, v);

@@ -102,6 +102,23 @@
     (should-not ime--seg)
     (should (equal (buffer-string) "我x"))))
 
+(ert-deftest ime-e2e-emoji ()
+  "emoji 候选在这一页最后：按数字换成 emoji，C-g 换回去，回车上屏。"
+  (ime-e2e--with
+    (ime-e2e--press "n i h k t m q i")
+    (let* ((items (alist-get 'items (alist-get 'candidates (plist-get ime--seg :state))))
+           (n (length items)))
+      (should (equal (alist-get 'text (elt items (1- n))) "🌈"))
+      (ime-e2e--press (number-to-string n))
+      (should (equal (ime-e2e--shown) "🌈"))
+      (ime-e2e--press "C-g")
+      (should (equal (ime-e2e--shown) "你好天气"))
+      (ime-e2e--press "w o t m q i"))
+    (let ((items (alist-get 'items (alist-get 'candidates (plist-get ime--seg :state)))))
+      (ime-e2e--press (number-to-string (length items))))
+    (ime-e2e--press "RET")
+    (should (equal (buffer-string) "你好天气我⛅"))))
+
 (ert-deftest ime-e2e-candidates ()
   (ime-e2e--with
     ;; 在段尾边打边出，默认不高亮；数字直接选，选完收起，C-g 撤回

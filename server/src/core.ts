@@ -74,6 +74,7 @@ export function openCore(opts: CoreOptions): Core {
       createDecoder: () => engine.createDecoder(),
       deleteWord: (w) => learner.deleteWord(w),
       english: learner.english,
+      emoji: (word) => engine.dict.emoji(word),
     },
     learn: (units, autoSpace = true, english = true) => learner.learn(units, autoSpace, english),
     undoLearn: (receipt, deleted) => learner.undo(receipt, deleted),

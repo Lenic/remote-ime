@@ -22,10 +22,11 @@ const style = {
   bold: `${ESC}1m`,
 };
 
-/** 一个字符在终端里占几列：汉字、全角标点占 2 列。 */
+/** 一个字符或一整个 emoji 在终端里占几列：汉字、全角标点、emoji 占 2 列。 */
 export function charWidth(ch: string): number {
   const c = ch.codePointAt(0)!;
   if (c < 0x20) return 0;
+  if (/\p{Emoji_Presentation}|\p{Regional_Indicator}|\ufe0f/u.test(ch)) return 2;
   if (
     (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3)
     || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xff60)
@@ -34,7 +35,10 @@ export function charWidth(ch: string): number {
   return 1;
 }
 
-export const textWidth = (s: string) => Array.from(s).reduce((n, ch) => n + charWidth(ch), 0);
+export const textWidth = (s: string) => graphemes(s).reduce((n, ch) => n + charWidth(ch), 0);
+
+/** 按看见的字切开：一个 emoji 可能有几个码点（❤️、🙆‍♂️、🇨🇳），算一个。 */
+const graphemes = (s: string) => Array.from(new Intl.Segmenter().segment(s), (x) => x.segment);
 
 /** 一个格子：要显示的字符和它的样式。 */
 interface Cell {
@@ -50,7 +54,7 @@ export function segmentCells(state: SegmentState, separator: string): { cells: C
     if (u.sep) cells.push({ ch: separator, sgr: style.dim });
     if (i === state.cursor) cursorCell = cells.length;
     const sgr = u.lockId !== undefined ? style.thick : style.thin;
-    for (const ch of Array.from(u.text)) cells.push({ ch, sgr });
+    for (const ch of graphemes(u.text)) cells.push({ ch, sgr });
   });
   // 英文段的引导符：段里还没有内容时画它，光标在它后面
   for (const ch of Array.from(state.leader ?? '')) cells.push({ ch, sgr: style.dim });
@@ -96,7 +100,7 @@ export function clip(s: string, width: number): string {
   if (textWidth(s) <= width) return s;
   const out: string[] = [];
   let w = 0;
-  for (const ch of Array.from(s)) {
+  for (const ch of graphemes(s)) {
     const cw = charWidth(ch);
     if (w + cw > width - 1) break; // 留一列给 …
     out.push(ch);

@@ -4,7 +4,8 @@
 // 每种读音组合各查一次，再按词去重。
 // 词的分数照 librime：weight = ln(词频) - ln(1e8)，词频为 0 时用 DBL_EPSILON。
 //
-// 同一个库里还有英文词表（english），englishPrefix / englishFreq 给英文候选用（docs/architecture.md 4.5）。
+// 同一个库里还有英文词表（english），englishPrefix / englishFreq 给英文候选用（docs/architecture.md 4.5）；
+// 和 emoji 词表（emoji），emoji() 给 emoji 候选用（4.3）。emoji 表是后加的，旧库里没有时就没有 emoji。
 
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 
@@ -89,6 +90,7 @@ export class SysDict implements Lexicon {
   private readonly freqStmt: StatementSync;
   private readonly enPrefixStmt: StatementSync;
   private readonly enStmt: StatementSync;
+  private readonly emojis = new Map<string, readonly string[]>();
   private readonly cache = new Map<string, readonly Entry[]>();
   private readonly completeCache = new Map<string, readonly Completion[]>();
   private readonly cacheMax: number;
@@ -117,6 +119,12 @@ export class SysDict implements Lexicon {
         "SELECT text, freq FROM english WHERE lower >= ? AND lower < ? AND text NOT GLOB '* *[.!?]' ORDER BY lower = ? DESC, freq DESC, length(text), text LIMIT ?",
       );
       this.enStmt = this.db.prepare('SELECT freq FROM english WHERE text = ?');
+      if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'emoji'").get()) {
+        // 五千来条，全放内存里
+        for (const r of this.db.prepare('SELECT word, emoji FROM emoji').all() as { word: string; emoji: string }[]) {
+          this.emojis.set(r.word, r.emoji.split(' '));
+        }
+      }
       this.cacheMax = opts.cacheEntries ?? 4096;
     } catch (err) {
       this.db.close();
@@ -187,6 +195,16 @@ export class SysDict implements Lexicon {
   /** 英文词表里这个词的词频，大小写要一样；没有是 undefined。 */
   englishFreq(text: string): number | undefined {
     return (this.enStmt.get(text) as { freq: number } | undefined)?.freq;
+  }
+
+  /** 词库里有没有 emoji：旧库没有，重跑一次 pnpm data 才有。 */
+  get hasEmoji(): boolean {
+    return this.emojis.size > 0;
+  }
+
+  /** 这个词的 emoji，好的在前；没有是空数组。 */
+  emoji(word: string): readonly string[] {
+    return this.emojis.get(word) ?? [];
   }
 
   private query(pairs: readonly string[], limit: number): readonly Entry[] {

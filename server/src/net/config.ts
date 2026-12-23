@@ -49,6 +49,8 @@ export interface Config {
   englishCandidates: boolean;
   /** 在段尾打中文时出候选；光标左移以后的候选不归它管 */
   chineseCandidates: boolean;
+  /** 中文候选里带 emoji */
+  emojiCandidates: boolean;
   /** 候选条方向 */
   barOrientation: 'horizontal' | 'vertical';
   /** 开启英文段的键 */
@@ -95,6 +97,7 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
   autoSpace: true,
   englishCandidates: true,
   chineseCandidates: true,
+  emojiCandidates: true,
   barOrientation: 'horizontal',
   englishKey: '`',
   endPunct: [...DEFAULT_END_PUNCT],
@@ -136,6 +139,7 @@ const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   autoSpace: (v) => typeof v === 'boolean',
   englishCandidates: (v) => typeof v === 'boolean',
   chineseCandidates: (v) => typeof v === 'boolean',
+  emojiCandidates: (v) => typeof v === 'boolean',
   barOrientation: (v) => v === 'horizontal' || v === 'vertical',
   // 字母、数字、空格当了开启键就打不出来了
   englishKey: (v) => typeof v === 'string' && /^[!-/:-@[-`{-~]$/.test(v),
@@ -239,7 +243,7 @@ export function mergeConfig(patch: ConfigPatch): Config {
 export function segmentOptions(c: Config): SegmentOptions {
   return {
     perPage: c.perPage, autoSpace: c.autoSpace, endPunct: c.endPunct, englishKey: c.englishKey,
-    englishCandidates: c.englishCandidates, chineseCandidates: c.chineseCandidates,
+    englishCandidates: c.englishCandidates, chineseCandidates: c.chineseCandidates, emojiCandidates: c.emojiCandidates,
   };
 }
 
