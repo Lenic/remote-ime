@@ -5,10 +5,11 @@
 <title>remote-ime 候选条</title>
 <!--
   候选条（docs/architecture.md 第 1 节）：macOS 客户端在浮动面板的 WKWebView 里加载一次后常驻。
-  外壳调 remoteIme.render({ candidates, orientation, segment, skin, glass, dark }) 交候选进来（终端里还有 segment：段画在这里；
-  glass：外壳能在页面底下垫系统的液态玻璃；dark：玻璃现在是深色的，它会自己变，变了再调 remoteIme.look），页面画完后通过 webkit.messageHandlers.remoteIme 回报：ready（可以画了）、
-  size（页面的宽高，外壳据此调面板大小；margin 是四边留给阴影的空白，外壳摆位置时要扣掉；glass 是要垫的玻璃的圆角，
-  没有就不垫）、shown（画完了，下一帧已经显示）。页面自己不连服务端。
+  外壳调 remoteIme.render({ candidates, orientation, segment, skin, glass, dark }) 交候选进来：segment 只有终端里有，
+  段画在这里；glass 是外壳能在页面底下垫系统的液态玻璃；dark 是玻璃现在是深色的，它自己会变，变了外壳再调 remoteIme.look。
+  页面画完后通过 webkit.messageHandlers.remoteIme 回报：ready（可以画了）、size（页面的宽高，外壳据此调面板大小；margin 是
+  四边留给阴影的空白，外壳摆位置时要扣掉；glass 是要垫的玻璃的圆角，没有就不垫）、shown（画完了，下一帧已经显示）。
+  页面自己不连服务端。
 -->
 <style>
   /* 这里只管排法，样子（颜色、圆角、间距、字重）都在皮肤里：skins/<名字>.css，怎么加见 README.md 第 5 节 */
