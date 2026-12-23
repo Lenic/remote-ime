@@ -237,7 +237,7 @@ describe('每日备份', () => {
       await until(() => a.cloud.view.status.last?.date === '2026-12-23');
       r2.requests.length = 0;
       await new Promise((r) => setTimeout(r, 40));
-      assert.deepEqual(r2.requests, [], '今天传过了，不再去问 R2');
+      assert.deepEqual(r2.requests.filter((r) => r.startsWith('PUT')), [], '今天传过了，不再传'); // 清旧备份的那次列表可能还没完
 
       r2.fail = () => 'drop';
       a.clock.now += DAY;
