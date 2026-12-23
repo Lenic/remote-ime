@@ -68,7 +68,7 @@ final class Ime {
             self.client.metaOverride = s == .running ? nil : .option
             self.updateStatusItem()
         }
-        if !KeyTap.hasPermission { KeyTap.requestPermission() }
+        if !KeyTap.access.all { KeyTap.requestPermission() }
         keyTap.start()
         loadPanel()
         client.reconnect()
@@ -113,7 +113,9 @@ final class Ime {
         if !client.notice.isEmpty && client.notice != client.offlineReason {
             lines.append("提示：\(client.notice)")
         }
-        lines += [keyTapLine, "现在：\(Ime.label(client.shownLang, client.link))"]
+        lines.append(keyTapLine)
+        if let help = keyTapHelp { lines.append(help) }
+        lines += ["现在：\(Ime.label(client.shownLang, client.link))"]
         for line in lines {
             let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")
             item.isEnabled = false
@@ -125,6 +127,7 @@ final class Ime {
                      NSMenuItem(title: "重新连接", action: #selector(MenuActions.reconnect(_:)), keyEquivalent: "")]
         if !keyTap.working {
             items.append(NSMenuItem(title: "申请键盘拦截权限…", action: #selector(MenuActions.requestKeyTap(_:)), keyEquivalent: ""))
+            items.append(NSMenuItem(title: "重新启动输入法", action: #selector(MenuActions.restart(_:)), keyEquivalent: ""))
         }
         for item in items {
             item.target = target
@@ -150,9 +153,26 @@ final class Ime {
         case .running: return "键盘拦截：开着，M- 是 \(meta)"
         case .noPermission: return "键盘拦截：没有权限，M- 是 ⌥"
         case .failed: return "键盘拦截：开不了，M- 是 ⌥"
-        case .deaf: return "键盘拦截：收不到按键，M- 是 ⌥（重新编译后要把权限里的 remote-ime 删掉重加）"
+        case .deaf: return "键盘拦截：收不到按键，M- 是 ⌥"
         case .notStarted, .stopped: return "键盘拦截：没开，M- 是 ⌥"
         }
+    }
+
+    /// 拦截没开成时多一行：缺哪个权限、怎么办。
+    var keyTapHelp: String? {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        switch keyTap.status {
+        case .noPermission: return KeyTap.access.missingLine(os)
+        case .deaf: return KeyTap.access.missingLine(os) ?? TapAccess.deafLine(os)
+        default: return nil
+        }
+    }
+
+    /// 结束这个进程：正在用着的输入法，系统会重新启动它。没提交的段先照显示的上屏。
+    func restart() {
+        client.commitComposition(owner: nil)
+        keyTap.stop()
+        NSApp.terminate(nil)
     }
 
     /// 用默认浏览器打开服务端的设置页（登录和改配置都在网页里）。
@@ -196,10 +216,13 @@ final class MenuActions: NSObject, NSMenuDelegate {
 
     @objc func requestKeyTap(_ sender: Any?) {
         KeyTap.requestPermission()
-        // 系统已经问过一次就不再弹框：直接打开“隐私与安全性”，在“输入监控”等列表里打开 remote-ime
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
-            NSWorkspace.shared.open(url)
-        }
+        // 系统已经问过一次就不再弹框：直接打开“隐私与安全性”里缺的那一页，在列表里打开 remote-ime
+        NSWorkspace.shared.open((KeyTap.access.missing.first ?? .control).settingsURL)
+    }
+
+    @objc func restart(_ sender: Any?) {
+        // 菜单关掉以后再结束
+        DispatchQueue.main.async { Ime.shared.restart() }
     }
 
     @objc func reconnect(_ sender: Any?) {

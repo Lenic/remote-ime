@@ -4,7 +4,9 @@
 //
 // 要两个权限：“输入监控”，以及 macOS 27.0–27.2 的 Device Control and Data Access
 // （27.3 起叫 System & App Protection Override，以前叫“辅助功能”）。拿不到时拦截不开，M- 自动改用 ⌥。
-// 拦截还开着时收回权限，整个系统的键盘鼠标可能卡住（有开发者报告），所以每秒查一次权限，没了就先拆掉拦截。
+// 有没有权限以拦截开不开得起来为准，系统的检查可能是过时的（TapAccess）。
+// 拦截还开着时收回权限，整个系统的键盘鼠标可能卡住（有开发者报告），所以每秒查一次权限，没了就先拆掉拦截；
+// 但检查过时的话就发现不了，所以文档里仍然要求先结束输入法再收回。
 // 重新编译后签名变了，系统可能照样说有权限、拦截也建得起来，按键却到不了拦截（真机上遇到过）：
 // 输入法收到键时看拦截刚才见没见过（TapHealth），连着几次没见过就算“聋”，M- 退回 ⌥，菜单写明要删掉权限重加。
 
@@ -31,15 +33,16 @@ final class KeyTap {
     private var source: CFRunLoopSource?
     private var watchdog: Timer?
     private var health = TapHealth()
+    private var gate = TapGate()
 
     /// 拦截建起来了（不管收不收得到键）
     var running: Bool { tap != nil }
     /// 拦截在正常工作：M- 可以用 ⌘
     var working: Bool { status == .running }
 
-    /// 两个权限都有没有。
-    static var hasPermission: Bool {
-        CGPreflightListenEventAccess() && CGPreflightPostEventAccess() && AXIsProcessTrusted()
+    /// 系统的三个检查现在各说什么（可能是启动时的结果，见 TapAccess）。
+    static var access: TapAccess {
+        TapAccess(listen: CGPreflightListenEventAccess(), post: CGPreflightPostEventAccess(), ax: AXIsProcessTrusted())
     }
 
     /// 向系统申请权限：系统会弹框，并把输入法加进“隐私与安全性”里对应的列表（列表名在 macOS 27 改了，不用自己找）。
@@ -48,7 +51,7 @@ final class KeyTap {
         if !CGPreflightPostEventAccess() { _ = CGRequestPostEventAccess() }
     }
 
-    /// 开始：有权限就开拦截；没有就每隔几秒看一次，给了权限就开。
+    /// 开始：马上试着开拦截；开不了就每隔几秒再试，给了权限就开。
     func start() {
         tryStart()
         watchdog?.invalidate()
@@ -58,7 +61,7 @@ final class KeyTap {
     private func check() {
         if running {
             // 权限被收回：马上拆掉拦截，免得键盘鼠标卡住
-            if !KeyTap.hasPermission { stop(.noPermission) }
+            if gate.revoked(KeyTap.access) { stop(.noPermission) }
         } else {
             tryStart() // 给了权限就开（不用重启输入法）
         }
@@ -66,10 +69,8 @@ final class KeyTap {
 
     private func tryStart() {
         guard !running else { return }
-        guard KeyTap.hasPermission else {
-            set(.noPermission)
-            return
-        }
+        let access = KeyTap.access
+        guard gate.shouldTry(access, at: ProcessInfo.processInfo.systemUptime) else { return }
         let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
         let callback: CGEventTapCallBack = { _, type, event, refcon in
             guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
@@ -78,11 +79,12 @@ final class KeyTap {
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                           eventsOfInterest: mask, callback: callback,
                                           userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
-            set(.failed)
+            set(access.all ? .failed : .noPermission)
             return
         }
         self.tap = tap
         health.reset()
+        gate.opened(access)
         source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
