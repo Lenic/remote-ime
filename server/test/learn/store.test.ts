@@ -323,7 +323,7 @@ describe('需求第 10 节 导出和导入', () => {
       b.commit('woxihr');
       const before = b.store.snapshot();
       const now = new Date(2026, 11, 21);
-      const backup = importUserData(b.store, exported, join(dir, 'backups'), now);
+      const backup = importUserData(b.store, parseExport(exported), join(dir, 'backups'), now);
       assert.equal(backup, backupFile(join(dir, 'backups'), '2026-12-21', 1));
       assert.deepEqual(b.store.snapshot(), a.store.snapshot());
       assert.equal(b.decode('wovhsjfg'), '我张三丰');
@@ -339,14 +339,91 @@ describe('需求第 10 节 导出和导入', () => {
     });
   });
 
+  test('应用的设置和配置也带着；网站要另外说才带；密码不带、导入也不动', () => {
+    withDir((dir) => {
+      const a = new UserStore(join(dir, 'a.db'));
+      a.putApp({ id: 'com.example.chat', mode: 'zh', last: 'en', name: '聊天' });
+      a.setSiteLang('zhihu.com', 'zh');
+      a.setSetting('password_hash', 'secret-a');
+      const day = new Date(2026, 11, 23);
+      const plain = JSON.parse(JSON.stringify(exportUserData(a, day, { config: { perPage: 7 } })));
+      const full = JSON.parse(JSON.stringify(exportUserData(a, day, { config: { perPage: 7 }, sites: true })));
+      assert.ok(!('sites' in plain) && !JSON.stringify(plain).includes('zhihu'));
+      assert.ok(!JSON.stringify(full).includes('secret-a'));
+
+      const b = new UserStore(join(dir, 'b.db'));
+      b.putApp({ id: 'com.example.old', mode: 'last', last: 'zh' });
+      b.setSiteLang('b.example', 'zh');
+      b.setSetting('password_hash', 'secret-b');
+      b.setSetting('config', '{"perPage":9}');
+      const backups = join(dir, 'backups');
+      importUserData(b, parseExport(plain), backups, day);
+      assert.deepEqual(b.apps(), a.apps());
+      assert.equal(b.setting('config'), '{"perPage":7}');
+      assert.deepEqual(b.sites().map((s) => s.id), ['b.example'], '文件里没带网站，现在的不动');
+      assert.equal(b.setting('password_hash'), 'secret-b');
+      importUserData(b, parseExport(full), backups, day);
+      assert.deepEqual(b.sites(), a.sites());
+
+      // 版本 1 的文件只有词：应用、配置都不动
+      const { words, pairs, hidden } = plain;
+      importUserData(b, parseExport({ format: 'remote-ime-user', version: 1, words, pairs, hidden }), backups, day);
+      assert.deepEqual(b.apps(), a.apps());
+      assert.equal(b.setting('config'), '{"perPage":7}');
+      // 空配置就是全用默认的
+      importUserData(b, parseExport({ ...plain, config: {} }), backups, day);
+      assert.equal(b.setting('config'), undefined);
+      assert.equal(readdirSync(backups).length, 4, '每次导入各留一份备份');
+      a.close();
+      b.close();
+    });
+  });
+
+  test('备份没做成就不导入', () => {
+    withDir((dir) => {
+      const h = make(new UserStore(join(dir, 'user.db')));
+      h.commit('woxihr');
+      const before = h.store.snapshot();
+      writeFileSync(join(dir, 'backups'), '这里是个文件，建不了目录');
+      const empty = parseExport({ format: 'remote-ime-user', version: 2, words: [], pairs: [], hidden: [] });
+      assert.throws(() => importUserData(h.store, empty, join(dir, 'backups'), new Date()));
+      assert.deepEqual(h.store.snapshot(), before);
+      h.store.close();
+    });
+  });
+
+  test('刚上屏就导入，再按退格：不去改导入的数据', () => {
+    withDir((dir) => {
+      const h = make(new UserStore(join(dir, 'user.db')));
+      const { receipt } = h.commit('woxihr');
+      const data = parseExport(JSON.parse(JSON.stringify(exportUserData(h.store, new Date()))));
+      importUserData(h.store, data, join(dir, 'backups'), new Date());
+      const before = h.store.snapshot();
+      h.learner.undo(receipt, 1);
+      assert.deepEqual(h.store.snapshot(), before);
+      h.store.close();
+    });
+  });
+
   test('格式不对时报错，不动现有数据，也不做备份', () => {
     withDir((dir) => {
       const h = make(new UserStore(join(dir, 'user.db')));
       h.commit('woxihr');
       const before = h.store.snapshot();
-      assert.throws(() => importUserData(h.store, { format: 'other' }, join(dir, 'backups'), new Date()), /不是 remote-ime/);
+      assert.throws(() => parseExport({ format: 'other' }), /不是 remote-ime/);
+      const file = (extra: object) => ({ format: 'remote-ime-user', version: 2, words: [], pairs: [], hidden: [], ...extra });
+      const word = (extra: object) => file({ words: [{ pinyin: 'zhang san', text: '张三', count: 1, last: 0, made: true, ...extra }] });
+      parseExport(word({}));
+      parseExport(word({ pinyin: '@en', text: "Yes, I am." }));
+      for (const [bad, why] of [
+        [file({ words: undefined }), /words/], [file({ pairs: [null] }), /pairs/], [file({ hidden: {} }), /hidden/],
+        [word({ pinyin: 'zhang' }), /一个字一个音节/], [word({ pinyin: 'Zhang san' }), /全拼/], [word({ text: '张\t' }), /制表符/],
+        [word({ count: -1 }), /非负整数/], [word({ last: 1.5 }), /非负整数/], [word({ text: 'x'.repeat(257) }), /256/],
+        [file({ apps: [{ id: 'a', mode: 'maybe', last: null }] }), /mode/], [file({ sites: [{ id: 'a.com', mode: 'zh' }] }), /last/],
+        [file({ config: [] }), /config/],
+      ] as const) assert.throws(() => parseExport(bad), why);
       assert.throws(() => parseExport({ format: 'remote-ime-user', version: 1, words: [{ pinyin: 'xi', text: '', count: 1, last: 0 }], pairs: [], hidden: [] }), /非空/);
-      assert.throws(() => parseExport({ format: 'remote-ime-user', version: 2, words: [], pairs: [], hidden: [] }), /版本/);
+      assert.throws(() => parseExport({ format: 'remote-ime-user', version: 3, words: [], pairs: [], hidden: [] }), /版本/);
       assert.deepEqual(h.store.snapshot(), before);
       assert.ok(!existsSync(join(dir, 'backups')));
       h.store.close();

@@ -26,6 +26,9 @@ function ownerOnly(path: string, mode: number): void {
   }
 }
 
+/** setting 表里放配置的那一项（内容由 net/config.ts 管）；导出、导入也用。 */
+export const CONFIG_SETTING = 'config';
+
 /** user.db 的表结构版本。 */
 export const USERDB_SCHEMA_VERSION = 2;
 
@@ -78,6 +81,14 @@ export interface UserData {
   hidden: HiddenWord[];
 }
 
+/** 导入时可以一起替换的设置；没给的那几项不动。 */
+export interface UserSettings {
+  apps?: AppRow[];
+  sites?: AppRow[];
+  /** 配置，和 setting 表里存的一样：只有和默认值不同的项 */
+  config?: Record<string, unknown>;
+}
+
 const SEP = '\t';
 const key2 = (a: string, b: string) => a + SEP + b;
 const split2 = (k: string) => k.split(SEP) as [string, string];
@@ -98,6 +109,7 @@ export class UserStore {
   private readonly listeners = new Set<() => void>();
   private changes = 0;
   private madeMax = 0;
+  private replaced = 0;
   private closed = false;
 
   /** 打开（没有就新建）user.db；path 是 ':memory:' 时只在内存里，用于测试和评测。 */
@@ -162,6 +174,11 @@ export class UserStore {
   /** 每次改动加一；查词缓存据此作废。 */
   get version(): number {
     return this.changes;
+  }
+
+  /** 整份替换（导入）过几次；替换以前的学习回执据此作废。 */
+  get generation(): number {
+    return this.replaced;
   }
 
   /** 有没有还没写进 user.db 的改动。 */
@@ -297,7 +314,17 @@ export class UserStore {
 
   // ---------- 整份数据 ----------
 
-  /** 整份数据，按读音和词排好（设置页的用户词库列表和导出用）。 */
+  /** 全部用户词，不排序、不复制，只读。 */
+  *allWords(): Iterable<Readonly<UserWord>> {
+    for (const m of this.words.values()) yield* m.values();
+  }
+
+  /** 全部隐藏的系统词，不排序。 */
+  *allHidden(): Iterable<HiddenWord> {
+    for (const [pinyin, s] of this.hiddenMap) for (const text of s) yield { pinyin, text };
+  }
+
+  /** 整份数据，按读音和词排好（导出用）。 */
   snapshot(): UserData {
     const words = [...this.words.values()].flatMap((m) => [...m.values()].map((w) => ({ ...w })));
     words.sort((a, b) => a.pinyin.localeCompare(b.pinyin) || a.text.localeCompare(b.text));
@@ -308,8 +335,11 @@ export class UserStore {
     return { words, pairs, hidden };
   }
 
-  /** 用 data 整份替换现有数据，并马上写进 user.db（导入用；替换前的备份由调用方做）。 */
-  replaceAll(data: UserData): void {
+  /**
+   * 用 data 整份替换现有数据，并马上写进 user.db（导入用；替换前的备份由调用方做）。
+   * 全在一个事务里：写到一半出错就什么都没变。密码不在 data 里，从来不动。
+   */
+  replaceAll(data: UserData & UserSettings): void {
     this.db.exec('BEGIN');
     try {
       this.db.exec('DELETE FROM word; DELETE FROM pair; DELETE FROM hidden;');
@@ -319,6 +349,15 @@ export class UserStore {
       for (const p of data.pairs) ip.run(p.prev, p.next, p.count, p.last);
       const ih = this.db.prepare('INSERT OR IGNORE INTO hidden (pinyin, text) VALUES (?, ?)');
       for (const h of data.hidden) ih.run(h.pinyin, h.text);
+      if (data.apps) {
+        this.db.exec('DELETE FROM app');
+        for (const a of data.apps) this.putApp(a);
+      }
+      if (data.sites) {
+        this.db.exec('DELETE FROM site');
+        for (const s of data.sites) this.putSite(s);
+      }
+      if (data.config) this.setSetting(CONFIG_SETTING, Object.keys(data.config).length ? JSON.stringify(data.config) : undefined);
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
@@ -331,6 +370,7 @@ export class UserStore {
     this.dirtyPairs.clear();
     this.dirtyHidden.clear();
     this.madeMax = 0;
+    this.replaced++;
     this.load();
     this.touched();
   }

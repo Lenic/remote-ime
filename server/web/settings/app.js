@@ -8,7 +8,7 @@ import { LoginForm } from './login.js';
 
 function App() {
   // data 是 GET /api/config、/api/apps、/api/sites 的结果合在一起：
-  // { config, defaults, limits, server, apps, terminals, sites }，
+  // { config, defaults, limits, server, apps, terminals, sites }，加上取到的时间 stamp。
   // 没登录或还没取到时是 null
   const [data, setData] = useState(null);
   const [needLogin, setNeedLogin] = useState(false);
@@ -25,13 +25,11 @@ function App() {
   async function load() {
     try {
       const [config, { apps, terminals }, { sites }] = await Promise.all([api.loadConfig(), api.loadApps(), api.loadSites()]);
-      setData({ ...config, terminals, apps: arrange(apps), sites });
+      setData({ ...config, terminals, apps: arrange(apps), sites, stamp: Date.now() });
       setNeedLogin(false);
       setError('');
     } catch (err) {
-      // 页面要的接口服务端没有：页面是新的，服务端还是更新前启动的
-      if (err.status === 404) setError('服务端还是旧的，重启 pnpm server 再试');
-      else if (!checkExpired(err)) setError(err.message);
+      if (!checkExpired(err)) setError(err.message);
     }
   }
 
@@ -102,7 +100,7 @@ function App() {
       ${data && html`<button class="plain" onClick=${leave}>退出登录</button>`}
     </header>
     ${error && html`<p class="error" role="alert">${error} <button class="plain" onClick=${load}>重试</button></p>`}
-    ${data && html`<${ConfigPage} ...${data} save=${save} forApps=${forApps} forSites=${forSites} />`}
+    ${data && html`<${ConfigPage} ...${data} save=${save} forApps=${forApps} forSites=${forSites} checkExpired=${checkExpired} reload=${load} />`}
   `;
 }
 

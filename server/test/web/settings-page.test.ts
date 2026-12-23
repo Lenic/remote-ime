@@ -5,9 +5,10 @@
 // 设 REMOTE_IME_SCREENSHOT_DIR 时把浅色、深色的页面截图存到那个目录。
 
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 
@@ -33,6 +34,17 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     store.putApp({ id: 'com.microsoft.VSCode', mode: 'en', last: 'zh', name: 'Code' });
     store.putApp({ id: 'com.apple.finder', mode: 'last', last: null, name: '访达' });
     store.putApp({ id: 'com.example.a-very-long-bundle-identifier.without-a-name', mode: 'last', last: 'en' });
+    // 30 个自造词：张一丰、张一明……，够翻两页
+    const last = Date.UTC(2026, 11, 23) / 1000;
+    const middle = [['yi', '一'], ['er', '二'], ['san', '三'], ['si', '四'], ['wu', '五'], ['liu', '六'], ['qi', '七'], ['ba', '八'], ['jiu', '九'], ['shi', '十']];
+    for (const [i, [a, b]] of middle.entries()) {
+      for (const [j, [c, d]] of [['feng', '丰'], ['ming', '明'], ['hua', '华']].entries()) {
+        store.putWord({ pinyin: `zhang ${a} ${c}`, text: `张${b}${d}`, count: i + 1, last: last - (i * 3 + j) * 3600, made: true });
+      }
+    }
+    store.putWord({ pinyin: 'xi huan', text: '喜欢', count: 12, last, made: false });
+    store.putWord({ pinyin: '@en', text: 'remote-ime', count: 3, last, made: true });
+    store.hide('xi huan', '西环');
     for (const id of ['zhihu.com', 'mail.example.co.jp', 'zh.wikipedia.org']) store.setSiteLang(id, 'zh');
     base = `http://127.0.0.1:${ts.server.port}`;
     page = await Chrome.launch();
@@ -185,6 +197,125 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     assert.deepEqual(list(), DEFAULT_PANEL_APPS);
   });
 
+  const words = 'section[aria-label="用户词库"]';
+  const tab = (name: string) => click(`${words} .choice button`, name);
+  const listed = () => page.eval(`[...document.querySelectorAll('${words} .word')].map((e) => e.innerText)`) as Promise<string[]>;
+  const listedIs = (count: number, first: string) =>
+    page.waitFor(`document.querySelectorAll('${words} .word').length === ${count} && document.querySelector('${words} .word')?.innerText === '${first}'`);
+  const tick = (word: string) => click(`${words} li label`, word);
+  /** 往搜索框里打字，不按回车：打完停一下就该搜。 */
+  const search = async (text: string) => {
+    await page.eval(`(() => { const e = document.querySelector('${words} input[type=search]'); e.focus(); e.select(); })()`);
+    if (text) await page.send('Input.insertText', { text });
+    else for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+  };
+
+  test('用户词库：翻页、搜索、排序；勾上几个删掉；系统词只忘次数；删掉的能恢复', async () => {
+    const { store } = ts.core;
+    await listedIs(20, '张一丰');
+    assert.equal(await page.eval(`${textOf(`${words} .choice`)}.replace(/\\s+/g, ' ')`), '自造词 30 系统词 1 英文 1 删掉的 1');
+    await shots('words');
+    await click(`${words} .pages button`, '下一页');
+    await listedIs(10, '张七华');
+    await page.eval(`(() => { const e = document.querySelector('${words} select'); e.value = 'count'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await listedIs(20, '张十丰');
+
+    await search('zhangsan');
+    await listedIs(3, '张三丰');
+    assert.equal(await page.eval(`document.querySelector('${words} .bar button[disabled]')?.innerText`), '删除选中的 0 个');
+    await tick('张三丰');
+    await tick('张三华');
+    await click(`${words} .bar button`, '删除选中的 2 个');
+    await listedIs(1, '张三明');
+    await page.waitFor(`${textOf(`${words} .saved`)} === '删除了 2 个'`);
+    assert.equal(store.word('zhang san feng', '张三丰'), undefined);
+    assert.ok(store.word('zhang san ming', '张三明'));
+
+    // 搜着的时候换一类：接着按同一个词搜
+    await search('xihuan');
+    await page.waitFor(`${textOf(words)}.includes('没有搜到')`);
+    await tab('系统词');
+    await listedIs(1, '喜欢');
+    await tick('喜欢');
+    await click(`${words} .bar button`, '忘掉选中的 1 个');
+    await page.waitFor(`${textOf(words)}.includes('忘掉了 1 个')`);
+    assert.equal(store.word('xi huan', '喜欢'), undefined);
+    assert.ok(!store.isHidden('xi huan', '喜欢'));
+    await tab('删掉的');
+    await listedIs(1, '西环');
+    await click(`${words} label`, '选中这一页');
+    await click(`${words} .bar button`, '恢复选中的 1 个');
+    await page.waitFor(`${textOf(words)}.includes('恢复了 1 个')`);
+    assert.ok(!store.isHidden('xi huan', '西环'));
+
+    // 最后一页删空了，退到前一页
+    await search('');
+    await tab('自造词');
+    await click(`${words} .pages button`, '下一页');
+    await page.waitFor(`document.querySelectorAll('${words} .word').length === 8`);
+    await click(`${words} label`, '选中这一页');
+    await click(`${words} .bar button`, '删除选中的 8 个');
+    await page.waitFor(`document.querySelectorAll('${words} .word').length === 20 && !document.querySelector('${words} .pages')`);
+    assert.equal((await listed()).length, 20);
+  });
+
+  test('导出存成文件；导入先对照、再点一次才换，换完整页是新的，配置推给客户端', async () => {
+    const { store } = ts.core;
+    const dir = mkdtempSync(join(tmpdir(), 'remote-ime-export-'));
+    const section = 'section[aria-label="导出和导入"]';
+    const choose = async (file: string) => {
+      const { result } = await page.send('Runtime.evaluate', { expression: `document.querySelector('${section} input[type=file]')` });
+      await page.send('DOM.setFileInputFiles', { files: [file], objectId: result.objectId });
+    };
+    try {
+      await page.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: dir });
+      await click(`${section} button`, '导出');
+      const saved = () => readdirSync(dir).filter((f) => /^remote-ime-\d{4}-\d\d-\d\d\.json$/.test(f));
+      for (let i = 0; i < 200 && !saved().length; i++) await new Promise((r) => setTimeout(r, 50));
+      const file = join(dir, saved()[0] ?? '没有下载到');
+      const data = JSON.parse(readFileSync(file, 'utf8'));
+      assert.equal(data.words.length, 21);
+      assert.equal(data.sites, undefined);
+
+      // 之后多学了一个词、改了一项配置，再用刚才的文件换回来
+      store.putWord({ pinyin: 'li si', text: '李四', count: 1, last: 1, made: true });
+      ts.config.set({ perPage: 9 });
+      const s = await TestSocket.login(ts.url);
+      await choose(file);
+      const confirm = `${section} .confirm`;
+      await page.waitFor(`!!document.querySelector('${confirm}')`);
+      const table = await page.eval(`[...document.querySelectorAll('${confirm} tbody tr')].map((r) => [...r.children].map((c) => c.innerText).join('|'))`);
+      assert.equal(table[0], '学到的词|22（自造 22）|21（自造 21）');
+      assert.equal(table[4], '网站的中英设置|0|文件里没有，不变');
+      await shots('import');
+      for (const width of [860, 390]) {
+        await page.resize(width);
+        assert.ok(await page.eval(`document.documentElement.scrollWidth <= innerWidth`), `宽 ${width}`);
+      }
+      await click(`${confirm} button`, '不导入了');
+      await page.waitFor(`!document.querySelector('${confirm}')`);
+      assert.ok(store.word('li si', '李四'));
+
+      await choose(file); // 同一个文件再选一次也要有反应
+      await click(`${confirm} button`, '备份并导入');
+      const m = await s.next();
+      assert.ok(m.type === 'config' && m.config.perPage === 7);
+      await page.waitFor(`${textOf(section)}.includes('导入好了')`);
+      const backup = await page.eval(textOf(`${section} code`));
+      assert.ok(existsSync(backup), backup);
+      assert.equal(store.word('li si', '李四'), undefined);
+      await page.waitFor(`document.querySelector(${JSON.stringify(field('每页候选数'))}).value === '7'`);
+      await page.waitFor(`${textOf(`${words} .choice`)}.includes('自造词 20')`);
+      s.close();
+
+      writeFileSync(join(dir, 'other.json'), '{"a":1}');
+      await choose(join(dir, 'other.json'));
+      await page.waitFor(`${textOf(`${section} .error`)} === '不是 remote-ime 的用户数据导出文件'`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('恢复默认', async () => {
     await click(`${row('每页候选数')} button`, '恢复默认');
     await page.waitFor(`document.querySelector(${JSON.stringify(field('每页候选数'))}).value === '5'`);
@@ -217,6 +348,10 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
         const out = [];
         const box = (e) => e.getBoundingClientRect();
         if (document.documentElement.scrollWidth > innerWidth) out.push('页面比窗口宽');
+        for (const e of document.querySelectorAll('.bar > *, .words li *')) {
+          const card = box(e.closest('section'));
+          if (box(e).left < card.left || box(e).right > card.right) out.push('超出卡片：' + (e.innerText || e.tagName));
+        }
         for (const r of document.querySelectorAll('.row')) {
           const name = r.getAttribute('aria-label');
           const [card, about, control] = [r.parentElement, r.querySelector('.about'), r.querySelector('.control')].map(box);

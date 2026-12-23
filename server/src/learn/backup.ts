@@ -2,22 +2,24 @@
 //
 //   备份  数据目录下 backups/user-YYYY-MM-DD.db，用 SQLite 的 VACUUM INTO 生成完整拷贝；
 //         一天一份，默认保留 30 天（设计选择）
-//   导出  整份用户数据转成 JSON（设置页一键下载在第 4 步做，这里先把格式和函数定下来）
-//   导入  先备份当前数据，再用导入的内容整份替换（已定）
+//   导出  整份用户数据转成 JSON，设置页一键下载：用户词、搭配、隐藏词、每个应用的设置、配置；
+//         记下的网站要另外勾上才带；密码的哈希不带
+//   导入  先备份当前数据，再用导入的内容整份替换（已定）；文件里没有的那几类不动
 //
 // 什么时候备份由 persist.ts 安排；这里全是普通的同步函数。
 
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { HiddenWord, UserData, UserPair, UserStore, UserWord } from './store.ts';
+import { EN_PINYIN } from './english.ts';
+import { APP_MODES, type AppMode, type AppRow, type HiddenWord, type UserData, type UserPair, type UserSettings, type UserStore, type UserWord } from './store.ts';
 
 /** 备份默认保留几天（architecture 第 9 节）。 */
 export const DEFAULT_BACKUP_KEEP_DAYS = 30;
 
-/** 导出文件的格式版本。 */
+/** 导出文件的格式版本。1 只有 words、pairs、hidden；2 加上 apps、config 和可选的 sites。 */
 export const EXPORT_FORMAT = 'remote-ime-user';
-export const EXPORT_VERSION = 1;
+export const EXPORT_VERSION = 2;
 
 const BACKUP_NAME = /^user-(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.db$/;
 
@@ -79,46 +81,92 @@ export function dailyBackup(store: UserStore, dir: string, now: Date, keepDays =
 
 // ---------- 导出、导入 ----------
 
-export interface ExportFile extends UserData {
+export interface ExportFile extends UserData, UserSettings {
   format: typeof EXPORT_FORMAT;
   version: number;
   exportedAt: string;
 }
 
-/** 整份用户数据转成 JSON 对象（以后加上每个应用的设置和配置；不含密码哈希）。 */
-export function exportUserData(store: UserStore, now: Date): ExportFile {
-  return { format: EXPORT_FORMAT, version: EXPORT_VERSION, exportedAt: now.toISOString(), ...store.snapshot() };
+/** 从导出文件里读出来的数据；apps、sites、config 在文件里没有时就没有。 */
+export type ImportData = UserData & UserSettings;
+
+/**
+ * 整份用户数据转成 JSON 对象。config 是存着的配置（只有改过的项）；
+ * sites 为真才带上记下的网站：那份名单算半份浏览记录。密码的哈希从来不带。
+ */
+export function exportUserData(store: UserStore, now: Date, opts: { config?: Record<string, unknown>; sites?: boolean } = {}): ExportFile {
+  return {
+    format: EXPORT_FORMAT, version: EXPORT_VERSION, exportedAt: now.toISOString(),
+    ...store.snapshot(), apps: store.apps(), config: opts.config ?? {}, ...(opts.sites ? { sites: store.sites() } : {}),
+  };
 }
 
+const wrong = (what: string, should: string) => new TypeError(`导入文件里的${what}应是${should}`);
+
+/** 非空、不太长、没有控制字符的字符串：制表符混进来会弄乱内存里的键。 */
 function str(v: unknown, what: string): string {
-  if (typeof v !== 'string' || v === '') throw new TypeError(`导入文件里的${what}应是非空字符串`);
+  if (typeof v !== 'string' || v === '' || v.length > 256) throw wrong(what, '非空字符串，最多 256 个字符');
+  if (/\p{Cc}/u.test(v)) throw wrong(what, '看得见的字符，不能有换行、制表符');
   return v;
 }
 
 function int(v: unknown, what: string): number {
-  if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) throw new TypeError(`导入文件里的${what}应是非负整数`);
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) throw wrong(what, '非负整数');
   return v;
 }
 
-/** 检查导入文件的格式，返回整理好的数据；格式不对时抛错，不动现有数据。 */
-export function parseExport(json: unknown): UserData {
-  const f = json as Partial<ExportFile> | null;
-  if (!f || typeof f !== 'object' || f.format !== EXPORT_FORMAT) throw new TypeError('不是 remote-ime 的用户数据导出文件');
-  if (f.version !== EXPORT_VERSION) throw new TypeError(`导出文件的版本是 ${String(f.version)}，这个版本只认 ${EXPORT_VERSION}`);
-  if (!Array.isArray(f.words) || !Array.isArray(f.pairs) || !Array.isArray(f.hidden)) throw new TypeError('导入文件缺少 words、pairs 或 hidden');
-  const words: UserWord[] = f.words.map((w) => ({
-    pinyin: str(w.pinyin, '读音'), text: str(w.text, '词'), count: int(w.count, '次数'), last: int(w.last, '时间'), made: w.made === true,
-  }));
-  const pairs: UserPair[] = f.pairs.map((p) => ({
-    prev: str(p.prev, '前词'), next: str(p.next, '后词'), count: int(p.count, '次数'), last: int(p.last, '时间'),
-  }));
-  const hidden: HiddenWord[] = f.hidden.map((h) => ({ pinyin: str(h.pinyin, '读音'), text: str(h.text, '词') }));
-  return { words, pairs, hidden };
+function list(v: unknown, what: string): Record<string, unknown>[] {
+  if (!Array.isArray(v) || v.some((x) => typeof x !== 'object' || x === null)) throw wrong(` ${what} `, '对象的列表');
+  return v;
 }
 
-/** 导入：先检查格式，再备份当前数据，最后整份替换。返回导入前的备份文件。 */
-export function importUserData(store: UserStore, json: unknown, backupDir: string, now: Date): string {
-  const data = parseExport(json);
+/** 读音和词：中文词一个字一个音节，对不上的放进词库会让解码出错；英文词的读音是 EN_PINYIN。 */
+function reading(row: Record<string, unknown>): { pinyin: string; text: string } {
+  const pinyin = str(row.pinyin, '读音');
+  const text = str(row.text, '词');
+  if (pinyin !== EN_PINYIN) {
+    if (!/^[a-z]+(?: [a-z]+)*$/.test(pinyin)) throw wrong('读音', '空格分开的全拼');
+    if (pinyin.split(' ').length !== Array.from(text).length) throw wrong('读音', '一个字一个音节');
+  }
+  return { pinyin, text };
+}
+
+function modeRow(row: Record<string, unknown>, what: string): AppRow {
+  const { mode, last, name } = row;
+  if (!(APP_MODES as readonly unknown[]).includes(mode)) throw wrong(`${what}的 mode `, APP_MODES.join('、') + ' 之一');
+  if (last !== 'zh' && last !== 'en' && last !== null) throw wrong(`${what}的 last `, 'zh、en 或 null');
+  return { id: str(row.id, `${what}的 id `), mode: mode as AppMode, last, ...(name === undefined ? {} : { name: str(name, `${what}的名字`) }) };
+}
+
+/** 检查导入文件的格式，返回整理好的数据；格式不对时抛 TypeError，不动现有数据。 */
+export function parseExport(json: unknown): ImportData {
+  const f = json as Partial<Record<keyof ExportFile, unknown>> | null;
+  if (!f || typeof f !== 'object' || f.format !== EXPORT_FORMAT) throw new TypeError('不是 remote-ime 的用户数据导出文件');
+  if (f.version !== 1 && f.version !== EXPORT_VERSION) {
+    throw new TypeError(`导出文件的版本是 ${String(f.version)}，这个服务端只认到 ${EXPORT_VERSION}：先更新服务端`);
+  }
+  const words: UserWord[] = list(f.words, 'words').map((w) => ({
+    ...reading(w), count: int(w.count, '次数'), last: int(w.last, '时间'), made: w.made === true,
+  }));
+  const pairs: UserPair[] = list(f.pairs, 'pairs').map((p) => ({
+    prev: str(p.prev, '前词'), next: str(p.next, '后词'), count: int(p.count, '次数'), last: int(p.last, '时间'),
+  }));
+  const hidden: HiddenWord[] = list(f.hidden, 'hidden').map(reading);
+  const out: ImportData = { words, pairs, hidden };
+  if (f.apps !== undefined) out.apps = list(f.apps, 'apps').map((a) => modeRow(a, '应用'));
+  if (f.sites !== undefined) out.sites = list(f.sites, 'sites').map((a) => modeRow(a, '网站'));
+  if (f.config !== undefined) {
+    if (typeof f.config !== 'object' || f.config === null || Array.isArray(f.config)) throw wrong(' config ', '一个对象');
+    out.config = f.config as Record<string, unknown>;
+  }
+  return out;
+}
+
+/**
+ * 导入：先备份当前数据，再整份替换。返回导入前的备份文件；备份没做成就抛错，什么都不改。
+ * data 来自 parseExport。配置写进了 user.db，调用方要让 ConfigStore 重读。
+ */
+export function importUserData(store: UserStore, data: ImportData, backupDir: string, now: Date): string {
   const file = backupNow(store, backupDir, now, false)!;
   store.replaceAll(data);
   return file;

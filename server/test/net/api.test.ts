@@ -2,10 +2,12 @@
 // 用 node:http 发请求：Origin、Host、Cookie 这些头 fetch 不让随便改。
 
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { request as httpRequest, type IncomingHttpHeaders } from 'node:http';
 import { after, before, beforeEach, describe, test } from 'node:test';
 
 import { canonicalKey, checkHost, CONFIG_LIMITS, DEFAULT_CONFIG, Lockout, setPassword, SESSION_TTL_MS, WebSessions } from '../../src/net/index.ts';
+import { UserStore } from '../../src/learn/store.ts';
 import { PASSWORD, startTestServer, TestSocket, type TestServer } from './fixtures.ts';
 
 interface Reply {
@@ -217,6 +219,102 @@ describe('设置页的接口', () => {
     assert.ok(!/zhihu|\.com/.test(ts.logs.join('\n')), '日志不写是哪个网站');
     for (const method of ['GET', 'PATCH', 'DELETE']) assert.equal((await call(port, method, '/api/sites', method === 'GET' ? undefined : {})).status, 401);
     front.close();
+  });
+
+  test('用户词库：查一页、删、恢复；日志只写个数', async () => {
+    const { store } = ts.core;
+    store.putWord({ pinyin: 'zhang san feng', text: '张三丰', count: 2, last: 9, made: true });
+    store.putWord({ pinyin: 'xi huan', text: '喜欢', count: 1, last: 8, made: false });
+    store.putPair({ prev: '我', next: '张三丰', count: 1, last: 9 });
+    store.hide('xi huan', '西环');
+    const get = (query: string) => call(port, 'GET', `/api/words${query}`, undefined, { cookie });
+    assert.deepEqual((await get('')).body, {
+      counts: { made: 1, sys: 1, en: 0, hidden: 1 }, words: [{ pinyin: 'zhang san feng', text: '张三丰', count: 2, last: 9 }],
+    });
+    assert.deepEqual((await get(`?kind=sys&sort=count&q=${encodeURIComponent('喜')}`)).body.words.map((w: { text: string }) => w.text), ['喜欢']);
+    for (const bad of ['?kind=all', '?sort=x', '?offset=-1', '?limit=201', '?limit=1.5', '?limit=']) assert.equal((await get(bad)).status, 400, bad);
+
+    const made = [{ pinyin: 'zhang san feng', text: '张三丰' }];
+    assert.deepEqual((await call(port, 'DELETE', '/api/words', { words: [...made, { pinyin: 'x', text: '没有' }] }, { cookie })).body, { count: 1 });
+    assert.equal(store.pairCount, 0);
+    assert.deepEqual((await call(port, 'DELETE', '/api/hidden', { words: [{ pinyin: 'xi huan', text: '西环' }] }, { cookie })).body, { count: 1 });
+    assert.ok(!store.isHidden('xi huan', '西环'));
+    for (const words of [undefined, '张三丰', [null], [{ pinyin: 1, text: 'x' }], Array(201).fill(made[0])]) {
+      assert.equal((await call(port, 'DELETE', '/api/words', { words }, { cookie })).status, 400);
+    }
+    assert.ok(!/张三丰|西环|zhang/.test(ts.logs.join('\n')), '日志不写是哪个词');
+    for (const [method, path] of [['GET', '/api/words'], ['DELETE', '/api/words'], ['DELETE', '/api/hidden']] as const) {
+      assert.equal((await call(port, method, path, method === 'GET' ? undefined : { words: made })).status, 401);
+    }
+    store.deleteWord('xi huan', '喜欢');
+  });
+
+  test('导出、导入：先检查再替换，自动备份，配置马上推给客户端；密码不带也不变', async () => {
+    const { store } = ts.core;
+    store.putWord({ pinyin: 'zhang san feng', text: '张三丰', count: 2, last: 9, made: true });
+    store.putApp({ id: 'com.example.chat', mode: 'zh', last: null });
+    store.setSiteLang('zhihu.com', 'zh');
+    ts.config.set({ perPage: 7 });
+    const out = await call(port, 'GET', '/api/export', undefined, { cookie });
+    assert.equal(out.headers['cache-control'], 'no-store');
+    assert.equal(out.body.version, 2);
+    assert.deepEqual(out.body.config, { perPage: 7 });
+    assert.equal(out.body.sites, undefined);
+    assert.ok(!JSON.stringify(out.body).includes('scrypt') && !JSON.stringify(out.body).includes('password'));
+    assert.equal((await call(port, 'GET', '/api/export?sites=1', undefined, { cookie })).body.sites.length, 1);
+
+    // 之后变了样，再导入回来
+    store.deleteWord('zhang san feng', '张三丰');
+    store.deleteApp('com.example.chat');
+    ts.config.set({ perPage: 9, autoSpace: false });
+    const s = await TestSocket.login(ts.url);
+    const before = store.snapshot();
+    const file = { ...out.body, config: { perPage: 7, gone: 1 } };
+    const check = await call(port, 'POST', '/api/import/check', file, { cookie });
+    assert.deepEqual(check.body, {
+      exportedAt: out.body.exportedAt,
+      file: { words: 1, made: 1, pairs: 0, hidden: 0, apps: 1, sites: null, config: 2 },
+      now: { words: 0, made: 0, pairs: 0, hidden: 0, apps: 0, sites: 1, config: 2 },
+    });
+    assert.deepEqual(store.snapshot(), before, '检查不改东西');
+
+    const errors: unknown[] = [];
+    const orig = console.error;
+    console.error = (...a: unknown[]) => errors.push(a);
+    const done = await call(port, 'POST', '/api/import', file, { cookie }).finally(() => { console.error = orig; });
+    assert.equal(done.status, 200);
+    assert.deepEqual(done.body.ignored, ['gone']);
+    const pushed = await s.next();
+    assert.ok(pushed.type === 'config' && pushed.config.perPage === 7 && pushed.config.autoSpace, '整份换掉，不是合并');
+    assert.equal(ts.config.get().perPage, 7);
+    assert.ok(store.word('zhang san feng', '张三丰')?.made);
+    assert.equal(store.app('com.example.chat')?.mode, 'zh');
+    assert.equal(store.site('zhihu.com')?.last, 'zh');
+    assert.ok(existsSync(done.body.backup));
+    const old = new UserStore(done.body.backup);
+    assert.deepEqual(old.snapshot(), before);
+    old.close();
+    const again = await call(port, 'POST', '/api/session', { password: PASSWORD });
+    assert.equal(again.status, 200, '密码没变');
+
+    // 比 64 KB 大的文件也收
+    const big = { ...out.body, pairs: Array.from({ length: 3000 }, (_, i) => ({ prev: `前${i}`, next: '后', count: 1, last: 1 })) };
+    assert.equal((await call(port, 'POST', '/api/import/check', big, { cookie })).body.file.pairs, 3000);
+    for (const path of ['/api/import', '/api/import/check']) {
+      assert.match((await call(port, 'POST', path, 'nope', { cookie })).body.error, /文件不是合法的 JSON/);
+      const bad = await call(port, 'POST', path, { format: 'other' }, { cookie });
+      assert.equal(bad.status, 400);
+      assert.match(bad.body.error, /不是 remote-ime/);
+      assert.equal((await call(port, 'POST', path, file)).status, 401);
+      assert.equal((await call(port, 'POST', path, file, { cookie, origin: 'https://evil.example' })).status, 403);
+    }
+    assert.equal((await call(port, 'GET', '/api/export')).status, 401);
+    assert.equal((await call(port, 'GET', '/api/export', undefined, { cookie, 'sec-fetch-site': 'same-site' })).status, 403);
+    assert.ok(!/张三丰|zhihu|com\.example/.test(ts.logs.join('\n')));
+    s.close();
+    store.deleteWord('zhang san feng', '张三丰');
+    store.deleteApp('com.example.chat');
+    store.deleteSite('zhihu.com');
   });
 
   test('正文要是 JSON 对象，不能太大；没有的接口是 404', async () => {

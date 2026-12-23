@@ -15,12 +15,14 @@ async function request(method, path, body) {
     res = await fetch(path, {
       method,
       headers: body ? { 'content-type': 'application/json' } : {},
-      body: body && JSON.stringify(body),
+      body: typeof body === 'object' ? JSON.stringify(body) : body, // 导入的文件本来就是 JSON，原样发
     });
   } catch {
     throw new ApiError('连不上服务端，它在运行吗？', 0);
   }
   const reply = await res.json().catch(() => ({}));
+  // 页面要的接口服务端没有：页面是新的，服务端还是更新前启动的
+  if (reply.error === '没有这个接口') throw new ApiError('服务端还是旧的，重启 pnpm server 再试', res.status);
   if (!res.ok) throw new ApiError(reply.error ?? `服务端出错（${res.status}）`, res.status, reply);
   return reply;
 }
@@ -37,3 +39,11 @@ export const loadSites = () => request('GET', '/api/sites');
 export const saveSiteMode = (id, mode) => request('PATCH', '/api/sites', { id, mode });
 export const forgetSite = (id) => request('DELETE', '/api/sites', { id });
 export const forgetAllSites = () => request('DELETE', '/api/sites', { all: true });
+/** view 是 { kind, q, sort, offset, limit }，见 server/src/learn/words.ts。 */
+export const loadWords = ({ kind, q, sort, offset, limit }) => request('GET', `/api/words?${new URLSearchParams({ kind, q, sort, offset, limit })}`);
+const onlyKeys = (words) => ({ words: words.map(({ pinyin, text }) => ({ pinyin, text })) });
+export const forgetWords = (words) => request('DELETE', '/api/words', onlyKeys(words));
+export const restoreWords = (words) => request('DELETE', '/api/hidden', onlyKeys(words));
+export const exportData = (sites) => request('GET', `/api/export${sites ? '?sites=1' : ''}`);
+export const checkImport = (text) => request('POST', '/api/import/check', text);
+export const importData = (text) => request('POST', '/api/import', text);

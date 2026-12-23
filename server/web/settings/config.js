@@ -3,6 +3,8 @@
 import { html } from '../vendor/preact-htm.js';
 import { AppsSection, SitesSection, TerminalsSection } from './apps.js';
 import { Choice, NumberField, Several, TextField, Toggle } from './fields.js';
+import { TransferSection } from './transfer.js';
+import { WordsSection } from './words.js';
 
 /** 段内操作的中文名，按这个顺序列出来（键位表 keymap，默认值在 server/src/net/config.ts）。 */
 const OPS = [
@@ -31,7 +33,7 @@ function parsePair(text) {
   return pair;
 }
 
-export function ConfigPage({ config, defaults, limits, server, apps, terminals, sites, save, forApps, forSites }) {
+export function ConfigPage({ config, defaults, limits, server, apps, terminals, sites, stamp, save, forApps, forSites, checkExpired, reload }) {
   /** 一项配置共同的属性：现在的值、默认值、怎么存。用法：<${Toggle} label="…" ...${item('autoSpace')} /> */
   const item = (name) => ({
     value: config[name],
@@ -111,6 +113,8 @@ export function ConfigPage({ config, defaults, limits, server, apps, terminals, 
         />
       </section>
 
+      <${WordsSection} stamp=${stamp} checkExpired=${checkExpired} />
+
       <${AppsSection} apps=${apps} ...${forApps} />
       <${SitesSection} sites=${sites} ...${forSites} />
       <${TerminalsSection} apps=${apps} names=${terminals} ...${item('panelApps')} />
@@ -141,6 +145,8 @@ export function ConfigPage({ config, defaults, limits, server, apps, terminals, 
           />
         `)}
       </section>
+
+      <${TransferSection} checkExpired=${checkExpired} reload=${reload} />
 
       <details>
         <summary>连接和断线（一般不用改）</summary>

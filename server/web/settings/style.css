@@ -78,7 +78,7 @@ section summary { font-weight: inherit; color: var(--muted); }
 
 /* 控件 */
 input, button, select { font: inherit; color: inherit; }
-input[type="text"], input[type="password"], select {
+input[type="text"], input[type="password"], input[type="search"], select {
   padding: .3rem .55rem;
   background: var(--field);
   border: 1px solid var(--field-line);
@@ -93,6 +93,7 @@ button {
   cursor: pointer;
 }
 select { max-width: 14rem; }
+button.plain:disabled { color: var(--muted); }
 button:disabled { opacity: .6; cursor: default; }
 button.plain { padding: .15rem .3rem; background: none; color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -122,6 +123,23 @@ input[role="switch"]::before {
 }
 input[role="switch"]:checked { background: var(--accent); }
 input[role="switch"]:checked::before { translate: 1.1rem; }
+
+/* 用户词库、导出和导入 */
+.bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .6rem 1rem; margin: .7rem 0; }
+.bar input[type="search"] { flex: 1 1 12rem; max-width: 16rem; min-width: 0; }
+.check { display: flex; align-items: center; gap: .6rem; cursor: pointer; }
+.words { margin: 0; padding: 0; list-style: none; }
+.words li { border-top: 1px solid var(--line); }
+.words li:last-child { border-bottom: 1px solid var(--line); }
+.words .check { flex-wrap: wrap; gap: .1rem .6rem; padding: .4rem 0; }
+.word { overflow-wrap: anywhere; }
+.when { margin-left: auto; }
+.confirm { margin-top: .7rem; padding-top: .7rem; border-top: 1px solid var(--line); }
+.confirm p { margin: 0 0 .5rem; overflow-wrap: anywhere; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: .3rem .5rem .3rem 0; text-align: left; font-weight: inherit; }
+thead th { color: var(--muted); font-size: .85rem; }
+tbody tr { border-top: 1px solid var(--line); }
 
 /* 页面没加载完整时的提示：等两秒再出，正常打开时看不到 */
 .stuck { animation: appear 0s 2s both; }
