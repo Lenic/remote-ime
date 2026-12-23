@@ -18,6 +18,11 @@ enum Settings {
         UserDefaults.standard.string(forKey: "lockStyle").flatMap(LockStyle.init(rawValue:)) ?? .default
     }
 
+    /// 液态玻璃画成“正在用的窗口”那样，边缘有亮光。用了未公开的接口（RemoteImeUI/BarGlass.swift），默认关着：
+    ///   defaults write com.github.lenic.inputmethod.RemoteIme activeGlass -bool YES
+    /// 面板启动时建好，改了要重新启动输入法。
+    static var activeGlass: Bool { UserDefaults.standard.bool(forKey: "activeGlass") }
+
     /// 服务端地址，默认本机。
     static var serverURL: String {
         get { UserDefaults.standard.string(forKey: urlKey) ?? defaultURL }

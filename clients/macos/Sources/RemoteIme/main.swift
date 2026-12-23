@@ -4,6 +4,7 @@
 //   RemoteIme --register      安装后注册并启用输入源（install.sh 调用）
 //   RemoteIme --set-server <地址>   改服务端地址（默认 ws://127.0.0.1:17321）
 //   RemoteIme --set-password  在终端里输入密码，存进偏好设置（也可以在输入法菜单里“设置服务端…”）
+//   RemoteIme --bar-test      量候选条各种样子的开销（BarTest.swift）
 
 import Cocoa
 import Carbon
@@ -60,6 +61,8 @@ if args.contains("--set-password") {
     notifyRunningInstance()
     exit(0)
 }
+
+if args.contains("--bar-test") { BarTest.run() }
 
 // 先建好 NSApplication，候选条的面板要用
 let app = NSApplication.shared

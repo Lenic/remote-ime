@@ -44,7 +44,7 @@ export const DEFAULT_KEYMAP: Readonly<Required<Keymap>> = {
 };
 
 /** 候选条的皮肤：每个名字一个样式文件 server/web/skins/<名字>.css（怎么加见 server/web/README.md 第 5 节）。 */
-export const BAR_SKINS = ['macos', 'plain'] as const;
+export const BAR_SKINS = ['macos', 'glass', 'plain'] as const;
 
 export interface Config {
   /** 提交时英文和中文之间自动加空格 */

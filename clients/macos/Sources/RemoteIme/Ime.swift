@@ -10,7 +10,7 @@ final class Ime {
 
     let client: ImeClient
     /// 候选条：整个进程一个，跟着有段的那个文本框走
-    let panel = CandidatePanel()
+    let panel = CandidatePanel(activeGlass: Settings.activeGlass)
     /// 键盘拦截：有段时截下 ⌘ ⌥ ⌃ 组合键，M- 才能用 ⌘
     let keyTap = KeyTap()
     /// 认单按 Shift
