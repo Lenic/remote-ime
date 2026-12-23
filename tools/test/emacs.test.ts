@@ -79,7 +79,7 @@ describe('Emacs 客户端', { skip: hasEmacs ? false : `找不到 ${EMACS}` }, (
         { REMOTE_IME_TEST_URL: `ws://127.0.0.1:${server.port}`, REMOTE_IME_TEST_PASSWORD: PASSWORD },
       );
       assert.equal(code, 0, output);
-      assert.match(output, /Ran 9 tests, 9 results as expected, 0 unexpected/, output);
+      assert.match(output, /Ran 10 tests, 10 results as expected, 0 unexpected/, output);
     } finally {
       await server.close();
       tc.close();

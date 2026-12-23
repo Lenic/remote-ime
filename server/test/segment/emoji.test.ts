@@ -83,11 +83,11 @@ describe('出在哪', () => {
     assert.deepEqual(emojiOfPages(s).filter(Boolean), []);
   });
 
-  test('一个候选都没有时，emoji 自己一页', () => {
+  test('一个候选都没有时不出，emoji 不会是第一个', () => {
     const { deps } = make();
     const s = new Segment({ ...deps, emoji: (w) => (w === '行' ? ['👌'] : []) });
     type(s, 'x;');
-    assert.deepEqual(cands(s), ['👌']);
+    assert.equal(cands(s), null);
   });
 
   test('关掉开关、词库里没有 emoji 时和原来一样', () => {

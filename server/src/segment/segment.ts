@@ -908,11 +908,9 @@ export class Segment {
     return first ? [...out.values()] : [undefined, ...out.values()];
   }
 
-  /** 每页最后放一个 emoji，占掉一个单字的位置；页不够多时剩下的不出。一个候选都没有时 emoji 自己一页。 */
+  /** 每页最后放一个 emoji，占掉一个单字的位置；页不够多时剩下的不出；一个候选都没有时也不出，免得它成了第一个。 */
   private withEmoji(found: readonly Candidate[], emoji: readonly (EmojiCandidate | undefined)[]): ChineseCandidate[][] {
-    const pages: ChineseCandidate[][] = paginate(found, this.opts.perPage, (p) => !!emoji[p]);
-    if (!pages.length && emoji[0]) pages.push([]);
-    return pages.map((p, i) => (emoji[i] ? [...p, emoji[i]] : p));
+    return paginate(found, this.opts.perPage, (p) => !!emoji[p]).map((p, i) => (emoji[i] ? [...p, emoji[i]] : p));
   }
 
   /**

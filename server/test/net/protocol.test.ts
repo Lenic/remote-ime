@@ -53,7 +53,7 @@ describe('协议消息', () => {
     rejects({ type: 'seg.start', seq: 1, segId: 'a', text: 'a\nb' }, 'bad_message', /text/);
     rejects({ type: 'seg.start', seq: 1, segId: 'a', text: 'a'.repeat(101) }, 'bad_message', /text/);
     rejects({ type: 'seg.start', seq: 1, segId: 'a', lastCommit: 1.5 }, 'bad_message', /lastCommit/);
-    rejects({ type: 'seg.resume', seq: 1, segId: 'a', lang: 'zh', cursor: 0, units: [{ kind: 'emoji', text: 'x' }] }, 'bad_message', /units/);
+    rejects({ type: 'seg.resume', seq: 1, segId: 'a', lang: 'zh', cursor: 0, units: [{ kind: 'nope', text: 'x' }] }, 'bad_message', /units/);
     rejects({ type: 'seg.resume', seq: 1, segId: 'a', lang: 'zh', cursor: 0, units: [], typingEn: 1 }, 'bad_message', /typingEn/);
     rejects({ type: 'hello', seq: 1, version: 2, client: {}, password: 'x' }, 'bad_message', /client/);
     rejects({ type: 'commit.undo', seq: 1, segId: 'a' }, 'bad_message', /deleted/);
