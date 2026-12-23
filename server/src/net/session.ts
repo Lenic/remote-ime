@@ -99,10 +99,10 @@ export class Session {
         return { type: 'seg.state', seq: msg.seq, segId: msg.segId, state: seg.state() };
       }
       case 'seg.key':
-        return this.result(msg.seq, msg.segId, this.seg(msg.seq, msg.segId).key(msg.key));
+        return this.result(msg.seq, msg.segId, this.seg(msg.seq, msg.segId).key(msg.key, msg.unseen));
       case 'seg.op': {
         const seg = this.seg(msg.seq, msg.segId);
-        const r = msg.op === 'pick' ? seg.op({ op: 'pick', index: msg.index! }) : seg.op({ op: msg.op } as Exclude<Parameters<Segment['op']>[0], { op: 'pick' }>);
+        const r = msg.op === 'pick' ? seg.op({ op: 'pick', index: msg.index! }) : seg.op({ op: msg.op } as Exclude<Parameters<Segment['op']>[0], { op: 'pick' }>, msg.unseen);
         return this.result(msg.seq, msg.segId, r);
       }
       case 'commit.undo': {

@@ -10,6 +10,7 @@
 //   副本    最近一次收到的段状态；断线时回车按副本上屏，单按 C-g 丢掉，其他键不起作用，
 //           重连后 seg.resume 接着编辑；服务端说没有这一段时用副本重建一次，还不行就按显示的文字上屏
 //   计时    连按两次 C-g / Esc（doubleCancelMs）在客户端算，按截下那一刻的时间；只动候选条的那一下（dismiss）不算
+//   候选条  边打边出的候选停下打字才显示，接着打就收起（BarPause.swift）；画段时没到时候的候选不交给外壳
 //   心跳    每 heartbeatMs 发 ping，连续 heartbeatMisses 次没回、或者按了键 keyTimeoutMs 还没回复，就判定断开
 //   中英    没有段时的中英状态按应用记（app.focus 问服务端这个应用进入时是什么，单按 Shift 切换时 app.lang 告诉它）；
 //           段里单按 Shift、或者按键位表里 toggleLang 的键（默认 M-j）只切这一段（seg.op toggleLang，光标左边的字母
@@ -31,8 +32,11 @@ public protocol SegmentOwner: AnyObject {
     /// 段画在悬浮条里时（终端），在应用里放一个占位的标记文字（Display.panelPlaceholder），让它知道正在输入。
     /// 只在 panelMode 时调；上屏（insert）和清段（clear）时占位跟着没了
     func hold()
-    /// 画段（marked text）；段画在悬浮条里时只画悬浮条，应用里的占位归 hold() 管
+    /// 画段（marked text）和候选条；段画在悬浮条里时只画悬浮条，应用里的占位归 hold() 管。
+    /// 候选条还没到显示的时候，state 里就没有 candidates
     func show(_ state: SegmentState, config: Config)
+    /// 段没变，只重画候选条（停下来了要显示，或者接着打字要收起）；段画在悬浮条里时整个悬浮条重画
+    func showBar(_ state: SegmentState, config: Config)
     /// 清掉段，不上屏
     func clear()
     /// 上屏（同时清掉段）
@@ -61,7 +65,9 @@ public final class ImeClient {
     /// 为什么没连上（没设密码、密码不对、连不上服务端……）；连上或正在连时是空的。
     /// 和 notice 分开：断线时按 Shift 之类的提示不会把真正的原因盖掉
     public private(set) var offlineReason = ""
-    public private(set) var config = Config()
+    public private(set) var config = Config() {
+        didSet { pause.delay = TimeInterval(config.candidateDelayMs) / 1000 }
+    }
     /// 前台应用（bundle id）；外壳在应用切换时调 focus(app:)
     public private(set) var currentApp: String?
     /// 每个应用现在的中英状态（服务端为准，app.focus 的回复填进来）
@@ -150,6 +156,8 @@ public final class ImeClient {
     private let password: () -> String?
     private let scheduler: Scheduler
     private let options: Options
+    /// 边打边出的候选条等停顿
+    private let pause: BarPause
 
     private var transport: Transport?
     private var seg: Seg?
@@ -177,6 +185,8 @@ public final class ImeClient {
         self.password = password
         self.scheduler = scheduler
         self.options = options
+        pause = BarPause(scheduler: scheduler)
+        pause.onDue = { [weak self] in self?.barDue() }
     }
 
     /// 现在 M- 用哪个修饰键。
@@ -189,6 +199,9 @@ public final class ImeClient {
 
     /// 当前段的状态（测试和调试用）。
     public var segmentState: SegmentState? { seg?.state }
+
+    /// 现在显示着的候选条：没有候选、或者边打边出的还在等停顿时是 nil。
+    public var visibleCandidates: CandidateBar? { pause.visible(seg?.state.candidates) }
 
     /// 排着的键都处理完了、没有在等的回复（测试用）。
     public var idle: Bool { pending == nil && queue.isEmpty }
@@ -395,7 +408,8 @@ public final class ImeClient {
             if seg?.id == segId {
                 seg!.state = state
                 seg!.resumed = false
-                seg!.owner?.show(state, config: config)
+                pause.note(state.candidates)
+                seg!.owner?.show(shownState(state), config: config)
                 // 先画段再提示，提示放在新的光标旁；不是手动切换的变化由 drain() 末尾的 langMayHaveChanged() 管
                 if toggled { hintNow() }
             }
@@ -478,6 +492,9 @@ public final class ImeClient {
         }
         let now = scheduler.now()
         if let cur = seg {
+            var press = press
+            press.unseen = pause.unseen(cur.state.candidates)
+            touchBar(op: opOf(press), typed: press.printable != nil && press.mods.isSubset(of: ["S"]))
             queue.append(.key(press, segId: cur.id, at: now, owner: owner))
             drain()
             holdInApp()
@@ -488,6 +505,7 @@ public final class ImeClient {
             return false
         }
         openSegment(owner: owner, lang: start)
+        pause.touch(browse: false)
         queue.append(.key(press, segId: seg!.id, at: now, owner: owner))
         drain()
         return true
@@ -548,6 +566,40 @@ public final class ImeClient {
         if panelMode { seg?.owner?.hold() }
     }
 
+    // MARK: - 候选条什么时候显示
+
+    /// 翻看候选的键：不等停顿，马上叫出来
+    private static let browseOps: Set<String> = ["candNext", "candPrev", "pageNext", "pagePrev"]
+    /// 不算打字的键：候选条显示着就接着显示，等着就接着等
+    private static let stayOps: Set<String> = ["undoLock", "deleteWord"]
+
+    /// 交给外壳画的段状态：候选条没到显示的时候就去掉。
+    private func shownState(_ state: SegmentState) -> SegmentState {
+        var s = state
+        s.candidates = pause.visible(state.candidates)
+        return s
+    }
+
+    /// 段里按了一个键：op 是它对应的操作，typed 是能打出字。接着打字就马上收起边打边出的候选条，不等服务端回。
+    private func touchBar(op: String?, typed: Bool) {
+        guard let cur = seg, op != nil || typed else { return } // 不起作用的键
+        if let op = op, ImeClient.stayOps.contains(op) { return }
+        let wasVisible = pause.visible(cur.state.candidates) != nil
+        pause.touch(browse: op.map { ImeClient.browseOps.contains($0) } ?? false)
+        // 叫出来的等回复回来再画：那时才有高亮、翻好了页
+        if wasVisible && pause.visible(cur.state.candidates) == nil {
+            cur.owner?.showBar(shownState(cur.state), config: config)
+        }
+        pause.note(cur.state.candidates)
+    }
+
+    /// 停够了：有候选就显示出来。
+    private func barDue() {
+        guard let cur = seg, let bar = cur.state.candidates else { return }
+        pause.note(bar)
+        cur.owner?.showBar(shownState(cur.state), config: config)
+    }
+
     // MARK: - 中英文
 
     /// 前台应用换了（外壳在输入法激活、应用切换时调）：按本地记的状态先显示，再问服务端。
@@ -606,6 +658,7 @@ public final class ImeClient {
             return
         }
         if let cur = seg {
+            touchBar(op: "toggleLang", typed: false)
             queue.append(.toggleSeg(segId: cur.id))
             // 切成什么由服务端定（刚转成中文时再按是还原字母、仍是中文），回复回来再提示
             drain()
@@ -789,23 +842,24 @@ public final class ImeClient {
 
     private func segKey(_ press: KeyPress, segId: String, at: TimeInterval) {
         let op = opOf(press)
-        // 只是取消候选的高亮、收起英文候选的那一下（dismiss），不算连按两次，免得手快把整段丢掉
-        if op == "undoLock", seg?.state.candidates?.dismiss != true {
+        // 只是取消候选的高亮、收起英文候选的那一下（dismiss），不算连按两次，免得手快把整段丢掉；
+        // 候选条还没显示时没有这一下，照算
+        if op == "undoLock", seg?.state.candidates?.dismiss != true || press.unseen {
             if at - lastUndoLockAt <= TimeInterval(config.doubleCancelMs) / 1000 {
                 lastUndoLockAt = -.infinity
                 request(.segOp(segId: segId, op: "cancel", index: nil), key: true)
             } else {
                 lastUndoLockAt = at
-                request(.segOp(segId: segId, op: "undoLock", index: nil), key: true)
+                request(.segOp(segId: segId, op: "undoLock", index: nil, unseen: press.unseen), key: true)
             }
             return
         }
         lastUndoLockAt = -.infinity
         if let op = op {
-            request(.segOp(segId: segId, op: op, index: nil), key: true)
+            request(.segOp(segId: segId, op: op, index: nil, unseen: press.unseen), key: true)
             if op == "toggleLang" { pending?.toggle = true }
         } else if let ch = press.printable, press.mods.isSubset(of: ["S"]) {
-            request(.segKey(segId: segId, key: ch), key: true)
+            request(.segKey(segId: segId, key: ch, unseen: press.unseen), key: true)
         }
         // 其他键（Tab、别的快捷键）在段里不起作用
     }

@@ -2,7 +2,7 @@
 //
 //   没锁定的字细下划线，锁定的字粗下划线（终端里分不出粗细，用加粗 + 下划线代替）
 //   词间画分隔符（配置 separator，默认 ˌ），光标和分隔符在同一位置时光标画在分隔符右边
-//   光标在段尾时不出中文候选条；高亮的候选反色
+//   边打边出的候选停下打字才显示；高亮的候选反色
 //   状态颜色和 Emacs 的光标颜色一样：中文绿、英文蓝、断开红
 //   文档下面是日志（每个操作一行，查询结果也在这里），再下面是候选条和按键说明
 
@@ -91,7 +91,7 @@ export const HELP = [
   '中文打字母开段  ` 英文段  M-j 转光标前的字母和标点，段里切换中英  C-\\ 切换中英  C-o 切换应用  C-q 查询  C-c 退出',
   '没有段时是文档的键：←→ C-b/C-f  C-a/C-e Home/End  退格 C-d Delete  回车换行',
   '段内：M-f →/← 右/左移一字  M-b 左移一词  C-a/C-e 段首段尾  C-f/C-b ↑↓ 高亮  M-n/M-p PgDn/PgUp 翻页',
-  '      数字选，有高亮时空格也选（边打边出的候选默认没有高亮，空格照打）  段尾空格后打英文，再按空格提交  回车提交  退格/C-d 删字  M-S-d 或 Shift+Delete 删词  C-g/Esc 收起边打边出的候选、撤销锁定',
+  '      停下打字才出候选，显示着时数字选，C-f 马上叫出来；有高亮时空格也选（边打边出的默认没有高亮，空格照打）  段尾空格后打英文，再按空格提交  回车提交  退格/C-d 删字  M-S-d 或 Shift+Delete 删词  C-g/Esc 收起边打边出的候选、撤销锁定',
   '      连按两次 C-g 取消整段；断线时只有回车（按显示的上屏）和 C-g（取消）；M- 要 Option 当 Meta',
 ];
 
@@ -187,7 +187,7 @@ export function renderScreen(c: ImeClient, url: string, cols: number, rows: numb
     else docLines[docLines.length - 1]!.push(cell);
   });
   if (cursorAt >= all.length) cursor = { line: docLines.length - 1, cell: docLines[docLines.length - 1]!.length };
-  const bar = c.seg ? candidateLines(c.seg.state, c.config.barOrientation === 'vertical') : [];
+  const bar = c.seg ? candidateLines({ ...c.seg.state, candidates: c.candidates }, c.config.barOrientation === 'vertical') : [];
   // 日志区：最近几条；在输入查询时最后一行是输入框
   const nLog = logRows(rows);
   const logs = c.logs.slice(-(prompt === null ? nLog : nLog - 1)).map((l) => clip(l, width));

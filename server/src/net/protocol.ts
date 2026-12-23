@@ -67,6 +67,8 @@ export interface SegKeyMsg {
   seq: number;
   segId: string;
   key: string;
+  /** 见 SegOpMsg 的 unseen：数字照常输入，不选候选 */
+  unseen?: boolean;
 }
 
 /** 段内操作；pick 带页内序号，从 1 开始。 */
@@ -76,6 +78,11 @@ export interface SegOpMsg {
   segId: string;
   op: SegmentOpName;
   index?: number;
+  /**
+   * 按下这个键的时候，边打边出的候选条在等停顿（配置 candidateDelayMs）、还没显示，或者刚冒出来、来不及看清。
+   * 只有客户端知道，所以随键一起发；不带就当看得见（旧客户端一直显示着）。
+   */
+  unseen?: boolean;
 }
 
 /** 重连后把客户端副本发回，服务端重建这一段（锁定词靠 lockId 恢复）。 */
@@ -289,6 +296,9 @@ export function parseClientMessage(raw: string): ClientMessage {
   };
   if (typeof v.type !== 'string') bad('缺少 type');
   if (seq === undefined) bad('seq 应是非负整数');
+  const checkUnseen = () => {
+    if (v.unseen !== undefined && typeof v.unseen !== 'boolean') bad('unseen 应是布尔值');
+  };
   const needSegId = () => {
     if (!segId || segId.length > 64) bad('segId 应是 1 到 64 个字符的字符串');
   };
@@ -311,11 +321,13 @@ export function parseClientMessage(raw: string): ClientMessage {
     case 'seg.key':
       needSegId();
       if (typeof v.key !== 'string' || Array.from(v.key).length !== 1) bad('key 应是一个字符');
+      checkUnseen();
       break;
     case 'seg.op':
       needSegId();
       if (typeof v.op !== 'string' || !SEGMENT_OPS.has(v.op as SegmentOpName)) bad(`不认识的操作 ${JSON.stringify(v.op)}`);
       if (v.op === 'pick' && !(isNat(v.index) && v.index >= 1)) bad('pick 的 index 应是从 1 开始的整数');
+      checkUnseen();
       break;
     case 'seg.resume':
       needSegId();

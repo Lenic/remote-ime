@@ -61,6 +61,8 @@ describe('协议消息', () => {
     rejects({ type: 'query', seq: 1, what: 'drop' }, 'bad_message', /查询/);
     rejects({ type: 'query', seq: 1, what: 'word', arg: 3 }, 'bad_message', /arg/);
     assert.equal(parse({ type: 'query', seq: 1, what: 'word', arg: 'nihk' }).type, 'query');
+    rejects({ type: 'seg.key', seq: 1, segId: 'a', key: '1', unseen: 1 }, 'bad_message', /unseen/);
+    rejects({ type: 'seg.op', seq: 1, segId: 'a', op: 'undoLock', unseen: 'x' }, 'bad_message', /unseen/);
     const u = rejects({ type: 'fetch', seq: 4 }, 'unknown_type');
     assert.equal(u.seq, 4);
   });
@@ -128,6 +130,7 @@ describe('配置', () => {
     assert.equal(c.englishKey, '`');
     assert.deepEqual(c.endPunct, ['。', '？', '！', '……']);
     assert.equal(c.doubleCancelMs, 500);
+    assert.equal(c.candidateDelayMs, 500);
     assert.equal(c.contextChars, 50);
     assert.equal(c.macosMeta, 'command');
     assert.equal(c.perPage, 5);

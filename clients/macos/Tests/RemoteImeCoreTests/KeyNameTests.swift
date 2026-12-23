@@ -229,6 +229,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(name, "remote-ime")
         XCTAssertEqual(config.perPage, 7)
         XCTAssertEqual(config.doubleCancelMs, 500)
+        XCTAssertEqual(config.candidateDelayMs, 0, "旧服务端没有这一项：一直显示")
         XCTAssertEqual(config.keymap["commit"], ["RET", "C-m"])
         XCTAssertEqual(config.keymap["left"], ["<left>"])
         XCTAssertEqual(config.keymap["wordLeft"], ["M-b"])

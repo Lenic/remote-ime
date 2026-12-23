@@ -93,6 +93,8 @@ public struct SegmentState: Codable, Equatable, Sendable {
 /// 服务端下发的配置（server/src/net/config.ts）。缺的项用默认值，免得服务端加了项、旧客户端解不开。
 public struct Config: Decodable, Equatable, Sendable {
     public var autoSpace = true
+    /// 边打边出的候选停下打字多久才显示，0 是一直显示。旧服务端没有这一项，也不认 unseen，所以缺了按 0 算
+    public var candidateDelayMs = 0
     public var barOrientation = "horizontal"
     public var englishKey = "`"
     public var endPunct = ["。", "？", "！", "……"]
@@ -141,7 +143,7 @@ public struct Config: Decodable, Equatable, Sendable {
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case autoSpace, barOrientation, englishKey, endPunct, doubleCancelMs, contextChars, macosMeta, perPage, separator, lockMarks
+        case autoSpace, candidateDelayMs, barOrientation, englishKey, endPunct, doubleCancelMs, contextChars, macosMeta, perPage, separator, lockMarks
         case heartbeatMs, heartbeatMisses, keyTimeoutMs, undoWindowMs, lastCommitTtlMs, panelApps, keymap
     }
 
@@ -150,6 +152,7 @@ public struct Config: Decodable, Equatable, Sendable {
         func v<T: Decodable>(_ k: CodingKeys, _ d: T) -> T { ((try? c.decodeIfPresent(T.self, forKey: k)) ?? nil) ?? d }
         let d = Config()
         autoSpace = v(.autoSpace, d.autoSpace)
+        candidateDelayMs = v(.candidateDelayMs, d.candidateDelayMs)
         barOrientation = v(.barOrientation, d.barOrientation)
         englishKey = v(.englishKey, d.englishKey)
         endPunct = v(.endPunct, d.endPunct)
@@ -256,8 +259,9 @@ public enum ServerMessage: Equatable {
 public enum ClientMessage: Equatable {
     case hello(password: String, clientVersion: String)
     case segStart(segId: String, lang: Lang?, context: String?, lastCommit: Int?, keys: String?)
-    case segKey(segId: String, key: String)
-    case segOp(segId: String, op: String, index: Int?)
+    /// unseen：按下时边打边出的候选条还没显示（server/src/net/protocol.ts）
+    case segKey(segId: String, key: String, unseen: Bool = false)
+    case segOp(segId: String, op: String, index: Int?, unseen: Bool = false)
     case segResume(segId: String, state: SegmentState, context: String?)
     case commitUndo(segId: String, deleted: Int)
     case appFocus(app: String)
@@ -292,13 +296,15 @@ public enum ClientMessage: Equatable {
             if let context = context { o["context"] = Self.wellFormed(context) }
             if let lastCommit = lastCommit { o["lastCommit"] = lastCommit }
             if let keys = keys { o["keys"] = keys }
-        case let .segKey(segId, key):
+        case let .segKey(segId, key, unseen):
             o["segId"] = segId
             o["key"] = key
-        case let .segOp(segId, op, index):
+            if unseen { o["unseen"] = true }
+        case let .segOp(segId, op, index, unseen):
             o["segId"] = segId
             o["op"] = op
             if let index = index { o["index"] = index }
+            if unseen { o["unseen"] = true }
         case let .segResume(segId, state, context):
             o["segId"] = segId
             o["lang"] = state.lang.rawValue

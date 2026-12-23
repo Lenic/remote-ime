@@ -27,6 +27,12 @@
   (execute-kbd-macro (kbd keys))
   (should (ime-e2e--wait #'ime-e2e--idle-p)))
 
+(defun ime-e2e--pause ()
+  "停下来，等边打边出的候选显示出来、看清楚。"
+  (should (ime-e2e--wait (lambda () ime--shown-candidates)))
+  (let ((seen (+ (float-time) ime--bar-grace 0.05)))
+    (ime-e2e--wait (lambda () (> (float-time) seen)))))
+
 (defun ime-e2e--shown ()
   "段现在显示的文字（不带分隔符）。"
   (alist-get 'text (plist-get ime--seg :state)))
@@ -109,11 +115,13 @@
     (let* ((items (alist-get 'items (alist-get 'candidates (plist-get ime--seg :state))))
            (n (length items)))
       (should (equal (alist-get 'text (elt items (1- n))) "🌈"))
+      (ime-e2e--pause)
       (ime-e2e--press (number-to-string n))
       (should (equal (ime-e2e--shown) "🌈"))
       (ime-e2e--press "C-g")
       (should (equal (ime-e2e--shown) "你好天气"))
       (ime-e2e--press "w o t m q i"))
+    (ime-e2e--pause)
     (let ((items (alist-get 'items (alist-get 'candidates (plist-get ime--seg :state)))))
       (ime-e2e--press (number-to-string (length items))))
     (ime-e2e--press "RET")
@@ -121,8 +129,11 @@
 
 (ert-deftest ime-e2e-candidates ()
   (ime-e2e--with
-    ;; 在段尾边打边出，默认不高亮；数字直接选，选完收起，C-g 撤回
+    ;; 在段尾边打边出，停下来才显示，默认不高亮；数字直接选，选完收起，C-g 撤回
     (ime-e2e--press "w o x i h r")
+    (should (alist-get 'candidates (plist-get ime--seg :state)))
+    (should-not ime--shown-candidates)
+    (ime-e2e--pause)
     (should (string-prefix-p "[wo xi hr |]" (substring-no-properties ime--shown-candidates)))
     (should (equal (alist-get 'highlight (alist-get 'candidates (plist-get ime--seg :state))) -1))
     (should-not (cl-loop for i below (length ime--shown-candidates)
@@ -231,14 +242,20 @@
 (ert-deftest ime-e2e-english-candidates ()
   (ime-e2e--with
     (ime-e2e--press "` g i t")
+    (ime-e2e--pause)
     (should (string-search "1.GitHub 2.GitLab" ime--shown-candidates))
     ;; 空格是空格；数字选；连按 C-g 先收候选，段还在
-    (ime-e2e--press "SPC g i t 2")
+    (ime-e2e--press "SPC g i t")
+    (ime-e2e--pause)
+    (ime-e2e--press "2")
     (should (equal (ime-e2e--shown) "git GitLab"))
     (ime-e2e--press "SPC g i C-f C-g C-g 3")
     (should (equal (ime-e2e--shown) "git GitLab gi3"))
+    ;; 连着打，候选没显示出来：数字就是数字
+    (ime-e2e--press "SPC g i t 1")
+    (should (equal (ime-e2e--shown) "git GitLab gi3 git1"))
     (ime-e2e--press "RET")
-    (should (equal (buffer-string) "git GitLab gi3"))))
+    (should (equal (buffer-string) "git GitLab gi3 git1"))))
 
 (provide 'ime-e2e-test)
 ;;; ime-e2e-test.el ends here

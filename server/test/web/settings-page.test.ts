@@ -108,6 +108,9 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.fill(field('连按两次取消整段的间隔'), '0.8'); // 显示秒，存毫秒
     assert.equal((await pushed()).doubleCancelMs, 800);
 
+    await page.fill(field('停下打字多久出候选'), '0.3');
+    assert.equal((await pushed()).candidateDelayMs, 300);
+
     await page.fill(field('提交整段'), 'RET  C-j');
     assert.deepEqual((await pushed()).keymap.commit, ['RET', 'C-j']);
     s.close();
