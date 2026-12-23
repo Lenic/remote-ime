@@ -15,6 +15,7 @@ import type { AddressInfo } from 'node:net';
 import { concatMap, distinctUntilChanged, map, Observable, of, share, skip, Subject, Subscription, switchMap, take, timeout } from 'rxjs';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 
+import pkg from '../../../package.json' with { type: 'json' };
 import type { Core } from '../core.ts';
 import { handleApi, WebSessions } from './api.ts';
 import { checkPassword, Lockout, passwordHash } from './auth.ts';
@@ -27,9 +28,9 @@ import {
 import { Session } from './session.ts';
 import { BAR_VERSION, serveWeb } from './web.ts';
 
-/** 服务端的名字和版本，随 hello.ok 下发。 */
+/** 服务端的名字和版本，随 hello.ok 下发。版本就是整个项目的版本号（CONTRIBUTING.md 第 7 节）。 */
 export const SERVER_NAME = 'remote-ime';
-export const SERVER_VERSION = '0.2.0';
+export const SERVER_VERSION: string = pkg.version;
 
 /** 默认端口：WebSocket 和网页共用，沿用 v1 的默认值（docs/architecture.md 第 9 节）。 */
 export const DEFAULT_PORT = 17321;

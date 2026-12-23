@@ -1,6 +1,5 @@
 {
   "name": "@remote-ime/server",
-  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "remote-ime 服务端：引擎、段状态机、学习、连接层，以及候选条和设置页的网页（web/）",

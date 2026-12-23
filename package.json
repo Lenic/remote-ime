@@ -1,6 +1,6 @@
 {
   "name": "remote-ime",
-  "version": "0.2.0",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.29.0",
@@ -15,7 +15,8 @@
     "eval": "pnpm --filter @remote-ime/tools eval",
     "server": "pnpm --filter @remote-ime/server start",
     "cli": "pnpm --filter @remote-ime/tools cli",
-    "bench": "pnpm --filter @remote-ime/tools bench"
+    "bench": "pnpm --filter @remote-ime/tools bench",
+    "set-version": "node tools/src/version.ts"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",

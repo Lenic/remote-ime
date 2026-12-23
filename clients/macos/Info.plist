@@ -16,10 +16,11 @@
 	<string>remote-ime</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
+	<!-- 版本号和构建号用 pnpm set-version 改，不要手改 -->
 	<key>CFBundleShortVersionString</key>
-	<string>0.2.0</string>
+	<string>0.6.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>600</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>12.0</string>
 	<key>LSUIElement</key>

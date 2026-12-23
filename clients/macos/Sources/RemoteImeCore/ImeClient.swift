@@ -52,8 +52,8 @@ public enum Link: String, Equatable, Sendable {
 
 public final class ImeClient {
     public struct Options {
-        /// 客户端版本，hello 里带上
-        public var version = "0.2.0"
+        /// 客户端版本，hello 里带上：Info.plist 里写的那个
+        public var version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         /// 断线后重连的间隔，之后一直用最后一个
         public var reconnectDelays: [TimeInterval] = [0.5, 1, 2, 4, 8]
         /// 不是手动切换的中英变化，过多久还没变回去才提示

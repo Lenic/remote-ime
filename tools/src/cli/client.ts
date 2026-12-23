@@ -20,7 +20,7 @@
 
 import type { ClientMessage, Config, QueryKind, ServerMessage } from '../../../server/src/net/index.ts';
 import type { CandidateBar, Lang, SegmentOpName, SegmentState } from '../../../server/src/segment/index.ts';
-import { DEFAULT_CONFIG, MAX_START_TEXT, PROTOCOL_VERSION, QUERY_KINDS } from '../../../server/src/net/index.ts';
+import { DEFAULT_CONFIG, MAX_START_TEXT, PROTOCOL_VERSION, QUERY_KINDS, SERVER_VERSION } from '../../../server/src/net/index.ts';
 import { convertSymbol } from '../../../server/src/segment/punct.ts';
 import { printable } from './keys.ts';
 import { candLine, compact, contextNote, formatResult, lockGroups, segLine, stateLine, unitDetail } from './log.ts';
@@ -258,7 +258,7 @@ export class ImeClient {
     const ws = new WebSocket(this.opts.url);
     this.ws = ws;
     ws.onopen = () => {
-      this.sendRaw({ type: 'hello', version: PROTOCOL_VERSION, client: { name: 'cli', version: '0.2.0' }, password: this.opts.password });
+      this.sendRaw({ type: 'hello', version: PROTOCOL_VERSION, client: { name: 'cli', version: SERVER_VERSION }, password: this.opts.password });
     };
     ws.onmessage = (e) => {
       if (ws !== this.ws) return;
