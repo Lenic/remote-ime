@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 
-import { CLOSE_CODES, isLoopback, Lockout, MAX_MESSAGE_BYTES, startServer } from '../../src/net/index.ts';
+import { BAR_VERSION, CLOSE_CODES, isLoopback, Lockout, MAX_MESSAGE_BYTES, startServer } from '../../src/net/index.ts';
 import { openTestCore, PASSWORD, startTestServer, TestSocket, until, type TestServer } from './fixtures.ts';
 
 const hello = (password = PASSWORD, version = 2) => ({ type: 'hello', version, client: { name: 'test', version: '1' }, password });
@@ -26,6 +26,7 @@ describe('WebSocket 服务器', () => {
     assert.equal(r.seq, 1);
     assert.equal(r.version, 2);
     assert.equal(r.server.name, 'remote-ime');
+    assert.equal(r.server.bar, BAR_VERSION);
     assert.equal(r.config.perPage, 5);
     assert.deepEqual(r.config.keymap.commit, ['RET']);
     await until(() => ts.server.connections === 1);

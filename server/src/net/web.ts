@@ -2,8 +2,12 @@
 // macOS 客户端的候选条（bar.html 和它用的 bar-render.js、skins/ 下的皮肤）和设置页（settings.html 和 settings/ 下的文件）。
 //
 // 只提供白名单里的文件，不按路径去读磁盘，免得 ../ 这类路径读到别的文件。
-// 每次请求都重读文件（很小），改了页面刷新就生效；Cache-Control: no-cache 让浏览器每次加载都问一次。
+// 设置页的文件每次请求都重读（很小），改了页面刷新就生效；Cache-Control: no-cache 让浏览器每次加载都问一次。
+// 候选条的文件启动时读一次、之后不变：更新代码后服务端还没重启时，不会发出新页面、却不认识它要的新文件
+// （2026-12-23 皮肤刚加时就是这样，候选条成了光秃秃的字）。
 
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
@@ -26,7 +30,8 @@ const local = (name: string) => new URL(name, WEB_DIR);
 export const WEB_FILES: Readonly<Record<string, { type: string; file: URL }>> = {
   'bar.html': { type: HTML, file: local('bar.html') },
   'bar-render.js': { type: JS, file: local('bar-render.js') },
-  ...Object.fromEntries(BAR_SKINS.map((s) => [`skins/${s}.css`, { type: CSS, file: local(`skins/${s}.css`) }])),
+  // “简洁”写在 bar.html 里，没有单独的文件
+  ...Object.fromEntries(BAR_SKINS.filter((s) => s !== 'plain').map((s) => [`skins/${s}.css`, { type: CSS, file: local(`skins/${s}.css`) }])),
   'settings.html': { type: HTML, file: local('settings.html') },
   'settings/style.css': { type: CSS, file: local('settings/style.css') },
   'settings/app.js': { type: JS, file: local('settings/app.js') },
@@ -37,6 +42,19 @@ export const WEB_FILES: Readonly<Record<string, { type: string; file: URL }>> = 
   // Preact 和 htm 合在一起的一个文件，在 pnpm 装的 htm 包里，原样发给浏览器（server/web/README.md）
   'vendor/preact-htm.js': { type: JS, file: new URL(import.meta.resolve('htm/preact/standalone')) },
 };
+
+/** 候选条的文件，启动时读好的内容。 */
+const BAR_CONTENT = new Map(
+  Object.entries(WEB_FILES)
+    .filter(([name]) => name.startsWith('bar') || name.startsWith('skins/'))
+    .map(([name, { file }]) => [name, readFileSync(file)] as const),
+);
+
+/**
+ * 候选条页面的版本（内容的哈希），随 hello.ok 下发。macOS 客户端把它写进页面地址，
+ * 所以服务端更新、重启以后，一直开着的客户端也会换上新页面。
+ */
+export const BAR_VERSION = [...BAR_CONTENT].reduce((h, [name, body]) => h.update(`${name} ${body.length}\n`).update(body), createHash('sha256')).digest('hex').slice(0, 12);
 
 /**
  * 设置页的内容安全策略：脚本、样式、请求都只能是服务端自己的，不能被别的网页嵌进框里。
@@ -55,7 +73,7 @@ export async function serveWeb(req: IncomingMessage, res: ServerResponse): Promi
   const name = path.slice(WEB_PREFIX.length);
   const entry = Object.hasOwn(WEB_FILES, name) ? WEB_FILES[name] : undefined;
   if (!entry) {
-    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
     res.end('没有这个页面\n');
     return true;
   }
@@ -66,7 +84,7 @@ export async function serveWeb(req: IncomingMessage, res: ServerResponse): Promi
   }
   let body: Buffer;
   try {
-    body = await readFile(entry.file);
+    body = BAR_CONTENT.get(name) ?? await readFile(entry.file);
   } catch {
     res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
     res.end('读不到页面文件\n');

@@ -25,7 +25,7 @@ import {
   type HelloErrCode, type HelloMsg, type ServerMessage,
 } from './protocol.ts';
 import { Session } from './session.ts';
-import { serveWeb } from './web.ts';
+import { BAR_VERSION, serveWeb } from './web.ts';
 
 /** 服务端的名字和版本，随 hello.ok 下发。 */
 export const SERVER_NAME = 'remote-ime';
@@ -169,7 +169,7 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
       log(`${who}已登录`);
       const session = new Session({ core, config: () => config.get(), ...(opts.now ? { now: opts.now } : {}) });
       conn.session = session;
-      send(ws, { type: 'hello.ok', seq: hello.seq, version: PROTOCOL_VERSION, server: { name: SERVER_NAME, version: SERVER_VERSION }, config: config.get() });
+      send(ws, { type: 'hello.ok', seq: hello.seq, version: PROTOCOL_VERSION, server: { name: SERVER_NAME, version: SERVER_VERSION, bar: BAR_VERSION }, config: config.get() });
 
       // 之后的帧按顺序交给会话
       conn.sub.add(

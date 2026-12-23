@@ -187,8 +187,13 @@ extension Display {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// 候选条页面的地址。
-    public static func barPageURL(webSocket url: URL) -> URL? { pageURL("/web/bar.html", webSocket: url) }
+    /// 候选条页面的地址。带上页面的版本，服务端换了新页面时地址就变，面板会重新加载。
+    public static func barPageURL(webSocket url: URL, version: String? = nil) -> URL? {
+        guard let page = pageURL("/web/bar.html", webSocket: url) else { return nil }
+        guard let version = version, var c = URLComponents(url: page, resolvingAgainstBaseURL: false) else { return page }
+        c.queryItems = [URLQueryItem(name: "v", value: version)]
+        return c.url
+    }
 
     /// 设置页的地址，用浏览器打开。
     public static func settingsPageURL(webSocket url: URL) -> URL? { pageURL("/web/settings.html", webSocket: url) }

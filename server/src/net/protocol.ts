@@ -150,7 +150,8 @@ export interface HelloOkMsg {
   type: 'hello.ok';
   seq: number;
   version: number;
-  server: { name: string; version: string };
+  /** bar 是候选条页面的版本，页面变了就不同（web.ts 的 BAR_VERSION） */
+  server: { name: string; version: string; bar: string };
   /** 全部配置，含默认键位表 */
   config: Config;
 }

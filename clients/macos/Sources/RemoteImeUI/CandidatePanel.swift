@@ -21,6 +21,8 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
 
     /// 等 shown 最多等这么久（秒）：显示器不刷新时页面的动画帧不来
     private static let revealWait: TimeInterval = 0.05
+    /// 页面加载完以后，等 ready 最多等这么久（秒）
+    private static let readyWait: TimeInterval = 1
 
     /// 鼠标在哪（测试里换成固定的）
     var mouseLocation: () -> NSPoint = { NSEvent.mouseLocation }
@@ -28,7 +30,10 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
     private let panel: NSPanel
     private let web: WKWebView
     private var pageURL: URL?
-    private var loading = false
+    /// 正在加载，还没说可以画
+    private(set) var loading = false
+    /// 正在进行的那次加载，被它取代的上一次报的失败不管
+    private var navigation: WKNavigation?
     /// 还没加载好时要画的内容，加载好了马上画
     private var pendingPayload: String?
     /// 最近一次要画的是第几次（页面回报大小时带回来，过期的不管）
@@ -65,19 +70,15 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
         panel.orderFrontRegardless()
     }
 
-    /// 加载候选条页面（地址变了，或者上次没加载成功时）。
+    /// 加载候选条页面。连着服务端时外壳随时会调：地址变了（页面有新版本、换了服务端）或者上次没加载成功才真的加载。
+    /// 正显示着时先不换，免得闪一下，收起以后再调到时换。
     public func load(_ url: URL) {
         if url == pageURL && (ready || loading) { return }
+        if ready && wantVisible { return }
         pageURL = url
         ready = false
         loading = true
-        web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5))
-    }
-
-    /// 上次没加载成功就再加载一次（连上服务端时调）。
-    public func reloadIfNeeded() {
-        guard let url = pageURL, !ready, !loading else { return }
-        load(url)
+        navigation = web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5))
     }
 
     /// 画候选条，放在 lineRect（屏幕坐标，光标那一行）下面；下面放不下就放上面。
@@ -179,12 +180,20 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
 
     // MARK: - WKNavigationDelegate
 
+    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        // 加载完了页面却没说可以画（服务端回了 404、页面的脚本没取到）：算没成功，下次再加载
+        DispatchQueue.main.asyncAfter(deadline: .now() + CandidatePanel.readyWait) { [weak self] in
+            guard let self = self, navigation === self.navigation, !self.ready else { return }
+            self.loading = false
+        }
+    }
+
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        loading = false
+        if navigation === self.navigation { loading = false }
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        loading = false
+        if navigation === self.navigation { loading = false }
     }
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

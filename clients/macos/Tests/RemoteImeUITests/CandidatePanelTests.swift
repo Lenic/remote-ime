@@ -16,6 +16,14 @@ final class CandidatePanelTests: XCTestCase {
         XCTAssertTrue(cond(), "等不到：\(what)")
     }
 
+    /// 候选条外框现在用的样式。
+    func style(_ panel: CandidatePanel, _ name: String) -> String? {
+        var value: String?
+        panel.evaluate("getComputedStyle(document.querySelector('.box')).getPropertyValue('\(name)')") { r, _ in value = r as? String }
+        wait("取样式 \(name)") { value != nil }
+        return value
+    }
+
     func testRendersCandidatesFromServerPage() throws {
         guard let ws = ProcessInfo.processInfo.environment["REMOTE_IME_TEST_URL"].flatMap(URL.init(string:)) else {
             throw XCTSkip("没有 REMOTE_IME_TEST_URL")
@@ -77,6 +85,34 @@ final class CandidatePanelTests: XCTestCase {
         XCTAssertEqual(bar.minX, 200)
         XCTAssertEqual(bar.maxY, 398)
         XCTAssertEqual(panel.frame, bar.insetBy(dx: -margin, dy: -margin))
+        // 样式真的用上了：macOS 皮肤是胶囊，简洁是小圆角；候选条不能是光秃秃的字
+        XCTAssertEqual(style(panel, "border-top-left-radius"), "15px")
+        XCTAssertNotEqual(style(panel, "background-color"), "rgba(0, 0, 0, 0)")
+        config.barSkin = "plain"
+        panel.show(payload: try XCTUnwrap(Display.barPayload(state, config: config)), below: NSRect(x: 200, y: 400, width: 2, height: 18))
+        wait("换回简洁") { sizes.count >= 4 }
+        XCTAssertEqual(style(panel, "border-top-left-radius"), "8px")
+
+        // 服务端换了新页面（地址里的版本变了）：正显示着时不动，收起以后再加载，加载好照样能画
+        let newPage = try XCTUnwrap(Display.barPageURL(webSocket: ws, version: "new"))
+        panel.load(newPage)
+        XCTAssertTrue(panel.ready, "正显示着：先不换")
+        panel.hide()
+        panel.load(newPage)
+        XCTAssertFalse(panel.ready)
+        panel.show(payload: try XCTUnwrap(Display.barPayload(state, config: config)), below: NSRect(x: 200, y: 400, width: 2, height: 18))
+        wait("新页面画完") { sizes.count >= 5 && panel.visible }
+        panel.hide()
+        panel.load(newPage)
+        XCTAssertTrue(panel.ready, "同一版：不重新加载")
+
+        // 服务端没有这个页面：不会一直卡在“正在加载”，以后还能再加载
+        panel.load(try XCTUnwrap(URL(string: "/web/nope.html", relativeTo: page)).absoluteURL)
+        XCTAssertFalse(panel.ready)
+        wait("放弃这一次") { !panel.loading }
+        XCTAssertFalse(panel.ready)
+        panel.load(newPage)
+        wait("恢复") { panel.ready }
 
         // 没有候选时收起
         panel.hide()

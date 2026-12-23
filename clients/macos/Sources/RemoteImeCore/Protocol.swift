@@ -180,7 +180,8 @@ public struct Config: Decodable, Equatable, Sendable {
 // MARK: - 服务端 → 客户端
 
 public enum ServerMessage: Equatable {
-    case helloOk(version: Int, serverName: String, serverVersion: String, config: Config)
+    /// barVersion 是候选条页面的版本，旧服务端没有
+    case helloOk(version: Int, serverName: String, serverVersion: String, barVersion: String?, config: Config)
     case helloErr(code: String, message: String)
     case segState(seq: Int, segId: String, state: SegmentState)
     case segCommitted(seq: Int, segId: String, text: String)
@@ -206,7 +207,7 @@ public enum ServerMessage: Equatable {
 
     private struct Head: Decodable { var type: String; var seq: Int? }
     private struct HelloOk: Decodable {
-        struct Server: Decodable { var name: String; var version: String }
+        struct Server: Decodable { var name: String; var version: String; var bar: String? }
         var version: Int; var server: Server; var config: Config
     }
     private struct HelloErr: Decodable { var code: String; var message: String }
@@ -225,7 +226,8 @@ public enum ServerMessage: Equatable {
         switch head.type {
         case "hello.ok":
             let m = try dec.decode(HelloOk.self, from: data)
-            return .helloOk(version: m.version, serverName: m.server.name, serverVersion: m.server.version, config: m.config)
+            return .helloOk(version: m.version, serverName: m.server.name, serverVersion: m.server.version,
+                            barVersion: m.server.bar, config: m.config)
         case "hello.err":
             let m = try dec.decode(HelloErr.self, from: data)
             return .helloErr(code: m.code, message: m.message)

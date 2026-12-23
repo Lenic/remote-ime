@@ -41,8 +41,7 @@ final class Ime {
         client.onChange = { [weak self] in
             guard let self = self else { return }
             self.updateStatusItem()
-            // 连上服务端时，候选条页面上次没加载成功就再加载
-            if self.client.link == .online { self.panel.reloadIfNeeded() }
+            if self.client.link == .online { self.loadPanel() }
         }
         client.onHint = { [weak self] lang, link in
             guard let self = self else { return }
@@ -70,13 +69,12 @@ final class Ime {
         }
         if !KeyTap.access.all { KeyTap.requestPermission() }
         keyTap.start()
-        loadPanel()
         client.reconnect()
     }
 
-    /// 按现在的服务端地址加载候选条页面。
+    /// 连上服务端以后加载候选条页面。页面没变、已经加载好时什么也不做；服务端更新了页面、或者上次没加载成功，就重新加载。
     func loadPanel() {
-        if let ws = URL(string: Settings.serverURL), let page = Display.barPageURL(webSocket: ws) {
+        if let ws = URL(string: Settings.serverURL), let page = Display.barPageURL(webSocket: ws, version: client.barVersion) {
             panel.load(page)
         }
     }
@@ -198,7 +196,6 @@ final class Ime {
     private func saveSettings(url: String, password: String?) {
         Settings.serverURL = url
         if let pw = password { Settings.passwords.set(pw, for: url) }
-        loadPanel()
         client.reconnect()
     }
 }
