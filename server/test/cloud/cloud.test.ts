@@ -155,6 +155,48 @@ describe('填连接设置', () => {
     a.close();
     b.close();
   });
+
+  test('换过口令、另一台还留着旧的：新口令打得开一台就行，都打不开才算错', async () => {
+    const a = computer('m1');
+    const b = computer('m2');
+    const c = computer('m3');
+    await a.cloud.configure(input());
+    await b.cloud.configure(input());
+    const fresh = { ...input(), passphrase: 'another passphrase' };
+    await a.cloud.configure(fresh, true);
+    b.clock.now += DAY;
+    await b.cloud.rename('还没换的'); // 旧口令的那份更新
+    await a.cloud.configure({}); // 只改连接，不该被别的电脑的旧口令拦住
+    await c.cloud.configure(fresh);
+    assert.ok(c.cloud.view.settings);
+    await assert.rejects(c.cloud.configure({ passphrase: 'a third passphrase' }), (e) => e instanceof CloudError && e.code === 'passphrase');
+    for (const x of [a, b, c]) x.close();
+  });
+
+  test('桶里有写坏、写大的名字：不拿它判断口令，列备份时当成打不开', async () => {
+    const a = computer('m1');
+    const b = computer('m2');
+    await a.cloud.configure(input());
+    await a.cloud.backup();
+    r2.objects.set(`remote-ime/v1/${a.cloud.device.id}/info`, { body: Buffer.alloc(100_000), at: new Date() });
+    r2.requests.length = 0;
+    await b.cloud.configure(input());
+    assert.equal((await b.cloud.list())[0]!.device.name, null);
+    assert.ok(!r2.requests.some((r) => r.startsWith('GET') && r.endsWith('/info')), '看大小就知道不用取');
+    a.close();
+    b.close();
+  });
+
+  test('改名时 R2 不通：名字照改，不说成备份没成功；下次备份补上', async () => {
+    const a = computer('m1');
+    await a.cloud.configure(input());
+    r2.fail = () => 'drop';
+    await a.cloud.rename('公司 Mac');
+    assert.equal(a.cloud.device.name, '公司 Mac');
+    assert.equal(a.cloud.view.status.error, null);
+    assert.ok(a.logs.some((l) => l.includes('下次备份时再写')));
+    a.close();
+  });
 });
 
 describe('每日备份', () => {

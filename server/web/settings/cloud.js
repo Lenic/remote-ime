@@ -159,7 +159,7 @@ export function CloudSection({ stamp, checkExpired, reload }) {
       <h2>每天备份到 Cloudflare R2</h2>
       <p class="hint">
         把学到的词、应用的中英设置和这一页的配置加密后传到你自己的 R2，每天一份，换电脑、词库坏了都能取回来。
-        不传密码和网站名单。${settings ? '连着的时候，本机只留最近 3 份备份。' : html`怎么开通、密钥在哪里拿，见<a href=${GUIDE} target="_blank" rel="noreferrer">步骤</a>。`}
+        不传密码和网站名单。${settings ? '最近 3 天里传成功过，本机就只留最近 3 份备份。' : html`怎么开通、密钥在哪里拿，见<a href=${GUIDE} target="_blank" rel="noreferrer">步骤</a>。`}
       </p>
       <${TextField}
         label="这台电脑的名字"

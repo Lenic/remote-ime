@@ -42,6 +42,8 @@ export class S3Error extends Error {
 
 const REGION = 'auto';
 const DEFAULT_TIMEOUT_MS = 60_000;
+/** 一次回复最多读多少：桶里有写坏、写大的对象时，不能把服务端的内存吃光。 */
+const MAX_BYTES = 64 * 1024 * 1024;
 
 const sha256 = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex');
 const hmac = (key: string | Uint8Array, data: string) => createHmac('sha256', key).update(data).digest();
@@ -61,6 +63,17 @@ export function signRequest(target: S3Target, method: string, url: URL, body: Ui
   const key = [date, region, 's3', 'aws4_request'].reduce<string | Uint8Array>((k, part) => hmac(k, part), `AWS4${target.secretAccessKey}`);
   const signature = hmac(key, ['AWS4-HMAC-SHA256', time, scope, sha256(canonical)].join('\n')).toString('hex');
   return { ...headers, authorization: `AWS4-HMAC-SHA256 Credential=${target.accessKeyId}/${scope}, SignedHeaders=${signed}, Signature=${signature}` };
+}
+
+/** 读完回复；超过 max 就不读了。 */
+async function readBody(res: Response, max: number): Promise<Buffer> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of res.body ?? []) {
+    if ((size += chunk.length) > max) throw new S3Error('R2 上的这个对象太大，不是这里写的样子', 0, 'TooLarge');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
 }
 
 /** 取 XML 里某个标签的内容。R2 的回复很简单，用不着完整的解析器。 */
@@ -108,10 +121,10 @@ export class S3 {
     return unquote(headers.get('etag') ?? '');
   }
 
-  /** 取一个对象；没有就是 null。 */
-  async get(key: string): Promise<{ body: Buffer; etag: string } | null> {
+  /** 取一个对象；没有就是 null，超过 max 字节就报错。 */
+  async get(key: string, max?: number): Promise<{ body: Buffer; etag: string } | null> {
     try {
-      const { headers, body } = await this.request('GET', key);
+      const { headers, body } = await this.request('GET', key, {}, undefined, {}, max);
       return { body, etag: unquote(headers.get('etag') ?? '') };
     } catch (err) {
       if (err instanceof S3Error && err.status === 404 && err.code !== 'NoSuchBucket') return null;
@@ -138,7 +151,7 @@ export class S3 {
     await this.request('DELETE', key);
   }
 
-  private async request(method: string, key: string, query: Record<string, string> = {}, body?: Uint8Array, extra: Record<string, string> = {}): Promise<{ headers: Headers; body: Buffer }> {
+  private async request(method: string, key: string, query: Record<string, string> = {}, body?: Uint8Array, extra: Record<string, string> = {}, max = MAX_BYTES): Promise<{ headers: Headers; body: Buffer }> {
     const { endpoint, bucket } = this.target;
     const url = new URL(`${endpoint}/${[bucket, ...key.split('/')].filter(Boolean).map(escape).join('/')}`);
     // 签名里的转义和 URLSearchParams 的不一样（空格是 %20 不是 +），自己拼
@@ -148,8 +161,9 @@ export class S3 {
     let got: Buffer;
     try {
       res = await this.fetch(url, { method, headers, body: (body ?? null) as RequestInit['body'], redirect: 'error', signal: AbortSignal.timeout(this.timeoutMs) });
-      got = Buffer.from(await res.arrayBuffer());
+      got = await readBody(res, max);
     } catch (err) {
+      if (err instanceof S3Error) throw err;
       const late = err instanceof Error && err.name === 'TimeoutError';
       const cause = err instanceof Error ? (err.cause as { code?: string } | undefined)?.code ?? err.message : String(err);
       throw new S3Error(late ? 'R2 太久没有回应' : `连不上 R2（${cause}）：看看网络，和填的地址`, 0, late ? 'Timeout' : 'Network', { cause: err });

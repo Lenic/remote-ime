@@ -47,6 +47,12 @@ describe('对着假的 R2', () => {
     assert.ok(!r2.objects.has('p/3'));
   });
 
+  test('对象太大：读到上限就停，不会整个读进内存', async () => {
+    await s3.put('big', Buffer.alloc(300_000));
+    assert.equal((await s3.get('big', 300_000))!.body.length, 300_000);
+    await assert.rejects(s3.get('big', 299_999), (e) => e instanceof S3Error && e.code === 'TooLarge');
+  });
+
   test('出错时说得出该看哪里', async () => {
     const fails = (s: S3, re: RegExp, status: number) => assert.rejects(s.list(''), (e) => e instanceof S3Error && re.test(e.message) && e.status === status);
     await fails(new S3({ ...r2.target, accessKeyId: 'other' }), /密钥.*填错/, 403);

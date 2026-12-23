@@ -37,6 +37,8 @@ export const HEALTHY_DAYS = 3;
 
 /** 解压后的上限，和导入文件一样。 */
 const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
+/** info 里只有一个名字，用不了多少。 */
+const MAX_INFO_BYTES = 16 * 1024;
 
 const zip = promisify(gzip);
 const unzip = promisify(gunzip);
@@ -171,7 +173,7 @@ export class Cloud {
 
   /**
    * 连接 R2，或者改连接：先真的试一遍（能不能列、能不能写、口令和桶里已有的对不对得上），都行才存下来。
-   * 口令对不上时抛 code 是 passphrase 的错；force 为真就不管，用新口令。
+   * 桶里已有的名字一个都打不开，就是口令对不上，抛 code 是 passphrase 的错；force 为真就不管，用新口令。
    */
   configure(input: CloudInput, force = false): Promise<void> {
     return this.run(async () => {
@@ -180,15 +182,8 @@ export class Cloud {
       const s3 = this.client(next);
       const sealer = new Sealer(next.passphrase, Buffer.from(next.salt, 'base64'));
       const found = await s3.list(PREFIX);
-      if (!force) {
-        for (const { key } of found) {
-          if (!parseKey(key) || !key.endsWith('/info')) continue;
-          const file = await s3.get(key);
-          if (!file) continue;
-          await sealer.open(key, file.body).catch((err: unknown) => {
-            throw err instanceof SealError ? new CloudError('这个口令打不开桶里已有的备份：几台电脑要填同一个口令', 'passphrase', { cause: err }) : err;
-          });
-        }
+      if (!force && !(await this.knows(s3, sealer, found))) {
+        throw new CloudError('这个口令打不开桶里已有的备份：几台电脑要填同一个口令', 'passphrase');
       }
       await this.putInfo(s3, sealer);
       writeSettings(this.opts.dataDir, next);
@@ -198,6 +193,29 @@ export class Cloud {
       this.error = null;
       this.log('连上了 R2');
     });
+  }
+
+  /**
+   * 口令和桶里已有的对得上吗：打得开随便哪一台的名字就算，桶是空的也算。
+   * 不要求每一台都打得开：换过口令以后，还没跟着换的、早就不用的电脑留着旧的，不能因此说新口令错了。
+   */
+  private async knows(s3: S3, sealer: Sealer, found: readonly S3Object[]): Promise<boolean> {
+    const own = infoKey(this.device.id);
+    const infos = found.filter((o) => o.key.endsWith('/info') && parseKey(o.key) && o.size <= MAX_INFO_BYTES)
+      .sort((a, b) => Number(b.key === own) - Number(a.key === own) || b.at - a.at); // 自己的、新的先试：每台都要算一次密钥
+    let tried = 0;
+    for (const { key } of infos) {
+      const file = await s3.get(key, MAX_INFO_BYTES);
+      if (!file) continue;
+      tried++;
+      try {
+        await sealer.open(key, file.body);
+        return true;
+      } catch (err) {
+        if (!(err instanceof SealError)) throw err;
+      }
+    }
+    return !tried;
   }
 
   /** 不再备份到 R2：删掉这台电脑上存的密钥和口令，桶里的不动。 */
@@ -219,12 +237,12 @@ export class Cloud {
     });
   }
 
-  /** 改这台电脑的名字；R2 上的跟着改，改不成就等下次备份时再写。 */
+  /** 改这台电脑的名字；R2 上的跟着改，改不成就等下次备份时再写，不算备份没成功。 */
   rename(name: unknown): Promise<void> {
     checkDeviceName(name);
     return this.run(async () => {
       this.devices.rename(name);
-      if (this.settings) await this.putInfo(this.s3, this.sealer).catch((err: unknown) => this.fail(err));
+      if (this.settings) await this.putInfo(this.s3, this.sealer).catch((err: unknown) => this.log(`R2 上的名字还没改，下次备份时再写：${messageOf(err)}`));
     });
   }
 
@@ -294,7 +312,7 @@ export class Cloud {
       for (const [id, { info, backups }] of found) {
         const mine = id === this.device.id;
         if (!backups.length) continue;
-        const name = mine ? this.device.name : info && await this.readName(info.key);
+        const name = mine ? this.device.name : info && info.size <= MAX_INFO_BYTES ? await this.readName(info.key) : null;
         out.push({ device: { id, name, mine }, backups: backups.sort((a, b) => (a.date < b.date ? 1 : -1)) });
       }
       return out.sort((a, b) => Number(b.device.mine) - Number(a.device.mine) || (a.device.name ?? '').localeCompare(b.device.name ?? '', 'zh'));
@@ -303,7 +321,7 @@ export class Cloud {
 
   private async readName(key: string): Promise<string | null> {
     try {
-      const file = await this.s3.get(key);
+      const file = await this.s3.get(key, MAX_INFO_BYTES);
       return file && String((JSON.parse((await this.sealer.open(key, file.body)).toString('utf8')) as { name: unknown }).name);
     } catch (err) {
       if (err instanceof S3Error) throw err;
