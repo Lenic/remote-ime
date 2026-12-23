@@ -61,7 +61,7 @@ export function Confirm({ label, tallies: { file, now }, act, busy, onYes, onNo,
 export function Replaced({ what, backup, ignored }) {
   return html`
     <p role="status">
-      ${what}好了。原来的数据备份在 <code>${backup}</code>，和每日备份放在一起，过些天会一起清掉。
+      ${what}好了。原来的数据备份在 <code>${backup}</code>，过些天和每日备份一起清掉。
       ${ignored.length > 0 && `有 ${ignored.length} 项配置这个版本用不上，跳过了：${ignored.join('、')}。`}
     </p>
   `;
@@ -113,7 +113,7 @@ export function TransferSection({ checkExpired, reload }) {
       <h2>导出和导入</h2>
       <p class="hint">
         导出的文件里有用户词库、应用的中英设置和这一页的配置，没有密码。里面看得出你常打哪些词，别随便发给别人。
-        导入是整个换掉，不是合并；换之前会自动备份一份。
+        导入是整个换掉，不是合并；换之前会自动备份一份。开着“和别的电脑合并词库”时，那些电脑学到的词也一起换掉。
       </p>
       <div class="bar">
         <label class="check">

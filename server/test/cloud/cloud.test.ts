@@ -14,7 +14,7 @@ import { UserStore } from '../../src/learn/store.ts';
 import { setPassword } from '../../src/net/index.ts';
 import { tempDir } from '../engine/fixtures.ts';
 import { until } from '../net/fixtures.ts';
-import { FakeR2, PASSPHRASE } from './fake-r2.ts';
+import { FakeR2, FAST, PASSPHRASE } from './fake-r2.ts';
 
 const DAY = 86_400_000;
 const T0 = new Date(2026, 11, 23, 9, 30).getTime();
@@ -34,7 +34,7 @@ function computer(machine: string, opts: Partial<CloudOptions> & { dir?: string 
   const clock = { now: T0 };
   const logs: string[] = [];
   const store = new UserStore(join(t.dir, 'user.db'));
-  const open = () => new Cloud({ dataDir: t.dir, store, machine: () => machine, now: () => clock.now, log: (l) => logs.push(l), ...opts });
+  const open = () => new Cloud({ ...FAST, dataDir: t.dir, store, machine: () => machine, now: () => clock.now, log: (l) => logs.push(l), ...opts });
   return { dir: t.dir, clock, logs, store, open, cloud: open(), close() { store.close(); t.cleanup(); } };
 }
 
@@ -217,7 +217,7 @@ describe('每日备份', () => {
       for (const plain of ['张三丰', 'zhang', '公司', 'zhihu']) assert.ok(!body.includes(Buffer.from(plain)));
     }
     const { salt } = read(a.dir, 'cloud.json');
-    const json = gunzipSync(await new Sealer(PASSPHRASE, Buffer.from(salt!, 'base64')).open(key, r2.objects.get(key)!.body)).toString('utf8');
+    const json = gunzipSync(await new Sealer(PASSPHRASE, Buffer.from(salt!, 'base64'), FAST.scryptN).open(key, r2.objects.get(key)!.body)).toString('utf8');
     const { exportedAt: _, ...data } = JSON.parse(json);
     assert.deepEqual(data, {
       format: 'remote-ime-user', version: 2, pairs: [], hidden: [], config: { perPage: 7 },
@@ -237,7 +237,8 @@ describe('每日备份', () => {
       await until(() => a.cloud.view.status.last?.date === '2026-12-23');
       r2.requests.length = 0;
       await new Promise((r) => setTimeout(r, 40));
-      assert.deepEqual(r2.requests.filter((r) => r.startsWith('PUT')), [], '今天传过了，不再传'); // 清旧备份的那次列表可能还没完
+      assert.deepEqual(r2.requests.filter((r) => r.includes('/backup/')), [], '今天备份过了，不再传');
+      assert.ok(r2.requests.filter((r) => r.startsWith('PUT')).length <= 1, '学到的没变，也不再传');
 
       r2.fail = () => 'drop';
       a.clock.now += DAY;
@@ -245,7 +246,7 @@ describe('每日备份', () => {
       await until(() => r2.requests.length > 3);
       assert.match(a.cloud.view.status.error!.message, /连不上 R2/);
       assert.equal(a.cloud.view.status.last!.date, '2026-12-23');
-      assert.equal(a.logs.filter((l) => l.includes('没成功')).length, 1, '同一个原因只写一行日志');
+      assert.equal(a.logs.filter((l) => l.includes('备份到 R2 没成功')).length, 1, '同一个原因只写一行日志');
       r2.fail = null;
       await until(() => a.cloud.view.status.last?.date === '2026-12-24');
       assert.equal(a.cloud.view.status.error, null);
@@ -366,12 +367,14 @@ describe('本机留几份', () => {
     a.close();
   });
 
-  test('按份数清：留最新的 3 份，同一天的导入前备份算新的', () => {
+  test('按份数清：留最新的 3 份每日备份；导入前做的不占份数，和那天的一起留、一起清', () => {
     const t = tempDir();
-    for (const name of ['user-2026-11-01.db', 'user-2026-12-20.db', 'user-2026-12-21.db', 'user-2026-12-22.db', 'user-2026-12-22-1.db', 'user-2026-12-22-10.db', 'notes.txt']) writeFileSync(join(t.dir, name), '');
-    const removed = pruneBackups(t.dir, new Date(T0), { count: LOCAL_KEEP_WITH_CLOUD });
-    assert.deepEqual(removed, ['user-2026-11-01.db', 'user-2026-12-20.db', 'user-2026-12-21.db']);
-    assert.deepEqual(readdirSync(t.dir).sort(), ['notes.txt', 'user-2026-12-22-1.db', 'user-2026-12-22-10.db', 'user-2026-12-22.db']);
+    const names = ['user-2026-11-01.db', 'user-2026-12-19-1.db', 'user-2026-12-20.db', 'user-2026-12-21.db', 'user-2026-12-22.db', ...[1, 2, 3, 4].map((n) => `user-2026-12-22-${n}.db`), 'notes.txt'];
+    for (const name of names) writeFileSync(join(t.dir, name), '');
+    assert.deepEqual(pruneBackups(t.dir, new Date(T0), { count: LOCAL_KEEP_WITH_CLOUD }), ['user-2026-11-01.db', 'user-2026-12-19-1.db']);
+    assert.deepEqual(readdirSync(t.dir).sort(), names.slice(2).sort());
+    writeFileSync(join(t.dir, 'user-2026-12-23.db'), '');
+    assert.deepEqual(pruneBackups(t.dir, new Date(T0), { count: LOCAL_KEEP_WITH_CLOUD }), ['user-2026-12-20.db']);
     t.cleanup();
   });
 });

@@ -1,9 +1,9 @@
-// 每天把词库加密备份到自己的 Cloudflare R2：连接、看备份成功没有、从上面取回来。
+// 每天把词库加密备份到自己的 Cloudflare R2，几台电脑的词库经过它合并：连接、看成功没有、从上面取回来。
 // 密钥和口令只往服务端送，服务端从不发回来，所以这里显示不了已经存着的。
 
 import { html, useEffect, useState } from '../vendor/preact-htm.js';
 import * as api from './api.js';
-import { NumberField, TextField } from './fields.js';
+import { NumberField, TextField, Toggle } from './fields.js';
 import { Confirm, Replaced } from './transfer.js';
 
 const GUIDE = 'https://github.com/Lenic/remote-ime/blob/main/docs/r2-setup.md';
@@ -50,6 +50,13 @@ function ConnectForm({ settings, limits, busy, onSubmit, onCancel }) {
       </p>
     </form>
   `;
+}
+
+/** 合并的情况，一句话。 */
+function mergeState({ at, peers }) {
+  if (!at) return '服务端启动后还没有合并过';
+  const names = peers.map((p) => p || '一台不知道名字的电脑');
+  return `${timeOf(at)}合并过，${names.length ? `现在算上了${names.map((n) => `“${n}”`).join('、')}` : '还没有别的电脑'}`;
 }
 
 /** R2 上每台电脑有哪几天的备份，选一份恢复。 */
@@ -115,16 +122,28 @@ export function CloudSection({ stamp, checkExpired, reload }) {
     setDevices((d) => d && null);
   };
 
+  const sync = async () => {
+    try {
+      setCloud(await api.syncCloud());
+      await reload(); // 用户词库那一栏跟着变
+    } catch (err) {
+      setCloud(await api.loadCloud()); // 原因在 merge 里
+    }
+  };
+
   const connect = (input, force = false) => run(async () => {
     setMismatch(null);
+    let linked;
     try {
-      setCloud(await api.connectCloud({ ...input, force }));
+      linked = await api.connectCloud({ ...input, force });
     } catch (err) {
       if (err.body?.code === 'passphrase') setMismatch(input);
       throw err;
     }
+    setCloud(linked);
     setEditing(false);
     await backup();
+    if (linked.merge.on) await sync();
   });
 
   const disconnect = () => run(async () => {
@@ -153,13 +172,13 @@ export function CloudSection({ stamp, checkExpired, reload }) {
   };
 
   if (!cloud) return html`<section aria-label="备份到 R2"><h2>每天备份到 Cloudflare R2</h2>${error && html`<p class="error" role="alert">${error}</p>`}</section>`;
-  const { device, settings, status, limits, defaults } = cloud;
+  const { device, settings, status, merge, limits, defaults } = cloud;
   return html`
     <section aria-label="备份到 R2">
       <h2>每天备份到 Cloudflare R2</h2>
       <p class="hint">
         把学到的词、应用的中英设置和这一页的配置加密后传到你自己的 R2，每天一份，换电脑、词库坏了都能取回来。
-        不传密码和网站名单。${settings ? '最近 3 天里传成功过，本机就只留最近 3 份备份。' : html`怎么开通、密钥在哪里拿，见<a href=${GUIDE} target="_blank" rel="noreferrer">步骤</a>。`}
+        几台电脑连同一个存储桶，学到的词会合在一起。不传密码和网站名单。${settings ? '最近 3 天里传成功过，本机就只留最近 3 份备份。' : html`怎么开通、密钥在哪里拿，见<a href=${GUIDE} target="_blank" rel="noreferrer">步骤</a>。`}
       </p>
       <${TextField}
         label="这台电脑的名字"
@@ -179,6 +198,18 @@ export function CloudSection({ stamp, checkExpired, reload }) {
           <div class="control"><button disabled=${busy} onClick=${() => run(backup)}>${busy || status.running ? '请稍等…' : '现在备份'}</button></div>
         </div>
         <${NumberField} label="R2 上留最近几份" hint="一天一份，只管这台电脑的" unit="份" size="3" value=${settings.keep} initial=${defaults.keep} limits=${limits.keep} onSave=${change('keep')} />
+        <${Toggle}
+          label="和别的电脑合并词库"
+          hint=${html`
+            次数加在一起；在一台上删掉的词，别的也删；导入、恢复备份时，几台一起换。关掉以后，已经合进来的词留着。
+            ${merge.on && html`<br />${mergeState(merge)}。`}
+            ${merge.error && html`<span class="error" role="alert">${timeOf(merge.error.at)}没有成功：${merge.error.message}。会自动再试。</span>`}
+          `}
+          value=${merge.on}
+          initial=${merge.on}
+          onSave=${async (on) => { await change('merge')(on); if (on) await sync(); }}
+          extra=${merge.on && html`<button class="plain" disabled=${busy} onClick=${() => run(sync)}>现在合并</button>`}
+        />
         <p class="actions">
           ${leaving
             ? html`
@@ -207,7 +238,7 @@ export function CloudSection({ stamp, checkExpired, reload }) {
       ${settings && devices && html`<${BackupList} devices=${devices} busy=${busy} onPick=${pick} />`}
       ${asking && html`
         <${Confirm} label="确认恢复" tallies=${asking} act="备份并恢复" busy=${busy} onYes=${restoreIt} onNo=${() => setAsking(null)}>
-          用“${asking.name}”${asking.which.date} 的备份换掉这台电脑现在的数据？
+          用“${asking.name}”${asking.which.date} 的备份换掉这台电脑现在的数据？${merge.on && '开着合并，别的电脑学到的词也会一起换掉。'}
         <//>
       `}
       ${done && html`<${Replaced} what="恢复" ...${done} />`}

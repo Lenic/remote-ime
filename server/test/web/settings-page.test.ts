@@ -13,7 +13,10 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 
 import { DEFAULT_PANEL_APPS, SETTINGS_PATH } from '../../src/net/index.ts';
-import { FakeR2, PASSPHRASE } from '../cloud/fake-r2.ts';
+import { Cloud } from '../../src/cloud/index.ts';
+import { UserStore } from '../../src/learn/store.ts';
+import { FakeR2, FAST, PASSPHRASE } from '../cloud/fake-r2.ts';
+import { tempDir } from '../engine/fixtures.ts';
 import { PASSWORD, startTestServer, TestSocket, type TestServer } from '../net/fixtures.ts';
 import { Chrome, chromePath } from './chrome.ts';
 
@@ -347,13 +350,34 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       await type('secretAccessKey', r2.target.secretAccessKey);
       await click(`${section} button`, '连接并备份');
       await said('上次备份成功');
-      assert.equal(r2.keys.length, 2);
+      await said('还没有别的电脑');
+      assert.equal(r2.keys.length, 3);
       assert.ok(!(await page.eval('document.documentElement.outerHTML')).includes(PASSPHRASE));
 
       await page.fill(`${section} ${row('这台电脑的名字')} input`, '公司 Mac');
       await page.waitFor(`${textOf(`${section} ${row('这台电脑的名字')}`)}.includes('已保存')`);
       await page.fill(`${section} ${row('R2 上留最近几份')} input`, '10');
       await page.waitFor(`${textOf(`${section} ${row('R2 上留最近几份')}`)}.includes('已保存')`);
+
+      // 另一台电脑学的词合进来
+      const words = store.snapshot().words.length;
+      const t = tempDir();
+      const other = new UserStore(join(t.dir, 'user.db'));
+      other.putWord({ pinyin: 'zhao liu', text: '赵六', count: 1, last: 1, made: true });
+      const cloud = new Cloud({ ...FAST, dataDir: t.dir, store: other, machine: () => 'other', log: () => {} });
+      await cloud.rename('家里 Mac');
+      await cloud.configure({ ...r2.target, passphrase: PASSPHRASE });
+      await cloud.sync();
+      await click(`${section} button`, '现在合并');
+      await said('现在算上了“家里 Mac”');
+      assert.equal(store.snapshot().words.length, words + 1);
+      other.close();
+      t.cleanup();
+      await click(`${section} ${field('和别的电脑合并词库')}`);
+      await page.waitFor(`!${textOf(section)}.includes('现在算上了')`);
+      assert.equal(ts.core.cloud.view.merge.on, false);
+      store.deleteWord('zhao liu', '赵六');
+      await shots('r2-connected');
 
       store.putWord({ pinyin: 'li si', text: '李四', count: 1, last: 1, made: true });
       await click(`${section} button`, '看 R2 上的备份');

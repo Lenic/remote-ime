@@ -53,6 +53,16 @@ describe('对着假的 R2', () => {
     await assert.rejects(s3.get('big', 299_999), (e) => e instanceof S3Error && e.code === 'TooLarge');
   });
 
+  test('先看云上的再写：不是想的那个就不写', async () => {
+    const first = await s3.put('k', Buffer.from('1'), null);
+    const taken = (e: unknown) => e instanceof S3Error && e.status === 412;
+    await assert.rejects(s3.put('k', Buffer.from('2'), null), taken);
+    const second = await s3.put('k', Buffer.from('2'), first);
+    await assert.rejects(s3.put('k', Buffer.from('3'), first), taken);
+    assert.equal((await s3.get('k'))!.body.toString(), '2');
+    assert.equal((await s3.get('k'))!.etag, second);
+  });
+
   test('出错时说得出该看哪里', async () => {
     const fails = (s: S3, re: RegExp, status: number) => assert.rejects(s.list(''), (e) => e instanceof S3Error && re.test(e.message) && e.status === status);
     await fails(new S3({ ...r2.target, accessKeyId: 'other' }), /密钥.*填错/, 403);

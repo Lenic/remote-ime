@@ -16,11 +16,12 @@
 //   GET    /api/export                 下载用的整份用户数据；?sites=1 带上记下的网站
 //   POST   /api/import/check  导出文件  只检查，不改：{ exportedAt, file, now }，后两个是文件里、现在各有多少
 //   POST   /api/import        导出文件  先备份，再整份替换；回 { backup, ignored }：备份的位置，没用上的配置项
-//   GET    /api/cloud                  R2 上的备份：{ device, settings, status, limits, defaults }；密钥和口令从来不发回来
+//   GET    /api/cloud                  R2 上的备份：{ device, settings, status, merge, limits, defaults }；密钥和口令从来不发回来
 //   PUT    /api/cloud    连接设置       连接 R2 或改连接，先试一遍再存；空着的密钥、口令沿用原来的；{ force: true } 换新口令
-//   PATCH  /api/cloud    { name?, keep? }  改这台电脑的名字、R2 上留几份
+//   PATCH  /api/cloud    { name?, keep?, merge? }  改这台电脑的名字、R2 上留几份、要不要和别的电脑合并词库
 //   DELETE /api/cloud                  断开，删掉本机存的密钥和口令
-//   POST   /api/cloud/backup           现在就传一份；上面四个和这个都回和 GET 一样的内容
+//   POST   /api/cloud/backup           现在就传一份
+//   POST   /api/cloud/sync             现在就和别的电脑合并一次；上面五个和这个都回和 GET 一样的内容
 //   GET    /api/cloud/backups          { devices }：R2 上每台电脑有哪几天的备份
 //   POST   /api/cloud/restore/check  { device, date }  取下来检查，回的和 /api/import/check 一样
 //   POST   /api/cloud/restore        { device, date }  取下来导入，回的和 /api/import 一样
@@ -278,9 +279,10 @@ async function route(what: string, params: URLSearchParams, req: IncomingMessage
       return sendCloud(res, deps);
     }
     case 'PATCH /api/cloud': {
-      const { name, keep } = await readJson(req);
+      const { name, keep, merge } = await readJson(req);
       if (name !== undefined) await deps.cloud().rename(name);
       if (keep !== undefined) await deps.cloud().setKeep(keep);
+      if (merge !== undefined) await deps.cloud().setMerge(merge);
       return sendCloud(res, deps);
     }
     case 'DELETE /api/cloud':
@@ -288,6 +290,9 @@ async function route(what: string, params: URLSearchParams, req: IncomingMessage
       return sendCloud(res, deps);
     case 'POST /api/cloud/backup':
       await deps.cloud().backup();
+      return sendCloud(res, deps);
+    case 'POST /api/cloud/sync':
+      await deps.cloud().sync();
       return sendCloud(res, deps);
     case 'GET /api/cloud/backups':
       return send(res, 200, { devices: await deps.cloud().list() });
@@ -333,7 +338,7 @@ function compare({ data, exportedAt }: Imported, { store, config }: ApiDeps) {
 }
 
 /** 先备份，再整份替换；配置马上推给所有客户端。 */
-function replaceAll(data: ImportData, { store, config, backupDir, log, now }: ApiDeps): { backup: string; ignored: string[] } {
+function replaceAll(data: ImportData, { store, config, cloud, backupDir, log, now }: ApiDeps): { backup: string; ignored: string[] } {
   let backup: string;
   try {
     backup = importUserData(store, data, backupDir, new Date(now?.() ?? Date.now()));
@@ -342,6 +347,7 @@ function replaceAll(data: ImportData, { store, config, backupDir, log, now }: Ap
   }
   const ignored = data.config ? config.reload() : [];
   log(`设置页导入了用户数据，导入前的备份是 ${backup}`);
+  void cloud().syncSoon(); // 开着合并时，别的电脑也要跟着换
   return { backup, ignored };
 }
 

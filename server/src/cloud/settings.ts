@@ -23,6 +23,8 @@ export interface CloudSettings extends S3Target {
   /** 这台电脑加密用的盐，base64 */
   salt: string;
   keep: number;
+  /** 和别的电脑合并词库 */
+  merge: boolean;
 }
 
 /** 设置页填的；密钥和口令空着就沿用已经存着的。 */
@@ -74,6 +76,7 @@ export function mergeSettings(input: CloudInput, old: CloudSettings | null): Clo
     endpoint, bucket, accessKeyId, secretAccessKey, passphrase,
     salt: old?.salt ?? randomBytes(SALT_BYTES).toString('base64'),
     keep: old?.keep ?? DEFAULT_CLOUD_KEEP,
+    merge: old?.merge ?? true,
   };
 }
 
@@ -85,7 +88,7 @@ export function readSettings(dataDir: string): CloudSettings | null {
     if (typeof v[k] !== 'string' || !v[k]) throw new TypeError(`${CLOUD_FILE} 里没有 ${k}`);
   }
   if (Buffer.from(v.salt as string, 'base64').length !== SALT_BYTES) throw new TypeError(`${CLOUD_FILE} 里的 salt 不对`);
-  return { ...(v as unknown as CloudSettings), keep: checkKeep(v.keep) };
+  return { ...(v as unknown as CloudSettings), keep: checkKeep(v.keep), merge: v.merge !== false };
 }
 
 export const writeSettings = (dataDir: string, s: CloudSettings): void => writePrivate(join(dataDir, CLOUD_FILE), s);

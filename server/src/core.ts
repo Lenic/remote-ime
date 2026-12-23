@@ -58,7 +58,7 @@ export interface Core {
 
 export function openCore(opts: CoreOptions): Core {
   const now = opts.now ?? unixNow;
-  const store = new UserStore(opts.userDb ?? join(opts.dataDir, USERDB_FILE));
+  const store = new UserStore(opts.userDb ?? join(opts.dataDir, USERDB_FILE), { now });
   let engine: Engine;
   let lexicon!: UserLexicon;
   try {

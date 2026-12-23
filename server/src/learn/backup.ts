@@ -17,10 +17,10 @@ import { APP_MODES, type AppMode, type AppRow, type HiddenWord, type UserData, t
 /** 备份默认保留几天（architecture 第 9 节）。 */
 export const DEFAULT_BACKUP_KEEP_DAYS = 30;
 
-/** R2 上有最近的备份时，本机留最近几份（2026-12-23 Lenic 定）；导入前自动做的也算在里面。 */
+/** R2 上有最近的备份时，本机留最近几份每日备份（2026-12-23 Lenic 定）。 */
 export const LOCAL_KEEP_WITH_CLOUD = 3;
 
-/** 本机的备份留多少：按天数，或者按份数。 */
+/** 本机的备份留多少：按天数，或者按每日备份的份数。 */
 export type Retention = { days: number } | { count: number };
 
 /** 导出文件的格式版本。1 只有 words、pairs、hidden；2 加上 apps、config 和可选的 sites。 */
@@ -63,23 +63,23 @@ export function backupNow(store: UserStore, dir: string, now: Date, daily = true
   return file;
 }
 
-/** 删掉不留的备份，返回删掉的文件。日期看文件名；同一天的，导入前做的（带序号）算新的。 */
+/**
+ * 删掉不留的备份，返回删掉的文件。日期看文件名。按份数留时只数每日备份；导入前自动做的不占份数，
+ * 和同一天的每日备份一起留、一起清：一天里恢复了几次，也不会把第一次恢复前的那份挤掉。
+ */
 export function pruneBackups(dir: string, now: Date, keep: Retention = { days: DEFAULT_BACKUP_KEEP_DAYS }): string[] {
   if (!existsSync(dir)) return [];
   const all = readdirSync(dir).flatMap((name) => {
     const m = BACKUP_NAME.exec(name);
-    return m ? [{ name, date: m[1]!, n: Number(m[2] ?? 0) }] : [];
+    return m ? [{ name, date: m[1]!, daily: !m[2] }] : [];
   });
-  let old: typeof all;
-  if ('days' in keep) {
-    const limit = localDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - keep.days));
-    old = all.filter((f) => f.date < limit);
-  } else {
-    all.sort((a, b) => (a.date === b.date ? b.n - a.n : a.date < b.date ? 1 : -1));
-    old = all.slice(keep.count);
-  }
-  for (const { name } of old) rmSync(join(dir, name), { force: true });
-  return old.map((f) => f.name).sort();
+  /** 比这天早的不留 */
+  const limit = 'days' in keep
+    ? localDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - keep.days))
+    : all.filter((f) => f.daily).map((f) => f.date).sort().reverse()[keep.count - 1] ?? '';
+  const old = all.filter((f) => f.date < limit).map((f) => f.name).sort();
+  for (const name of old) rmSync(join(dir, name), { force: true });
+  return old;
 }
 
 /** 每日备份一次：今天还没备份就做一份，再清掉不留的。返回新备份的文件，没做时是 null。 */
