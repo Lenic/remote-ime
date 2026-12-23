@@ -5,7 +5,7 @@
 // 设 REMOTE_IME_SCREENSHOT_DIR 时把每套皮肤的浅色、深色截图存到那个目录。
 
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -43,10 +43,12 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
   const segment = { units: [{ text: '我们' }, { text: '实时', locked: true }], cursor: 2 };
   /** 画一次，返回回报的大小，和候选条、每个候选的位置。 */
   const draw = (p: object, highlight = -1): Promise<{
-    size: { w: number; h: number; margin: number };
+    size: { w: number; h: number; margin: number; glass?: number };
     box: number[];
     cands: number[][];
     radius: string;
+    background: string;
+    shadow: string;
   }> => page.eval(`(() => {
     remoteIme.render(${JSON.stringify({ candidates: { items, page: 0, pages: 3, highlight }, ...p })});
     const rect = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; };
@@ -56,6 +58,8 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
       box: rect(box),
       cands: [...document.querySelectorAll('.cand')].map(rect),
       radius: getComputedStyle(box).borderTopLeftRadius,
+      background: getComputedStyle(box).backgroundColor,
+      shadow: getComputedStyle(box).boxShadow,
     };
   })()`);
 
@@ -98,6 +102,75 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
     }
   });
 
+  test('液态玻璃：外壳能垫玻璃时只画半透明的底、不画阴影，告诉外壳圆角；大小、位置和 macOS 皮肤一样', async () => {
+    for (const p of [{}, { segment }, { orientation: 'vertical' }]) {
+      const macos = await draw({ skin: 'macos', ...p }, 1);
+      assert.equal(macos.size.glass, undefined);
+      const glass = await draw({ skin: 'glass', glass: true, ...p }, 1);
+      assert.equal(glass.size.glass, 15);
+      assert.equal(glass.background, 'rgba(255, 255, 255, 0.25)');
+      assert.equal(glass.shadow, 'none');
+      assert.deepEqual([glass.size.w, glass.size.h, glass.box, glass.cands], [macos.size.w, macos.size.h, macos.box, macos.cands]);
+      // 垫不了玻璃（旧客户端不说、旧系统、开着“减弱透明度”）：和 macOS 皮肤完全一样
+      for (const no of [{}, { glass: false }]) assert.deepEqual(await draw({ skin: 'glass', ...no, ...p }, 1), macos);
+    }
+    // 能垫玻璃，但用的是别的皮肤：不垫
+    for (const skin of ['macos', 'plain', 'nope']) assert.equal((await draw({ skin, glass: true })).size.glass, undefined, skin);
+    // 什么都没有画：不垫
+    await page.eval(`remoteIme.render({ candidates: null, skin: 'glass', glass: true })`);
+    assert.equal(await page.eval(`'glass' in msgs.findLast((m) => m.type === 'size')`), false);
+  });
+
+  test('液态玻璃：字的深浅跟着玻璃走，不跟系统；没有玻璃时跟系统', async () => {
+    const color = () => page.eval(`getComputedStyle(document.querySelector('.box')).color`) as Promise<string>;
+    const light = 'rgb(26, 26, 26)';
+    const dark = 'rgb(255, 255, 255)';
+    await draw({ skin: 'glass', glass: true, dark: true });
+    assert.equal(await color(), dark);
+    await page.eval('remoteIme.look(false)');
+    assert.equal(await color(), light);
+    await draw({ skin: 'glass', glass: true, dark: false });
+    assert.equal(await color(), light);
+    await page.eval('remoteIme.look(true)');
+    assert.equal(await color(), dark);
+    // 测试用的浏览器是浅色的：别的皮肤不管玻璃是什么颜色
+    const macos = await draw({ skin: 'macos' });
+    for (const skin of ['macos', 'glass']) {
+      assert.deepEqual(await draw({ skin, dark: true }), macos, skin);
+      const before = await color();
+      await page.eval('remoteIme.look(true)');
+      assert.equal(await color(), before, skin);
+    }
+  });
+
+  test('液态玻璃的字在最难看清的底上，对比度也不低于 4', () => {
+    const css = readFileSync(new URL('../../web/skins/glass.css', import.meta.url), 'utf8');
+    /** which：0 浅色，1 深色 */
+    const color = (which: 0 | 1, name: string) => {
+      const hex = css.match(new RegExp(`--${name}: light-dark\\(#([0-9a-f]+), #([0-9a-f]+)\\);`))![which + 1]!;
+      return (hex.length === 3 ? [...hex].map((c) => c + c) : hex.match(/../g)!).map((h) => parseInt(h, 16));
+    };
+    /** 薄底的明暗（255 或 0）和不透明度 */
+    const veil = css.match(/--veil: light-dark\(rgb\((\d+) \1 \1 \/ (\d+)%\), rgb\((\d+) \3 \3 \/ (\d+)%\)\);/)!.slice(1).map(Number);
+    const lum = (c: number[]) => {
+      const [r, g, b] = c.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const contrast = (a: number[], b: number[]) => {
+      const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m);
+      return (x! + 0.05) / (y! + 0.05);
+    };
+    // macOS 27.0 上截图量的（26.7 上没有这么极端）：浅色的玻璃垫在黑底上，深色的垫在白底上
+    for (const [which, glass] of [[0, 0x99], [1, 0xb6]] as const) {
+      const [shade, percent] = [veil[which * 2]!, veil[which * 2 + 1]!];
+      const worst = (glass * (100 - percent) + shade * percent) / 100;
+      for (const name of ['text', 'number']) {
+        const c = contrast(color(which, name), [worst, worst, worst]);
+        assert.ok(c >= 4, `${name}：${c.toFixed(1)}`);
+      }
+    }
+  });
+
   test('皮肤的文件取不到时用简洁的，不会是光秃秃的字；取得到了自己换回来', async () => {
     // 2026-12-23 真机遇到：没重启的旧服务端发出了新页面，却不认识皮肤文件，回 404
     let missing = true;
@@ -111,9 +184,19 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
       const bare = await draw({ skin: 'macos' });
       assert.equal(bare.radius, '8px');
       assert.equal(bare.size.margin, 16);
+      // 玻璃皮肤底下那套没取到：也用简洁的，不垫玻璃
+      const noGlass = await draw({ skin: 'glass', glass: true });
+      assert.equal(noGlass.radius, '8px');
+      assert.equal(noGlass.size.glass, undefined);
       missing = false;
       await page.waitFor(`(remoteIme.render(${JSON.stringify({ candidates: { items, page: 0, pages: 3, highlight: -1 }, skin: 'macos' })}), getComputedStyle(document.querySelector('.box')).borderTopLeftRadius === '15px')`);
       assert.equal((await draw({ skin: 'plain' })).radius, '8px');
+      // 只有玻璃那一份没取到：用底下那套，取到了自己换成玻璃
+      const half = await draw({ skin: 'glass', glass: true });
+      assert.equal(half.radius, '15px');
+      assert.equal(half.size.glass, undefined);
+      assert.equal(half.background, 'rgb(238, 238, 238)');
+      await page.waitFor(`(remoteIme.render(${JSON.stringify({ candidates: { items, page: 0, pages: 3, highlight: -1 }, skin: 'glass', glass: true })}), msgs.findLast((m) => m.type === 'size').glass === 15)`);
     } finally {
       proxy.closeAllConnections();
       proxy.close();

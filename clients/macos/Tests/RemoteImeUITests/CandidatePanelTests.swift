@@ -131,6 +131,90 @@ final class CandidatePanelTests: XCTestCase {
     }
 }
 
+final class GlassPanelTests: XCTestCase {
+    /// 液态玻璃皮肤：系统有玻璃时垫在候选条底下，大小正好、不算阴影的空白；没有时候选条有自己的底色。
+    func testGlassUnderBar() throws {
+        guard let ws = ProcessInfo.processInfo.environment["REMOTE_IME_TEST_URL"].flatMap(URL.init(string:)) else {
+            throw XCTSkip("没有 REMOTE_IME_TEST_URL")
+        }
+        _ = NSApplication.shared
+        print("液态玻璃：\(BarGlass.supported ? "这个系统和 SDK 有" : "没有，只测退回去的样子")")
+        // 两种面板都要能用：普通的，和让玻璃一直像有焦点那样的
+        for active in [false, true] {
+            let panel = CandidatePanel(activeGlass: active)
+            var sizes: [[String: Any]] = []
+            panel.onMessage = { type, m in if type == "size" { sizes.append(m) } }
+            func wait(_ what: String, until cond: () -> Bool) {
+                let end = Date().addingTimeInterval(10)
+                while !cond() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+                XCTAssertTrue(cond(), "等不到：\(what)")
+            }
+            /// 候选条自己的底色是不透明的。
+            func solid() -> Bool {
+                var value: String?
+                panel.evaluate("getComputedStyle(document.querySelector('.box')).backgroundColor") { r, _ in value = r as? String }
+                wait("取底色") { value != nil }
+                return value?.hasPrefix("rgb(") == true
+            }
+            panel.load(try XCTUnwrap(Display.barPageURL(webSocket: ws)))
+            wait("页面加载好") { panel.ready }
+            func show(_ skin: String, _ words: [String]) throws {
+                var config = Config()
+                config.barSkin = skin
+                let bar = CandidateBar(items: words.map { CandidateItem(text: $0) }, page: 0, pages: 1, highlight: 0)
+                let state = SegmentState(units: [], cursor: 0, lang: .zh, candidates: bar, text: "")
+                let n = sizes.count
+                panel.show(payload: try XCTUnwrap(Display.barPayload(state, config: config)), below: NSRect(x: 200, y: 400, width: 2, height: 18))
+                wait("画完") { sizes.count > n && panel.visible }
+            }
+
+            // “减弱透明度”开着、系统没有玻璃：不垫，有底色
+            panel.glassAvailable = { false }
+            try show("glass", ["你好"])
+            XCTAssertNil(panel.glass)
+            XCTAssertTrue(solid())
+            guard BarGlass.supported else { continue }
+
+            panel.glassAvailable = { true }
+            for words in [["你好"], ["你好", "你", "尼"]] {
+                try show("glass", words)
+                let glass = try XCTUnwrap(panel.glass)
+                XCTAssertFalse(glass.isHidden)
+                XCTAssertFalse(solid(), "透得出玻璃")
+                let margin = try XCTUnwrap((sizes.last?["margin"] as? NSNumber)?.doubleValue)
+                XCTAssertGreaterThan(margin, 0)
+                let onScreen = glass.window?.convertToScreen(glass.convert(glass.bounds, to: nil))
+                XCTAssertEqual(onScreen, panel.occupied, "玻璃正好垫住候选条")
+            }
+            // 玻璃会按背后的内容自己换深浅：网页的字跟着换，不然会是白底白字
+            func scheme() -> String? {
+                var value: String?
+                panel.evaluate("document.documentElement.style.colorScheme") { r, _ in value = r as? String }
+                wait("取深浅") { value != nil }
+                return value
+            }
+            for (look, want) in [(NSAppearance.Name.darkAqua, "dark"), (.aqua, "light"), (.darkAqua, "dark")] {
+                panel.glassContent?.appearance = NSAppearance(named: look)
+                wait("字跟着玻璃换成 \(want)") { scheme() == want }
+            }
+            try show("glass", ["你好"])
+            XCTAssertEqual(scheme(), "dark", "重新画的时候也按玻璃现在的深浅")
+            // 换成别的皮肤、正用着时打开“减弱透明度”：玻璃收起来，候选条有底色
+            try show("macos", ["你好"])
+            XCTAssertEqual(panel.glass?.isHidden, true)
+            XCTAssertTrue(solid())
+            XCTAssertEqual(scheme(), "", "没有玻璃：跟着系统")
+            try show("glass", ["你好"])
+            XCTAssertEqual(panel.glass?.isHidden, false)
+            panel.glassAvailable = { false }
+            try show("glass", ["你好"])
+            XCTAssertEqual(panel.glass?.isHidden, true)
+            XCTAssertTrue(solid())
+            panel.hide()
+        }
+    }
+}
+
 final class SegmentInPanelTests: XCTestCase {
     /// 终端里段画在悬浮条里：没有候选时也画，锁定的字粗线、光标在分隔符右边。
     func testSegmentRow() throws {

@@ -5,9 +5,10 @@
 <title>remote-ime 候选条</title>
 <!--
   候选条（docs/architecture.md 第 1 节）：macOS 客户端在浮动面板的 WKWebView 里加载一次后常驻。
-  外壳调 remoteIme.render({ candidates, orientation, segment, skin }) 交候选进来（终端里还有 segment：段画在这里），页面画完后通过
-  webkit.messageHandlers.remoteIme 回报：ready（可以画了）、size（页面的宽高，外壳据此调面板大小；margin 是四边留给
-  阴影的空白，外壳摆位置时要扣掉）、shown（画完了，下一帧已经显示）。页面自己不连服务端。
+  外壳调 remoteIme.render({ candidates, orientation, segment, skin, glass, dark }) 交候选进来（终端里还有 segment：段画在这里；
+  glass：外壳能在页面底下垫系统的液态玻璃；dark：玻璃现在是深色的，它会自己变，变了再调 remoteIme.look），页面画完后通过 webkit.messageHandlers.remoteIme 回报：ready（可以画了）、
+  size（页面的宽高，外壳据此调面板大小；margin 是四边留给阴影的空白，外壳摆位置时要扣掉；glass 是要垫的玻璃的圆角，
+  没有就不垫）、shown（画完了，下一帧已经显示）。页面自己不连服务端。
 -->
 <style>
   /* 这里只管排法，样子（颜色、圆角、间距、字重）都在皮肤里：skins/<名字>.css，怎么加见 README.md 第 5 节 */
@@ -49,6 +50,8 @@
 </style>
 <!-- 别的皮肤每套一行，都先加载好，换的时候只切换用哪一份，不会闪 -->
 <link rel="stylesheet" href="skins/macos.css" data-skin="macos">
+<!-- 有 data-glass-over 的要系统的玻璃垫在下面：能垫时叠在写着的那套上面用，垫不了就只用写着的那套 -->
+<link rel="stylesheet" href="skins/glass.css" data-skin="glass" data-glass-over="macos">
 </head>
 <body>
 <div id="wrap"></div>
@@ -67,31 +70,53 @@
   /** 样式真的加载到了：取不到时，有的浏览器没有 sheet，有的给一份空的 */
   const loaded = (el) => !!el?.sheet?.cssRules.length;
 
-  /** 换皮肤。不认识的、没加载到的先用简洁的；没加载到的再取一次，下次画的时候就能用上 */
-  function useSkin(name) {
+  /**
+   * 换皮肤，返回是不是用上了玻璃。不认识的、没加载到的先用简洁的；没加载到的再取一次，下次画的时候就能用上。
+   * 玻璃皮肤叠在另一套上面：外壳垫不了玻璃、或者它自己没加载到时，只用底下那套，候选条总有底色。
+   */
+  function useSkin(name, canGlass) {
     const sheets = [...document.querySelectorAll('[data-skin]')];
-    const wanted = sheets.find((el) => el.dataset.skin === name);
-    const used = loaded(wanted) ? wanted : sheets.find((el) => el.dataset.skin === 'plain');
-    for (const el of sheets) if (el.sheet) el.sheet.media.mediaText = el === used ? 'all' : 'not all';
-    if (wanted && used !== wanted && Date.now() - retriedAt > RETRY_MS) {
+    const find = (n) => sheets.find((el) => el.dataset.skin === n);
+    const over = find(name)?.dataset.glassOver;
+    const wanted = (over ? [find(over), canGlass && find(name)] : [find(name)]).filter(Boolean);
+    const used = loaded(wanted[0]) ? wanted.filter(loaded) : [find('plain')];
+    for (const el of sheets) if (el.sheet) el.sheet.media.mediaText = used.includes(el) ? 'all' : 'not all';
+    const missing = wanted.filter((el) => !loaded(el));
+    if (missing.length && Date.now() - retriedAt > RETRY_MS) {
       retriedAt = Date.now();
-      const again = wanted.cloneNode();
-      again.media = 'not all'; // 取到了也先不启用，免得正显示着突然变样
-      wanted.replaceWith(again);
+      for (const el of missing) {
+        const again = el.cloneNode();
+        again.media = 'not all'; // 取到了也先不启用，免得正显示着突然变样
+        el.replaceWith(again);
+      }
     }
+    return used.some((el) => el.dataset.glassOver);
+  }
+
+  /** 正垫着玻璃 */
+  let onGlass = false;
+
+  /** 垫着玻璃时，深浅跟着玻璃走；没有时跟着系统走。只有用 light-dark() 写颜色的皮肤（glass.css）认它 */
+  function setLook(dark) {
+    document.documentElement.style.colorScheme = onGlass && typeof dark === 'boolean' ? (dark ? 'dark' : 'light') : '';
   }
 
   window.remoteIme = {
-    /** @param {{ candidates: object | null, orientation?: string, segment?: object, skin?: string, id?: number }} p */
+    /** 玻璃换了深浅 @param {boolean} dark */
+    look: setLook,
+    /** @param {{ candidates: object | null, orientation?: string, segment?: object, skin?: string, glass?: boolean, dark?: boolean, id?: number }} p */
     render(p) {
-      useSkin(p.skin);
+      onGlass = useSkin(p.skin, p.glass);
+      setLook(p.dark);
       // 旧客户端不交 skin，也不认 margin：照旧不留空白，不然候选条会离光标远一截
       const margin = p.skin ? MARGIN : 0;
       wrap.style.padding = margin ? `${margin}px` : '';
       const inner = (p.segment ? segmentHtml(p.segment) : '') + (p.candidates ? barHtml(p.candidates, p.orientation) : '');
       wrap.innerHTML = inner ? `<div class="box">${inner}</div>` : '';
       const r = wrap.getBoundingClientRect();
-      post({ type: 'size', w: Math.ceil(r.width), h: Math.ceil(r.height), margin, id: p.id ?? 0 });
+      const size = { type: 'size', w: Math.ceil(r.width), h: Math.ceil(r.height), margin, id: p.id ?? 0 };
+      if (onGlass && inner) size.glass = parseFloat(getComputedStyle(wrap.firstChild).borderTopLeftRadius);
+      post(size);
       requestAnimationFrame(() => requestAnimationFrame(() => post({ type: 'shown', id: p.id ?? 0 })));
     },
     /** 测试用：现在画着的候选（文字）和高亮的是第几个 */

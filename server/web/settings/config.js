@@ -72,7 +72,7 @@ export function ConfigPage({ config, defaults, limits, server, apps, terminals, 
           ...${item('lockMarks')}
         />
         <${Choice} label="候选条方向" options=${[['horizontal', '横排'], ['vertical', '竖排']]} ...${item('barOrientation')} />
-        <${Choice} label="候选条的皮肤" hint="只管 macOS，浅色、深色跟着系统走" options=${[['macos', 'macOS'], ['plain', '简洁']]} ...${item('barSkin')} />
+        <${Choice} label="候选条的皮肤" hint="只管 macOS，浅色、深色跟着系统走。液态玻璃要 macOS 26 以上，用不了时和 macOS 那套一样" options=${[['macos', 'macOS'], ['glass', '液态玻璃'], ['plain', '简洁']]} ...${item('barSkin')} />
         <${NumberField} label="每页候选数" hint="大约三个词配两个单字" size="3" ...${number('perPage')} />
       </section>
 

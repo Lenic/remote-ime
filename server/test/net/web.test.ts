@@ -73,7 +73,8 @@ describe('网页', () => {
       if (skin === 'plain') assert.ok(bar.includes('<style data-skin="plain">'));
       else {
         assert.ok(`skins/${skin}.css` in WEB_FILES, skin);
-        assert.ok(bar.includes(`<link rel="stylesheet" href="skins/${skin}.css" data-skin="${skin}">`), skin);
+        // 玻璃皮肤还写着叠在哪套上面
+        assert.match(bar, new RegExp(`<link rel="stylesheet" href="skins/${skin}\\.css" data-skin="${skin}"( data-glass-over="macos")?>`), skin);
       }
       assert.ok(settings.includes(`['${skin}', '`), skin);
     }

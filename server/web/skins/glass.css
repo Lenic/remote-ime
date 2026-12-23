@@ -1,0 +1,24 @@
+/*
+  液态玻璃：叠在 macos.css 上面用（bar.html 里的 data-glass-over），大小、排法都和它一样，这里只写不同的。
+  玻璃、边缘、阴影都由系统画（macOS 客户端垫在页面底下，clients/macos/Sources/RemoteImeUI/BarGlass.swift），
+  网页只画字、高亮和一层薄薄的底。外壳垫不了玻璃时这个文件不启用，候选条就是 macOS 那套的样子。
+
+  看得清：玻璃的明暗会被背后的内容带着走，浅色时垫在黑底上、深色时垫在白底上，都会变成中灰。macOS 27.0 上的截图里，
+  浅色的最暗到 #999，深色的最亮到 #b6b6b6，白字压上去根本看不清。所以玻璃上再盖一层半透明的底（--veil），字和序号的
+  颜色也比 macos.css 重，最难看清时对比度也不低于 4（测试会算）。嫌不够透就调低 --veil，测试会说能低到哪。
+*/
+
+/* 不用 @media (prefers-color-scheme)：玻璃会自己换深浅，和系统的不一定一样，页面按玻璃现在的设 color-scheme（bar.html 的 setLook） */
+:root {
+  --text: light-dark(#1a1a1a, #fff);
+  --number: light-dark(#3c3c3c, #eaeaea);
+  --veil: light-dark(rgb(255 255 255 / 25%), rgb(0 0 0 / 40%));
+  --divider: light-dark(rgb(0 0 0 / 18%), rgb(255 255 255 / 25%));
+}
+
+/* 边框留着位置、不画，大小才和 macos.css 一样；薄底也不盖到边框上，露出玻璃边缘的亮光 */
+.box {
+  border-color: transparent;
+  background: var(--veil) padding-box;
+  box-shadow: none;
+}
