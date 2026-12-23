@@ -19,7 +19,7 @@
 import type { Candidate, SentenceDecoder } from '../engine/decoder.ts';
 import { paginate, DEFAULT_PER_PAGE } from '../engine/pages.ts';
 import { splitKeys, takesSemicolon } from '../engine/shuangpin.ts';
-import { convertSymbol, DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isHalfWidthSymbol, isPunctKey, NUMBER_PUNCT, spaceAfterSymbol, spaceBeforeSymbol } from './punct.ts';
+import { convertSymbol, DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isHalfWidthSymbol, isPunctKey, NUMBER_PUNCT, spaceAfterSymbol, spaceAroundSymbol, spaceBeforeSymbol } from './punct.ts';
 
 export type Lang = 'zh' | 'en';
 
@@ -1129,8 +1129,9 @@ function defined<T extends object>(o: T): Partial<T> {
 
 /**
  * 哪些单元前面要自动加一个空格（需求第 8 节“自动加空格”）。
- * 连着的半角字母、数字、符号是一串，里面至少有一个字母或数字才算；串的哪一头紧挨着汉字，那一头就加一个。
+ * 连着的半角字母、数字、符号是一串，里面有字母或数字时，串的哪一头紧挨着汉字，那一头就加一个。
  * 串的那一头是符号时，只有 spaceBeforeSymbol / spaceAfterSymbol 认的才加：“价格=5”“foo(你好)”不加。
+ * 整串只有一个符号、两边都紧挨着汉字时，spaceAroundSymbol 认的两边都加：“六合彩 - 七尾”。
  * 全角标点不是汉字，空格把串断开，所以挨着标点不加，已经有空格也不再加。
  */
 function autoSpaces(units: readonly Unit[]): Set<number> {
@@ -1145,6 +1146,8 @@ function autoSpaces(units: readonly Unit[]): Set<number> {
       const run = units.slice(i, end).map((u) => u.text).join('');
       if (isHan(units[i - 1]) && (ALNUM.test(run[0]!) || spaceBeforeSymbol(run))) at.add(i);
       if (isHan(units[end]) && (ALNUM.test(run.at(-1)!) || spaceAfterSymbol(run))) at.add(end);
+    } else if (end === i + 1 && spaceAroundSymbol(units[i]!.text) && isHan(units[i - 1]) && isHan(units[end])) {
+      at.add(i).add(end);
     }
     i = end;
   }

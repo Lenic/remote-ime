@@ -24,10 +24,9 @@ describe('第 7 节 标点', () => {
       assert.equal(isPunctKey(ch), false, ch);
       const { seg } = make();
       const s = stateOf(type(seg, `wo${ch}ni`));
-      assert.equal(s.text, `我${ch}你`);
+      assert.equal(s.units.map((u) => u.text).join(''), `我${ch}你`);
       assert.equal(s.lang, 'zh');
       assert.deepEqual(s.units.map((u) => u.kind), ['hanzi', 'en', 'hanzi']);
-      assert.equal(committed(seg.op({ op: 'commit' })), `我${ch}你`); // 和汉字之间不加空格
     }
   });
 

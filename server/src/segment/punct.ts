@@ -24,15 +24,23 @@ export const NUMBER_PUNCT: Readonly<Record<string, string>> = { '，': ',', '：
 
 /**
  * 一串字母、数字、符号以符号开头或结尾、那一头紧挨着汉字时，要不要加空格（需求第 8 节“自动加空格”）。
- * 只认下面这些：它们属于这一串（5%、#1、@lenic、c++、C#、1.），隔开更好读。别的符号两边连着写
- * （价格=5、三-5、和/or、.txt），或者看不出朝哪边（引号），都不加。
+ * 只认下面这些：它们属于这一串（5%、#1、@lenic、c++、C#、1.、-5），隔开更好读。别的符号两边连着写
+ * （价格=5、和/or、.txt），或者看不出朝哪边（引号），都不加。- 也当成这一串的：三 -5 天、3- 五天（Lenic 定）。
  */
 export function spaceBeforeSymbol(run: string): boolean {
-  return /^[%#@$([{]/.test(run);
+  return /^[-+%#@$([{]/.test(run);
 }
 
 export function spaceAfterSymbol(run: string): boolean {
-  return /[%#+.,:;!?)\]}]$/.test(run);
+  return /[-%#+.,:;!?)\]}]$/.test(run);
+}
+
+/**
+ * 单独一个符号夹在两个汉字中间时，两边都加空格的那几个（六合彩 - 七尾，需求第 8 节“自动加空格”）。
+ * * 不在里面：它成对写时是强调（这是*重点*吗），加了空格就不算强调了。
+ */
+export function spaceAroundSymbol(ch: string): boolean {
+  return /^[-+=&|]$/.test(ch);
 }
 
 /** 默认会提交整段的结束标点（架构第 9 节的配置项）。 */
