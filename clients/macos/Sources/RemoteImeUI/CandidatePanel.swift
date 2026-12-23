@@ -16,6 +16,9 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
     /// 正在显示（透明度不是 0）。
     public private(set) var visible = false
 
+    /// 鼠标在哪（测试里换成固定的）
+    var mouseLocation: () -> NSPoint = { NSEvent.mouseLocation }
+
     private let panel: NSPanel
     private let web: WKWebView
     private var pageURL: URL?
@@ -70,8 +73,13 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
     }
 
     /// 画候选条，放在 lineRect（屏幕坐标，光标那一行）下面；下面放不下就放上面。
+    /// lineRect 是零（应用给不出位置）时，正显示着就留在原处，否则放在鼠标旁边。
     public func show(payload: String, below lineRect: NSRect) {
-        self.lineRect = lineRect
+        if lineRect != .zero {
+            self.lineRect = lineRect
+        } else if !wantVisible {
+            self.lineRect = LineRect.beside(mouse: mouseLocation())
+        }
         wantVisible = true
         if !panel.isVisible { panel.orderFrontRegardless() }
         guard ready else {
