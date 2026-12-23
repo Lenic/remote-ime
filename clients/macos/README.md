@@ -291,7 +291,7 @@ node tools/src/macos-icon.ts   # 重新生成上面两个文件，一起提交
 - **终端里不漏键**（`TerminalTests`）：假终端照 Ghostty 和 iTerm2 的规则收键，看打字、上屏、取消、标点、断线重连、失焦时有没有键漏进命令行、中文是不是只进去一次。真的终端要在 Mac 上试。
 - **密码**：一个地址一个、改一个不动另一个，有单元测试。`tools/test/macos-settings.test.ts` 用编译好的程序试 `--set-password`：重新签名后照样读得到、文件只有自己能读、程序里没有钥匙串调用。会改偏好设置，所以只在 CI 上跑。
 - **中英文**：单按 Shift 的认法、按应用记中英（`app.focus` / `app.lang`）、段里切换、断线时切换不起作用、什么时候提示，都有单元测试。
-- **浏览器里的网站**：怎么认、什么时候读、状态怎么跟着变，有单元测试（`PageTests`、`ImeClientTests`）。`tools/test/macos-browsers.test.ts` 在 CI 上开真的 Safari、Chrome、Edge、Firefox，试打开网站、换标签页、进地址栏。名单里别的浏览器（Arc、Brave、Vivaldi、Opera、Zen 等）没有试过。
+- **浏览器里的网站**：怎么认、什么时候读、状态怎么跟着变，有单元测试（`PageTests`、`ImeClientTests`）。`tools/test/macos-browsers.test.ts` 在 CI 上开真的 Safari、Chrome、Edge、Firefox，试打开网站、换标签页、进地址栏。试的是读得对不对：CI 的 Mac 刚开机很忙，限时比平时宽，快慢只记在日志里。名单里别的浏览器（Arc、Brave、Vivaldi、Opera、Zen 等）没有试过。
 - **图标**：`IconTests` 用系统的画法把菜单栏图标按 1x、2x 画在浅色和深色底上，看两个键分不分得开；CI 上画出来的图在 Artifacts 的 `macos-icons-…` 里。`tools/test/macos-icon.test.ts` 查两个文件和脚本画的一致、`Info.plist` 指的文件都打进了 .app。
 - **候选条和提示**：`Tests/RemoteImeUITests` 用真的 WebKit 从这个服务端加载候选条页面，交一份候选进去，看画出来的候选、高亮、页码、竖排和回报的大小，换了皮肤以后面板给阴影留的空白、和光标的对齐；终端里段画在悬浮条里（粗细线、分隔符、光标）；光标旁的提示显示后会淡出；应用给不出位置时放在鼠标旁边、不跑到屏幕左下角。
 

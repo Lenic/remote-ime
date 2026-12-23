@@ -39,11 +39,12 @@ describe('真的浏览器里读得到现在的网站', { skip: run ? false : '�
         cwd: pkgDir,
         env: { ...process.env, REMOTE_IME_PAGES_PORT: String((web.address() as AddressInfo).port), REMOTE_IME_PAGES_LOG: log },
       });
+      // 每一步在 swift 里各有时限，加起来不到 4 分钟；这里只管整个卡死
       const timer = setTimeout(() => {
         // swift 起的 xctest 不会跟着它一起结束
         spawnSync('pkill', ['-9', 'xctest']);
         p.kill('SIGKILL');
-      }, 60_000);
+      }, 240_000);
       let output = '';
       p.stdout.on('data', (d) => (output += d));
       p.stderr.on('data', (d) => (output += d));

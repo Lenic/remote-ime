@@ -9,28 +9,31 @@ import RemoteImeCore
 
 public final class BrowserPages {
     /// 每问一次最多等多久、读一次总共最多多久（秒）
-    static let callTimeout: Float = 0.25
-    static let totalTimeout: TimeInterval = 0.6
+    public static let callTimeout: Float = 0.25
+    public static let totalTimeout: TimeInterval = 0.6
 
     /// 浏览器里焦点或标题变了（主线程）
     public var onChange: (() -> Void)?
 
     private let queue = DispatchQueue(label: "remote-ime.browser", qos: .userInitiated)
+    private let totalTimeout: TimeInterval
     // 下面几个只在 queue 里用
     private var observer: AXObserver?
     private var observedPid: Int32 = 0
     /// 登记过标题通知的窗口
     private var window: AXUIElement?
 
-    public init() {
+    /// 平时用默认的限时；只有测试会放宽（CI 的机器忙起来，读一次常常超过 0.6 秒）。
+    public init(callTimeout: Float = BrowserPages.callTimeout, totalTimeout: TimeInterval = BrowserPages.totalTimeout) {
+        self.totalTimeout = totalTimeout
         // 对整个系统的元素设，这个进程里所有的 AX 调用都用它
-        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), Self.callTimeout)
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), callTimeout)
     }
 
     /// 后台读一次，读完在主线程回。
     public func read(pid: Int32, _ done: @escaping (PageFocus) -> Void) {
         queue.async {
-            let focus = Self.find(pid: pid)
+            let focus = Self.find(pid: pid, totalTimeout: self.totalTimeout)
             DispatchQueue.main.async { done(focus) }
             if focus == .denied { self.forget() } else { self.observe(pid) }
         }
@@ -42,7 +45,7 @@ public final class BrowserPages {
     }
 
     /// 读一次；会等，只能在后台调。
-    public static func find(pid: Int32) -> PageFocus {
+    static func find(pid: Int32, totalTimeout: TimeInterval) -> PageFocus {
         let deadline = ProcessInfo.processInfo.systemUptime + totalTimeout
         return PageFinder.find(app: Element(AXUIElementCreateApplication(pid))) {
             ProcessInfo.processInfo.systemUptime > deadline
