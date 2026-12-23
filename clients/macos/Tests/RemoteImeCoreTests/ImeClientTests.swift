@@ -38,6 +38,18 @@ final class ImeClientTests: XCTestCase {
         client.handle(key(name), owner: owner)
     }
 
+    func testBarVersionFollowsServer() {
+        connect()
+        XCTAssertNil(client.barVersion, "旧服务端没有")
+        client.reconnect()
+        t.open()
+        var seen: String?
+        client.onChange = { [unowned self] in if self.client.link == .online { seen = self.client.barVersion } }
+        t.reply(["type": "hello.ok", "seq": t.lastSeq, "version": 2,
+                 "server": ["name": "remote-ime", "version": "0.2.0", "bar": "ab12"], "config": [String: Any]()])
+        XCTAssertEqual(seen, "ab12", "说连上了的时候，版本已经是新的")
+    }
+
     func testTypeAndCommit() {
         connect()
         XCTAssertTrue(press("n"))

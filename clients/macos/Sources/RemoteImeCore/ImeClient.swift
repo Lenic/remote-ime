@@ -68,6 +68,8 @@ public final class ImeClient {
     public private(set) var config = Config() {
         didSet { pause.delay = TimeInterval(config.candidateDelayMs) / 1000 }
     }
+    /// 服务端现在的候选条页面是哪一版（hello.ok 带来），旧服务端没有；外壳据此决定要不要重新加载页面
+    public private(set) var barVersion: String?
     /// 前台应用（bundle id）；外壳在应用切换时调 focus(app:)
     public private(set) var currentApp: String?
     /// 每个应用现在的中英状态（服务端为准，app.focus 的回复填进来）
@@ -344,7 +346,8 @@ public final class ImeClient {
 
     private func receive(_ m: ServerMessage) {
         switch m {
-        case let .helloOk(_, _, _, config):
+        case let .helloOk(_, _, _, barVersion, config):
+            self.barVersion = barVersion
             self.config = config
             link = .online
             notice = ""

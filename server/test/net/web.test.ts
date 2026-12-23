@@ -1,10 +1,16 @@
 // 网页（server/src/net/web.ts）和候选条的画法（server/web/bar-render.js）。
 
 import assert from 'node:assert/strict';
+import { cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { barHtml, escapeHtml, segmentHtml } from '../../web/bar-render.js';
-import { BAR_SKINS, SETTINGS_PATH, WEB_FILES, WEB_PREFIX } from '../../src/net/index.ts';
+import { BAR_SKINS, BAR_VERSION, SETTINGS_PATH, WEB_FILES, WEB_PREFIX } from '../../src/net/index.ts';
 import { startTestServer, type TestServer } from './fixtures.ts';
 
 describe('网页', () => {
@@ -63,11 +69,47 @@ describe('网页', () => {
     const bar = await (await fetch(`${base}/web/bar.html`)).text();
     const settings = await (await fetch(`${base}/web/settings/config.js`)).text();
     for (const skin of BAR_SKINS) {
-      assert.ok(`skins/${skin}.css` in WEB_FILES, skin);
-      assert.ok(bar.includes(`<link rel="stylesheet" href="skins/${skin}.css" data-skin="${skin}">`), skin);
+      // “简洁”写在页面里，别的皮肤没加载到时用它兜底
+      if (skin === 'plain') assert.ok(bar.includes('<style data-skin="plain">'));
+      else {
+        assert.ok(`skins/${skin}.css` in WEB_FILES, skin);
+        assert.ok(bar.includes(`<link rel="stylesheet" href="skins/${skin}.css" data-skin="${skin}">`), skin);
+      }
       assert.ok(settings.includes(`['${skin}', '`), skin);
     }
     assert.equal(bar.match(/data-skin="/g)?.length, BAR_SKINS.length);
+  });
+
+  test('候选条的文件启动时读好，更新代码后没重启的服务端照发旧的一套；内容变了版本就变', async () => {
+    // 复制一份服务端来改，不动仓库里的文件
+    const dir = mkdtempSync(join(tmpdir(), 'remote-ime-web-'));
+    const root = fileURLToPath(new URL('../../', import.meta.url));
+    const copy = async (name: string, edit = false): Promise<typeof import('../../src/net/web.ts')> => {
+      const to = join(dir, name);
+      for (const d of ['src', 'web']) cpSync(join(root, d), join(to, d), { recursive: true });
+      cpSync(join(root, 'package.json'), join(to, 'package.json'));
+      symlinkSync(join(root, 'node_modules'), join(to, 'node_modules'));
+      if (edit) writeFileSync(join(to, 'web/skins/macos.css'), '/* 新版 */');
+      return import(pathToFileURL(join(to, 'src/net/web.ts')).href);
+    };
+    const old = await copy('old');
+    const http = createServer((req, res) => void old.serveWeb(req, res));
+    try {
+      assert.equal(old.BAR_VERSION, BAR_VERSION);
+      assert.match(BAR_VERSION, /^[0-9a-f]{12}$/);
+      assert.notEqual((await copy('new', true)).BAR_VERSION, BAR_VERSION);
+
+      await new Promise<void>((ok) => http.listen(0, '127.0.0.1', ok));
+      const at = `http://127.0.0.1:${(http.address() as AddressInfo).port}/web`;
+      const get = async (name: string) => (await fetch(`${at}/${name}`)).text();
+      const before = [await get('bar.html'), await get('skins/macos.css')];
+      for (const f of ['bar.html', 'skins/macos.css']) writeFileSync(join(dir, 'old/web', f), '新版');
+      assert.deepEqual([await get('bar.html'), await get('skins/macos.css')], before);
+    } finally {
+      http.closeAllConnections();
+      http.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('只提供白名单里的文件', async () => {

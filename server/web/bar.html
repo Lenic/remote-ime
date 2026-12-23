@@ -24,9 +24,31 @@
   .seg .sep { opacity: .6; }
   .caret { display: inline-block; width: 2px; height: 1.1em; margin: 0 -1px; vertical-align: text-bottom; }
 </style>
-<!-- 每套皮肤一行，都先加载好，换的时候只切换用哪一份，不会闪 -->
+<style data-skin="plain">
+  /*
+    简洁：最早的样子。白底（深色时黑底）、小圆角，高亮反色，颜色都用系统色。
+    别的皮肤没加载到时用它兜底，所以写在页面里，不单独放一个文件：候选条什么时候都不会是光秃秃的字。
+  */
+  .box {
+    gap: 4px;
+    padding: 5px 10px;
+    border: 1px solid color-mix(in srgb, CanvasText 20%, transparent);
+    border-radius: 8px;
+    background: Canvas;
+    color: CanvasText;
+    box-shadow: 0 2px 8px color-mix(in srgb, CanvasText 18%, transparent);
+  }
+  .bar { gap: 12px; align-items: baseline; }
+  .bar.vertical { align-items: stretch; gap: 2px; }
+  .caret { background: Highlight; }
+  .cand { padding: 0 4px; border-radius: 4px; }
+  .cand.hl { background: Highlight; color: HighlightText; }
+  .n { opacity: .55; margin-right: 3px; font-size: 13px; }
+  .hl .n { opacity: .8; }
+  .page { opacity: .5; font-size: 12px; margin-left: 2px; }
+</style>
+<!-- 别的皮肤每套一行，都先加载好，换的时候只切换用哪一份，不会闪 -->
 <link rel="stylesheet" href="skins/macos.css" data-skin="macos">
-<link rel="stylesheet" href="skins/plain.css" data-skin="plain">
 </head>
 <body>
 <div id="wrap"></div>
@@ -35,14 +57,28 @@
 
   const post = (m) => window.webkit?.messageHandlers?.remoteIme?.postMessage(m);
   const wrap = document.getElementById('wrap');
-  const sheets = [...document.querySelectorAll('link[data-skin]')];
   /** 四边给阴影留的空白（像素），皮肤的阴影不能伸得比这远 */
   const MARGIN = 16;
 
-  /** 换皮肤；不认识的名字用简洁的 */
+  /** 皮肤没加载到时，隔多久再取一次（毫秒） */
+  const RETRY_MS = 3000;
+  let retriedAt = 0;
+
+  /** 样式真的加载到了：取不到时，有的浏览器没有 sheet，有的给一份空的 */
+  const loaded = (el) => !!el?.sheet?.cssRules.length;
+
+  /** 换皮肤。不认识的、没加载到的先用简洁的；没加载到的再取一次，下次画的时候就能用上 */
   function useSkin(name) {
-    const skin = sheets.some((l) => l.dataset.skin === name) ? name : 'plain';
-    for (const l of sheets) if (l.sheet) l.sheet.disabled = l.dataset.skin !== skin;
+    const sheets = [...document.querySelectorAll('[data-skin]')];
+    const wanted = sheets.find((el) => el.dataset.skin === name);
+    const used = loaded(wanted) ? wanted : sheets.find((el) => el.dataset.skin === 'plain');
+    for (const el of sheets) if (el.sheet) el.sheet.media.mediaText = el === used ? 'all' : 'not all';
+    if (wanted && used !== wanted && Date.now() - retriedAt > RETRY_MS) {
+      retriedAt = Date.now();
+      const again = wanted.cloneNode();
+      again.media = 'not all'; // 取到了也先不启用，免得正显示着突然变样
+      wanted.replaceWith(again);
+    }
   }
 
   window.remoteIme = {
