@@ -23,6 +23,9 @@
 //           带来的变化先等 hintDelay，这期间又变回去就不提示，连着移动时不会一路闪
 //   上下文  开段时读不到光标前文字，就发 lastCommit：上次提交的那段还有几个字在光标前（只按过 ← → 和段尾的退格时还算数，
 //           点了鼠标、按了别的键、换了应用就不算了，docs/architecture.md 6.2）
+//   粘贴    段里按键位表里 paste 的键（⌃V ⌃Y ⌘V）：让外壳去读剪贴板（系统可能弹窗问，不能在这里等），后面的键先排着，
+//           读回来再发 seg.paste。超过 pasteWait 还没读回来、后面又有键在等，就不等它了，这一次不粘
+//   终端    上屏的文字里的换行、Tab（只有粘贴的内容里才有）换成空格，免得命令马上执行（Clip.forTerminal）
 //   撤回    上屏后 undoWindowMs 内连按退格，发 commit.undo 告诉服务端从末尾删了几个字（撤掉那部分学习）
 //   失焦    系统要输入法结束这一段（点了别处、换了应用）：马上按显示的文字上屏，再让服务端提交这一段（学习），
 //           服务端回的上屏文字不再用
@@ -59,6 +62,8 @@ public final class ImeClient {
         public var reconnectDelays: [TimeInterval] = [0.5, 1, 2, 4, 8]
         /// 不是手动切换的中英变化，过多久还没变回去才提示
         public var hintDelay: TimeInterval = 0.12
+        /// 剪贴板多久还没读回来，就不让后面的键再等
+        public var pasteWait: TimeInterval = 1
         public init() {}
     }
 
@@ -158,6 +163,8 @@ public final class ImeClient {
 
     /// 要在光标旁短暂提示一下中英状态：shownLang 变了、按了切换键、换了应用、连上或断开了。
     public var onHint: ((Lang, Link) -> Void)?
+    /// 要在光标旁短暂写一句话：没粘贴成的原因
+    public var onMessage: ((String) -> Void)?
     /// 上次看到的 shownLang（变了要更新菜单栏图标）
     private var seenLang: Lang = .zh
     /// 上次提示的是什么
@@ -182,11 +189,15 @@ public final class ImeClient {
         var keys: String?
         /// 读不到光标前文字时发的 lastCommit
         var lastCommit: Int?
+        /// 开段时是终端：上屏时可能已经换了应用，所以记在段里
+        var terminal: Bool
     }
 
     private enum Action {
         /// 截下的键：属于哪一段、截下的时刻、在哪个文本框
         case key(KeyPress, segId: String, at: TimeInterval, owner: SegmentOwner)
+        /// 等剪贴板读回来（clips[id]）再粘贴
+        case paste(Int, segId: String, at: TimeInterval, owner: SegmentOwner)
         /// 失焦时已经按显示的上屏了，让服务端提交这一段（学习），回的文字不用
         case detachedCommit(segId: String)
         /// 段里单按 Shift
@@ -210,6 +221,8 @@ public final class ImeClient {
 
     private let makeTransport: () -> Transport
     private let password: () -> String?
+    /// 读剪贴板：马上返回，读完在主线程回
+    private let clipboard: (@escaping (ClipboardContent) -> Void) -> Void
     private let scheduler: Scheduler
     private let options: Options
     /// 边打边出的候选条等停顿
@@ -221,6 +234,9 @@ public final class ImeClient {
     private var pending: Pending?
     private var seq = 0
     private var nextSegId = 1
+    /// 读回来还没轮到的剪贴板内容；排着的 paste 没了就扔掉
+    private var clips: [Int: ClipboardContent] = [:]
+    private var nextClip = 1
     private var lastUndoLockAt: TimeInterval = -.infinity
     /// 上一个放给应用的键是数字（读不到光标前文字时，判断数字后面的 . , : 要不要原样输入）
     private var lastPassedDigit = false
@@ -236,7 +252,9 @@ public final class ImeClient {
     private var draining = false
 
     public init(transport: @escaping () -> Transport, password: @escaping () -> String?,
+                clipboard: @escaping (@escaping (ClipboardContent) -> Void) -> Void = { $0(.noText) },
                 scheduler: Scheduler = MainScheduler(), options: Options = Options()) {
+        self.clipboard = clipboard
         self.makeTransport = transport
         self.password = password
         self.scheduler = scheduler
@@ -478,8 +496,7 @@ public final class ImeClient {
         case let .segCommitted(_, segId, text):
             if let cur = seg, cur.id == segId {
                 seg = nil
-                cur.owner?.insert(text)
-                committed(text, segId: segId)
+                committed(put(text, of: cur), segId: segId)
             }
         case let .segCancelled(_, segId):
             if let cur = seg, cur.id == segId {
@@ -517,9 +534,7 @@ public final class ImeClient {
         }
         seg = nil
         dropQueued(cur.id)
-        let text = shownText(cur)
-        cur.owner?.insert(text)
-        committed(text, segId: nil)
+        committed(put(shownText(cur), of: cur), segId: nil)
         notice = "服务端没法接着编辑这一段（\(message)），已按显示的文字上屏"
         changed()
     }
@@ -556,7 +571,11 @@ public final class ImeClient {
             if op != "pickNext" || !press.unseen {
                 touchBar(op: op, typed: press.printable != nil && press.mods.isSubset(of: ["S"]))
             }
-            queue.append(.key(press, segId: cur.id, at: now, owner: owner))
+            if op == "paste" && link == .online {
+                readClipboard(segId: cur.id, at: now, owner: owner)
+            } else {
+                queue.append(.key(press, segId: cur.id, at: now, owner: owner))
+            }
             drain()
             holdInApp()
             return true
@@ -614,17 +633,92 @@ public final class ImeClient {
         nextSegId += 1
         let context = owner.contextBefore(max: config.contextChars)
         seg = Seg(id: id, owner: owner, state: SegmentState(lang: lang ?? .zh), context: context, lang: lang ?? .zh, keys: nil,
-                  lastCommit: context == nil ? lastCommit.map { codePoints(lastText.prefix($0.keep)) } : nil)
+                  lastCommit: context == nil ? lastCommit.map { codePoints(lastText.prefix($0.keep)) } : nil, terminal: panelMode)
         lastCommit = nil
         undo = nil
         lastUndoLockAt = -.infinity
         holdInApp() // 要在读完光标前的文字之后
     }
 
+    /// 段 s 的文字上屏，返回真正上屏的（终端里换行、Tab 换成了空格，字数不变）。
+    private func put(_ text: String, of s: Seg) -> String {
+        let text = s.terminal ? Clip.forTerminal(text) : text
+        s.owner?.insert(text)
+        return text
+    }
+
     /// 段画在悬浮条里时，把应用里的占位放好。开段时放一次；段里每个键再放一次，因为有的终端会自己清掉
     /// （kitty 收到退格、Esc 时先清掉标记文字，再把键交给输入法）。
     private func holdInApp() {
         if panelMode { seg?.owner?.hold() }
+    }
+
+    // MARK: - 粘贴
+
+    /// 去读剪贴板，在队里占好位置：按下时剪贴板里是什么就粘什么，后面打的字排在它后面。
+    private func readClipboard(segId: String, at: TimeInterval, owner: SegmentOwner) {
+        let id = nextClip
+        nextClip += 1
+        queue.append(.paste(id, segId: segId, at: at, owner: owner))
+        clipboard { [weak self] content in
+            guard let self = self, self.waitsFor(id) else { return } // 不等它了，或者段已经没了
+            self.clips[id] = content
+            self.drain()
+        }
+        if clips[id] == nil, waitsFor(id) {
+            _ = scheduler.after(options.pasteWait) { [weak self] in self?.drain() }
+        }
+    }
+
+    private func waitsFor(_ id: Int) -> Bool {
+        queue.contains { if case .paste(id, _, _, _) = $0 { return true } else { return false } }
+    }
+
+    /// 轮到粘贴了。返回 false 表示剪贴板还没读回来，后面的先等着。
+    private func handlePaste(_ id: Int, segId: String, at: TimeInterval, owner: SegmentOwner) -> Bool {
+        guard let content = clips.removeValue(forKey: id) else {
+            // 系统可能正弹窗问：后面没有别的事就一直等它，有的话最多等 pasteWait
+            guard !queue.isEmpty, scheduler.now() - at >= options.pasteWait else {
+                queue.insert(.paste(id, segId: segId, at: at, owner: owner), at: 0)
+                return false
+            }
+            say("剪贴板没读出来，这次没粘贴")
+            return true
+        }
+        guard case let .text(raw) = content else {
+            switch content {
+            case .denied: say("没读到剪贴板，多半是没有权限，看输入法菜单")
+            case .busy: say("系统还在等你回答能不能读剪贴板")
+            default: say("剪贴板里没有文字")
+            }
+            return true
+        }
+        let text = Clip.clean(raw)
+        guard !text.isEmpty else { return true }
+        guard let cur = seg, cur.id == segId else {
+            // 按下时有段，轮到时已经上屏了（比如句号后面马上粘贴）：直接放进应用
+            if seg == nil {
+                owner.insert(panelMode ? Clip.forTerminal(text) : text)
+                cursorMoved()
+            }
+            return true
+        }
+        guard online, cur.started else { return true } // 刚断线：和别的键一样不起作用
+        let used = cur.state.units.reduce(0) { $1.kind == "paste" ? $0 + $1.text.unicodeScalars.count : $0 }
+        let n = text.unicodeScalars.count
+        guard used + n <= Clip.maxChars else {
+            say(used == 0 ? "有 \(n) 字，太长了，没粘贴（最多 \(Clip.maxChars)）" : "加上已经粘的超过 \(Clip.maxChars) 字，没粘贴")
+            return true
+        }
+        lastUndoLockAt = -.infinity
+        request(.segPaste(segId: segId, text: text), key: true)
+        return true
+    }
+
+    private func say(_ message: String) {
+        notice = message
+        changed()
+        onMessage?(message)
     }
 
     // MARK: - 候选条什么时候显示
@@ -863,10 +957,10 @@ public final class ImeClient {
     /// 系统要求结束这一段（失去焦点、换了文本框）：马上按显示的文字上屏；在线时再让服务端提交（学习），回的文字不用。
     public func commitComposition(owner: SegmentOwner?) {
         guard let cur = seg, owner == nil || cur.owner === owner else { return }
-        let text = shownText(cur)
+        var text = shownText(cur)
         seg = nil
         dropQueued(cur.id)
-        cur.owner?.insert(text)
+        text = put(text, of: cur)
         let learned = cur.started && link == .online
         committed(text, segId: learned ? cur.id : nil)
         if learned {
@@ -883,6 +977,8 @@ public final class ImeClient {
         while pending == nil, !queue.isEmpty {
             let a = queue.removeFirst()
             switch a {
+            case let .paste(id, segId, at, owner):
+                if !handlePaste(id, segId: segId, at: at, owner: owner) { return }
             case let .key(press, segId, at, owner):
                 handleQueued(press, segId: segId, at: at, owner: owner)
             case let .detachedCommit(segId):
@@ -913,6 +1009,7 @@ public final class ImeClient {
                 // 同一段里后面排着的键跟着进新开的这一段
                 queue = queue.map { a in
                     if case let .key(p, old, t, o) = a, old == segId { return .key(p, segId: id, at: t, owner: o) }
+                    if case let .paste(clip, old, t, o) = a, old == segId { return .paste(clip, segId: id, at: t, owner: o) }
                     return a
                 }
                 handleQueued(press, segId: id, at: at, owner: owner)
@@ -948,9 +1045,17 @@ public final class ImeClient {
         request(.segStart(segId: s.id, lang: s.lang == .en ? .en : nil, context: s.context, lastCommit: s.lastCommit, keys: s.keys), key: true)
     }
 
-    /// 丢掉排着的这一段的键。
+    /// 丢掉排着的这一段的键和粘贴。
     private func dropQueued(_ segId: String) {
-        queue.removeAll { if case let .key(_, id, _, _) = $0 { return id == segId } else { return false } }
+        queue.removeAll {
+            switch $0 {
+            case let .key(_, id, _, _): return id == segId
+            case let .paste(clip, id, _, _):
+                if id == segId { clips[clip] = nil }
+                return id == segId
+            default: return false
+            }
+        }
     }
 
     /// 段还没收到服务端的状态时，显示的就是打的字母（断线、失焦时按它上屏）。
@@ -1007,8 +1112,7 @@ public final class ImeClient {
             let text = shownText(cur)
             seg = nil
             dropQueued(cur.id)
-            cur.owner?.insert(text)
-            committed(text, segId: nil) // 服务端没学，不能撤回
+            committed(put(text, of: cur), segId: nil) // 服务端没学，不能撤回
         case "undoLock":
             seg = nil
             dropQueued(cur.id)

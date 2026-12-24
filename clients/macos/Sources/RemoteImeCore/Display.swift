@@ -105,7 +105,7 @@ public enum Display {
             if i == state.cursor { cursor = pos }
             if opens { append(open, key: u.lockId) }
             if i == wordStart { barIndex = pos }
-            append(u.text, key: u.lockId)
+            append(u.display, key: u.lockId)
         }
         if style == .brackets, let last = units.last?.lockId { append(close, key: last) }
         // 光标在段尾：画在最后的右符号后面；整段括起来时画在结尾的右符号前面
@@ -166,7 +166,7 @@ extension Display {
         }
         if withSegment {
             var units = state.units.map { u -> [String: Any] in
-                var d: [String: Any] = ["text": u.text]
+                var d: [String: Any] = ["text": u.display]
                 if u.locked { d["locked"] = true }
                 if u.sep == true { d["sep"] = true }
                 return d

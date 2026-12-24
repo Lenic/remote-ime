@@ -90,6 +90,10 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
         Ime.shared.actions.requestKeyTap(sender)
     }
 
+    @objc func requestClipboard(_ sender: Any?) {
+        Ime.shared.actions.requestClipboard(sender)
+    }
+
     @objc func restart(_ sender: Any?) {
         Ime.shared.actions.restart(sender)
     }

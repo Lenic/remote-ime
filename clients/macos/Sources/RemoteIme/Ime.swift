@@ -24,6 +24,8 @@ final class Ime {
     private var page: PageFocus?
     /// 光标旁的中英提示
     let hint = HintPanel()
+    /// 段里粘贴时读剪贴板
+    private let pasteboard: PasteboardReader
     /// 菜单栏图标：中、英，断开时红色带 ×
     private var statusItem: NSStatusItem?
     /// 菜单项的动作（菜单栏图标的菜单用）
@@ -36,12 +38,15 @@ final class Ime {
     weak var activeController: RemoteImeController?
 
     private init() {
+        let reader = PasteboardReader()
+        pasteboard = reader
         client = ImeClient(
             transport: {
                 // 地址不合法时用一个必然连不上的地址，状态机按连不上处理、提示重连
                 WebSocketTransport(url: URL(string: Settings.serverURL) ?? URL(string: "ws://127.0.0.1:1")!)
             },
-            password: { Settings.password }
+            password: { Settings.password },
+            clipboard: { reader.read($0) }
         )
         let browser = BrowserPages()
         browserPages = browser
@@ -60,6 +65,11 @@ final class Ime {
             self.hint.show(Ime.label(lang, link), near: self.activeController?.caretRect ?? .zero,
                            above: self.client.hasSegment, avoiding: self.panel.occupied)
             self.updateStatusItem()
+        }
+        client.onMessage = { [weak self] text in
+            guard let self = self else { return }
+            self.hint.show(text, near: self.activeController?.caretRect ?? .zero,
+                           above: self.client.hasSegment, avoiding: self.panel.occupied, for: 2)
         }
         pages.onStart = { [weak self] in self?.client.readingPage(in: $0) }
         pages.onResult = { [weak self] app, focus in
@@ -159,6 +169,8 @@ final class Ime {
         }
         lines.append(keyTapLine)
         if let help = keyTapHelp { lines.append(help) }
+        let clip = pasteboard.access
+        if let line = clip?.menuLine { lines.append(line) }
         lines += ["现在：\(Ime.label(client.shownLang, client.link))"]
         if let toggle = toggleKeyLine { lines.append(toggle) }
         if let page = page { lines.append(PageFinder.menuLine(page)) }
@@ -174,6 +186,9 @@ final class Ime {
         if !keyTap.working {
             items.append(NSMenuItem(title: "申请键盘拦截权限…", action: #selector(MenuActions.requestKeyTap(_:)), keyEquivalent: ""))
             items.append(NSMenuItem(title: "重新启动输入法", action: #selector(MenuActions.restart(_:)), keyEquivalent: ""))
+        }
+        if let clip = clip, clip != .allowed {
+            items.append(NSMenuItem(title: "申请读剪贴板的权限…", action: #selector(MenuActions.requestClipboard(_:)), keyEquivalent: ""))
         }
         for item in items {
             item.target = target
@@ -229,6 +244,15 @@ final class Ime {
         NSApp.terminate(nil)
     }
 
+    /// 剪贴板的权限没有申请的接口，读一次系统才会问；问过以后在系统设置里改。读到的内容不用。
+    func requestClipboard() {
+        if pasteboard.access == .notAsked {
+            pasteboard.read { _ in }
+        } else {
+            NSWorkspace.shared.open(ClipboardAccess.settingsURL)
+        }
+    }
+
     /// 用默认浏览器打开服务端的设置页（登录和改配置都在网页里）。
     func openSettingsPage() {
         if let ws = URL(string: Settings.serverURL), let page = Display.settingsPageURL(webSocket: ws) {
@@ -271,6 +295,11 @@ final class MenuActions: NSObject, NSMenuDelegate {
         KeyTap.requestPermission()
         // 系统已经问过一次就不再弹框：直接打开“隐私与安全性”里缺的那一页，在列表里打开 remote-ime
         NSWorkspace.shared.open((KeyTap.access.missing.first ?? .control).settingsURL)
+    }
+
+    @objc func requestClipboard(_ sender: Any?) {
+        // 菜单关掉以后再读，免得系统的弹窗和菜单搅在一起
+        DispatchQueue.main.async { Ime.shared.requestClipboard() }
     }
 
     @objc func restart(_ sender: Any?) {
