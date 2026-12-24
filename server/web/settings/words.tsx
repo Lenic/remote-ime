@@ -5,10 +5,18 @@ import type { HiddenWord } from '../../src/learn/store.ts';
 import type { WordKind, WordSort } from '../../src/learn/words.ts';
 import type { CountReply, WordsReply } from '../../src/net/api-types.ts';
 
+import type { Options } from './fields.tsx';
+import type { PageProps } from './page.ts';
+
 import { useEffect, useState } from 'react';
 
 import * as api from './api.ts';
-import { ErrorText } from './fields.tsx';
+import { Buttons, Dropdown } from './fields.tsx';
+import { ErrorText, Hint, Section } from './section.tsx';
+import { Button } from './ui/button.tsx';
+import { Checkbox } from './ui/checkbox.tsx';
+import { Input } from './ui/input.tsx';
+import { Label } from './ui/label.tsx';
 
 const PAGE_SIZE = 20;
 
@@ -49,6 +57,11 @@ const KINDS: Record<WordKind, Kind> = {
 };
 const KIND_ORDER = Object.keys(KINDS) as WordKind[];
 
+const SORTS: Options<WordSort> = [
+  ['last', '最近用的在前'],
+  ['count', '次数多的在前'],
+];
+
 /** 正在看哪一类、搜什么、怎么排、第几页（从 0 数）。 */
 interface View {
   kind: WordKind;
@@ -61,13 +74,11 @@ const keyOf = (w: HiddenWord) => `${w.pinyin}\t${w.text}`;
 const pinyinOf = (w: HiddenWord) => (w.pinyin === '@en' ? '' : w.pinyin.replace(/v/g, 'ü'));
 const dateOf = (seconds: number) => new Date(seconds * 1000).toLocaleDateString('zh-CN');
 
-interface WordsProps {
-  /** 变了就重新取：页面从别处切回来、导入了别的数据 */
-  stamp: number;
-  checkExpired: (err: unknown) => boolean;
-}
+/** 一排东西，左右两头对齐，放不下就换行。 */
+const BAR = 'flex flex-wrap items-center justify-between gap-x-4 gap-y-2';
 
-export function WordsSection({ stamp, checkExpired }: WordsProps) {
+// stamp 变了就重新取：页面从别处切回来、导入了别的数据
+export function WordsSection({ stamp, checkExpired }: PageProps) {
   const [view, setView] = useState<View>({ kind: 'made', q: '', sort: 'last', page: 0 });
   const [draft, setDraft] = useState(''); // 搜索框里的字，停一下才真的去搜
   const [data, setData] = useState<(WordsReply & { kind: WordKind }) | null>(null); // kind 是取的哪一类
@@ -142,18 +153,16 @@ export function WordsSection({ stamp, checkExpired }: WordsProps) {
   }
 
   return (
-    <section aria-label="用户词库">
-      <h2>用户词库</h2>
-      <div className="bar">
-        <div className="choice">
-          {KIND_ORDER.map((k) => (
-            <button key={k} aria-pressed={k === view.kind} onClick={() => go({ kind: k })}>
-              {KINDS[k].label} {data?.counts[k]}
-            </button>
-          ))}
-        </div>
-        <input
+    <Section title="用户词库">
+      <div className={BAR}>
+        <Buttons
+          options={KIND_ORDER.map((k) => [k, `${KINDS[k].label} ${data?.counts[k] ?? ''}`])}
+          value={view.kind}
+          onPick={(k) => go({ kind: k })}
+        />
+        <Input
           type="search"
+          className="w-56"
           aria-label="搜索用户词库"
           placeholder="搜汉字、全拼或声母"
           autoCapitalize="off"
@@ -163,7 +172,7 @@ export function WordsSection({ stamp, checkExpired }: WordsProps) {
           onChange={(e) => setDraft(e.currentTarget.value)}
         />
       </div>
-      <p className="hint">
+      <p className="my-3 text-muted-foreground">
         {kind.about}
         {view.kind !== 'hidden' && '含这个词的搭配也一起忘掉。'}
       </p>
@@ -171,67 +180,75 @@ export function WordsSection({ stamp, checkExpired }: WordsProps) {
       {data && !total && <p>{view.q ? '没有搜到。' : '这里还没有词。'}</p>}
       {total > 0 && (
         <>
-          <div className="bar">
-            <label className="check">
-              <input
-                type="checkbox"
+          <div className={BAR}>
+            <Label>
+              <Checkbox
                 checked={words.length > 0 && chosen.length === words.length}
-                onChange={(e) => setPicked(new Set(e.currentTarget.checked ? words.map(keyOf) : []))}
+                onCheckedChange={(on) => setPicked(new Set(on ? words.map(keyOf) : []))}
               />
               选中这一页
-            </label>
+            </Label>
             {view.kind !== 'hidden' && (
-              <select
-                aria-label="排序"
-                value={view.sort}
-                onChange={(e) => go({ sort: e.currentTarget.value as WordSort })}
-              >
-                <option value="last">最近用的在前</option>
-                <option value="count">次数多的在前</option>
-              </select>
+              <Dropdown label="排序" options={SORTS} value={view.sort} onPick={(sort) => go({ sort })} />
             )}
           </div>
-          <ul className="words">
+          <ul className="my-3 divide-y border-y">
             {words.map((w) => (
               <li key={keyOf(w)}>
-                <label className="check">
-                  <input type="checkbox" checked={picked.has(keyOf(w))} onChange={() => flip(w)} />
-                  <span className="word">{w.text}</span>
-                  <span className="hint">{pinyinOf(w)}</span>
+                <Label className="flex-wrap gap-x-2 gap-y-0.5 py-2.5 leading-normal font-normal">
+                  <Checkbox checked={picked.has(keyOf(w))} onCheckedChange={() => flip(w)} />
+                  <span data-slot="word" className="wrap-anywhere">
+                    {w.text}
+                  </span>
+                  <Hint>{pinyinOf(w)}</Hint>
                   {w.count !== undefined && w.last !== undefined && (
-                    <span className="hint when">
+                    <span className="ml-auto text-muted-foreground tabular-nums">
                       {w.count} 次 · {dateOf(w.last)}
                     </span>
                   )}
-                </label>
+                </Label>
               </li>
             ))}
           </ul>
         </>
       )}
       {(total > 0 || note) && (
-        <div className="bar">
-          <span>
-            <button disabled={!chosen.length || busy} onClick={removeChosen}>
+        <div className={BAR}>
+          <div className="flex items-center gap-2">
+            <Button
+              variant={view.kind === 'hidden' ? 'default' : 'destructive'}
+              disabled={!chosen.length || busy}
+              onClick={removeChosen}
+            >
               {kind.act}选中的 {chosen.length} 个
-            </button>{' '}
-            <span className="saved" role="status">
+            </Button>
+            <span className="text-success" role="status">
               {note}
             </span>
-          </span>
+          </div>
           {pages > 1 && (
-            <span className="pages">
-              <button className="plain" disabled={view.page === 0} onClick={() => go({ page: view.page - 1 })}>
+            <div data-slot="pages" className="flex items-center gap-2 tabular-nums">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={view.page === 0}
+                onClick={() => go({ page: view.page - 1 })}
+              >
                 上一页
-              </button>{' '}
-              {view.page + 1} / {pages}{' '}
-              <button className="plain" disabled={view.page + 1 >= pages} onClick={() => go({ page: view.page + 1 })}>
+              </Button>
+              {view.page + 1} / {pages}
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={view.page + 1 >= pages}
+                onClick={() => go({ page: view.page + 1 })}
+              >
                 下一页
-              </button>
-            </span>
+              </Button>
+            </div>
           )}
         </div>
       )}
-    </section>
+    </Section>
   );
 }

@@ -9,9 +9,16 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@base-ui/react": "^1.10.0",
+    "@tailwindcss/vite": "^4.3.5",
     "@vitejs/plugin-react": "^6.4.0",
+    "class-variance-authority": "^0.7.1",
+    "cn": "^0.5.2",
+    "lucide-react": "^1.95.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "tw-animate-css": "^1.5.0",
     "vite": "^8.4.5"
   },
   "devDependencies": {

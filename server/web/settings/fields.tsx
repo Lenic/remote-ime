@@ -3,9 +3,16 @@
 
 import type { ReactNode } from 'react';
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { messageOf } from './api.ts';
+import { Hint } from './section.tsx';
+import { Button } from './ui/button.tsx';
+import { Field, FieldContent, FieldDescription, FieldError, FieldTitle } from './ui/field.tsx';
+import { Input } from './ui/input.tsx';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select.tsx';
+import { Switch } from './ui/switch.tsx';
+import { ToggleGroup, ToggleGroupItem } from './ui/toggle-group.tsx';
 
 /** 控件都收这几个属性。T 是存的值的类型。 */
 export interface FieldProps<T> {
@@ -28,21 +35,61 @@ export type Options<T extends string> = readonly (readonly [value: T, text: stri
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-/** 单独一段的出错原因；没出错就什么都不显示。 */
-export function ErrorText({ text }: { text: string }) {
-  if (!text) return null;
-  return (
-    <p className="error" role="alert">
-      {text}
-    </p>
-  );
+/**
+ * 这一行在哪个 Tab 里。填完直接点别的 Tab 时，没存成的原因留在看不见的地方，
+ * 所以要告诉外面（tabs.tsx），由它在 Tab 上标出来。
+ */
+export const TabScope = createContext<{ tab: string; report: (key: string, failed: boolean) => void }>({
+  tab: '',
+  report: () => {},
+});
+
+function useReportFailed(failed: boolean) {
+  const { tab, report } = useContext(TabScope);
+  const id = useId();
+  useEffect(() => {
+    if (!failed) return;
+    const key = `${tab} ${id}`;
+    report(key, true);
+    return () => report(key, false);
+  }, [failed, tab, id, report]);
 }
 
 type RowState = { kind: 'idle' } | { kind: 'saved' } | { kind: 'error'; message: string };
 
+interface LineProps {
+  label: string;
+  /** 名字显示成什么；不给就是 label */
+  title?: ReactNode;
+  hint?: ReactNode;
+  error?: ReactNode;
+  /** 右边的东西 */
+  children: ReactNode;
+}
+
+/** 一行的样子：左边名字、说明和出错的原因，右边是控件。窗口窄、放不下时控件换到下一行。 */
+export function Line({ label, title = label, hint, error, children }: LineProps) {
+  return (
+    <Field
+      orientation="horizontal"
+      aria-label={label}
+      className="flex-wrap justify-between gap-x-6 gap-y-2 border-t py-3 first:border-t-0 last:pb-0 has-[>[data-slot=field-content]]:items-center"
+    >
+      <FieldContent className="basis-56 gap-1 wrap-anywhere">
+        <FieldTitle>{title}</FieldTitle>
+        {hint && <FieldDescription className="group-has-data-horizontal/field:text-wrap">{hint}</FieldDescription>}
+        {error && <FieldError>{error}</FieldError>}
+      </FieldContent>
+      <div data-slot="control" className="ml-auto flex flex-wrap items-center justify-end gap-2">
+        {children}
+      </div>
+    </Field>
+  );
+}
+
 /**
- * 一行的外壳，所有控件共用：名字、说明、恢复默认、“已保存”和出错的原因。
- * children 是一个函数：收到 save(新值)，返回右边的控件。
+ * 能改的一行，所有控件共用：在 Line 上加了恢复默认、“已保存”和出错的原因。
+ * children 是一个函数：收到 save(新值) 和上次有没有存成，返回右边的控件。
  */
 export function Row<T>({
   label,
@@ -52,7 +99,7 @@ export function Row<T>({
   onSave,
   extra,
   children,
-}: FieldProps<T> & { children: (save: (next: T) => void) => ReactNode }) {
+}: FieldProps<T> & { children: (save: (next: T) => void, failed: boolean) => ReactNode }) {
   const [state, setState] = useState<RowState>({ kind: 'idle' });
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -69,30 +116,22 @@ export function Row<T>({
     }
   }
 
+  const failed = state.kind === 'error';
+  useReportFailed(failed);
+
   return (
-    <div className="row" role="group" aria-label={label}>
-      <div className="about">
-        <div className="label">{label}</div>
-        {hint && <div className="hint">{hint}</div>}
-        {state.kind === 'error' && (
-          <div className="error" role="alert">
-            {state.message}
-          </div>
-        )}
-      </div>
-      <div className="control">
-        <span className="saved" role="status">
-          {state.kind === 'saved' && '已保存'}
-        </span>
-        {!same(value, initial) && (
-          <button className="plain" onClick={() => save(initial)}>
-            恢复默认
-          </button>
-        )}
-        {children(save)}
-        {extra}
-      </div>
-    </div>
+    <Line label={label} hint={hint} error={failed && state.message}>
+      <span className="text-success" role="status">
+        {state.kind === 'saved' && '已保存'}
+      </span>
+      {!same(value, initial) && (
+        <Button variant="ghost" size="sm" onClick={() => save(initial)}>
+          恢复默认
+        </Button>
+      )}
+      {children(save, failed)}
+      {extra}
+    </Line>
   );
 }
 
@@ -100,66 +139,104 @@ export function Row<T>({
 export function Toggle(props: FieldProps<boolean>) {
   return (
     <Row {...props}>
-      {(save) => (
-        <input
-          type="checkbox"
-          role="switch"
-          aria-label={props.label}
-          checked={props.value}
-          onChange={(e) => save(e.currentTarget.checked)}
-        />
-      )}
+      {(save) => <Switch aria-label={props.label} checked={props.value} onCheckedChange={(on) => save(on)} />}
     </Row>
+  );
+}
+
+/** 选中的按钮用强调色：shadcn 默认只换成浅灰，一眼看不出选了哪个。 */
+const PRESSED =
+  'aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground aria-pressed:hover:bg-primary/90';
+
+/** 几选一的一排按钮，连在一起。 */
+export function Buttons<T extends string>({
+  options,
+  value,
+  onPick,
+}: {
+  options: Options<T>;
+  value: T;
+  onPick: (value: T) => void;
+}) {
+  return (
+    <ToggleGroup
+      variant="outline"
+      spacing={0}
+      value={[value]}
+      // 再点一次选中的那个会变成一个都没选，不理它
+      onValueChange={([next]) => next !== undefined && onPick(next as T)}
+    >
+      {options.map(([v, text]) => (
+        <ToggleGroupItem key={v} value={v} className={PRESSED}>
+          {text}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
   );
 }
 
 /** 几选一。 */
 export function Choice<T extends string>({ options, ...props }: FieldProps<T> & { options: Options<T> }) {
+  return <Row {...props}>{(save) => <Buttons options={options} value={props.value} onPick={save} />}</Row>;
+}
+
+interface DropdownProps<T extends string> {
+  label: string;
+  options: Options<T>;
+  /** null 是还没选 */
+  value: T | null;
+  onPick: (value: T) => void;
+  /** 还没选时显示的字 */
+  placeholder?: string;
+}
+
+/** 下拉框。 */
+export function Dropdown<T extends string>({ label, options, value, onPick, placeholder }: DropdownProps<T>) {
+  const items = options.map(([v, text]) => ({ value: v, label: text }));
   return (
-    <Row {...props}>
-      {(save) => (
-        <div className="choice">
-          {options.map(([v, text]) => (
-            <button key={v} aria-pressed={v === props.value} onClick={() => save(v)}>
-              {text}
-            </button>
-          ))}
-        </div>
-      )}
-    </Row>
+    <Select items={items} value={value} onValueChange={(next) => next !== null && onPick(next)}>
+      <SelectTrigger aria-label={label} className="max-w-56">
+        <SelectValue placeholder={placeholder} />
+      </SelectTrigger>
+      <SelectContent className="w-auto min-w-(--anchor-width)">
+        {items.map((item) => (
+          <SelectItem key={item.value} value={item.value}>
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 
 /** 几选一，选项多、排成一排放不下时用下拉框。 */
-export function Select<T extends string>({ options, ...props }: FieldProps<T> & { options: Options<T> }) {
+export function DropdownField<T extends string>({ options, ...props }: FieldProps<T> & { options: Options<T> }) {
   return (
     <Row {...props}>
-      {(save) => (
-        <select aria-label={props.label} value={props.value} onChange={(e) => save(e.currentTarget.value as T)}>
-          {options.map(([v, text]) => (
-            <option key={v} value={v}>
-              {text}
-            </option>
-          ))}
-        </select>
-      )}
+      {(save) => <Dropdown label={props.label} options={options} value={props.value} onPick={save} />}
     </Row>
   );
 }
 
-/** 几个里选任意个。options 是值的列表，存的时候按这里的顺序。 */
+/** 几个里选任意个，按钮分开排。options 是值的列表，存的时候按这里的顺序。 */
 export function Several({ options, ...props }: FieldProps<string[]> & { options: readonly string[] }) {
-  const flip = (v: string) => options.filter((o) => (o === v) !== props.value.includes(o));
   return (
     <Row {...props}>
       {(save) => (
-        <div className="choice">
+        <ToggleGroup
+          multiple
+          variant="outline"
+          spacing={1}
+          className="flex-wrap justify-end"
+          value={props.value}
+          onValueChange={(picked) => save(options.filter((o) => picked.includes(o)))}
+        >
           {options.map((v) => (
-            <button key={v} aria-pressed={props.value.includes(v)} onClick={() => save(flip(v))}>
+            <ToggleGroupItem key={v} value={v} className={PRESSED}>
               {v}
-            </button>
+            </ToggleGroupItem>
           ))}
-        </div>
+        </ToggleGroup>
       )}
     </Row>
   );
@@ -209,12 +286,14 @@ export function ParsedField<T>({
       initial={show(props.initial)}
       onSave={async (text: string) => props.onSave(parse(text))}
     >
-      {(save) => (
+      {(save, failed) => (
         <>
-          <input
+          <Input
             type="text"
             size={size}
+            className="w-auto"
             aria-label={props.label}
+            aria-invalid={failed}
             autoCapitalize="off"
             autoComplete="off"
             spellCheck={false}
@@ -223,7 +302,7 @@ export function ParsedField<T>({
             onBlur={(e) => leave(e.currentTarget, save)}
             onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && e.currentTarget.blur()}
           />
-          {unit && <span className="unit">{unit}</span>}
+          {unit && <Hint>{unit}</Hint>}
         </>
       )}
     </Row>

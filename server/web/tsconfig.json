@@ -4,7 +4,8 @@
     "lib": ["es2024", "DOM", "DOM.Iterable"],
     "module": "esnext",
     "moduleResolution": "bundler",
-    "jsx": "react-jsx"
+    "jsx": "react-jsx",
+    "paths": { "@/*": ["./settings/*"] }
   },
   "include": ["settings", "vite.config.ts"]
 }

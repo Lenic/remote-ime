@@ -51,7 +51,7 @@ R2 是 Cloudflare 的文件存储。一共三步：在 Cloudflare 开通并建�
 
 ## 3. 在设置页里
 
-1. 更新代码后重启服务端（`pnpm server`），打开设置页，找到“每天备份到 Cloudflare R2”。
+1. 更新代码后重启服务端（`pnpm server`），打开设置页的“词库和备份”，找到“每天备份到 Cloudflare R2”。
 2. 把 S3 地址、存储桶的名字、Access Key ID、Secret Access Key 填进去。
 3. 定一个**加密口令**，至少 12 个字符，存进密码管理器。忘了它，R2 上的备份就再也打不开，谁也帮不上。
 4. 给这台电脑起个好认的名字，比如“公司 Mac”。

@@ -1,25 +1,17 @@
 // 设置页的最外层：没登录显示登录框，登录了显示配置。取数据、存数据都在这里。
 
 import type { AppMode, AppRow } from '../../src/learn/store.ts';
-import type { ConfigReply } from '../../src/net/api-types.ts';
 import type { ConfigPatch } from '../../src/net/config.ts';
 
-import type { ListedApp } from './apps.tsx';
+import type { ListedApp, PageData } from './page.ts';
 
 import { useEffect, useState } from 'react';
 
 import * as api from './api.ts';
-import { ConfigPage } from './config.tsx';
 import { LoginForm } from './login.tsx';
-
-/** GET /api/config、/api/apps、/api/sites 的结果合在一起。 */
-export interface PageData extends ConfigReply {
-  apps: ListedApp[];
-  terminals: Readonly<Record<string, string>>;
-  sites: AppRow[];
-  /** 取到的时间；变了就是整页重新取过，各栏跟着重新取自己的 */
-  stamp: number;
-}
+import { Link } from './section.tsx';
+import { SettingsTabs } from './tabs.tsx';
+import { Button } from './ui/button.tsx';
 
 /** 服务端给的列表整理成好显示的：按名字排，没设置过也没切换过的（进去就是英文）标成 untouched，收进折叠栏。 */
 function arrange(apps: readonly AppRow[]): ListedApp[] {
@@ -130,31 +122,47 @@ export function App() {
   if (needLogin) return <LoginForm onDone={load} />;
   return (
     <>
-      <header>
-        <h1>remote-ime 设置</h1>
+      <header className="flex items-center justify-between gap-4">
+        <h1 className="text-xl font-semibold">remote-ime 设置</h1>
         {data && (
-          <button className="plain" onClick={leave}>
+          <Button variant="ghost" onClick={leave}>
             退出登录
-          </button>
+          </Button>
         )}
       </header>
       {error && (
-        <p className="error" role="alert">
+        <p className="mt-2 text-destructive" role="alert">
           {error}{' '}
-          <button className="plain" onClick={load}>
+          <Button variant="outline" size="sm" onClick={load}>
             重试
-          </button>
+          </Button>
         </p>
       )}
       {data && (
-        <ConfigPage
-          {...data}
-          save={save}
-          forApps={forApps}
-          forSites={forSites}
-          checkExpired={checkExpired}
-          reload={load}
-        />
+        <>
+          <main>
+            <p className="mt-1 mb-5 text-muted-foreground">
+              改完马上保存，所有客户端跟着生效。正在打的那一段不变，从下一段开始用新的。
+            </p>
+            <SettingsTabs
+              {...data}
+              save={save}
+              forApps={forApps}
+              forSites={forSites}
+              checkExpired={checkExpired}
+              reload={load}
+            />
+          </main>
+          <footer className="mt-8 space-y-1 text-xs text-muted-foreground">
+            <p>
+              服务端 {data.server.name} {data.server.version}
+            </p>
+            <p>
+              词库、语法模型和英文词表来自 <Link href="https://github.com/amzxyz/rime_wanxiang">万象拼音</Link>（作者
+              amzxyz），授权 <Link href="https://creativecommons.org/licenses/by/4.0/deed.zh-hans">CC BY 4.0</Link>。
+            </p>
+          </footer>
+        </>
       )}
     </>
   );

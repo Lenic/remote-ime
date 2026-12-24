@@ -4,12 +4,19 @@
 import type { CloudReply, CloudBackupsReply, ImportCheck, ImportResult } from '../../src/net/api-types.ts';
 
 import type { RestoreFrom } from './api.ts';
+import type { PageProps } from './page.ts';
 
 import { useEffect, useState } from 'react';
 
 import * as api from './api.ts';
-import { ErrorText, NumberField, TextField, Toggle } from './fields.tsx';
+import { Dropdown, Line, NumberField, TextField, Toggle } from './fields.tsx';
+import { Actions, ErrorText, Hint, Link, Section } from './section.tsx';
 import { Confirm, Replaced } from './transfer.tsx';
+import { Button } from './ui/button.tsx';
+import { Checkbox } from './ui/checkbox.tsx';
+import { Field, FieldDescription, FieldGroup, FieldLabel } from './ui/field.tsx';
+import { Input } from './ui/input.tsx';
+import { Label } from './ui/label.tsx';
 
 const GUIDE = 'https://github.com/Lenic/remote-ime/blob/main/docs/r2-setup.md';
 
@@ -51,10 +58,11 @@ function ConnectForm({ settings, limits, busy, onSubmit, onCancel }: ConnectForm
     label: string,
     { hint, secret, placeholder = '' }: { hint?: string; secret?: boolean; placeholder?: string } = {},
   ) => (
-    <label>
-      <span>{label}</span>
-      {hint && <span className="hint">{hint}</span>}
-      <input
+    <Field>
+      <FieldLabel htmlFor={`r2-${name}`}>{label}</FieldLabel>
+      {hint && <FieldDescription>{hint}</FieldDescription>}
+      <Input
+        id={`r2-${name}`}
         type={secret && !shown ? 'password' : 'text'}
         name={name}
         autoCapitalize="off"
@@ -64,39 +72,43 @@ function ConnectForm({ settings, limits, busy, onSubmit, onCancel }: ConnectForm
         value={form[name]}
         onChange={(e) => setForm({ ...form, [name]: e.currentTarget.value })}
       />
-    </label>
+    </Field>
   );
   return (
     <form
-      className="connect"
+      className="mt-3 border-t pt-4"
       onSubmit={(e) => {
         e.preventDefault();
         onSubmit(form);
       }}
     >
-      {field('endpoint', 'S3 地址', {
-        hint: '建完令牌那一页最下面的地址，或者只填账户 ID',
-        placeholder: 'https://….r2.cloudflarestorage.com',
-      })}
-      {field('bucket', '存储桶的名字')}
-      {field('accessKeyId', 'Access Key ID', { placeholder: settings ? `${settings.key}，${keep}` : '' })}
-      {field('secretAccessKey', 'Secret Access Key', { secret: true, placeholder: keep })}
-      {field('passphrase', '加密口令', {
-        secret: true,
-        placeholder: keep,
-        hint: `自己定，至少 ${limits.passphrase} 个字符，两台电脑填同一个。另外存一份：忘了口令，R2 上的备份就再也打不开`,
-      })}
-      <label className="check">
-        <input type="checkbox" checked={shown} onChange={(e) => setShown(e.currentTarget.checked)} /> 显示密钥和口令
-      </label>
-      <p className="actions">
-        <button disabled={busy}>{busy ? '正在试…' : '连接并备份'}</button>
+      <FieldGroup>
+        {field('endpoint', 'S3 地址', {
+          hint: '建完令牌那一页最下面的地址，或者只填账户 ID',
+          placeholder: 'https://….r2.cloudflarestorage.com',
+        })}
+        {field('bucket', '存储桶的名字')}
+        {field('accessKeyId', 'Access Key ID', { placeholder: settings ? `${settings.key}，${keep}` : '' })}
+        {field('secretAccessKey', 'Secret Access Key', { secret: true, placeholder: keep })}
+        {field('passphrase', '加密口令', {
+          secret: true,
+          placeholder: keep,
+          hint: `自己定，至少 ${limits.passphrase} 个字符，两台电脑填同一个。另外存一份：忘了口令，R2 上的备份就再也打不开`,
+        })}
+        <Label className="font-normal">
+          <Checkbox checked={shown} onCheckedChange={(on) => setShown(on)} /> 显示密钥和口令
+        </Label>
+      </FieldGroup>
+      <Actions>
+        <Button type="submit" disabled={busy}>
+          {busy ? '正在试…' : '连接并备份'}
+        </Button>
         {onCancel && (
-          <button type="button" className="plain" disabled={busy} onClick={onCancel}>
+          <Button variant="outline" disabled={busy} onClick={onCancel}>
             不改了
-          </button>
+          </Button>
         )}
-      </p>
+      </Actions>
     </form>
   );
 }
@@ -116,52 +128,33 @@ interface BackupListProps extends CloudBackupsReply {
 /** R2 上每台电脑有哪几天的备份，选一份恢复。 */
 function BackupList({ devices, busy, onPick }: BackupListProps) {
   const [chosen, setChosen] = useState<Record<string, string>>({}); // 每台电脑选中的日期，没选过就是最新的
-  if (!devices.length) return <p>R2 上还没有备份。</p>;
+  if (!devices.length) return <p className="pt-3">R2 上还没有备份。</p>;
   return devices.map(({ device, backups }) => {
     const newest = backups[0]!; // 没有备份的电脑服务端不列
     const name = device.name ?? '名字打不开的电脑（口令和这台不同）';
     const { date } = backups.find((b) => b.date === chosen[device.id]) ?? newest;
     return (
-      <div className="row" role="group" aria-label={name} key={device.id}>
-        <div className="about">
-          <div className="label">
-            {name}
-            {device.mine && '（这台）'}
-          </div>
-          <div className="hint">
-            {backups.length} 份，最近一份是 {timeOf(newest.at)} 传的
-          </div>
-        </div>
-        <div className="control">
-          <select
-            aria-label="哪天的备份"
-            value={date}
-            onChange={(e) => setChosen({ ...chosen, [device.id]: e.currentTarget.value })}
-          >
-            {backups.map((b) => (
-              <option key={b.date} value={b.date}>
-                {b.date}（{sizeOf(b.size)}）
-              </option>
-            ))}
-          </select>
-          <button className="plain" disabled={busy} onClick={() => onPick({ device: device.id, date }, name)}>
-            恢复…
-          </button>
-        </div>
-      </div>
+      <Line
+        key={device.id}
+        label={name}
+        title={`${name}${device.mine ? '（这台）' : ''}`}
+        hint={`${backups.length} 份，最近一份是 ${timeOf(newest.at)} 传的`}
+      >
+        <Dropdown
+          label="哪天的备份"
+          options={backups.map((b) => [b.date, `${b.date}（${sizeOf(b.size)}）`])}
+          value={date}
+          onPick={(picked) => setChosen({ ...chosen, [device.id]: picked })}
+        />
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => onPick({ device: device.id, date }, name)}>
+          恢复…
+        </Button>
+      </Line>
     );
   });
 }
 
-interface CloudProps {
-  /** 变了就重新取 */
-  stamp: number;
-  checkExpired: (err: unknown) => boolean;
-  /** 恢复以后整页重新取一遍 */
-  reload: () => Promise<void>;
-}
-
-export function CloudSection({ stamp, checkExpired, reload }: CloudProps) {
+export function CloudSection({ stamp, checkExpired, reload }: PageProps) {
   const [cloud, setCloud] = useState<CloudReply | null>(null);
   const [editing, setEditing] = useState(false);
   const [mismatch, setMismatch] = useState<ConnectInput | null>(null); // 口令对不上时填的那一份，等你点确认
@@ -256,32 +249,32 @@ export function CloudSection({ stamp, checkExpired, reload }: CloudProps) {
     }
   };
 
+  const title = '每天备份到 Cloudflare R2';
   if (!cloud)
     return (
-      <section aria-label="备份到 R2">
-        <h2>每天备份到 Cloudflare R2</h2>
+      <Section title={title} label="备份到 R2">
         <ErrorText text={error} />
-      </section>
+      </Section>
     );
   const { device, settings, status, merge, limits, defaults } = cloud;
   return (
-    <section aria-label="备份到 R2">
-      <h2>每天备份到 Cloudflare R2</h2>
-      <p className="hint">
-        把学到的词、应用的中英设置和这一页的配置加密后传到你自己的 R2，每天一份，换电脑、词库坏了都能取回来。
-        几台电脑连同一个存储桶，学到的词会合在一起。不传密码和网站名单。
-        {settings ? (
-          '最近 3 天里传成功过，本机就只留最近 3 份备份。'
-        ) : (
-          <>
-            怎么开通、密钥在哪里拿，见
-            <a href={GUIDE} target="_blank" rel="noreferrer">
-              步骤
-            </a>
-            。
-          </>
-        )}
-      </p>
+    <Section
+      title={title}
+      label="备份到 R2"
+      hint={
+        <>
+          把学到的词、应用的中英设置和设置页里的配置加密后传到你自己的
+          R2，每天一份，换电脑、词库坏了都能取回来。几台电脑连同一个存储桶，学到的词会合在一起。不传密码和网站名单。
+          {settings ? (
+            '最近 3 天里传成功过，本机就只留最近 3 份备份。'
+          ) : (
+            <>
+              怎么开通、密钥在哪里拿，见<Link href={GUIDE}>步骤</Link>。
+            </>
+          )}
+        </>
+      }
+    >
       <TextField
         label="这台电脑的名字"
         hint="几台电脑的备份放在一起，靠它分清是哪台的"
@@ -292,26 +285,18 @@ export function CloudSection({ stamp, checkExpired, reload }: CloudProps) {
       />
       {settings && !editing && (
         <>
-          <div className="row" role="group" aria-label="备份情况">
-            <div className="about">
-              <div className="label">
-                {status.last ? `上次备份成功：${timeOf(status.last.at)}` : '还没有备份成功过'}
-              </div>
-              <div className="hint">
-                存储桶 {settings.bucket}，密钥 {settings.key}
-              </div>
-              {status.error && (
-                <div className="error" role="alert">
-                  {timeOf(status.error.at)}没有成功：{status.error.message}。每 10 分钟会再试一次。
-                </div>
-              )}
-            </div>
-            <div className="control">
-              <button disabled={busy} onClick={() => run(backup)}>
-                {busy || status.running ? '请稍等…' : '现在备份'}
-              </button>
-            </div>
-          </div>
+          <Line
+            label="备份情况"
+            title={status.last ? `上次备份成功：${timeOf(status.last.at)}` : '还没有备份成功过'}
+            hint={`存储桶 ${settings.bucket}，密钥 ${settings.key}`}
+            error={
+              status.error && `${timeOf(status.error.at)}没有成功：${status.error.message}。每 10 分钟会再试一次。`
+            }
+          >
+            <Button variant="outline" disabled={busy} onClick={() => run(backup)}>
+              {busy || status.running ? '请稍等…' : '现在备份'}
+            </Button>
+          </Line>
           <NumberField
             label="R2 上留最近几份"
             hint="一天一份，只管这台电脑的"
@@ -334,7 +319,7 @@ export function CloudSection({ stamp, checkExpired, reload }: CloudProps) {
                   </>
                 )}
                 {merge.error && (
-                  <span className="error" role="alert">
+                  <span className="block text-destructive" role="alert">
                     {timeOf(merge.error.at)}没有成功：{merge.error.message}。会自动再试。
                   </span>
                 )}
@@ -348,54 +333,55 @@ export function CloudSection({ stamp, checkExpired, reload }: CloudProps) {
             }}
             extra={
               merge.on && (
-                <button className="plain" disabled={busy} onClick={() => run(sync)}>
+                <Button variant="outline" size="sm" disabled={busy} onClick={() => run(sync)}>
                   现在合并
-                </button>
+                </Button>
               )
             }
           />
-          <p className="actions">
+          <Actions>
             {leaving ? (
               <>
-                <span className="hint">会删掉这台电脑上存的密钥和口令，R2 上的备份不动。</span>
-                <button disabled={busy} onClick={disconnect}>
+                <Hint>会删掉这台电脑上存的密钥和口令，R2 上的备份不动。</Hint>
+                <Button variant="destructive" disabled={busy} onClick={disconnect}>
                   断开
-                </button>
-                <button className="plain" onClick={() => setLeaving(false)}>
+                </Button>
+                <Button variant="outline" onClick={() => setLeaving(false)}>
                   不断开
-                </button>
+                </Button>
               </>
             ) : (
               <>
-                <button className="plain" disabled={busy} onClick={listBackups}>
+                <Button variant="outline" disabled={busy} onClick={listBackups}>
                   看 R2 上的备份
-                </button>
-                <button className="plain" disabled={busy} onClick={() => setEditing(true)}>
+                </Button>
+                <Button variant="outline" disabled={busy} onClick={() => setEditing(true)}>
                   改连接…
-                </button>
-                <button className="plain" disabled={busy} onClick={() => setLeaving(true)}>
+                </Button>
+                <Button variant="outline" disabled={busy} onClick={() => setLeaving(true)}>
                   断开…
-                </button>
+                </Button>
               </>
             )}
-          </p>
+          </Actions>
         </>
       )}
       {!asking &&
         merge.replaced.map((r) => (
-          <div className="row" role="group" aria-label="跟着换过" key={r.at}>
-            <div className="about">
-              “{r.name || '另一台电脑'}”导入或恢复过备份，这台的词库在 {timeOf(r.at)}跟着换了。
-              <div className="hint">
+          <Line
+            key={r.at}
+            label="跟着换过"
+            title={`“${r.name || '另一台电脑'}”导入或恢复过备份，这台的词库在 ${timeOf(r.at)}跟着换了。`}
+            hint={
+              <>
                 换之前的备份在 <code>{r.backup}</code>，过些天和每日备份一起清掉。
-              </div>
-            </div>
-            <div className="control">
-              <button className="plain" disabled={busy} onClick={() => pick({ undo: r.at })}>
-                换回来…
-              </button>
-            </div>
-          </div>
+              </>
+            }
+          >
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => pick({ undo: r.at })}>
+              换回来…
+            </Button>
+          </Line>
         ))}
       {(!settings || editing) && (
         <>
@@ -419,14 +405,18 @@ export function CloudSection({ stamp, checkExpired, reload }: CloudProps) {
       )}
       <ErrorText text={error} />
       {mismatch && (
-        <p className="actions">
-          <span className="hint">用新口令的话，用旧口令传的那些备份就打不开了。</span>
-          <button disabled={busy} onClick={() => connect(mismatch, true)}>
+        <Actions>
+          <Hint>用新口令的话，用旧口令传的那些备份就打不开了。</Hint>
+          <Button variant="destructive" disabled={busy} onClick={() => connect(mismatch, true)}>
             还是用这个口令
-          </button>
-        </p>
+          </Button>
+        </Actions>
       )}
-      {settings && devices && <BackupList devices={devices} busy={busy} onPick={pick} />}
+      {settings && devices && (
+        <div className="mt-3 border-t">
+          <BackupList devices={devices} busy={busy} onPick={pick} />
+        </div>
+      )}
       {asking && (
         <Confirm
           label="确认恢复"
@@ -442,6 +432,6 @@ export function CloudSection({ stamp, checkExpired, reload }: CloudProps) {
         </Confirm>
       )}
       {done && <Replaced what="恢复" {...done} />}
-    </section>
+    </Section>
   );
 }

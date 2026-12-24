@@ -153,6 +153,20 @@ export class Chrome {
     }
   }
 
+  /** 像人一样用鼠标点一个元素（表达式算出来的）：滚到看得见的地方，按下、松开。下拉框认的是这些，不认 click()。 */
+  async mouse(element: string): Promise<void> {
+    const at = await this.waitFor(`((e) => {
+      if (!e?.checkVisibility()) return null;
+      e.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = e.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    })(${element})`);
+    const button = { ...at, button: 'left', clickCount: 1 };
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...button });
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...button });
+  }
+
   /** 改窗口的宽度。 */
   async resize(width: number): Promise<void> {
     await this.send('Emulation.setDeviceMetricsOverride', { width, height: 700, deviceScaleFactor: 2, mobile: false });
@@ -164,6 +178,11 @@ export class Chrome {
       features: [{ name: 'prefers-color-scheme', value: opts.dark ? 'dark' : 'light' }],
     });
     await this.resize(opts.width ?? 860);
+    // 换深浅色时，按钮、输入框的颜色是渐变过去的，等变完再拍
+    await this.eval(`(async () => {
+      for (let i = 0; i < 2; i++) await new Promise((ok) => requestAnimationFrame(ok));
+      await Promise.allSettled(document.getAnimations().map((a) => a.finished));
+    })()`);
     const { cssContentSize: s } = await this.send('Page.getLayoutMetrics');
     const { data } = await this.send('Page.captureScreenshot', {
       captureBeyondViewport: true,

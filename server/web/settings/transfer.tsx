@@ -5,10 +5,16 @@ import type { ReactNode } from 'react';
 
 import type { ImportCheck, ImportResult, Tally } from '../../src/net/api-types.ts';
 
+import type { PageProps } from './page.ts';
+
 import { useRef, useState } from 'react';
 
 import * as api from './api.ts';
-import { ErrorText } from './fields.tsx';
+import { Actions, ErrorText, Hint, Section } from './section.tsx';
+import { Button } from './ui/button.tsx';
+import { Checkbox } from './ui/checkbox.tsx';
+import { Label } from './ui/label.tsx';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table.tsx';
 
 /** 导入前的对照表：[服务端回的名字, 显示的名字]。 */
 const PARTS: readonly (readonly [part: Exclude<keyof Tally, 'made'>, name: string])[] = [
@@ -54,34 +60,36 @@ interface ConfirmProps {
 
 export function Confirm({ label, tallies: { file, now }, act, busy, onYes, onNo, children }: ConfirmProps) {
   return (
-    <div className="confirm" role="group" aria-label={label}>
-      <p>{children}</p>
-      <table>
-        <thead>
-          <tr>
-            <th></th>
-            <th>现在</th>
-            <th>换成</th>
-          </tr>
-        </thead>
-        <tbody>
+    <div role="group" aria-label={label} className="mt-3 space-y-2 border-t pt-3">
+      <p className="wrap-anywhere">{children}</p>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead />
+            <TableHead>现在</TableHead>
+            <TableHead>换成</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {PARTS.map(([part, name]) => (
-            <tr key={part}>
-              <th scope="row">{name}</th>
-              <td>{cell(now, part)}</td>
-              <td>{file[part] === null ? '文件里没有，不变' : cell(file, part)}</td>
-            </tr>
+            <TableRow key={part}>
+              <TableHead scope="row" className="font-normal">
+                {name}
+              </TableHead>
+              <TableCell>{cell(now, part)}</TableCell>
+              <TableCell>{file[part] === null ? '文件里没有，不变' : cell(file, part)}</TableCell>
+            </TableRow>
           ))}
-        </tbody>
-      </table>
-      <p className="actions">
-        <button disabled={busy} onClick={onYes}>
+        </TableBody>
+      </Table>
+      <Actions>
+        <Button disabled={busy} onClick={onYes}>
           {act}
-        </button>
-        <button className="plain" disabled={busy} onClick={onNo}>
+        </Button>
+        <Button variant="outline" disabled={busy} onClick={onNo}>
           不{act.slice(-2)}了
-        </button>
-      </p>
+        </Button>
+      </Actions>
     </div>
   );
 }
@@ -89,20 +97,14 @@ export function Confirm({ label, tallies: { file, now }, act, busy, onYes, onNo,
 /** 换掉以后：原来的数据在哪，哪些配置没用上。 */
 export function Replaced({ what, backup, ignored }: { what: string } & ImportResult) {
   return (
-    <p role="status">
+    <p role="status" className="mt-3 wrap-anywhere">
       {what}好了。原来的数据备份在 <code>{backup}</code>，过些天和每日备份一起清掉。
       {ignored.length > 0 && `有 ${ignored.length} 项配置这个版本用不上，跳过了：${ignored.join('、')}。`}
     </p>
   );
 }
 
-interface TransferProps {
-  checkExpired: (err: unknown) => boolean;
-  /** 导入以后整页重新取一遍 */
-  reload: () => Promise<void>;
-}
-
-export function TransferSection({ checkExpired, reload }: TransferProps) {
+export function TransferSection({ checkExpired, reload }: PageProps) {
   const [sites, setSites] = useState(false);
   const [asking, setAsking] = useState<(ImportCheck & { name: string; text: string }) | null>(null); // 选好了文件、等你点确认
   const [done, setDone] = useState<ImportResult | null>(null); // 导入完了
@@ -146,26 +148,24 @@ export function TransferSection({ checkExpired, reload }: TransferProps) {
     });
 
   return (
-    <section aria-label="导出和导入">
-      <h2>导出和导入</h2>
-      <p className="hint">
-        导出的文件里有用户词库、应用的中英设置和这一页的配置，没有密码。里面看得出你常打哪些词，别随便发给别人。
-        导入是整个换掉，不是合并；换之前会自动备份一份。开着“和别的电脑合并词库”时，那些电脑学到的词也一起换掉。
-      </p>
-      <div className="bar">
-        <label className="check">
-          <input type="checkbox" checked={sites} onChange={(e) => setSites(e.currentTarget.checked)} />
+    <Section
+      title="导出和导入"
+      hint="导出的文件里有用户词库、应用的中英设置和设置页里的配置，没有密码。里面看得出你常打哪些词，别随便发给别人。导入是整个换掉，不是合并；换之前会自动备份一份。开着“和别的电脑合并词库”时，那些电脑学到的词也一起换掉。"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        <Label className="leading-normal font-normal">
+          <Checkbox checked={sites} onCheckedChange={(on) => setSites(on)} />
           <span>
-            连网站的中英设置一起导出 <span className="hint">看得出你去过哪些网站</span>
+            连网站的中英设置一起导出 <Hint>看得出你去过哪些网站</Hint>
           </span>
-        </label>
-        <span>
-          <button disabled={busy} onClick={exportAll}>
+        </Label>
+        <div className="ml-auto flex gap-2">
+          <Button disabled={busy} onClick={exportAll}>
             导出
-          </button>{' '}
-          <button className="plain" disabled={busy} onClick={() => picker.current?.click()}>
+          </Button>
+          <Button variant="outline" disabled={busy} onClick={() => picker.current?.click()}>
             导入…
-          </button>
+          </Button>
           <input
             ref={picker}
             type="file"
@@ -174,7 +174,7 @@ export function TransferSection({ checkExpired, reload }: TransferProps) {
             hidden
             onChange={(e) => choose(e.currentTarget)}
           />
-        </span>
+        </div>
       </div>
       <ErrorText text={error} />
       {asking && (
@@ -191,6 +191,6 @@ export function TransferSection({ checkExpired, reload }: TransferProps) {
         </Confirm>
       )}
       {done && <Replaced what="导入" {...done} />}
-    </section>
+    </Section>
   );
 }

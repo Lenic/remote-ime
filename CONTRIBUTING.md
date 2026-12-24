@@ -193,6 +193,7 @@
 - **import**：类型和值分开写，类型在前。每一类里先第三方包和 `node:`，再 `../`，再 `./`，组之间空一行，组内按字母排。规则在 `eslint.config.js`。
 - **排版**：单引号，每行最多 120 个字符，其余用 Prettier 的默认值。规则在 `prettier.config.js`。
 - **不归 Prettier 管的**：Markdown、CSS、HTML、测试用的样本、`clients/`，理由写在 `.prettierignore` 里。Swift 和 Emacs Lisp 也不归它们管。
+- **shadcn/ui 的组件**（`server/web/settings/ui/`）：是命令生成进来的源码，和自己写的一样查、一样排版。加完、更新完跑一次 `pnpm lint:fix`，就变成这里的风格。
 - **确实要破例**：用 `eslint-disable` 只关那一条规则，`--` 后面写理由。
 
 ### 8.3 在编辑器里用

@@ -5,7 +5,10 @@ import type { SubmitEvent } from 'react';
 import { useState } from 'react';
 
 import { login, messageOf } from './api.ts';
-import { ErrorText } from './fields.tsx';
+import { Button } from './ui/button.tsx';
+import { Card, CardContent, CardHeader, CardTitle } from './ui/card.tsx';
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from './ui/field.tsx';
+import { Input } from './ui/input.tsx';
 
 export function LoginForm({ onDone }: { onDone: () => Promise<void> }) {
   const [password, setPassword] = useState('');
@@ -27,25 +30,39 @@ export function LoginForm({ onDone }: { onDone: () => Promise<void> }) {
   }
 
   return (
-    <form className="login" onSubmit={submit}>
-      <h1>remote-ime 设置</h1>
-      <label>
-        服务端密码
-        <input
-          type="password"
-          name="password"
-          autoComplete="current-password"
-          autoFocus
-          required
-          value={password}
-          onChange={(e) => setPassword(e.currentTarget.value)}
-        />
-      </label>
-      <button disabled={busy}>登录</button>
-      <ErrorText text={error} />
-      <p className="hint">
-        和客户端连接用的是同一个密码。忘了的话，用 <code>pnpm server --set-password</code> 重设。
-      </p>
-    </form>
+    <Card className="mx-auto mt-[12vh] max-w-sm">
+      <CardHeader>
+        <CardTitle>
+          <h1>remote-ime 设置</h1>
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={submit}>
+          <FieldGroup>
+            <Field>
+              <FieldLabel htmlFor="password">服务端密码</FieldLabel>
+              <Input
+                id="password"
+                type="password"
+                name="password"
+                autoComplete="current-password"
+                autoFocus
+                required
+                aria-invalid={!!error}
+                value={password}
+                onChange={(e) => setPassword(e.currentTarget.value)}
+              />
+              {error && <FieldError>{error}</FieldError>}
+            </Field>
+            <Button type="submit" disabled={busy}>
+              登录
+            </Button>
+            <FieldDescription>
+              和客户端连接用的是同一个密码。忘了的话，用 <code>pnpm server --set-password</code> 重设。
+            </FieldDescription>
+          </FieldGroup>
+        </form>
+      </CardContent>
+    </Card>
   );
 }
