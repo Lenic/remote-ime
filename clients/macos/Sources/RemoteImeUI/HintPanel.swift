@@ -1,5 +1,5 @@
 // 光标旁的中英提示（需求第 9 节）：中英变了、换了应用、连上或断开时，在光标附近短暂显示“中”“英”，
-// 断开时加上断开标识。原生控件画，不用网页，出得快；不接收鼠标、不抢焦点，一会儿就淡出。
+// 断开时加上断开标识。没粘贴成时也用它写一句原因。原生控件画，不用网页，出得快；不接收鼠标、不抢焦点，一会儿就淡出。
 
 import Cocoa
 
@@ -64,7 +64,7 @@ public final class HintPanel {
 
     /// 在 caretRect（屏幕坐标，光标那一行）旁边显示，above 时放上面（有段时：候选条在下面），避开 avoiding（候选条）；
     /// rect 是零（应用给不出光标位置）时放在鼠标旁边。
-    public func show(_ text: String, near caretRect: NSRect, above: Bool = false, avoiding: NSRect? = nil) {
+    public func show(_ text: String, near caretRect: NSRect, above: Bool = false, avoiding: NSRect? = nil, for seconds: TimeInterval? = nil) {
         self.text = text
         label.stringValue = text
         label.textColor = text.contains("断") ? .systemRed : .labelColor
@@ -85,7 +85,7 @@ public final class HintPanel {
         hideWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.fadeOut() }
         hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (seconds ?? duration), execute: work)
     }
 
     public func hide() {

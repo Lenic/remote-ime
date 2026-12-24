@@ -7,9 +7,10 @@
 //   英文   一个原样的字符（英文状态下的字母、空格、符号，段尾按的空格，中文状态下的大写字母和数字）
 //   标点   中文状态下的全角标点
 //   emoji  选 emoji 候选换上来的，几个码点也算一项
+//   粘贴   粘进来的一整块，不管多长、有没有标点都是一项（paste.ts）
 //
 // 连续的音节是一个“中文串”，每个中文串由一个引擎的解码器整句解码；串的左侧上下文是
-// 段左侧的上下文加上段里它前面的文字（只留汉字）。标点、英文和 emoji 把段切成几串，不参与解码。
+// 段左侧的上下文加上段里它前面的文字（只留汉字）。标点、英文、emoji 和粘贴的内容把段切成几串，不参与解码。
 //
 // 锁定记在音节上：fixed 是固定成的字，lockId 是哪一次选择锁的（越大越晚）。
 // 同一个 lockId 的连续几个字在引擎里是一个锁定段，也就是一个词；
@@ -20,17 +21,21 @@
 import type { Candidate, SentenceDecoder } from '../engine/decoder.ts';
 import { paginate, wordsPerPage, DEFAULT_PER_PAGE } from '../engine/pages.ts';
 import { splitKeys, takesSemicolon } from '../engine/shuangpin.ts';
+import { hanziContext } from '../engine/context.ts';
+import { cleanPaste, MAX_PASTE_CHARS, shownPaste } from './paste.ts';
 import { convertSymbol, DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isHalfWidthSymbol, isPunctKey, NUMBER_PUNCT, spaceAfterSymbol, spaceAroundSymbol, spaceBeforeSymbol } from './punct.ts';
 
 export type Lang = 'zh' | 'en';
 
-export type UnitKind = 'hanzi' | 'raw' | 'pending' | 'en' | 'punct' | 'emoji';
+export type UnitKind = 'hanzi' | 'raw' | 'pending' | 'en' | 'punct' | 'emoji' | 'paste';
 
 /** 段里的一个单元，一项对一个单元。光标用“在第几个单元前面”表示。 */
 export interface Unit {
   kind: UnitKind;
-  /** 显示的文字：汉字一个字；raw 是不合法两键的两个字母；pending 是一个字母；en 一个字符；punct 一个全角标点；emoji 一个 emoji，可能有几个码点 */
+  /** 显示的文字：汉字一个字；raw 是不合法两键的两个字母；pending 是一个字母；en 一个字符；punct 一个全角标点；emoji 一个 emoji，可能有几个码点；paste 粘进来的全文 */
   text: string;
+  /** paste：太长或有换行时段里画这个（开头、总字数、结尾），上屏的仍是 text；没有就画 text */
+  shown?: string;
   /** hanzi / raw：这个音节的两个双拼键 */
   keys?: string;
   /** 锁定的字：哪一次选择锁的，越大越晚；同一个 lockId 的字是一个锁定词 */
@@ -88,6 +93,8 @@ export type SegmentOp =
   | { op: 'space' }
   /** 选当前页第 index 个候选，从 1 开始（数字键） */
   | { op: 'pick'; index: number }
+  /** 选高亮的下一个候选，没有高亮时选第一个（Tab） */
+  | { op: 'pickNext' }
   | { op: 'deleteLeft' } | { op: 'deleteRight' } | { op: 'deleteWord' }
   | { op: 'undoLock' } | { op: 'cancel' } | { op: 'commit' } | { op: 'toggleLang' };
 
@@ -185,7 +192,14 @@ interface En {
 }
 interface Punct { kind: 'punct'; ch: string }
 interface Emoji { kind: 'emoji'; text: string }
-type Item = Syl | Pending | En | Punct | Emoji;
+interface Paste {
+  kind: 'paste';
+  text: string;
+  shown?: string;
+  /** 里面最后几十个汉字，给右边的字当上下文；先挑出来，免得每次解码都从头扫一遍全文 */
+  han: string;
+}
+type Item = Syl | Pending | En | Punct | Emoji | Paste;
 
 /** 一次选择锁定：撤销时用来恢复选之前的样子。 */
 interface LockRecord {
@@ -263,6 +277,11 @@ const SYMBOL = /^[!-/:-@[-`{-~]$/;
 function codeKey(it: Item): string | null {
   if (it.kind === 'pending') return it.key;
   return it.kind === 'en' && /^[A-Za-z;]$/.test(it.ch) ? it.ch : null;
+}
+
+function pasteItem(text: string): Paste {
+  const shown = shownPaste(text);
+  return { kind: 'paste', text, ...(shown !== undefined ? { shown } : {}), han: hanziContext(text) };
 }
 
 /** 这一项是不是英文字母或数字。 */
@@ -369,6 +388,10 @@ export class Segment {
         case 'emoji':
           seg.items.push({ kind: 'emoji', text: u.text });
           break;
+        case 'paste':
+          if (!u.text) throw new RangeError('粘贴的内容是空的');
+          seg.items.push(pasteItem(u.text));
+          break;
         default:
           throw new RangeError(`不认识的单元：${JSON.stringify(u)}`);
       }
@@ -447,7 +470,23 @@ export class Segment {
     return this.result();
   }
 
-  /** unseen 同 key()：C-g 不用先收起候选，直接撤销锁定；M-n / M-p 只是把候选条叫出来，不翻页。 */
+  /**
+   * 在光标处粘贴一整块（需求 5.7）：原样保留，里面有结束标点也不提交整段，不改变接下来打中文还是英文。
+   * 光标在一个词中间时和打一个数字一样，词从这里断开，删掉它就连回去。
+   * 没有能粘的字时段不变；一段里加起来超过 MAX_PASTE_CHARS 时抛 RangeError，段也不变。
+   */
+  paste(raw: string): SegmentResult {
+    this.checkOpen();
+    const item = pasteItem(cleanPaste(raw));
+    if (!item.text) return this.result();
+    const total = [...this.items, item].reduce((n, it) => (it.kind === 'paste' ? n + Array.from(it.text).length : n), 0);
+    if (total > MAX_PASTE_CHARS) throw new RangeError(`一段里最多粘贴 ${MAX_PASTE_CHARS} 个字`);
+    this.converted = null;
+    this.insert(item);
+    return this.result();
+  }
+
+  /** unseen 同 key()：C-g 不用先收起候选，直接撤销锁定；M-n / M-p 只是把候选条叫出来，不翻页；Tab 不起作用。 */
   op(o: SegmentOp, unseen = false): SegmentResult {
     this.checkOpen();
     if (o.op !== 'toggleLang') this.converted = null;
@@ -474,6 +513,8 @@ export class Segment {
         return this.space();
       case 'pick':
         return this.pick(o.index);
+      case 'pickNext':
+        return this.pickNext(unseen);
       case 'deleteLeft':
         // 段里什么都没有（只有引导符）：删掉引导符，段结束
         if (this.items.length === 0) return this.finishEmpty();
@@ -591,12 +632,16 @@ export class Segment {
 
   /**
    * 光标停在 pos 时接下来打什么：左边是汉字、全角标点、emoji、没打完的双拼键是中文，英文字母、空格、别的半角符号是英文；
-   * 数字（含 3.14、10:30 里的点和冒号）和中文里也用半角的符号（5%、3-5）跳过，看它们前面；段首看这一段是怎么开始的。
+   * 数字（含 3.14、10:30 里的点和冒号）、中文里也用半角的符号（5%、3-5）和粘贴的内容跳过，看它们前面；段首看这一段是怎么开始的。
    */
   private langAt(pos: number): Lang {
     let p = pos;
     while (p > 0) {
       const it = this.items[p - 1]!;
+      if (it.kind === 'paste') {
+        p--; // 不是打出来的：粘之前打什么，后面还打什么
+        continue;
+      }
       if (it.kind !== 'en') return 'zh';
       const skip = isDigit(it) || isHalfWidthSymbol(it.ch) || (/^[.,:]$/.test(it.ch) && isDigit(this.items[p - 2]));
       if (!skip) return 'en';
@@ -607,7 +652,7 @@ export class Segment {
 
   /**
    * M-b：往左到词首（需求 5.2）。光标在词中间时先到这个词的词首，已经在词首就到左边那个词的词首。
-   * 词按显示的分词（分隔符）算；一串连着的英文字符（不含空格）算一个词，没打完的键自己算一个；
+   * 词按显示的分词（分隔符）算；一串连着的英文字符（不含空格）算一个词，没打完的键、粘贴的一整块各算一个；
    * 标点、emoji、空格和只有半角符号的一串（“你-我”的 -）跳过，不停在它们前面（那里没有候选可改，设计选择）。
    */
   private wordLeftOf(pos: number): number {
@@ -618,7 +663,7 @@ export class Segment {
       if (p === 0) return 0;
       const it = this.items[p - 1]!;
       if (it.kind === 'syl') return this.layout().word[p - 1]![0];
-      if (it.kind === 'pending') return p - 1;
+      if (it.kind === 'pending' || it.kind === 'paste') return p - 1;
       let start = p;
       while (start > 0 && this.items[start - 1]!.kind === 'en' && !gap(this.items[start - 1]!)) start--;
       if (this.items.slice(start, p).some((x) => x.kind === 'en' && !SYMBOL.test(x.ch))) return start;
@@ -761,8 +806,8 @@ export class Segment {
     for (let i = 0; i < n; ) {
       const it = this.items[i]!;
       if (it.kind !== 'syl') {
-        text[i] = it.kind === 'pending' ? it.key : it.kind === 'emoji' ? it.text : it.ch;
-        before += text[i];
+        text[i] = it.kind === 'pending' ? it.key : it.kind === 'emoji' || it.kind === 'paste' ? it.text : it.ch;
+        before += it.kind === 'paste' ? it.han : text[i];
         i++;
         continue;
       }
@@ -833,7 +878,7 @@ export class Segment {
     const out: Unit[] = [];
     this.items.forEach((it, i) => {
       if (it.kind !== 'syl') {
-        out.push({ kind: it.kind, text: L.text[i]! });
+        out.push({ kind: it.kind, text: L.text[i]!, ...(it.kind === 'paste' && it.shown !== undefined ? { shown: it.shown } : {}) });
         return;
       }
       const u: Unit = { kind: L.raw[i] ? 'raw' : 'hanzi', text: L.text[i]!, keys: it.pair };
@@ -1131,6 +1176,20 @@ export class Segment {
     return this.result();
   }
 
+  /**
+   * Tab：选高亮的下一个，没有高亮时选第一个（需求 5.3），效果和按它的数字一样。
+   * 高亮的是这一页最后一个时选下一页的第一个，和 C-f 走到页边一样；后面没有了，或者候选条还没显示（unseen），不起作用。
+   */
+  private pickNext(unseen: boolean): SegmentResult {
+    const bar = this.bar();
+    if (!bar || this.waiting(bar, unseen)) return this.result();
+    const next = this.highlightOf(bar) + 1;
+    if (next < bar.pages[this.page]!.length) return this.pick(next + 1);
+    if (this.page + 1 >= bar.pages.length) return this.result();
+    this.page++;
+    return this.pick(1);
+  }
+
   // ---------- 撤销锁定（需求 5.4） ----------
 
   /**
@@ -1290,26 +1349,67 @@ function defined<T extends object>(o: T): Partial<T> {
 }
 
 /**
+ * 上屏的文字，粘贴的内容换成同样多的占位字符：服务端留着当下一段的上下文，但不留粘贴的内容。
+ * 字数不变，客户端按字数说光标前还有几个字时才对得上。
+ */
+export function committedContext(units: readonly Unit[], autoSpace: boolean): string {
+  const { text, ends } = committedText(units, autoSpace);
+  if (!units.some((u) => u.kind === 'paste')) return text;
+  const chars = Array.from(text);
+  units.forEach((u, i) => {
+    if (u.kind === 'paste') chars.fill('\ufffc', ends[i]! - Array.from(u.text).length, ends[i]!);
+  });
+  return chars.join('');
+}
+
+/** 判断加不加空格时看的一个字：汉字、能连成一串的半角字符，还是别的。 */
+interface Cell {
+  kind: 'han' | 'run' | 'other';
+  ch: string;
+  /** 它是第几个单元的第一个字；在一个单元中间时没有，那里不能加空格 */
+  unit?: number;
+}
+
+/** 粘贴的内容一个字一个字地看，别的单元一个算一个字。 */
+function spacingCells(units: readonly Unit[]): Cell[] {
+  return units.flatMap((u, unit): Cell[] => {
+    const half = (ch: string) => ALNUM.test(ch) || SYMBOL.test(ch);
+    if (u.kind === 'paste') {
+      return Array.from(u.text, (ch, k) => ({ kind: HAN.test(ch) ? 'han' : half(ch) ? 'run' : 'other', ch, ...(k === 0 ? { unit } : {}) }));
+    }
+    const kind = u.kind === 'hanzi' && HAN.test(u.text) ? 'han' : u.kind === 'en' && half(u.text) ? 'run' : 'other';
+    return [{ kind, ch: u.text, unit }];
+  });
+}
+
+/**
  * 哪些单元前面要自动加一个空格（需求第 8 节“自动加空格”）。
  * 连着的半角字母、数字、符号是一串，里面有字母或数字时，串的哪一头紧挨着汉字，那一头就加一个。
  * 串的那一头是符号时，只有 spaceBeforeSymbol / spaceAfterSymbol 认的才加：“价格=5”“foo(你好)”不加。
  * 整串只有一个符号、两边都紧挨着汉字时，spaceAroundSymbol 认的两边都加：“六合彩 - 七尾”。
  * 全角标点不是汉字，空格把串断开，所以挨着标点不加，已经有空格也不再加。
+ * 粘贴的内容照样看它两头的字，但里面不加，原样保留。
  */
 function autoSpaces(units: readonly Unit[]): Set<number> {
   const at = new Set<number>();
-  const isHan = (u: Unit | undefined) => u?.kind === 'hanzi' && HAN.test(u.text);
-  const inRun = (u: Unit | undefined) => u?.kind === 'en' && (ALNUM.test(u.text) || SYMBOL.test(u.text));
-  for (let i = 0; i < units.length; i++) {
-    if (!inRun(units[i])) continue;
+  const cells = spacingCells(units);
+  const add = (i: number) => {
+    const unit = cells[i]!.unit;
+    if (unit !== undefined) at.add(unit);
+  };
+  for (let i = 0; i < cells.length; i++) {
+    if (cells[i]!.kind !== 'run') continue;
     let end = i + 1;
-    while (inRun(units[end])) end++;
-    if (units.slice(i, end).some((u) => ALNUM.test(u.text))) {
-      const run = units.slice(i, end).map((u) => u.text).join('');
-      if (isHan(units[i - 1]) && (ALNUM.test(run[0]!) || spaceBeforeSymbol(run))) at.add(i);
-      if (isHan(units[end]) && (ALNUM.test(run.at(-1)!) || spaceAfterSymbol(run))) at.add(end);
-    } else if (end === i + 1 && spaceAroundSymbol(units[i]!.text) && isHan(units[i - 1]) && isHan(units[end])) {
-      at.add(i).add(end);
+    while (cells[end]?.kind === 'run') end++;
+    const run = cells.slice(i, end).map((c) => c.ch).join('');
+    const hanBefore = cells[i - 1]?.kind === 'han';
+    const hanAfter = cells[end]?.kind === 'han';
+    if (/[A-Za-z0-9]/.test(run)) {
+      if (hanBefore && (ALNUM.test(run[0]!) || spaceBeforeSymbol(run))) add(i);
+      if (hanAfter && (ALNUM.test(run.at(-1)!) || spaceAfterSymbol(run))) add(end);
+    } else if (run.length === 1 && spaceAroundSymbol(run) && hanBefore && hanAfter) {
+      add(i);
+      add(end);
     }
     i = end;
   }

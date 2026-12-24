@@ -12,9 +12,11 @@ public enum Lang: String, Codable, Equatable, Sendable {
 
 /// 段里的一个单元（server/src/segment/segment.ts 的 Unit）。光标是“在第几个单元前面”。
 public struct Unit: Codable, Equatable, Sendable {
-    /// hanzi 汉字、raw 不合法的两键、pending 未完成的键、en 英文字符、punct 全角标点
+    /// hanzi 汉字、raw 不合法的两键、pending 未完成的键、en 英文字符、punct 全角标点、emoji、paste 粘贴的一整块
     public var kind: String
     public var text: String
+    /// paste 太长或有换行时画这个（开头、总字数、结尾），上屏的仍是 text
+    public var shown: String?
     /// 音节的两个双拼键
     public var keys: String?
     /// 同一个数的字是一个锁定词，越大越晚
@@ -25,9 +27,10 @@ public struct Unit: Codable, Equatable, Sendable {
     public var sep: Bool?
 
     public init(kind: String, text: String, keys: String? = nil, lockId: Int? = nil, lockStart: Bool? = nil,
-                edited: Bool? = nil, sep: Bool? = nil) {
+                edited: Bool? = nil, sep: Bool? = nil, shown: String? = nil) {
         self.kind = kind
         self.text = text
+        self.shown = shown
         self.keys = keys
         self.lockId = lockId
         self.lockStart = lockStart
@@ -36,6 +39,9 @@ public struct Unit: Codable, Equatable, Sendable {
     }
 
     public var locked: Bool { lockId != nil }
+
+    /// 段里画的文字
+    public var display: String { shown ?? text }
 }
 
 public struct CandidateItem: Codable, Equatable, Sendable {
@@ -122,6 +128,7 @@ public struct Config: Decodable, Equatable, Sendable {
     /// 段内操作 → 按键（Emacs 的 kbd 写法）
     public var keymap: [String: [String]] = Config.defaultKeymap
 
+    /// 服务端没给的操作用这里的键。后来加的操作（pickNext、paste）不写：旧服务端不认，键位表里没有时那些键就还是不起作用
     public static let defaultKeymap: [String: [String]] = [
         "right": ["M-f", "<right>"],
         "left": ["<left>"],
@@ -273,6 +280,8 @@ public enum ClientMessage: Equatable {
     /// unseen：按下时边打边出的候选条还没显示（server/src/net/protocol.ts）
     case segKey(segId: String, key: String, unseen: Bool = false)
     case segOp(segId: String, op: String, index: Int?, unseen: Bool = false)
+    /// 把一块文字粘贴进段里
+    case segPaste(segId: String, text: String)
     case segResume(segId: String, state: SegmentState, context: String?)
     case commitUndo(segId: String, deleted: Int)
     /// name 是应用的名字，给设置页显示
@@ -286,6 +295,7 @@ public enum ClientMessage: Equatable {
         case .segStart: return "seg.start"
         case .segKey: return "seg.key"
         case .segOp: return "seg.op"
+        case .segPaste: return "seg.paste"
         case .segResume: return "seg.resume"
         case .commitUndo: return "commit.undo"
         case .appFocus: return "app.focus"
@@ -317,6 +327,9 @@ public enum ClientMessage: Equatable {
             o["op"] = op
             if let index = index { o["index"] = index }
             if unseen { o["unseen"] = true }
+        case let .segPaste(segId, text):
+            o["segId"] = segId
+            o["text"] = text
         case let .segResume(segId, state, context):
             o["segId"] = segId
             o["lang"] = state.lang.rawValue

@@ -21,7 +21,7 @@ import { MAX_CONTEXT_CHARS } from './protocol.ts';
  * 服务端在出候选条时当选择；连按两次 undoLock 的键在 doubleCancelMs 内就发 cancel。
  */
 export type Keymap = Partial<Record<'right' | 'left' | 'wordLeft' | 'start' | 'end' | 'candNext' | 'candPrev' | 'pageNext' | 'pagePrev'
-  | 'space' | 'deleteLeft' | 'deleteRight' | 'deleteWord' | 'undoLock' | 'commit' | 'toggleLang', string[]>>;
+  | 'space' | 'pickNext' | 'deleteLeft' | 'deleteRight' | 'deleteWord' | 'undoLock' | 'commit' | 'toggleLang' | 'paste', string[]>>;
 
 /** 默认键位表，按需求 5.2；不带修饰键的 ← → ↑ ↓ PageUp PageDown 是备用键（架构第 2 节）。 */
 export const DEFAULT_KEYMAP: Readonly<Required<Keymap>> = {
@@ -35,12 +35,15 @@ export const DEFAULT_KEYMAP: Readonly<Required<Keymap>> = {
   pageNext: ['M-n', '<next>'],
   pagePrev: ['M-p', '<prior>'],
   space: ['SPC'],
+  pickNext: ['TAB'],
   deleteLeft: ['DEL'],
   deleteRight: ['C-d'],
   deleteWord: ['M-S-d'],
   undoLock: ['C-g', '<escape>'],
   commit: ['RET'],
   toggleLang: ['M-j'],
+  // macOS 和 Emacs 各自的习惯都认；没有段时这几个键归应用（和 Emacs）自己
+  paste: ['C-v', 'C-y', 'M-v'],
 };
 
 /** 候选条的皮肤：每个名字一个样式文件 server/web/skins/<名字>.css（怎么加见 server/web/README.md 第 5 节）。 */
@@ -282,6 +285,21 @@ function checkKeymap(base: Keymap, patch: Keymap): void {
  */
 const EMACS_NEEDS = new Set(['C-x', 'C-c', 'C-h', 'C-g', 'M-x', 'C-i', 'C-m', 'C-[', 'M-[', 'M-S-o']);
 
+/**
+ * 存着的键位表里，有个键现在成了另一个操作的默认键（后来的版本加了操作，比如 pickNext 的 TAB）：
+ * 归你原来给的操作，新操作先不占这个键。不让的话两边撞键，整张表都会被当成不合法丢掉。
+ * toggle 是换过的 Emacs 切换键，也一样让给它。
+ */
+function yieldNewDefaults(km: Keymap, toggle?: string): Keymap {
+  const yours = new Set([...Object.values(km).flat(), ...(toggle !== undefined ? [toggle] : [])].map(canonicalKey));
+  const out: Keymap = { ...km };
+  for (const [op, keys] of Object.entries(DEFAULT_KEYMAP) as [keyof Keymap, string[]][]) {
+    const left = keys.filter((k) => !yours.has(canonicalKey(k)));
+    if (!(op in km) && left.length < keys.length) out[op] = left;
+  }
+  return out;
+}
+
 /** 检查 Emacs 的切换键：写法、是不是 Emacs 离不开的、段里有没有别的用处；有问题抛 RangeError。 */
 function checkEmacsToggleKey(key: string, keymap: Required<Keymap>): void {
   const c = canonicalKey(key);
@@ -358,11 +376,16 @@ export class ConfigStore {
     try {
       const p = JSON.parse(raw) as ConfigPatch;
       // 存着的配置里有不合法或不认识的项（比如以后去掉的配置）时只丢掉那一项
+      const toggle = typeof p.emacsToggleKey === 'string' && p.emacsToggleKey !== DEFAULT_CONFIG.emacsToggleKey ? p.emacsToggleKey : undefined;
+      if (toggle !== undefined && p.keymap === undefined) {
+        const km = yieldNewDefaults({}, toggle);
+        if (Object.keys(km).length) patch.keymap = km;
+      }
       for (const [k, stored] of Object.entries(p)) {
-        const v: unknown = k === 'panelApps' && isPanelAppsChange(stored) ? applyPanelApps(stored) : stored;
+        let v: unknown = k === 'panelApps' && isPanelAppsChange(stored) ? applyPanelApps(stored) : stored;
         try {
           checkConfig({ [k]: v });
-          if (k === 'keymap') checkKeymap({}, v as Keymap);
+          if (k === 'keymap') checkKeymap({}, (v = yieldNewDefaults(v as Keymap, toggle)) as Keymap);
           (patch as Record<string, unknown>)[k] = v;
         } catch {
           ignored.push(k);

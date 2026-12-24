@@ -32,6 +32,36 @@ final class E2ETests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(BarPause.grace + 0.05))
     }
 
+    /// 段里粘贴：全文留着，太长的缩着画，断线重连后还在，上屏的是全文
+    func testPasteAgainstRealServer() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["REMOTE_IME_TEST_URL"].flatMap(URL.init(string:)), let pw = env["REMOTE_IME_TEST_PASSWORD"] else {
+            throw XCTSkip("没有 REMOTE_IME_TEST_URL / REMOTE_IME_TEST_PASSWORD")
+        }
+        var options = ImeClient.Options()
+        options.reconnectDelays = [0.3]
+        let text = "开头。\n" + String(repeating: "中", count: Clip.maxChars - 10) + "\n结尾。"
+        client = ImeClient(transport: { [unowned self] in
+            let t = WebSocketTransport(url: url)
+            self.transport = t
+            return t
+        }, password: { pw }, clipboard: { done in DispatchQueue.main.async { done(.text(text)) } }, options: options)
+        owner = FakeOwner()
+        client.reconnect()
+        wait("连上") { client.link == .online }
+        press("n i C-v")
+        XCTAssertEqual(client.segmentState?.units.map(\.kind), ["hanzi", "paste"], "有句号也没提交")
+        XCTAssertTrue(owner.marked!.hasPrefix("你开头。⏎中中"), owner.marked!)
+        XCTAssertTrue(owner.marked!.hasSuffix("中中⏎结尾。"), owner.marked!)
+        transport?.dropForTesting()
+        wait("断开") { client.link == .offline }
+        wait("重连", 5) { client.link == .online && client.idle }
+        press("h k M-b M-b DEL")
+        XCTAssertEqual(owner.shown, text + "好", "一次跳过整块，删的是它左边的“你”")
+        press("RET")
+        XCTAssertEqual(owner.doc, text + "好")
+    }
+
     func testAgainstRealServer() throws {
         let env = ProcessInfo.processInfo.environment
         guard let url = env["REMOTE_IME_TEST_URL"].flatMap(URL.init(string:)), let pw = env["REMOTE_IME_TEST_PASSWORD"] else {
@@ -143,6 +173,19 @@ final class E2ETests: XCTestCase {
         XCTAssertNil(client.segmentState?.candidates)
         press("C-g 1")
         XCTAssertEqual(client.segmentState?.units.map(\.text), ["你", "1"])
+        press("C-g C-g")
+        XCTAssertFalse(client.hasSegment)
+
+        // Tab 选高亮的下一个：没显示时不起作用；边打边出的选第一个，左移后选第二个
+        press("n i TAB")
+        XCTAssertEqual(owner.shown, "你")
+        pause()
+        press("TAB")
+        XCTAssertEqual(owner.shown, "你好")
+        press("x i M-b")
+        let second = client.visibleCandidates?.items[1].text ?? ""
+        press("TAB")
+        XCTAssertEqual(owner.shown, "你好" + second)
         press("C-g C-g")
         XCTAssertFalse(client.hasSegment)
 

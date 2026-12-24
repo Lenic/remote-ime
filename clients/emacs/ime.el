@@ -29,6 +29,8 @@
 ;; 没有段时，光标前有字母或英文标点就把它们转成一段，没有就切换光标处的中英文。
 ;; 光标在汉字后面自动中文、其余英文。光标颜色：中文绿、英文蓝、断开红。
 ;;
+;; 段里 C-y（C-v、M-v 也行）把 kill-ring 最新的一条粘贴进段里，有句号也不会提交。
+;;
 ;; 上屏后 2 秒内退格会撤回这次学习；M-x ime-open-settings 打开设置页；出了毛病用 M-x ime-reset 重来。
 
 ;;; Code:
@@ -189,8 +191,9 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
     (keymap . ((right "M-f" "<right>") (left "<left>") (wordLeft "M-b") (start "C-a") (end "C-e")
                (candNext "C-f" "<down>") (candPrev "C-b" "<up>")
                (pageNext "M-n" "<next>") (pagePrev "M-p" "<prior>")
-               (space "SPC") (deleteLeft "DEL") (deleteRight "C-d") (deleteWord "M-S-d")
-               (undoLock "C-g" "<escape>") (commit "RET") (toggleLang "M-j"))))
+               (space "SPC") (pickNext "TAB") (deleteLeft "DEL") (deleteRight "C-d") (deleteWord "M-S-d")
+               (undoLock "C-g" "<escape>") (commit "RET") (toggleLang "M-j")
+               (paste "C-v" "C-y" "M-v"))))
   "还没收到服务端配置时用的默认值，和 server/src/net/config.ts 一致。
 只有 candidateDelayMs 是 0（候选一直显示）：旧服务端没有这一项，也不认 unseen。")
 
@@ -462,14 +465,16 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 
 (defun ime--replay (inputs buf)
   "按下时还有段、轮到时段已经结束的键 INPUTS：在段所在的 BUF 里按没有段处理（架构 1.1）。
-该开段的字开新的一段，后面的键跟进去；别的能打的字补进 buffer；其余的键丢掉。"
+该开段的字开新的一段，后面的键跟进去；别的能打的字、粘贴的内容补进 buffer；其余的键丢掉。"
   (when (and inputs (buffer-live-p buf))
     (with-current-buffer buf
       (while (and inputs (not ime--seg))
-        (let* ((ch (pcase (pop inputs)
+        (let* ((input (pop inputs))
+               (ch (pcase input
                      (`(key ,c . ,_) c)
-                     (`(op "space" . ,_) " ")))
-               (start (and ch (ime--start-fields ch))))
+                     (`(op "space" . ,_) " ")
+                     (`(paste ,text) (ime--fit-buffer text))))
+               (start (and ch (not (eq (car input) 'paste)) (ime--start-fields ch))))
           (cond
            (start (apply #'ime--start-seg start))
            ((and ch (not buffer-read-only))
@@ -480,7 +485,8 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
         (setq ime--queue (append ime--queue inputs))))))
 
 (defun ime--enqueue (input)
-  "INPUT 是 (op NAME)、(key CHAR-STRING) 或 (undo TIME)：TIME 时按的 C-g / Esc。
+  "INPUT 是 (op NAME)、(key CHAR-STRING)、(paste TEXT) 或 (undo TIME)。
+TIME 是按 C-g / Esc 的时刻。
 按下时没看见边打边出的候选（`ime--bar-unseen-p'），后面再跟一个 unseen。"
   (setq ime--queue (append ime--queue (list input)))
   (ime--drain))
@@ -493,6 +499,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
         (`(key ,ch . ,unseen)
          (setq ime--last-undo-lock nil)
          (ime--request `((type . "seg.key") (segId . ,id) (key . ,ch) ,@(when unseen '((unseen . t))))))
+        (`(paste ,text) (ime--handle-paste id text))
         (`(undo ,at . ,unseen) (ime--handle-undo id at unseen))))))
 
 (defun ime--seg-op (id name &optional unseen)
@@ -512,6 +519,55 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
                (ime--seg-op id "cancel"))
       (ime--seg-op id "undoLock" unseen)
       (unless dismiss (setq ime--last-undo-lock at)))))
+
+;;;; 粘贴进段里（需求 5.7，架构 2.5）
+
+(defconst ime--paste-max 10000
+  "一段里粘贴的内容加起来最多几个字，和 server/src/segment/paste.ts 的 MAX_PASTE_CHARS 一致。
+超过的话重连时一条消息放不下，服务端会断开，所以先在这里查。")
+
+(defconst ime--terminal-modes '(shell-mode eshell-mode term-mode vterm-mode eat-mode)
+  "命令行的 buffer：粘贴的内容上屏时换行、Tab 换成空格，和 macOS 上的终端一样，一段就是一行命令。")
+
+(defun ime--clean-paste (text)
+  "TEXT 去掉文字属性、看不见的控制字符和进不了 JSON 的字符，换行统一成 \n。"
+  (concat (cl-remove-if
+           (lambda (ch) (or (and (< ch 32) (not (memq ch '(?\n ?\t)))) (<= 127 ch 159)
+                            (<= #xD800 ch #xDFFF) (> ch #x10FFFF)))
+           (string-to-list
+            (string-to-multibyte
+             (replace-regexp-in-string "\r\n?" "\n" (substring-no-properties text)))))))
+
+(defun ime--clipboard ()
+  "要粘贴的文字：和 `yank' 一样是 kill-ring 最新的一条，别的程序后来复制的也算（`interprogram-paste-function'）。
+没有就是 nil。不动 kill-ring 里现在指着的位置。"
+  (ignore-errors (current-kill 0 t)))
+
+(defun ime--paste ()
+  "把剪贴板的内容排进段里：按下时是什么就粘什么。"
+  (let ((text (ime--clean-paste (or (ime--clipboard) ""))))
+    (if (string-empty-p text)
+        (message "ime: 剪贴板里没有文字")
+      (ime--touch-bar nil)
+      (ime--enqueue `(paste ,text)))))
+
+(defun ime--handle-paste (id text)
+  "轮到粘贴了：放得下就发给服务端。"
+  (setq ime--last-undo-lock nil)
+  (let ((used (cl-loop for u in (alist-get 'units (plist-get ime--seg :state))
+                       when (equal (alist-get 'kind u) "paste") sum (length (alist-get 'text u)))))
+    (if (> (+ used (length text)) ime--paste-max)
+        (message "ime: %s，没粘贴"
+                 (if (= used 0)
+                     (format "有 %d 字，太长了（最多 %d）" (length text) ime--paste-max)
+                   (format "加上已经粘的超过 %d 字" ime--paste-max)))
+      (ime--request `((type . "seg.paste") (segId . ,id) (text . ,text))))))
+
+(defun ime--fit-buffer (text)
+  "TEXT 在当前 buffer 里上屏时的样子：命令行里换行、Tab 换成空格（字数不变）。"
+  (if (apply #'derived-mode-p ime--terminal-modes)
+      (subst-char-in-string ?\n ?\s (subst-char-in-string ?\t ?\s text))
+    text))
 
 ;;;; minibuffer（M-x、swiper 的搜索框这类）
 ;;
@@ -622,6 +678,8 @@ LEARNED-ID 是服务端已经学过的那段的 segId（seg.committed 时给）�
                       (not (eq win (selected-window)))
                       (= (window-point win) marker))))
     (ime--end-seg)
+    (when (and (> len 0) (buffer-live-p buf))
+      (setq text (with-current-buffer buf (ime--fit-buffer text))))
     (when (> len 0)
       (let ((inserted
              (and (buffer-live-p buf) (markerp marker) (marker-buffer marker)
@@ -676,6 +734,10 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
 
 ;;;; 显示：段画在光标处（overlay 的 before-string），不改 buffer
 
+(defun ime--unit-shown (u)
+  "单元 U 画出来的文字：粘贴的内容太长或有换行时是缩略（开头、总字数、结尾），其余是原文。"
+  (or (alist-get 'shown u) (alist-get 'text u)))
+
 (defun ime--segment-string (state)
   "把段状态画成字符串：细/粗下划线、分隔符，光标所在的字带 `cursor' 属性。
 段里还没有内容时画英文段的引导符（state 的 leader，反引号）：只是画出来，不算段的内容，不会上屏。"
@@ -687,7 +749,7 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
     (dolist (u units)
       (when (alist-get 'sep u)
         (push (propertize sep 'face 'ime-separator-face) parts))
-      (let ((s (propertize (copy-sequence (alist-get 'text u))
+      (let ((s (propertize (copy-sequence (ime--unit-shown u))
                            'face (if (alist-get 'lockId u) 'ime-segment-locked-face 'ime-segment-face))))
         ;; 光标画在这个单元的第一个字上（和分隔符同一位置时画在分隔符右边，架构第 3 节）。
         ;; 用整数 1 不用 t：光标后面还有正文时 t 不起作用（v1 实测）。
@@ -744,7 +806,7 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
         (i 0))
     (dolist (u units)
       (when (= i cursor) (push "|" tokens))
-      (let ((tok (or (alist-get 'keys u) (alist-get 'text u))))
+      (let ((tok (or (alist-get 'keys u) (ime--unit-shown u))))
         (if (and (equal (alist-get 'kind u) "en")
                  tokens
                  (not (equal (car tokens) "|"))
@@ -978,7 +1040,9 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
      ;; 断线时（重连后正在重建段时不算，键先排着）
      ((not (eq ime--link 'online)) (ime--offline-seg-input op))
      ((equal op "undoLock") (ime--enqueue `(undo ,(ime--now) ,@unseen)))
-     (op (ime--touch-bar op)
+     ((equal op "paste") (ime--paste))
+     ;; 没看见候选时选下一个（Tab）不起作用，接着等停顿
+     (op (unless (and unseen (equal op "pickNext")) (ime--touch-bar op))
          (ime--enqueue `(op ,op ,@unseen)))
      ((ime--printable ev)
       (ime--touch-bar nil)
@@ -1113,7 +1177,7 @@ M-S-d 在图形界面里实际发来的是 M-D；C-SPC 在终端里是 C-@。"
       (dolist (k (cdr entry))
         (dolist (v (ime--key-vectors k))
           (define-key map v #'ime-seg-key))))
-    (dolist (k '([backspace] [return] [kp-enter] [escape]))
+    (dolist (k '([backspace] [return] [kp-enter] [escape] [tab]))
       (define-key map k #'ime-seg-key))
     ;; `ime-switch' 的键（用户可能换过；默认的 M-j 上面已经绑了）
     (dolist (k (ime--switch-keys))

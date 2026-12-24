@@ -50,6 +50,8 @@ describe('macOS 客户端', { skip: hasSwift ? false : isMac ? '找不到 swift'
       assert.match(output, /GlassPanelTests testGlassUnderBar\]' passed/, output);
       // CI 上有一台系统够新的：液态玻璃真的测到了，没有退回去
       if (process.env.REMOTE_IME_GLASS_E2E === '1') assert.match(output, /液态玻璃：这个系统和 SDK 有/, output);
+      // 这个版本的系统读剪贴板时问不问，留在 CI 的日志里查
+      for (const line of output.match(/^系统剪贴板.*$/gm) ?? []) console.log(line);
     } finally {
       await server.close();
       tc.close();

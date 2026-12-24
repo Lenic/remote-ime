@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { after, describe, test } from 'node:test';
 
 import { lastChars, Session, type ClientMessage, type ServerMessage } from '../../src/net/index.ts';
-import type { SegmentState } from '../../src/segment/index.ts';
+import { MAX_PASTE_CHARS, type SegmentState } from '../../src/segment/index.ts';
 import { openTestCore } from './fixtures.ts';
 
 const tc = openTestCore();
@@ -145,6 +145,11 @@ describe('会话', () => {
     send({ type: 'seg.start', segId: 'old' });
     typeKeys(send, 'old', 'ni');
     assert.equal(stateOf(send({ type: 'seg.key', segId: 'old', key: '1' })).text, '你好');
+    // Tab（pickNext）没看见时不起作用，看见了选第一个
+    send({ type: 'seg.start', segId: 'tab' });
+    typeKeys(send, 'tab', 'ni');
+    assert.equal(stateOf(send({ type: 'seg.op', segId: 'tab', op: 'pickNext', unseen: true })).text, '你');
+    assert.equal(stateOf(send({ type: 'seg.op', segId: 'tab', op: 'pickNext' })).text, '你好');
   });
 
   test('反引号开的英文段带引导符（配置 englishKey），重建后还在；段尾空格提交时上屏文字和学习都不含它', () => {
@@ -322,6 +327,38 @@ describe('会话', () => {
       tc.config.reset();
     }
   });
+  test('seg.paste：粘进段里，不提交；超过上限回 bad_message，段还在；没有段回 no_segment', () => {
+    const send = driver(make());
+    send({ type: 'seg.start', segId: 'p', context: '' });
+    typeKeys(send, 'p', 'ni');
+    const st = stateOf(send({ type: 'seg.paste', segId: 'p', text: '完了。' }));
+    assert.deepEqual(st.units.at(-1), { kind: 'paste', text: '完了。' });
+    const over = send({ type: 'seg.paste', segId: 'p', text: 'x'.repeat(MAX_PASTE_CHARS) });
+    assert.equal(over.type === 'error' && over.code, 'bad_message');
+    assert.equal(stateOf(send({ type: 'seg.key', segId: 'p', key: 'h' })).text, '你完了。h');
+    const none = send({ type: 'seg.paste', segId: 'q', text: 'x' });
+    assert.equal(none.type === 'error' && none.code, 'no_segment');
+  });
+
+  test('粘贴的内容上屏后不留在服务端：上下文里只有同样多的占位，查询里也没有', () => {
+    const s = make();
+    const send = driver(s);
+    send({ type: 'seg.start', segId: 'p', context: '' });
+    typeKeys(send, 'p', 'ni');
+    send({ type: 'seg.paste', segId: 'p', text: 'hunter2' });
+    typeKeys(send, 'p', 'hk');
+    const segs = send({ type: 'query', what: 'segs' });
+    assert.ok(!JSON.stringify(segs).includes('hunter2'));
+    assert.ok(JSON.stringify(segs).includes('〔粘贴 7 字〕'));
+    const r = send({ type: 'seg.op', segId: 'p', op: 'commit' });
+    assert.equal(r.type === 'seg.committed' && r.text, '你 hunter2 好');
+    const ctx = (lastCommit: number) => (s as unknown as { contextFor(m: unknown, c: unknown): string }).contextFor({ lastCommit }, tc.config.get());
+    assert.equal(ctx(11), `你 ${'\ufffc'.repeat(7)} 好`);
+    assert.equal(ctx(9), `你 ${'\ufffc'.repeat(7)}`);
+    const { lastLearn } = s as unknown as { lastLearn: unknown };
+    assert.ok(lastLearn && !JSON.stringify(lastLearn).includes('hunter2'));
+  });
+
   test('query：只读查词库、上次学了什么、条数、应用、开着的段', () => {
     const s = make();
     const send = driver(s);

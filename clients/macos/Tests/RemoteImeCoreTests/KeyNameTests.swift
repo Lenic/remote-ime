@@ -235,6 +235,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(config.keymap["left"], ["<left>"])
         XCTAssertEqual(config.keymap["wordLeft"], ["M-b"])
         XCTAssertEqual(config.keymap["toggleLang"], ["M-j"])
+        XCTAssertNil(config.keymap["pickNext"], "旧服务端不认这个操作：Tab 照旧不起作用")
         XCTAssertEqual(config.separator, "ˌ")
         XCTAssertEqual(config.lockMarks, ["‹", "›"])
     }
