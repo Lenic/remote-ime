@@ -25,7 +25,7 @@
 ;; 或者直接 M-x ime-mode。第一次连接时问密码（服务端启动时设的那个），只记在内存里；
 ;; 也可以设 `ime-password'。
 ;;
-;; 中英文都用 M-j（`ime-switch'，代替单按 Shift）：有段时切换段里接下来的输入；
+;; 中英文都用 M-j（`ime-switch'，代替单按 Shift；设置页能换成别的键）：有段时切换段里接下来的输入；
 ;; 没有段时，光标前有字母或英文标点就把它们转成一段，没有就切换光标处的中英文。
 ;; 光标在汉字后面自动中文、其余英文。光标颜色：中文绿、英文蓝、断开红。
 ;;
@@ -185,7 +185,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 (defconst ime--default-config
   '((doubleCancelMs . 500) (candidateDelayMs . 0) (contextChars . 50) (separator . "ˌ")
     (heartbeatMs . 5000) (heartbeatMisses . 2) (keyTimeoutMs . 1000)
-    (englishKey . "`") (barOrientation . "horizontal") (undoWindowMs . 2000)
+    (englishKey . "`") (emacsToggleKey . "M-j") (barOrientation . "horizontal") (undoWindowMs . 2000)
     (keymap . ((right "M-f" "<right>") (left "<left>") (wordLeft "M-b") (start "C-a") (end "C-e")
                (candNext "C-f" "<down>") (candPrev "C-b" "<up>")
                (pageNext "M-n" "<next>") (pagePrev "M-p" "<prior>")
@@ -333,7 +333,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   (let ((old (ime--conf 'heartbeatMs)))
     (setq ime--config config)
     (ime--rebuild-seg-map)
-    (ime--bind-english-key)
+    (ime--bind-keys)
     (when (and (eq ime--link 'online) (/= old (ime--conf 'heartbeatMs)))
       (ime--start-heartbeat))))
 
@@ -344,7 +344,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
         ime--ping-outstanding nil
         ime--missed 0)
   (ime--rebuild-seg-map)
-  (ime--bind-english-key)
+  (ime--bind-keys)
   (ime--start-heartbeat)
   (if ime--seg
       (ime--resume)
@@ -953,7 +953,8 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
       (string ch))))
 
 (defun ime--switch-keys ()
-  "`ime-mode-map' 里绑到 `ime-switch' 的键（默认只有 M-j）。只认一个键的（终端里的 ESC x 也算一个），
+  "`ime-mode-map' 里绑到 `ime-switch' 的键：设置页定的（默认 M-j），和用户自己绑的。
+只认一个键的（终端里的 ESC x 也算一个），
 段里要拿最后一个事件来比较。"
   (when (and (boundp 'ime-mode-map) (keymapp ime-mode-map))
     (cl-remove-if-not
@@ -1078,6 +1079,20 @@ EV 里的位置是上屏前的，上屏的文字会把后面的字往后推，�
       (setq this-command cmd)
       (call-interactively cmd))))
 
+(defun ime--key-vectors (kbd)
+  "KBD（Emacs 写法）按下时实际会发来的按键序列，绑键时都要绑上；写错了是 nil。
+M-S-d 在图形界面里实际发来的是 M-D；C-SPC 在终端里是 C-@。"
+  (let ((v (ignore-errors (key-parse kbd))))
+    (when (and v (> (length v) 0))
+      (let* ((ev (aref v (1- (length v))))
+             (mods (event-modifiers ev))
+             (base (event-basic-type ev)))
+        (cond
+         ((and (memq 'shift mods) (characterp base) (<= ?a base ?z))
+          (list v (vector (event-convert-list (append (remq 'shift mods) (list (upcase base)))))))
+         ((equal v (key-parse "C-SPC")) (list v (key-parse "C-@")))
+         (t (list v)))))))
+
 (defvar ime--seg-map nil "有段时生效的键位，由服务端的键位表生成。")
 
 (defun ime--build-seg-map ()
@@ -1096,17 +1111,8 @@ EV 里的位置是上屏前的，上屏的文字会把后面的字往后推，�
     ;; 有显式绑定时 Emacs 不会把 <backspace> 这类键翻译成别的键
     (dolist (entry (ime--conf 'keymap))
       (dolist (k (cdr entry))
-        (let ((v (ignore-errors (key-parse k))))
-          (when (and v (> (length v) 0))
-            (define-key map v #'ime-seg-key)
-            ;; M-S-d 在图形界面里实际发来的是 M-D
-            (let* ((ev (aref v (1- (length v))))
-                   (mods (event-modifiers ev))
-                   (base (event-basic-type ev)))
-              (when (and (memq 'shift mods) (characterp base) (<= ?a base ?z))
-                (define-key map (vector (event-convert-list
-                                         (append (remq 'shift mods) (list (upcase base)))))
-                            #'ime-seg-key)))))))
+        (dolist (v (ime--key-vectors k))
+          (define-key map v #'ime-seg-key))))
     (dolist (k '([backspace] [return] [kp-enter] [escape]))
       (define-key map k #'ime-seg-key))
     ;; `ime-switch' 的键（用户可能换过；默认的 M-j 上面已经绑了）
@@ -1435,9 +1441,8 @@ minibuffer 里只看输入那一行，从提示文字后面算起：提示文字
     (define-key map "`" #'ime-self-insert)
     (define-key map (kbd "M-j") #'ime-switch)
     map)
-  "ime-mode 打开、没有段时的键位。想把 M-j 换成别的键，改这里（段里新的键也能切中英，键位表里的 M-j 照样有效）：
-  (define-key ime-mode-map (kbd \"M-j\") nil)
-  (define-key ime-mode-map (kbd \"C-;\") #\\='ime-switch)")
+  "ime-mode 打开、没有段时的键位。M-j 换成别的键在设置页改（emacsToggleKey，见 `ime--bind-toggle-key'）；
+在这里自己绑的 `ime-switch' 也有效，段里同样能切中英。")
 
 (defvar ime--english-key-bound "`" "`ime-mode-map' 里现在绑着的英文段起始键。")
 
@@ -1450,6 +1455,32 @@ minibuffer 里只看输入那一行，从提示文字后面算起：提示文字
       (unless (lookup-key ime-mode-map key)
         (define-key ime-mode-map key #'ime-self-insert))
       (setq ime--english-key-bound key))))
+
+(defvar ime--toggle-key-bound "M-j" "`ime-mode-map' 里现在按配置绑着的切换键（emacsToggleKey）。")
+
+(defun ime--bind-toggle-key ()
+  "设置页改了切换中英的键（emacsToggleKey）时，`ime-mode-map' 里跟着换，开着的段也马上认。
+用户自己给新的键绑过别的命令就不换，只提示。没开输入法的 buffer 里用的是用户自己的全局键位，不去改它。"
+  (let* ((key (ime--conf 'emacsToggleKey))
+         (new (ime--key-vectors key))
+         (taken (and new (lookup-key ime-mode-map (car new)))))
+    (cond
+     ((equal key ime--toggle-key-bound))
+     ((null new) (message "ime: 不认识的切换键 %s，还用 %s" key ime--toggle-key-bound))
+     ((and taken (not (numberp taken)) (not (eq taken #'ime-switch)))
+      (message "ime: %s 在 ime-mode-map 里绑着别的命令，切换中英还用 %s" key ime--toggle-key-bound))
+     (t
+      (dolist (v (ime--key-vectors ime--toggle-key-bound))
+        (when (eq (lookup-key ime-mode-map v) #'ime-switch)
+          (define-key ime-mode-map v nil)))
+      (dolist (v new) (define-key ime-mode-map v #'ime-switch))
+      (setq ime--toggle-key-bound key)
+      (ime--rebuild-seg-map)))))
+
+(defun ime--bind-keys ()
+  "`ime-mode-map' 里归设置页管的两个键，照现在的配置绑上。"
+  (ime--bind-english-key)
+  (ime--bind-toggle-key))
 
 (defun ime--any-buffer-on-p ()
   (cl-some (lambda (b) (buffer-local-value 'ime-mode b)) (buffer-list)))

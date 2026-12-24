@@ -12,7 +12,8 @@
 //   计时    连按两次 C-g / Esc（doubleCancelMs）在客户端算，按截下那一刻的时间；只动候选条的那一下（dismiss）不算
 //   候选条  边打边出的候选停下打字才显示，接着打就收起（BarPause.swift）；画段时没到时候的候选不交给外壳
 //   心跳    每 heartbeatMs 发 ping，连续 heartbeatMisses 次没回、或者按了键 keyTimeoutMs 还没回复，就判定断开
-//   中英    没有段时的中英状态按应用记（app.focus 问服务端这个应用进入时是什么，单按 Shift 切换时 app.lang 告诉它）；
+//   中英    没有段时的中英状态按应用记（app.focus 问服务端这个应用进入时是什么，单按 Shift 切换时 app.lang 告诉它；
+//           切换键能在设置页换成别的，认键在外壳和 KeyName.swift，这里只管切）；
 //           段里单按 Shift、或者按键位表里 toggleLang 的键（默认 M-j）只切这一段（seg.op toggleLang，光标左边的字母
 //           要不要转成中文由服务端定），不改应用的状态；段的语言还会跟着光标走，全由服务端定，这里照回复里的显示
 //   网站    浏览器里按域名记，不按应用（focus(page:in:)，外壳读到了就告诉这里）；地址栏、没有域名的页面、

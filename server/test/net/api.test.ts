@@ -148,6 +148,9 @@ describe('设置页的接口', () => {
     assert.equal((await patch({ left: ['M-D'] })).conflict, 'deleteWord', 'M-D 就是 M-S-d');
     assert.match((await patch({ commit: [] })).error, /至少要留一个键/);
     assert.deepEqual(ts.config.get(), DEFAULT_CONFIG);
+    const r = await call(port, 'PATCH', '/api/config', { emacsToggleKey: 'C-f' }, { cookie });
+    assert.equal(r.status, 400);
+    assert.equal(r.body.conflict, 'candNext', 'Emacs 的切换键也不能和段里的操作撞');
     // 两个操作一起换就不算撞
     assert.equal((await patch({ right: ['M-b'], wordLeft: ['M-f'] })).error, undefined);
     assert.deepEqual((await patch({ pageNext: [] })).config.keymap.pageNext, [], '别的操作可以不留键');

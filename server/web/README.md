@@ -45,7 +45,7 @@ server/web/
 │   ├── words.js       用户词库：查、删、恢复
 │   ├── cloud.js       备份到 R2、和别的电脑合并词库
 │   ├── transfer.js    导出和导入
-│   ├── fields.js      输入控件：开关、几选一、多选、文字、数字
+│   ├── fields.js      输入控件：开关、几选一（按钮、下拉框）、多选、文字、数字
 │   └── style.css      样式，深色模式换一套颜色
 ├── bar.html           候选条，里面带着“简洁”皮肤
 ├── bar-render.js      候选条的画法

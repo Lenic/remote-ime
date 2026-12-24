@@ -338,25 +338,98 @@ final class InterceptTests: XCTestCase {
     }
 }
 
-final class ShiftTapTests: XCTestCase {
+final class ModifierTapTests: XCTestCase {
+    private let codes: [ToggleKey: UInt16] = [.leftShift: 56, .rightShift: 60, .rightCommand: 54, .rightOption: 61]
+    private var time: TimeInterval = 100
+
+    /// 修饰键变化，每次过 0.1 秒。
+    private func change(_ t: inout ModifierTap, _ mods: KeyMods, _ code: UInt16 = 56) -> Bool {
+        time += 0.1
+        return t.flagsChanged(mods, keyCode: code, at: time)
+    }
+
     func testTap() {
-        var t = ShiftTap()
-        XCTAssertFalse(t.flagsChanged([.shift]))
-        XCTAssertTrue(t.flagsChanged([]), "按下松开")
-        XCTAssertFalse(t.flagsChanged([]), "松开两次只算一次")
+        var t = ModifierTap()
+        XCTAssertEqual(t.key, .shift, "默认")
+        XCTAssertFalse(change(&t, [.shift]))
+        XCTAssertTrue(change(&t, []), "按下松开")
+        XCTAssertFalse(change(&t, []), "松开两次只算一次")
+        // 左右 Shift 都算
+        XCTAssertFalse(change(&t, [.shift], 60))
+        XCTAssertTrue(change(&t, [], 60))
         // 按着 Shift 打了字母
-        XCTAssertFalse(t.flagsChanged([.shift]))
+        XCTAssertFalse(change(&t, [.shift]))
         t.keyDown()
-        XCTAssertFalse(t.flagsChanged([]))
+        XCTAssertFalse(change(&t, []))
         // Shift 加了别的修饰键
-        XCTAssertFalse(t.flagsChanged([.shift]))
-        XCTAssertFalse(t.flagsChanged([.shift, .command]))
-        XCTAssertFalse(t.flagsChanged([.shift]))
-        XCTAssertFalse(t.flagsChanged([]), "⌘ 先松开、Shift 后松开：按过 ⇧⌘，不算")
+        XCTAssertFalse(change(&t, [.shift]))
+        XCTAssertFalse(change(&t, [.shift, .command], 55))
+        XCTAssertFalse(change(&t, [.shift], 55))
+        XCTAssertFalse(change(&t, []), "⌘ 先松开、Shift 后松开：按过 ⇧⌘，不算")
         // 先按 ⌘ 再按 Shift
-        XCTAssertFalse(t.flagsChanged([.command]))
-        XCTAssertFalse(t.flagsChanged([.command, .shift]))
-        XCTAssertFalse(t.flagsChanged([.command]))
-        XCTAssertFalse(t.flagsChanged([]))
+        XCTAssertFalse(change(&t, [.command], 55))
+        XCTAssertFalse(change(&t, [.command, .shift]))
+        XCTAssertFalse(change(&t, [.command]))
+        XCTAssertFalse(change(&t, [], 55))
+    }
+
+    /// 只认一边的键：另一边、两边一起按、别的修饰键都不算。
+    func testOneSide() {
+        for (key, code) in codes {
+            var t = ModifierTap()
+            t.key = key
+            let other: UInt16 = [54: 55, 56: 60, 60: 56, 61: 58][code]!
+            XCTAssertFalse(change(&t, key.mod, code))
+            XCTAssertTrue(change(&t, [], code), key.label)
+            XCTAssertFalse(change(&t, key.mod, other))
+            XCTAssertFalse(change(&t, [], other), "\(key.label)：另一边不算")
+            XCTAssertFalse(change(&t, key.mod, code))
+            XCTAssertFalse(change(&t, key.mod, other))
+            XCTAssertFalse(change(&t, key.mod, other))
+            XCTAssertFalse(change(&t, [], code), "\(key.label)：两边一起按不算")
+            XCTAssertFalse(change(&t, [.control], 59))
+            XCTAssertFalse(change(&t, [], 59))
+        }
+    }
+
+    /// 拦截看见的键、点的鼠标夹在按下和松开之间就不算；修饰键的变化晚到时，按时刻比，不按先后比。
+    func testKeysSeenElsewhere() {
+        var t = ModifierTap()
+        t.key = .rightCommand
+        // 右 ⌘ + C：应用忙着，按下和松开都比 C 晚到
+        t.sawOther(at: 10.1)
+        XCTAssertFalse(t.flagsChanged([.command], keyCode: 54, at: 10))
+        XCTAssertFalse(t.flagsChanged([], keyCode: 54, at: 10.2))
+        // 单按右 ⌘ 以后马上打字：字先到，也还是单按
+        t.sawOther(at: 11.3)
+        t.sawOther(at: 11.4)
+        XCTAssertFalse(t.flagsChanged([.command], keyCode: 54, at: 11))
+        XCTAssertTrue(t.flagsChanged([], keyCode: 54, at: 11.2))
+        // 按着打了很多键
+        XCTAssertFalse(t.flagsChanged([.command], keyCode: 54, at: 20))
+        for i in 1...100 { t.sawOther(at: 20 + Double(i) / 100) }
+        XCTAssertFalse(t.flagsChanged([], keyCode: 54, at: 21))
+        // 按着 Shift 点鼠标选文字
+        t.key = .shift
+        XCTAssertFalse(t.flagsChanged([.shift], keyCode: 56, at: 30))
+        t.sawOther(at: 30.1)
+        XCTAssertFalse(t.flagsChanged([], keyCode: 56, at: 30.2))
+    }
+
+    /// 右 ⌘、右 ⌥ 靠键盘拦截，拦截没在跑时退回单按 Shift；配置里不认识的值也是单按 Shift。
+    func testToggleKeyFromConfig() throws {
+        func key(_ json: String) throws -> ToggleKey {
+            guard case let .config(c) = try ServerMessage.decode(Data(#"{"type":"config","config":{\#(json)}}"#.utf8)) else {
+                throw NSError(domain: "不是 config", code: 0)
+            }
+            return c.toggleKey
+        }
+        XCTAssertEqual(try key(""), .shift, "旧服务端没有这一项")
+        XCTAssertEqual(try key(#""macosToggleKey":"caps-lock""#), .shift)
+        for k in ToggleKey.allCases {
+            XCTAssertEqual(try key(#""macosToggleKey":"\#(k.rawValue)""#), k)
+            XCTAssertEqual(k.usable(tapWorking: true), k)
+            XCTAssertEqual(k.usable(tapWorking: false), [.rightCommand, .rightOption].contains(k) ? .shift : k)
+        }
     }
 }

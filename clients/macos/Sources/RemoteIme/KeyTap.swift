@@ -1,6 +1,7 @@
 // 键盘拦截（docs/architecture.md 第 2 节、1.2 第 3 个 PR；第 0 步第二轮实测）：CGEventTap。
 // 有段时把带 ⌘ ⌥ ⌃ 的键先截下来交给段（KeyName.shouldIntercept），应用的菜单和终端拿不到；
 // 没有段时什么都不截，原样放行。这样 M- 才能用 ⌘（配置 macosMeta 默认 command）。
+// 切换中英用的是右 ⌘、右 ⌥ 时（ToggleKey），还靠它看见中间有没有按别的键，只记什么时候按的，照样放行。
 //
 // 要两个权限：“输入监控”，以及 macOS 27.0–27.2 的 Device Control and Data Access
 // （27.3 起叫 System & App Protection Override，以前叫“辅助功能”）。拿不到时拦截不开，M- 自动改用 ⌥。
@@ -26,6 +27,10 @@ final class KeyTap {
     var hasSegment: () -> Bool = { false }
     /// 截下的键交给段；返回 true 表示吃掉
     var onKey: (KeyInput) -> Bool = { _ in false }
+    /// 要不要报告看见的键（切换中英用的是右 ⌘、右 ⌥ 时）
+    var watchKeys: () -> Bool = { false }
+    /// 看见了一个键（不管截不截）：什么时候按的
+    var onSeen: (TimeInterval) -> Void = { _ in }
     /// 拦截开了或停了
     var onStatus: ((Status) -> Void)?
 
@@ -124,6 +129,7 @@ final class KeyTap {
         }
         guard type == .keyDown else { return Unmanaged.passUnretained(event) }
         if health.tapSaw(at: ProcessInfo.processInfo.systemUptime) { set(.running) }
+        if watchKeys() { onSeen(NSEvent(cgEvent: event)?.timestamp ?? ProcessInfo.processInfo.systemUptime) }
         let f = event.flags
         var mods: KeyMods = []
         if f.contains(.maskShift) { mods.insert(.shift) }

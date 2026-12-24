@@ -155,30 +155,94 @@ extension KeyName {
     }
 }
 
-// MARK: - 单按 Shift
+// MARK: - 切换中英的键
 
-/// 认“单按一下 Shift”（需求第 8 节）：只按下 Shift、中间没按别的键、没加别的修饰键就松开。
-/// 外壳把修饰键变化（不含 Caps Lock）和每次按键喂进来；左右 Shift 都算。
-public struct ShiftTap: Sendable {
-    private var armed = false
+/// 切换中英的键（配置 macosToggleKey）：单按一个修饰键。
+/// 只有 Shift 加字母一定会送到输入法；⌘ ⌥ 加字母多半先被应用拿走，输入法只看到按下和松开，
+/// 会把 ⌘C 当成单按 ⌘。所以右 ⌘、右 ⌥ 要靠键盘拦截看见中间按的键，拦截没在跑时退回单按 Shift。
+public enum ToggleKey: String, CaseIterable, Sendable {
+    case shift
+    case leftShift = "left-shift"
+    case rightShift = "right-shift"
+    case rightCommand = "right-command"
+    case rightOption = "right-option"
+
+    var mod: KeyMods {
+        switch self {
+        case .shift, .leftShift, .rightShift: return .shift
+        case .rightCommand: return .command
+        case .rightOption: return .option
+        }
+    }
+
+    /// 只认这一个键码；nil 是左右都算
+    var keyCode: UInt16? {
+        switch self {
+        case .shift: return nil
+        case .leftShift: return 56
+        case .rightShift: return 60
+        case .rightCommand: return 54
+        case .rightOption: return 61
+        }
+    }
+
+    public var needsTap: Bool { mod != .shift }
+
+    /// 现在能用的：要键盘拦截的键，拦截没在跑时换成单按 Shift。
+    public func usable(tapWorking: Bool) -> ToggleKey { needsTap && !tapWorking ? .shift : self }
+
+    /// 菜单里的写法
+    public var label: String {
+        switch self {
+        case .shift: return "Shift"
+        case .leftShift: return "左 Shift"
+        case .rightShift: return "右 Shift"
+        case .rightCommand: return "右 ⌘"
+        case .rightOption: return "右 ⌥"
+        }
+    }
+}
+
+/// 认“单按一下切换键”（需求第 8 节）：只按下它、中间没按别的键、没加别的修饰键就松开。
+/// 外壳把修饰键变化（不含 Caps Lock）和每次按键喂进来。
+public struct ModifierTap: Sendable {
+    /// 单按哪个键算
+    public var key: ToggleKey = .shift
+    /// 从什么时候按着的；nil 是这一次已经不算了
+    private var since: TimeInterval?
     private var prev: KeyMods = []
+    /// 最近按过的键、点过的鼠标（输入法自己收不到的）是什么时候
+    private var others: [TimeInterval] = []
 
     public init() {}
 
-    /// 修饰键变了；返回 true 表示刚刚单按了一下 Shift。
-    /// 只有从什么都没按到只按 Shift 才开始算；中间加过别的修饰键，要全松开后重来。
-    public mutating func flagsChanged(_ mods: KeyMods) -> Bool {
+    /// 修饰键变了：现在按着哪些、变的是哪个键、什么时候。返回 true 表示刚刚单按了一下。
+    /// 只有从什么都没按到只按它才开始算；中间加过别的修饰键，要全松开后重来。
+    public mutating func flagsChanged(_ mods: KeyMods, keyCode: UInt16, at now: TimeInterval) -> Bool {
         defer { prev = mods }
-        if mods == [.shift] {
-            if prev.isEmpty { armed = true }
+        let right = key.keyCode == nil || key.keyCode == keyCode
+        if mods == key.mod {
+            if prev.isEmpty {
+                since = right ? now : nil
+            } else if !right {
+                since = nil // 左右两个一起按
+            }
             return false
         }
-        defer { armed = false }
-        return mods.isEmpty && armed
+        defer { since = nil }
+        guard mods.isEmpty, let from = since else { return false }
+        return !others.contains { $0 >= from && $0 <= now }
     }
 
-    /// 按了一个键（Shift 按着的时候打大写字母不算单按）。
+    /// 输入法收到了一个键（Shift 按着的时候打大写字母不算单按）。
     public mutating func keyDown() {
-        armed = false
+        since = nil
+    }
+
+    /// 输入法收不到、从别处看见的：拦截看见的键、点了鼠标。它们和修饰键变化走的不是一条路，
+    /// 先后可能颠倒（应用正忙时修饰键的变化晚到），所以记下时刻，松开时再看是不是夹在中间。
+    public mutating func sawOther(at time: TimeInterval) {
+        others.append(time)
+        if others.count > 32 { others.removeFirst() }
     }
 }
