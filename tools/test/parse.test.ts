@@ -17,8 +17,7 @@ test('去声调、ü 记 v、j/q/x/y 后的 ü 记 u', () => {
 test('合法音节：有声母看韵母表，零声母只认固定的几个', () => {
   for (const s of ['a', 'ai', 'er', 'o', 'ou', 'zhuang', 'lv', 'lve', 'nve', 'jiong', 'lo', 'you', 'shi', 'ri'])
     assert.ok(isSyllable(s), s);
-  for (const s of ['', 'ng', 'n', 'm', 'hm', 'i', 'u', 'v', 'ia', 'k', 'zh', 'xyz', 'OK'])
-    assert.ok(!isSyllable(s), s);
+  for (const s of ['', 'ng', 'n', 'm', 'hm', 'i', 'u', 'v', 'ia', 'k', 'zh', 'xyz', 'OK']) assert.ok(!isSyllable(s), s);
 });
 
 test('拼音串转成无调音节列表，有不合法音节返回 null', () => {
@@ -28,7 +27,9 @@ test('拼音串转成无调音节列表，有不合法音节返回 null', () => 
 });
 
 test('读 RIME 词表：跳过头、空行、注释，没写词频是 undefined', () => {
-  const rows = [...parseDictYaml('# c\n---\nname: x\n...\n\n# note\n张三\tzhāng sān\t12\n分三\tfēn sān\n人\trén\t3\t备注\r\n')];
+  const rows = [
+    ...parseDictYaml('# c\n---\nname: x\n...\n\n# note\n张三\tzhāng sān\t12\n分三\tfēn sān\n人\trén\t3\t备注\r\n'),
+  ];
   assert.deepEqual(rows, [
     { text: '张三', code: 'zhāng sān', weight: '12' },
     { text: '分三', code: 'fēn sān', weight: undefined },

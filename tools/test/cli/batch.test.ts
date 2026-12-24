@@ -47,17 +47,34 @@ test('--no-log-file 不写文件；密码错时报原因、退出码 1', async (
   const { stderr } = await run(['--no-log-file', '--keys', 'ni']);
   assert.doesNotMatch(stderr, /日志另写到/);
   await assert.rejects(
-    promisify(execFile)(process.execPath, [cli, '--url', `ws://127.0.0.1:${server.port}`, '--no-log-file', '--keys', 'ni'], {
-      env: { ...process.env, REMOTE_IME_PASSWORD: 'wrong-pw' },
-      timeout: 20_000,
-    }),
+    promisify(execFile)(
+      process.execPath,
+      [cli, '--url', `ws://127.0.0.1:${server.port}`, '--no-log-file', '--keys', 'ni'],
+      {
+        env: { ...process.env, REMOTE_IME_PASSWORD: 'wrong-pw' },
+        timeout: 20_000,
+      },
+    ),
     (err: { code?: number; stderr?: string }) => err.code === 1 && /登录失败/.test(err.stderr ?? ''),
   );
 });
 
 test('--help 列出全部参数、--keys 的写法、按键和查询，不连服务端', async () => {
   const { stdout } = await promisify(execFile)(process.execPath, [cli, '--help'], { timeout: 20_000 });
-  for (const s of ['--url', '--no-context', '--app', '--log-file', '--no-log-file', '--keys', '--query', '<sleep:600>', 'M-S-d', 'C-q', 'word <双拼编码|汉字>', 'learned']) {
+  for (const s of [
+    '--url',
+    '--no-context',
+    '--app',
+    '--log-file',
+    '--no-log-file',
+    '--keys',
+    '--query',
+    '<sleep:600>',
+    'M-S-d',
+    'C-q',
+    'word <双拼编码|汉字>',
+    'learned',
+  ]) {
     assert.ok(stdout.includes(s), `说明里没有 ${s}`);
   }
 });

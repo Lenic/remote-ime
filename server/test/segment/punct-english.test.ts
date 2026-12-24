@@ -1,9 +1,12 @@
 // 需求第 7 节（标点）和第 8 节（中英文混输），加上架构 4.4 的提交规则。
 
+import type { SegmentResult } from '../../src/segment/index.ts';
+
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { fullWidth, hasUnclosed, isPunctKey, type SegmentResult } from '../../src/segment/index.ts';
+import { fullWidth, hasUnclosed, isPunctKey } from '../../src/segment/index.ts';
+
 import { make, stateOf, type, view } from './fixtures.ts';
 
 function committed(r: SegmentResult): string {
@@ -16,7 +19,10 @@ describe('第 7 节 标点', () => {
     const { seg } = make();
     const s = stateOf(type(seg, 'wo,ni:'));
     assert.equal(s.text, '我，你：');
-    assert.deepEqual(s.units.map((u) => u.kind), ['hanzi', 'punct', 'hanzi', 'punct']);
+    assert.deepEqual(
+      s.units.map((u) => u.kind),
+      ['hanzi', 'punct', 'hanzi', 'punct'],
+    );
   });
 
   test('- * # + = % & @ | ~ 中文状态下也是半角，不切换中英，接着打还是中文', () => {
@@ -26,17 +32,41 @@ describe('第 7 节 标点', () => {
       const s = stateOf(type(seg, `wo${ch}ni`));
       assert.equal(s.units.map((u) => u.text).join(''), `我${ch}你`);
       assert.equal(s.lang, 'zh');
-      assert.deepEqual(s.units.map((u) => u.kind), ['hanzi', 'en', 'hanzi']);
+      assert.deepEqual(
+        s.units.map((u) => u.kind),
+        ['hanzi', 'en', 'hanzi'],
+      );
     }
   });
 
   test('别的标点照旧转成全角', () => {
-    const table = { ',': '，', ':': '：', ';': '；', '(': '（', ')': '）', '[': '【', ']': '】', '{': '『', '}': '』', '<': '《', '>': '》', _: '——', $: '￥', '/': '、' };
-    for (const [ch, want] of Object.entries(table)) assert.equal(stateOf(type(make().seg, `wo${ch}`)).text, `我${want}`);
+    const table = {
+      ',': '，',
+      ':': '：',
+      ';': '；',
+      '(': '（',
+      ')': '）',
+      '[': '【',
+      ']': '】',
+      '{': '『',
+      '}': '』',
+      '<': '《',
+      '>': '》',
+      _: '——',
+      $: '￥',
+      '/': '、',
+    };
+    for (const [ch, want] of Object.entries(table))
+      assert.equal(stateOf(type(make().seg, `wo${ch}`)).text, `我${want}`);
   });
 
   test('句号、问号、感叹号、省略号提交整段并带上这个标点', () => {
-    for (const [key, p] of [['.', '。'], ['?', '？'], ['!', '！'], ['^', '……']] as const) {
+    for (const [key, p] of [
+      ['.', '。'],
+      ['?', '？'],
+      ['!', '！'],
+      ['^', '……'],
+    ] as const) {
       const { seg } = make();
       assert.equal(committed(type(seg, 'wo,ni' + key)), '我，你' + p);
     }
@@ -101,7 +131,10 @@ describe('第 8 节 中英文混输', () => {
     type(seg, 'hi ');
     seg.op({ op: 'toggleLang' });
     type(seg, 'ni');
-    assert.deepEqual(seg.state().units.map((u) => u.kind), ['hanzi', 'en', 'en', 'en', 'hanzi']);
+    assert.deepEqual(
+      seg.state().units.map((u) => u.kind),
+      ['hanzi', 'en', 'en', 'en', 'hanzi'],
+    );
     assert.equal(committed(seg.op({ op: 'commit' })), '我 hi 你');
   });
 
@@ -124,7 +157,13 @@ describe('第 8 节 中英文混输', () => {
     const { seg } = make();
     type(seg, 'woA');
     assert.equal(seg.state().lang, 'zh');
-    assert.deepEqual(seg.state().units.map((u) => [u.kind, u.text]), [['hanzi', '我'], ['en', 'A']]);
+    assert.deepEqual(
+      seg.state().units.map((u) => [u.kind, u.text]),
+      [
+        ['hanzi', '我'],
+        ['en', 'A'],
+      ],
+    );
   });
 
   test('反引号开启的英文段：. 按字面输入，可以输入数字和空格', () => {

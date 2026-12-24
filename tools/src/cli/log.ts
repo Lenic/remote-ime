@@ -51,8 +51,12 @@ export function contextNote(context: string | undefined, lastCommit: number | un
 
 /** 一个单元的详细写法（查询 seg 用）：文字、键、锁定、改过。 */
 export function unitDetail(u: Unit): string {
-  const tags = [u.kind !== 'hanzi' ? u.kind : '', u.keys ?? '', u.lockId !== undefined ? `锁${u.lockId}${u.lockStart ? '首' : ''}` : '', u.edited ? '改过' : '']
-    .filter(Boolean);
+  const tags = [
+    u.kind !== 'hanzi' ? u.kind : '',
+    u.keys ?? '',
+    u.lockId !== undefined ? `锁${u.lockId}${u.lockStart ? '首' : ''}` : '',
+    u.edited ? '改过' : '',
+  ].filter(Boolean);
   return `${u.sep ? '·' : ''}${u.text}${tags.length ? `(${tags.join(',')})` : ''}`;
 }
 
@@ -85,7 +89,9 @@ export function compact(v: unknown): string {
   if (v === null || v === undefined) return '无';
   if (Array.isArray(v)) return `[${v.map(compact).join(', ')}]`;
   if (typeof v === 'object') {
-    return `{${Object.entries(v as Record<string, unknown>).map(([k, x]) => `${k}=${compact(x)}`).join(' ')}}`;
+    return `{${Object.entries(v as Record<string, unknown>)
+      .map(([k, x]) => `${k}=${compact(x)}`)
+      .join(' ')}}`;
   }
   return String(v);
 }

@@ -7,6 +7,7 @@
 //   文档下面是日志（每个操作一行，查询结果也在这里），再下面是候选条和按键说明
 
 import type { SegmentState } from '../../../server/src/segment/index.ts';
+
 import type { ImeClient } from './client.ts';
 
 const ESC = '\x1b[';
@@ -28,10 +29,16 @@ export function charWidth(ch: string): number {
   if (c < 0x20) return 0;
   if (/\p{Emoji_Presentation}|\p{Regional_Indicator}|\ufe0f/u.test(ch)) return 2;
   if (
-    (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3)
-    || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xff60)
-    || (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x20000 && c <= 0x3fffd)
-  ) return 2;
+    (c >= 0x1100 && c <= 0x115f) ||
+    (c >= 0x2e80 && c <= 0xa4cf) ||
+    (c >= 0xac00 && c <= 0xd7a3) ||
+    (c >= 0xf900 && c <= 0xfaff) ||
+    (c >= 0xfe30 && c <= 0xfe4f) ||
+    (c >= 0xff00 && c <= 0xff60) ||
+    (c >= 0xffe0 && c <= 0xffe6) ||
+    (c >= 0x20000 && c <= 0x3fffd)
+  )
+    return 2;
   return 1;
 }
 
@@ -160,15 +167,25 @@ const paint = (row: Cell[]) => {
 };
 
 /** 整屏的字符串：清屏、画、把光标放到段里光标的位置（没有段时放在文档末尾）。 */
-export function renderScreen(c: ImeClient, url: string, cols: number, rows: number, prompt: string | null = null): string {
+export function renderScreen(
+  c: ImeClient,
+  url: string,
+  cols: number,
+  rows: number,
+  prompt: string | null = null,
+): string {
   const width = Math.max(20, cols);
   const out: string[] = [];
   const lang = c.seg ? c.seg.state.lang : c.mode;
   const color = c.link === 'offline' ? style.red : lang === 'zh' ? style.green : style.blue;
   const link = c.link === 'online' ? '已连接' : c.link === 'connecting' ? '连接中' : '已断开';
-  const app = c.appsOn ? `  ${style.bold}应用 ${c.app.id}${RESET}${style.dim}（${c.appIndex + 1}/${c.apps.length}）${RESET}` : '';
+  const app = c.appsOn
+    ? `  ${style.bold}应用 ${c.app.id}${RESET}${style.dim}（${c.appIndex + 1}/${c.apps.length}）${RESET}`
+    : '';
   const rtt = c.lastRtt !== null ? `  上次按键往返 ${c.lastRtt.toFixed(1)} 毫秒` : '';
-  out.push(`${style.bold}remote-ime 命令行模拟客户端${RESET}  ${color}[${lang === 'zh' ? '中' : '英'}] ${link}${RESET} ${style.dim}${url}${rtt}${RESET}${app}`);
+  out.push(
+    `${style.bold}remote-ime 命令行模拟客户端${RESET}  ${color}[${lang === 'zh' ? '中' : '英'}] ${link}${RESET} ${style.dim}${url}${rtt}${RESET}${app}`,
+  );
   out.push(c.notice ? `${style.dim}${clip(c.notice, width)}${RESET}` : '');
   out.push(`${style.dim}${'─'.repeat(width)}${RESET}`);
 
@@ -187,14 +204,22 @@ export function renderScreen(c: ImeClient, url: string, cols: number, rows: numb
     else docLines[docLines.length - 1]!.push(cell);
   });
   if (cursorAt >= all.length) cursor = { line: docLines.length - 1, cell: docLines[docLines.length - 1]!.length };
-  const bar = c.seg ? candidateLines({ ...c.seg.state, candidates: c.candidates }, c.config.barOrientation === 'vertical') : [];
+  const bar = c.seg
+    ? candidateLines({ ...c.seg.state, candidates: c.candidates }, c.config.barOrientation === 'vertical')
+    : [];
   // 日志区：最近几条；在输入查询时最后一行是输入框
   const nLog = logRows(rows);
   const logs = c.logs.slice(-(prompt === null ? nLog : nLog - 1)).map((l) => clip(l, width));
   while (logs.length < (prompt === null ? nLog : nLog - 1)) logs.unshift('');
   const logArea = [`${style.dim}${'─'.repeat(width)} 日志${RESET}`, ...logs.map((l) => `${style.dim}${l}${RESET}`)];
   if (prompt !== null) logArea.push(`${style.bold}查询> ${RESET}${prompt}`);
-  const footer = [...logArea, `${style.dim}${'─'.repeat(width)}${RESET}`, ...(bar.length ? bar : [`${style.dim}（没有候选）${RESET}`]), `${style.dim}${'─'.repeat(width)}${RESET}`, ...HELP.map((h) => `${style.dim}${clip(h, width)}${RESET}`)];
+  const footer = [
+    ...logArea,
+    `${style.dim}${'─'.repeat(width)}${RESET}`,
+    ...(bar.length ? bar : [`${style.dim}（没有候选）${RESET}`]),
+    `${style.dim}${'─'.repeat(width)}${RESET}`,
+    ...HELP.map((h) => `${style.dim}${clip(h, width)}${RESET}`),
+  ];
   const body = Math.max(3, rows - out.length - footer.length);
   const { rows: docRows, cur } = layout(docLines, width, cursor);
   // 文档长了只画最后几行，但光标所在的行一定要画出来

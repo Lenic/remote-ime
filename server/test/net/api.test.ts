@@ -1,15 +1,29 @@
 // 设置页的接口（server/src/net/api.ts）和对别的网页的防护（origin.ts）。
 // 用 node:http 发请求：Origin、Host、Cookie 这些头 fetch 不让随便改。
 
+import type { IncomingHttpHeaders } from 'node:http';
+
+import type { TestServer } from './fixtures.ts';
+
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { request as httpRequest, type IncomingHttpHeaders } from 'node:http';
+import { request as httpRequest } from 'node:http';
 import { after, before, beforeEach, describe, test } from 'node:test';
 
-import { canonicalKey, checkHost, CONFIG_LIMITS, DEFAULT_CONFIG, Lockout, setPassword, SESSION_TTL_MS, WebSessions } from '../../src/net/index.ts';
 import { UserStore } from '../../src/learn/store.ts';
+import {
+  canonicalKey,
+  checkHost,
+  CONFIG_LIMITS,
+  DEFAULT_CONFIG,
+  Lockout,
+  setPassword,
+  SESSION_TTL_MS,
+  WebSessions,
+} from '../../src/net/index.ts';
 import { FakeR2, PASSPHRASE } from '../cloud/fake-r2.ts';
-import { PASSWORD, startTestServer, TestSocket, type TestServer } from './fixtures.ts';
+
+import { PASSWORD, startTestServer, TestSocket } from './fixtures.ts';
 
 interface Reply {
   status: number;
@@ -19,17 +33,31 @@ interface Reply {
 }
 
 /** 发一个请求。默认像设置页那样带上同源的 Origin 和 JSON 类型；headers 里给 undefined 就不带那个头。 */
-function call(port: number, method: string, path: string, body?: unknown, headers: Record<string, string | undefined> = {}): Promise<Reply> {
+function call(
+  port: number,
+  method: string,
+  path: string,
+  body?: unknown,
+  headers: Record<string, string | undefined> = {},
+): Promise<Reply> {
   const text = typeof body === 'string' ? body : JSON.stringify(body ?? '');
   const all: Record<string, string | undefined> = {
     ...(method === 'GET' ? {} : { origin: `http://127.0.0.1:${port}` }),
     // DELETE 的正文长度 node:http 不会自己写上
-    ...(body === undefined ? {} : { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(text)) }),
+    ...(body === undefined
+      ? {}
+      : { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(text)) }),
     ...headers,
   };
   return new Promise((ok, fail) => {
     const req = httpRequest(
-      { host: '127.0.0.1', port, method, path, headers: Object.fromEntries(Object.entries(all).filter(([, v]) => v !== undefined)) as Record<string, string> },
+      {
+        host: '127.0.0.1',
+        port,
+        method,
+        path,
+        headers: Object.fromEntries(Object.entries(all).filter(([, v]) => v !== undefined)) as Record<string, string>,
+      },
       (res) => {
         let got = '';
         res.setEncoding('utf8');
@@ -71,7 +99,10 @@ describe('设置页的接口', () => {
     const r = await call(port, 'POST', '/api/session', { password: PASSWORD });
     assert.equal(r.status, 200);
     const c = r.headers['set-cookie']![0]!;
-    assert.match(c, new RegExp(`^remote_ime_${port}=[\\w-]{43}; Path=/api/; HttpOnly; SameSite=Strict; Max-Age=604800$`));
+    assert.match(
+      c,
+      new RegExp(`^remote_ime_${port}=[\\w-]{43}; Path=/api/; HttpOnly; SameSite=Strict; Max-Age=604800$`),
+    );
     assert.notEqual(cookieOf(r), cookie, '每次登录是新的会话');
 
     for (const body of [{ password: 'wrong' }, { password: 1 }, {}]) {
@@ -113,7 +144,13 @@ describe('设置页的接口', () => {
 
   test('改配置：存下来，推给连着的客户端，日志只写改了哪几项', async () => {
     const s = await TestSocket.login(ts.url);
-    const r = await call(port, 'PATCH', '/api/config', { separator: '·', keymap: { commit: ['RET', 'C-j'] } }, { cookie });
+    const r = await call(
+      port,
+      'PATCH',
+      '/api/config',
+      { separator: '·', keymap: { commit: ['RET', 'C-j'] } },
+      { cookie },
+    );
     assert.equal(r.status, 200);
     assert.equal(r.body.config.separator, '·');
     const pushed = await s.next();
@@ -127,8 +164,15 @@ describe('设置页的接口', () => {
 
   test('不合法的值是 400，什么都不改', async () => {
     for (const patch of [
-      { perPage: 99 }, { perPage: 5.5 }, { nope: 1 }, { separator: '' }, { separator: '\n' }, { lockMarks: ['a'] },
-      { englishKey: 'a' }, { englishKey: ' ' }, { englishKey: '1' },
+      { perPage: 99 },
+      { perPage: 5.5 },
+      { nope: 1 },
+      { separator: '' },
+      { separator: '\n' },
+      { lockMarks: ['a'] },
+      { englishKey: 'a' },
+      { englishKey: ' ' },
+      { englishKey: '1' },
       { perPage: 6, contextChars: -1 }, // 一项不对，整个请求都不生效
       { keymap: { constructor: ['C-x'] } },
     ]) {
@@ -140,7 +184,8 @@ describe('设置页的接口', () => {
   });
 
   test('键位表：不认识的键、打字要用的键、撞键、必须留键的操作', async () => {
-    const patch = async (keymap: Record<string, string[]>) => (await call(port, 'PATCH', '/api/config', { keymap }, { cookie })).body;
+    const patch = async (keymap: Record<string, string[]>) =>
+      (await call(port, 'PATCH', '/api/config', { keymap }, { cookie })).body;
     assert.match((await patch({ left: ['C-<nope>'] })).error, /不认识的按键/);
     assert.match((await patch({ left: ['Ctrl-b'] })).error, /不认识的按键/);
     assert.match((await patch({ left: ['b'] })).error, /要用来打字/);
@@ -171,7 +216,12 @@ describe('设置页的接口', () => {
     assert.deepEqual(Object.keys(list.body.terminals), DEFAULT_CONFIG.panelApps);
 
     const change = (id: unknown, mode: unknown) => call(port, 'PATCH', '/api/apps', { id, mode }, { cookie });
-    assert.deepEqual((await change('com.example.chat', 'zh')).body.app, { id: 'com.example.chat', mode: 'zh', last: null, name: '聊天' });
+    assert.deepEqual((await change('com.example.chat', 'zh')).body.app, {
+      id: 'com.example.chat',
+      mode: 'zh',
+      last: null,
+      name: '聊天',
+    });
     assert.deepEqual(await front.next(), { type: 'app.lang', app: 'com.example.chat', lang: 'zh' });
     assert.equal((await change('com.example.chat', 'maybe')).status, 400);
     assert.equal((await change('com.example.never', 'zh')).status, 404);
@@ -184,7 +234,8 @@ describe('设置页的接口', () => {
     assert.equal((await call(port, 'DELETE', '/api/apps', {}, { cookie })).status, 400);
     await assert.rejects(other.next(200), /超时/, '前台是别的应用，不推');
     assert.ok(!ts.logs.join('\n').includes('com.example'), '日志不写是哪个应用');
-    for (const method of ['GET', 'PATCH', 'DELETE']) assert.equal((await call(port, method, '/api/apps', method === 'GET' ? undefined : {})).status, 401);
+    for (const method of ['GET', 'PATCH', 'DELETE'])
+      assert.equal((await call(port, method, '/api/apps', method === 'GET' ? undefined : {})).status, 401);
     store.deleteApp('com.example.other');
     front.close();
     other.close();
@@ -216,13 +267,17 @@ describe('设置页的接口', () => {
     for (const id of ['a.com', 'b.com', 'c.com']) await change(id, 'zh');
     assert.equal(((await focus('b.com')) as { lang: string }).lang, 'zh');
     await remove({ id: 'a.com' });
-    assert.deepEqual((await sites()).map((s: { id: string }) => s.id), ['b.com', 'c.com']);
+    assert.deepEqual(
+      (await sites()).map((s: { id: string }) => s.id),
+      ['b.com', 'c.com'],
+    );
     assert.equal((await remove({ all: true })).status, 200);
     assert.deepEqual(await front.next(), pushed('b.com', 'en'));
     assert.deepEqual(await sites(), []);
     assert.equal(store.app('com.google.Chrome'), undefined);
     assert.ok(!/zhihu|\.com/.test(ts.logs.join('\n')), '日志不写是哪个网站');
-    for (const method of ['GET', 'PATCH', 'DELETE']) assert.equal((await call(port, method, '/api/sites', method === 'GET' ? undefined : {})).status, 401);
+    for (const method of ['GET', 'PATCH', 'DELETE'])
+      assert.equal((await call(port, method, '/api/sites', method === 'GET' ? undefined : {})).status, 401);
     front.close();
   });
 
@@ -234,21 +289,36 @@ describe('设置页的接口', () => {
     store.hide('xi huan', '西环');
     const get = (query: string) => call(port, 'GET', `/api/words${query}`, undefined, { cookie });
     assert.deepEqual((await get('')).body, {
-      counts: { made: 1, sys: 1, en: 0, hidden: 1 }, words: [{ pinyin: 'zhang san feng', text: '张三丰', count: 2, last: 9 }],
+      counts: { made: 1, sys: 1, en: 0, hidden: 1 },
+      words: [{ pinyin: 'zhang san feng', text: '张三丰', count: 2, last: 9 }],
     });
-    assert.deepEqual((await get(`?kind=sys&sort=count&q=${encodeURIComponent('喜')}`)).body.words.map((w: { text: string }) => w.text), ['喜欢']);
-    for (const bad of ['?kind=all', '?sort=x', '?offset=-1', '?limit=201', '?limit=1.5', '?limit=']) assert.equal((await get(bad)).status, 400, bad);
+    assert.deepEqual(
+      (await get(`?kind=sys&sort=count&q=${encodeURIComponent('喜')}`)).body.words.map((w: { text: string }) => w.text),
+      ['喜欢'],
+    );
+    for (const bad of ['?kind=all', '?sort=x', '?offset=-1', '?limit=201', '?limit=1.5', '?limit='])
+      assert.equal((await get(bad)).status, 400, bad);
 
     const made = [{ pinyin: 'zhang san feng', text: '张三丰' }];
-    assert.deepEqual((await call(port, 'DELETE', '/api/words', { words: [...made, { pinyin: 'x', text: '没有' }] }, { cookie })).body, { count: 1 });
+    assert.deepEqual(
+      (await call(port, 'DELETE', '/api/words', { words: [...made, { pinyin: 'x', text: '没有' }] }, { cookie })).body,
+      { count: 1 },
+    );
     assert.equal(store.pairCount, 0);
-    assert.deepEqual((await call(port, 'DELETE', '/api/hidden', { words: [{ pinyin: 'xi huan', text: '西环' }] }, { cookie })).body, { count: 1 });
+    assert.deepEqual(
+      (await call(port, 'DELETE', '/api/hidden', { words: [{ pinyin: 'xi huan', text: '西环' }] }, { cookie })).body,
+      { count: 1 },
+    );
     assert.ok(!store.isHidden('xi huan', '西环'));
     for (const words of [undefined, '张三丰', [null], [{ pinyin: 1, text: 'x' }], Array(201).fill(made[0])]) {
       assert.equal((await call(port, 'DELETE', '/api/words', { words }, { cookie })).status, 400);
     }
     assert.ok(!/张三丰|西环|zhang/.test(ts.logs.join('\n')), '日志不写是哪个词');
-    for (const [method, path] of [['GET', '/api/words'], ['DELETE', '/api/words'], ['DELETE', '/api/hidden']] as const) {
+    for (const [method, path] of [
+      ['GET', '/api/words'],
+      ['DELETE', '/api/words'],
+      ['DELETE', '/api/hidden'],
+    ] as const) {
       assert.equal((await call(port, method, path, method === 'GET' ? undefined : { words: made })).status, 401);
     }
     store.deleteWord('xi huan', '喜欢');
@@ -286,7 +356,9 @@ describe('设置页的接口', () => {
     const errors: unknown[] = [];
     const orig = console.error;
     console.error = (...a: unknown[]) => errors.push(a);
-    const done = await call(port, 'POST', '/api/import', file, { cookie }).finally(() => { console.error = orig; });
+    const done = await call(port, 'POST', '/api/import', file, { cookie }).finally(() => {
+      console.error = orig;
+    });
     assert.equal(done.status, 200);
     assert.deepEqual(done.body.ignored, ['gone']);
     const pushed = await s.next();
@@ -303,7 +375,10 @@ describe('设置页的接口', () => {
     assert.equal(again.status, 200, '密码没变');
 
     // 比 64 KB 大的文件也收
-    const big = { ...out.body, pairs: Array.from({ length: 3000 }, (_, i) => ({ prev: `前${i}`, next: '后', count: 1, last: 1 })) };
+    const big = {
+      ...out.body,
+      pairs: Array.from({ length: 3000 }, (_, i) => ({ prev: `前${i}`, next: '后', count: 1, last: 1 })),
+    };
     assert.equal((await call(port, 'POST', '/api/import/check', big, { cookie })).body.file.pairs, 3000);
     for (const path of ['/api/import', '/api/import/check']) {
       assert.match((await call(port, 'POST', path, 'nope', { cookie })).body.error, /文件不是合法的 JSON/);
@@ -314,7 +389,10 @@ describe('设置页的接口', () => {
       assert.equal((await call(port, 'POST', path, file, { cookie, origin: 'https://evil.example' })).status, 403);
     }
     assert.equal((await call(port, 'GET', '/api/export')).status, 401);
-    assert.equal((await call(port, 'GET', '/api/export', undefined, { cookie, 'sec-fetch-site': 'same-site' })).status, 403);
+    assert.equal(
+      (await call(port, 'GET', '/api/export', undefined, { cookie, 'sec-fetch-site': 'same-site' })).status,
+      403,
+    );
     assert.ok(!/张三丰|zhihu|com\.example/.test(ts.logs.join('\n')));
     s.close();
     store.deleteWord('zhang san feng', '张三丰');
@@ -338,7 +416,12 @@ describe('设置页的接口', () => {
       assert.equal(wrong.status, 502);
       assert.match(wrong.body.error, /填错了/);
       const linked = await send('PUT', '/api/cloud', input);
-      assert.deepEqual(linked.body.settings, { endpoint: input.endpoint, bucket: input.bucket, key: `…${input.accessKeyId.slice(-4)}`, keep: 30 });
+      assert.deepEqual(linked.body.settings, {
+        endpoint: input.endpoint,
+        bucket: input.bucket,
+        key: `…${input.accessKeyId.slice(-4)}`,
+        keep: 30,
+      });
       const again = await send('PUT', '/api/cloud', { passphrase: 'another passphrase' });
       assert.deepEqual([again.status, again.body.code], [502, 'passphrase']);
 
@@ -375,10 +458,24 @@ describe('设置页的接口', () => {
       assert.ok(!ts.logs.join('\n').includes('张三丰'));
       const gone = await send('DELETE', '/api/cloud');
       assert.equal(gone.body.settings, null);
-      for (const [method, path] of [['GET', ''], ['PUT', ''], ['PATCH', ''], ['DELETE', ''], ['POST', '/backup'], ['POST', '/sync'], ['GET', '/backups'], ['POST', '/restore'], ['POST', '/restore/check']] as const) {
+      for (const [method, path] of [
+        ['GET', ''],
+        ['PUT', ''],
+        ['PATCH', ''],
+        ['DELETE', ''],
+        ['POST', '/backup'],
+        ['POST', '/sync'],
+        ['GET', '/backups'],
+        ['POST', '/restore'],
+        ['POST', '/restore/check'],
+      ] as const) {
         const body = method === 'GET' ? undefined : {};
         assert.equal((await call(port, method, `/api/cloud${path}`, body)).status, 401, path);
-        assert.equal((await call(port, method, `/api/cloud${path}`, body, { cookie, origin: 'https://evil.example' })).status, 403, path);
+        assert.equal(
+          (await call(port, method, `/api/cloud${path}`, body, { cookie, origin: 'https://evil.example' })).status,
+          403,
+          path,
+        );
       }
     } finally {
       store.deleteWord('zhang san feng', '张三丰');
@@ -387,11 +484,17 @@ describe('设置页的接口', () => {
   });
 
   test('正文要是 JSON 对象，不能太大；没有的接口是 404', async () => {
-    assert.equal((await call(port, 'PATCH', '/api/config', '{"perPage":6}', { cookie, 'content-type': 'text/plain' })).status, 415);
+    assert.equal(
+      (await call(port, 'PATCH', '/api/config', '{"perPage":6}', { cookie, 'content-type': 'text/plain' })).status,
+      415,
+    );
     for (const body of ['nope', '[]', 'null']) {
       assert.equal((await call(port, 'PATCH', '/api/config', body, { cookie })).status, 400, body);
     }
-    assert.equal((await call(port, 'PATCH', '/api/config', JSON.stringify({ separator: 'x'.repeat(70_000) }), { cookie })).status, 413);
+    assert.equal(
+      (await call(port, 'PATCH', '/api/config', JSON.stringify({ separator: 'x'.repeat(70_000) }), { cookie })).status,
+      413,
+    );
     assert.equal((await call(port, 'GET', '/api/nope', undefined, { cookie })).status, 404);
     assert.equal(ts.config.get().perPage, 5);
   });
@@ -410,9 +513,20 @@ describe('挡住别的网页', () => {
 
   test('Origin 不是自己：带着 cookie 也不行，试密码也不算次数', async () => {
     // 本机别的端口和服务端“同站”，SameSite 挡不住，要靠 Origin
-    for (const origin of ['https://evil.example', `http://127.0.0.1:${port + 1}`, `http://localhost:${port}`, 'null', undefined]) {
-      assert.equal((await call(port, 'PATCH', '/api/config', { perPage: 6 }, { cookie, origin })).status, 403, String(origin));
-      for (let i = 0; i < 3; i++) assert.equal((await call(port, 'POST', '/api/session', { password: 'x' }, { origin })).status, 403);
+    for (const origin of [
+      'https://evil.example',
+      `http://127.0.0.1:${port + 1}`,
+      `http://localhost:${port}`,
+      'null',
+      undefined,
+    ]) {
+      assert.equal(
+        (await call(port, 'PATCH', '/api/config', { perPage: 6 }, { cookie, origin })).status,
+        403,
+        String(origin),
+      );
+      for (let i = 0; i < 3; i++)
+        assert.equal((await call(port, 'POST', '/api/session', { password: 'x' }, { origin })).status, 403);
     }
     assert.equal(ts.config.get().perPage, 5);
     const s = await TestSocket.login(ts.url); // 没被锁
@@ -420,7 +534,8 @@ describe('挡住别的网页', () => {
   });
 
   test('GET 看 Origin 和 Sec-Fetch-Site', async () => {
-    const get = async (headers: Record<string, string>) => (await call(port, 'GET', '/api/config', undefined, { cookie, ...headers })).status;
+    const get = async (headers: Record<string, string>) =>
+      (await call(port, 'GET', '/api/config', undefined, { cookie, ...headers })).status;
     assert.equal(await get({ 'sec-fetch-site': 'same-origin' }), 200);
     assert.equal(await get({ 'sec-fetch-site': 'same-site' }), 403);
     assert.equal(await get({ 'sec-fetch-site': 'cross-site' }), 403);
@@ -432,26 +547,52 @@ describe('挡住别的网页', () => {
     for (const path of ['/', '/web/settings.html', '/web/bar.html', '/api/config']) {
       assert.equal((await call(port, 'GET', path, undefined, { cookie, host })).status, 403, path);
     }
-    const headers = (h: string | undefined) => ({ headers: h === undefined ? {} : { host: h } }) as Parameters<typeof checkHost>[0];
-    for (const h of ['127.0.0.1', '127.0.0.1:1', 'localhost:1', 'LOCALHOST', '[::1]:1']) assert.equal(checkHost(headers(h)), null, h);
-    for (const h of [undefined, '', '127.0.0.1.evil.example', 'localhost.evil.example:1', '10.0.0.1', '[::2]:1', 'a@127.0.0.1']) {
+    const headers = (h: string | undefined) =>
+      ({ headers: h === undefined ? {} : { host: h } }) as Parameters<typeof checkHost>[0];
+    for (const h of ['127.0.0.1', '127.0.0.1:1', 'localhost:1', 'LOCALHOST', '[::1]:1'])
+      assert.equal(checkHost(headers(h)), null, h);
+    for (const h of [
+      undefined,
+      '',
+      '127.0.0.1.evil.example',
+      'localhost.evil.example:1',
+      '10.0.0.1',
+      '[::2]:1',
+      'a@127.0.0.1',
+    ]) {
       assert.notEqual(checkHost(headers(h)), null, String(h));
     }
   });
 
   test('网页连不了 WebSocket；客户端不带 Origin，照常能连', async () => {
-    const upgrade = (extra: Record<string, string>) => new Promise<number>((ok, fail) => {
-      const req = httpRequest({
-        host: '127.0.0.1', port, path: '/',
-        headers: { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13', 'sec-websocket-key': 'AAAAAAAAAAAAAAAAAAAAAA==', ...extra },
+    const upgrade = (extra: Record<string, string>) =>
+      new Promise<number>((ok, fail) => {
+        const req = httpRequest({
+          host: '127.0.0.1',
+          port,
+          path: '/',
+          headers: {
+            connection: 'Upgrade',
+            upgrade: 'websocket',
+            'sec-websocket-version': '13',
+            'sec-websocket-key': 'AAAAAAAAAAAAAAAAAAAAAA==',
+            ...extra,
+          },
+        });
+        req.on('response', (res) => {
+          res.resume();
+          ok(res.statusCode!);
+        });
+        req.on('upgrade', (_res, socket) => {
+          socket.destroy();
+          ok(101);
+        });
+        req.on('error', fail);
+        req.end();
       });
-      req.on('response', (res) => { res.resume(); ok(res.statusCode!); });
-      req.on('upgrade', (_res, socket) => { socket.destroy(); ok(101); });
-      req.on('error', fail);
-      req.end();
-    });
     assert.equal(await upgrade({}), 101);
-    for (const origin of ['https://evil.example', 'null', `http://127.0.0.1:${port}`]) assert.equal(await upgrade({ origin }), 401, origin);
+    for (const origin of ['https://evil.example', 'null', `http://127.0.0.1:${port}`])
+      assert.equal(await upgrade({ origin }), 401, origin);
     assert.equal(await upgrade({ host: 'evil.example' }), 401);
   });
 

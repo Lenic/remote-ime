@@ -1,20 +1,28 @@
 // 数字后面的标点（docs/requirements.md 第 7 节）和自动加空格（第 8 节），实现见 docs/architecture.md 2.4，2026-12-22。
 
+import type { SegmentOptions, SegmentResult, SegmentStart, Unit } from '../../src/segment/index.ts';
+
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { committedText, Segment, type SegmentOptions, type SegmentResult, type SegmentStart, type Unit } from '../../src/segment/index.ts';
+import { committedText, Segment } from '../../src/segment/index.ts';
+
 import { make as open, stateOf, type } from './fixtures.ts';
 
 /** 汉字后面直接打数字：段尾的候选关掉，数字就不会去选词（开着时先按 C-g 收起，见 tail.test.ts）。 */
-const make = (start: SegmentStart = {}, opts: Partial<SegmentOptions> = {}) => open(start, { chineseCandidates: false, ...opts });
+const make = (start: SegmentStart = {}, opts: Partial<SegmentOptions> = {}) =>
+  open(start, { chineseCandidates: false, ...opts });
 
 function committed(r: SegmentResult): string {
   if (r.type !== 'committed') throw new Error(`期望提交，实际是 ${r.type}`);
   return r.text;
 }
 /** 显示的文字（不含自动加的空格）。 */
-const shown = (seg: Segment): string => seg.state().units.map((u) => u.text).join('');
+const shown = (seg: Segment): string =>
+  seg
+    .state()
+    .units.map((u) => u.text)
+    .join('');
 const enter = (seg: Segment): string => committed(seg.op({ op: 'commit' }));
 /** 中文状态下依次打 s 再按回车上屏的文字。 */
 const typed = (s: string): string => {
@@ -169,21 +177,33 @@ describe('第 8 节 自动加空格', () => {
   });
 
   test('只有一边是汉字、已经有空格：单独的符号不加', () => {
-    for (const s of ['-你', '你-', '你-，好', '你，-好', '你 -好', '你- 好', '你 - 好', '- 你好']) assert.equal(spaced(s), s);
+    for (const s of ['-你', '你-', '你-，好', '你，-好', '你 -好', '你- 好', '你 - 好', '- 你好'])
+      assert.equal(spaced(s), s);
   });
 
   test('别的单独的符号、连着的几个符号：不加', () => {
     for (const ch of '*#%@~') assert.equal(typed(`wo${ch}ni`), `我${ch}你`);
-    for (const s of ['我--你', '我==你', '我->你', '我/你', '我_你', '这是*重点*吗', '这是**重点**吗']) assert.equal(spaced(s), s);
+    for (const s of ['我--你', '我==你', '我->你', '我/你', '我_你', '这是*重点*吗', '这是**重点**吗'])
+      assert.equal(spaced(s), s);
   });
 
-  const u = (s: string): Unit[] => Array.from(s).map((ch) => ({ kind: /\p{Script=Han}/u.test(ch) ? 'hanzi' : /[ -~]/.test(ch) ? 'en' : 'punct', text: ch }));
+  const u = (s: string): Unit[] =>
+    Array.from(s).map((ch) => ({
+      kind: /\p{Script=Han}/u.test(ch) ? 'hanzi' : /[ -~]/.test(ch) ? 'en' : 'punct',
+      text: ch,
+    }));
   const spaced = (s: string): string => committedText(u(s), true).text;
 
   test('挨着中文标点不加', () => {
     for (const p of '，。；：？！、（）【】『』《》“”‘’￥') assert.equal(spaced(`我${p}5%${p}你`), `我${p}5%${p}你`, p);
     for (const p of ['——', '……']) {
-      const units: Unit[] = [...u('我'), { kind: 'punct', text: p }, ...u('c++'), { kind: 'punct', text: p }, ...u('你')];
+      const units: Unit[] = [
+        ...u('我'),
+        { kind: 'punct', text: p },
+        ...u('c++'),
+        { kind: 'punct', text: p },
+        ...u('你'),
+      ];
       assert.equal(committedText(units, true).text, `我${p}c++${p}你`);
     }
     assert.equal(typed('wo5%,ni'), '我 5%，你');
@@ -196,8 +216,16 @@ describe('第 8 节 自动加空格', () => {
 
   test('一头是连接用的符号、括号的里面或引号：那一头不加', () => {
     const table: Record<string, string> = {
-      '价格=5元': '价格=5 元', '3~五天': '3~五天', '数量*5': '数量*5', 'and/或': 'and/或', '我&me': '我&me',
-      '文件.txt': '文件.txt', '你:ok': '你:ok', 'foo(你好)': 'foo(你好)', '用`npm`装': '用`npm`装', '他说"ok"了': '他说"ok"了',
+      '价格=5元': '价格=5 元',
+      '3~五天': '3~五天',
+      '数量*5': '数量*5',
+      'and/或': 'and/或',
+      '我&me': '我&me',
+      '文件.txt': '文件.txt',
+      '你:ok': '你:ok',
+      'foo(你好)': 'foo(你好)',
+      '用`npm`装': '用`npm`装',
+      '他说"ok"了': '他说"ok"了',
       'x=我': 'x=我',
     };
     for (const [s, want] of Object.entries(table)) assert.equal(spaced(s), want);
@@ -205,9 +233,18 @@ describe('第 8 节 自动加空格', () => {
 
   test('属于这一串的符号：照样加', () => {
     const table: Record<string, string> = {
-      '问题#1很多': '问题 #1 很多', '请@lenic看': '请 @lenic 看', '用C#写': '用 C# 写', '花了$5吗': '花了 $5 吗',
-      '我(foo)你': '我 (foo) 你', '选[1]和': '选 [1] 和', '18+的': '18+ 的',
-      '三-5天': '三 -5 天', '3-五天': '3- 五天', '温度-5度': '温度 -5 度', '涨了+5%了': '涨了 +5% 了', '参数--help很长': '参数 --help 很长',
+      '问题#1很多': '问题 #1 很多',
+      '请@lenic看': '请 @lenic 看',
+      '用C#写': '用 C# 写',
+      花了$5吗: '花了 $5 吗',
+      '我(foo)你': '我 (foo) 你',
+      '选[1]和': '选 [1] 和',
+      '18+的': '18+ 的',
+      '三-5天': '三 -5 天',
+      '3-五天': '3- 五天',
+      '温度-5度': '温度 -5 度',
+      '涨了+5%了': '涨了 +5% 了',
+      '参数--help很长': '参数 --help 很长',
     };
     for (const [s, want] of Object.entries(table)) assert.equal(spaced(s), want);
   });

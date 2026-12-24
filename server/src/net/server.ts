@@ -9,22 +9,38 @@
 // 段状态机、引擎和学习是同步的，消息一到就算完回复，所以同一个连接上的回复和请求顺序一致。
 // 日志只记连接、登录、断开，不记任何按键和上屏文字。
 
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { RawData, WebSocket } from 'ws';
 
-import { concatMap, distinctUntilChanged, map, Observable, of, share, skip, Subject, Subscription, switchMap, take, timeout } from 'rxjs';
-import { WebSocketServer, type RawData, type WebSocket } from 'ws';
+import type { Core } from '../core.ts';
+
+import type { Config, ConfigStore } from './config.ts';
+import type { HelloErrCode, HelloMsg, ServerMessage } from './protocol.ts';
+
+import { createServer } from 'node:http';
+import {
+  concatMap,
+  distinctUntilChanged,
+  map,
+  Observable,
+  of,
+  share,
+  skip,
+  Subject,
+  Subscription,
+  switchMap,
+  take,
+  timeout,
+} from 'rxjs';
+import { WebSocketServer } from 'ws';
 
 import pkg from '../../../package.json' with { type: 'json' };
-import type { Core } from '../core.ts';
+
 import { handleApi, WebSessions } from './api.ts';
 import { checkPassword, Lockout, passwordHash } from './auth.ts';
-import type { Config, ConfigStore } from './config.ts';
 import { checkHost, isLoopback } from './origin.ts';
-import {
-  MAX_MESSAGE_BYTES, parseClientMessage, PROTOCOL_VERSION, ProtocolError,
-  type HelloErrCode, type HelloMsg, type ServerMessage,
-} from './protocol.ts';
+import { MAX_MESSAGE_BYTES, parseClientMessage, PROTOCOL_VERSION, ProtocolError } from './protocol.ts';
 import { Session } from './session.ts';
 import { BAR_VERSION, serveWeb } from './web.ts';
 
@@ -86,9 +102,23 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
   const helloTimeoutMs = opts.helloTimeoutMs ?? HELLO_TIMEOUT_MS;
   const { core, config } = opts;
 
-  const sessions = new WebSessions({ password: () => passwordHash(core.store), ...(opts.now ? { now: opts.now } : {}) });
+  const sessions = new WebSessions({
+    password: () => passwordHash(core.store),
+    ...(opts.now ? { now: opts.now } : {}),
+  });
   const appChanges = new Subject<{ app: string } | { site: string }>();
-  const api = { store: core.store, config, backupDir: core.backupDir, cloud: () => core.cloud, ...(opts.now ? { now: opts.now } : {}), changed: (what: { app: string } | { site: string }) => appChanges.next(what), lockout, sessions, log, server: { name: SERVER_NAME, version: SERVER_VERSION } };
+  const api = {
+    store: core.store,
+    config,
+    backupDir: core.backupDir,
+    cloud: () => core.cloud,
+    ...(opts.now ? { now: opts.now } : {}),
+    changed: (what: { app: string } | { site: string }) => appChanges.next(what),
+    lockout,
+    sessions,
+    log,
+    server: { name: SERVER_NAME, version: SERVER_VERSION },
+  };
   const text = (res: ServerResponse, status: number, line: string) => {
     res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
     res.end(`${line}\n`);
@@ -159,48 +189,69 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
         return fail('bad_hello', err instanceof Error ? err.message : String(err), CLOSE_CODES.helloFailed, seq);
       }
       if (hello.version !== PROTOCOL_VERSION) {
-        return fail('bad_version', `协议版本不对：服务端是 ${PROTOCOL_VERSION}，客户端是 ${hello.version}`, CLOSE_CODES.helloFailed, hello.seq);
+        return fail(
+          'bad_version',
+          `协议版本不对：服务端是 ${PROTOCOL_VERSION}，客户端是 ${hello.version}`,
+          CLOSE_CODES.helloFailed,
+          hello.seq,
+        );
       }
       if (!checkPassword(core.store, hello.password)) {
         const locked = lockout.fail(source);
         log(`${who}密码错误${locked ? '，这个来源暂时锁定' : ''}`);
-        return fail(locked ? 'locked_out' : 'bad_password', locked ? '密码输错次数太多，请稍后再试' : '密码不对', CLOSE_CODES.helloFailed, hello.seq, true);
+        return fail(
+          locked ? 'locked_out' : 'bad_password',
+          locked ? '密码输错次数太多，请稍后再试' : '密码不对',
+          CLOSE_CODES.helloFailed,
+          hello.seq,
+          true,
+        );
       }
       lockout.succeed(source);
       who = `连接 #${id}（${source}，${hello.client.name}${hello.client.version ? ' ' + hello.client.version : ''}）`;
       log(`${who}已登录`);
       const session = new Session({ core, config: () => config.get(), ...(opts.now ? { now: opts.now } : {}) });
       conn.session = session;
-      send(ws, { type: 'hello.ok', seq: hello.seq, version: PROTOCOL_VERSION, server: { name: SERVER_NAME, version: SERVER_VERSION, bar: BAR_VERSION }, config: config.get() });
+      send(ws, {
+        type: 'hello.ok',
+        seq: hello.seq,
+        version: PROTOCOL_VERSION,
+        server: { name: SERVER_NAME, version: SERVER_VERSION, bar: BAR_VERSION },
+        config: config.get(),
+      });
 
       // 之后的帧按顺序交给会话
       conn.sub.add(
-        frames$.pipe(
-          concatMap((d) => {
-            if (d === null) return of(new ProtocolError('bad_message', '只收文字帧').toMessage());
-            try {
-              return of(session.handle(parseClientMessage(d.toString())));
-            } catch (err) {
-              if (err instanceof ProtocolError) return of(err.toMessage());
-              throw err;
-            }
-          }),
-        ).subscribe((reply) => send(ws, reply)),
+        frames$
+          .pipe(
+            concatMap((d) => {
+              if (d === null) return of(new ProtocolError('bad_message', '只收文字帧').toMessage());
+              try {
+                return of(session.handle(parseClientMessage(d.toString())));
+              } catch (err) {
+                if (err instanceof ProtocolError) return of(err.toMessage());
+                throw err;
+              }
+            }),
+          )
+          .subscribe((reply) => send(ws, reply)),
       );
       // 空闲超时：心跳停了就断开（客户端那边按自己的规则判定断开、自动重连）
       const idleMs = (c: Config) => c.heartbeatMs * (c.heartbeatMisses + 1);
       // 心跳的配置改了就按新的间隔重新计时，客户端收到推送也会跟着改
       conn.sub.add(
-        config.changes.pipe(
-          map(idleMs),
-          distinctUntilChanged(),
-          switchMap((ms) => frames$.pipe(timeout({ each: ms }))),
-        ).subscribe({
-          error: () => {
-            log(`${who}超过 ${idleMs(config.get()) / 1000} 秒没有消息，断开`);
-            ws.close(CLOSE_CODES.idle, 'idle');
-          },
-        }),
+        config.changes
+          .pipe(
+            map(idleMs),
+            distinctUntilChanged(),
+            switchMap((ms) => frames$.pipe(timeout({ each: ms }))),
+          )
+          .subscribe({
+            error: () => {
+              log(`${who}超过 ${idleMs(config.get()) / 1000} 秒没有消息，断开`);
+              ws.close(CLOSE_CODES.idle, 'idle');
+            },
+          }),
       );
       // 配置推送：第一份已经随 hello.ok 发过，只推之后的改动
       conn.sub.add(config.changes.pipe(skip(1)).subscribe((c) => send(ws, { type: 'config', config: c })));
@@ -233,7 +284,11 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
   await new Promise<void>((ok, reject) => {
     const port = opts.port ?? DEFAULT_PORT;
     const fail = (err: NodeJS.ErrnoException) =>
-      reject(err.code === 'EADDRINUSE' ? new Error(`端口 ${port} 已经有程序在用：多半是服务端已经在跑了；要换端口用 --port`, { cause: err }) : err);
+      reject(
+        err.code === 'EADDRINUSE'
+          ? new Error(`端口 ${port} 已经有程序在用：多半是服务端已经在跑了；要换端口用 --port`, { cause: err })
+          : err,
+      );
     http.once('error', fail);
     http.listen(port, host, () => {
       http.off('error', fail);

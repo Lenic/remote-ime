@@ -41,5 +41,8 @@ test('常用搭配大多查不到的不收', () => {
 });
 
 test('清单里只有语法模型允许和固定版本不一致', () => {
-  assert.deepEqual(WANXIANG_FILES.filter((f) => f.acceptChanged).map((f) => f.name), [GRAM_FILE]);
+  assert.deepEqual(
+    WANXIANG_FILES.filter((f) => f.acceptChanged).map((f) => f.name),
+    [GRAM_FILE],
+  );
 });

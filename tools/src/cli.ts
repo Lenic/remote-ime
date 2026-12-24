@@ -20,6 +20,7 @@ import { parseArgs } from 'node:util';
 
 import { DEFAULT_HOST, DEFAULT_PORT } from '../../server/src/net/index.ts';
 import { promptHidden } from '../../server/src/prompt.ts';
+
 import { ImeClient, QUERY_HELP } from './cli/client.ts';
 import { expandKeys, parseKeys, printable } from './cli/keys.ts';
 import { defaultLogFile, LogFile } from './cli/logfile.ts';
@@ -86,7 +87,9 @@ function openLogFile(values: Values, url: string, onError: (m: string) => void):
     onError(`日志文件开不了，不写：${err instanceof Error ? err.message : String(err)}`);
     return null;
   }
-  file.write(`==== pnpm cli 开始（进程 ${process.pid}）${url}${values.keys !== undefined ? ` --keys ${JSON.stringify(values.keys)}` : ''}`);
+  file.write(
+    `==== pnpm cli 开始（进程 ${process.pid}）${url}${values.keys !== undefined ? ` --keys ${JSON.stringify(values.keys)}` : ''}`,
+  );
   return file;
 }
 

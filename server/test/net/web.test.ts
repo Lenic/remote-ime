@@ -1,18 +1,23 @@
 // 网页（server/src/net/web.ts）和候选条的画法（server/web/bar-render.js）。
 
+import type { AddressInfo } from 'node:net';
+
+import type * as Web from '../../src/net/web.ts';
+
+import type { TestServer } from './fixtures.ts';
+
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { barHtml, escapeHtml, segmentHtml } from '../../web/bar-render.js';
 import { BAR_SKINS, BAR_VERSION, SETTINGS_PATH, WEB_FILES, WEB_PREFIX } from '../../src/net/index.ts';
-import type * as Web from '../../src/net/web.ts';
-import { startTestServer, type TestServer } from './fixtures.ts';
+import { barHtml, escapeHtml, segmentHtml } from '../../web/bar-render.js';
+
+import { startTestServer } from './fixtures.ts';
 
 describe('网页', () => {
   let ts: TestServer;
@@ -75,7 +80,13 @@ describe('网页', () => {
       else {
         assert.ok(`skins/${skin}.css` in WEB_FILES, skin);
         // 玻璃皮肤还写着叠在哪套上面
-        assert.match(bar, new RegExp(`<link rel="stylesheet" href="skins/${skin}\\.css" data-skin="${skin}"( data-glass-over="macos")?>`), skin);
+        assert.match(
+          bar,
+          new RegExp(
+            `<link rel="stylesheet" href="skins/${skin}\\.css" data-skin="${skin}"( data-glass-over="macos")?>`,
+          ),
+          skin,
+        );
       }
       assert.ok(settings.includes(`['${skin}', '`), skin);
     }
@@ -115,7 +126,18 @@ describe('网页', () => {
   });
 
   test('只提供白名单里的文件', async () => {
-    for (const p of ['/web/', '/web/settings/', '/web/settings/nope.js', '/web/skins/nope.css', '/web/vendor/package.json', '/web/README.md', '/web/bar-render.d.ts', '/web/../package.json', '/web/%2e%2e/package.json', '/web/nope.html']) {
+    for (const p of [
+      '/web/',
+      '/web/settings/',
+      '/web/settings/nope.js',
+      '/web/skins/nope.css',
+      '/web/vendor/package.json',
+      '/web/README.md',
+      '/web/bar-render.d.ts',
+      '/web/../package.json',
+      '/web/%2e%2e/package.json',
+      '/web/nope.html',
+    ]) {
       const r = await fetch(`${base}${p}`);
       // 路径里的 ../ 会被 fetch 规范化掉，变成 /package.json，那时回的是一行字，也不是文件内容
       assert.ok(r.status === 404 || !(await r.text()).includes('"name"'), p);
@@ -140,9 +162,9 @@ describe('候选条的画法', () => {
     const h = barHtml(bar(3, 1));
     assert.equal(
       h,
-      '<div class="bar horizontal"><span class="cand"><span class="n">1</span><span class="t" data-t="候0">候0</span></span>'
-        + '<span class="cand hl"><span class="n">2</span><span class="t" data-t="候1">候1</span></span>'
-        + '<span class="cand"><span class="n">3</span><span class="t" data-t="候2">候2</span></span></div>',
+      '<div class="bar horizontal"><span class="cand"><span class="n">1</span><span class="t" data-t="候0">候0</span></span>' +
+        '<span class="cand hl"><span class="n">2</span><span class="t" data-t="候1">候1</span></span>' +
+        '<span class="cand"><span class="n">3</span><span class="t" data-t="候2">候2</span></span></div>',
     );
   });
 
@@ -159,7 +181,10 @@ describe('候选条的画法', () => {
 
   test('候选里的文字转义', () => {
     assert.equal(escapeHtml(`<a href="x">&'`), '&lt;a href=&quot;x&quot;&gt;&amp;&#39;');
-    assert.match(barHtml({ items: [{ text: '<b>' }], page: 0, pages: 1, highlight: 0 }), /data-t="&lt;b&gt;">&lt;b&gt;</);
+    assert.match(
+      barHtml({ items: [{ text: '<b>' }], page: 0, pages: 1, highlight: 0 }),
+      /data-t="&lt;b&gt;">&lt;b&gt;</,
+    );
   });
 
   test('终端里的段：粗细下划线、分隔符、光标在分隔符右边', () => {
@@ -170,8 +195,8 @@ describe('候选条的画法', () => {
     });
     assert.equal(
       h,
-      '<div class="seg"><span class="lk">张</span><span class="lk">三</span><span class="ul sep">·</span>'
-        + '<span class="caret"></span><span class="ul">丰</span><span class="ul">&lt;</span></div>',
+      '<div class="seg"><span class="lk">张</span><span class="lk">三</span><span class="ul sep">·</span>' +
+        '<span class="caret"></span><span class="ul">丰</span><span class="ul">&lt;</span></div>',
     );
     assert.match(segmentHtml({ units: [{ text: '你' }], cursor: 1 }), /你<\/span><span class="caret"><\/span><\/div>$/);
     assert.equal(segmentHtml({ units: [], cursor: 0 }), '<div class="seg"><span class="caret"></span></div>');

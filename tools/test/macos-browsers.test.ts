@@ -1,11 +1,12 @@
 // macOS 客户端按域名定中英：开 GitHub 的 macOS 机器自带的浏览器，看读不读得到现在的网站
 //（clients/macos/Tests/RemoteImeAXTests）。会开浏览器、按键盘，所以只在 CI 上跑。
 
+import type { AddressInfo } from 'node:net';
+
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -37,7 +38,11 @@ describe('真的浏览器里读得到现在的网站', { skip: run ? false : '�
       writeFileSync(log, '');
       const p = spawn('swift', ['test', '--skip-build', '--filter', `BrowserPagesTests/test${name}$`], {
         cwd: pkgDir,
-        env: { ...process.env, REMOTE_IME_PAGES_PORT: String((web.address() as AddressInfo).port), REMOTE_IME_PAGES_LOG: log },
+        env: {
+          ...process.env,
+          REMOTE_IME_PAGES_PORT: String((web.address() as AddressInfo).port),
+          REMOTE_IME_PAGES_LOG: log,
+        },
       });
       // 每一步在 swift 里各有时限，加起来不到 4 分钟；这里只管整个卡死
       const timer = setTimeout(() => {

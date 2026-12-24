@@ -10,8 +10,19 @@
 // 终端里单按 Esc 和 Meta 组合都以 ESC 开头：一次送来只有一个 ESC 就当 <escape>。
 
 const CSI: Record<string, string> = {
-  A: '<up>', B: '<down>', C: '<right>', D: '<left>', H: '<home>', F: '<end>',
-  '1~': '<home>', '4~': '<end>', '7~': '<home>', '8~': '<end>', '3~': '<delete>', '5~': '<prior>', '6~': '<next>',
+  A: '<up>',
+  B: '<down>',
+  C: '<right>',
+  D: '<left>',
+  H: '<home>',
+  F: '<end>',
+  '1~': '<home>',
+  '4~': '<end>',
+  '7~': '<home>',
+  '8~': '<end>',
+  '3~': '<delete>',
+  '5~': '<prior>',
+  '6~': '<next>',
 };
 
 /** 一个字符（不带 ESC 前缀）对应的按键名。 */
@@ -89,5 +100,8 @@ const KEY_NAME = /^(SPC|RET|DEL|TAB|(C|M|S)-.+|<.+>)$/;
  * 其余的一串字符逐个按（vhsjfg 是 6 个键）。要输入空格写 SPC。
  */
 export function expandKeys(spec: string): string[] {
-  return spec.split(/\s+/).filter(Boolean).flatMap((t) => (KEY_NAME.test(t) ? [t] : Array.from(t)));
+  return spec
+    .split(/\s+/)
+    .filter(Boolean)
+    .flatMap((t) => (KEY_NAME.test(t) ? [t] : Array.from(t)));
 }

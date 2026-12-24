@@ -1,10 +1,20 @@
 // 命令行模拟客户端的日志排版（tools/src/cli/log.ts）。
 
+import type { SegmentState } from '../../../server/src/segment/index.ts';
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { SegmentState } from '../../../server/src/segment/index.ts';
-import { candLine, compact, contextNote, formatResult, lockGroups, segLine, stateLine, unitDetail } from '../../src/cli/log.ts';
+import {
+  candLine,
+  compact,
+  contextNote,
+  formatResult,
+  lockGroups,
+  segLine,
+  stateLine,
+  unitDetail,
+} from '../../src/cli/log.ts';
 
 const state: SegmentState = {
   units: [
@@ -16,7 +26,15 @@ const state: SegmentState = {
   ],
   cursor: 3,
   lang: 'zh',
-  candidates: { items: [{ text: '天', kind: 'longest' }, { text: '田', kind: 'char' }], page: 0, pages: 3, highlight: 1 },
+  candidates: {
+    items: [
+      { text: '天', kind: 'longest' },
+      { text: '田', kind: 'char' },
+    ],
+    page: 0,
+    pages: 3,
+    highlight: 1,
+  },
   text: '张三丰天q',
 };
 
@@ -24,7 +42,14 @@ test('段一行：同一次锁定的字括在一起，光标在分隔符右边',
   assert.equal(segLine(state), '[张三]·[丰]·|天q');
   assert.equal(segLine({ ...state, cursor: 5, lang: 'en' }), '[张三]·[丰]·天q|  (英)');
   // 两个锁定词挨着、中间没有分隔符时也分开括
-  const two: SegmentState = { ...state, units: [{ kind: 'hanzi', text: '我', lockId: 1, lockStart: true }, { kind: 'hanzi', text: '们', lockId: 2, lockStart: true }], cursor: 2 };
+  const two: SegmentState = {
+    ...state,
+    units: [
+      { kind: 'hanzi', text: '我', lockId: 1, lockStart: true },
+      { kind: 'hanzi', text: '们', lockId: 2, lockStart: true },
+    ],
+    cursor: 2,
+  };
   assert.equal(segLine(two), '[我][们]|');
 });
 
@@ -44,8 +69,17 @@ test('上下文：只显示最后 10 个字，读不到时写 lastCommit', () =>
 });
 
 test('单元详情、锁定词按先后', () => {
-  assert.deepEqual(state.units.map(unitDetail), ['张(vh,锁2首)', '三(sj,锁2)', '·丰(fg,锁1首,改过)', '·天(tm)', 'q(pending)']);
-  assert.deepEqual(lockGroups(state), [{ id: 1, text: '丰', edited: true }, { id: 2, text: '张三', edited: false }]);
+  assert.deepEqual(state.units.map(unitDetail), [
+    '张(vh,锁2首)',
+    '三(sj,锁2)',
+    '·丰(fg,锁1首,改过)',
+    '·天(tm)',
+    'q(pending)',
+  ]);
+  assert.deepEqual(lockGroups(state), [
+    { id: 1, text: '丰', edited: true },
+    { id: 2, text: '张三', edited: false },
+  ]);
 });
 
 test('查询结果：对象一项一行，值压成一行', () => {

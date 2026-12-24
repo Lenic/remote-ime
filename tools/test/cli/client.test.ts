@@ -1,10 +1,12 @@
 // 命令行模拟客户端连真的服务端（小词库）：打一段、选候选、提交；连按两次 C-g 取消；M-j；
 // 上屏后退格撤回学习；断线时 Enter 按副本上屏；服务端重启后 seg.resume 接着编辑。
 
+import type { ImeServer } from '../../../server/src/net/index.ts';
+
 import assert from 'node:assert/strict';
 import { after, describe, test } from 'node:test';
 
-import { startServer, type ImeServer } from '../../../server/src/net/index.ts';
+import { startServer } from '../../../server/src/net/index.ts';
 import { openTestCore, PASSWORD, until } from '../../../server/test/net/fixtures.ts';
 import { BAR_GRACE_MS, ImeClient } from '../../src/cli/client.ts';
 import { segmentText } from '../../src/cli/render.ts';
@@ -243,7 +245,7 @@ describe('命令行模拟客户端', () => {
     const twice = async (gap: number, delay: number) => {
       await press(c, ...keys('wo'));
       const priv = c as unknown as { pending: unknown; drain(): void };
-      const slow = priv.pending = { seq: -1, at: now, key: true, label: '慢' };
+      const slow = (priv.pending = { seq: -1, at: now, key: true, label: '慢' });
       c.key('C-g');
       now += gap;
       c.key('C-g');
@@ -509,7 +511,10 @@ describe('命令行模拟客户端', () => {
     const c = await connected();
     try {
       await press(c, '`', ...keys('git'));
-      assert.deepEqual(c.seg!.state.candidates!.items.map((i) => i.text), ['GitHub', 'GitLab', 'GitHub Actions']);
+      assert.deepEqual(
+        c.seg!.state.candidates!.items.map((i) => i.text),
+        ['GitHub', 'GitLab', 'GitHub Actions'],
+      );
       c.query('cand');
       assert.match(c.logs.at(-1)!, /没有高亮/);
       await press(c, ' ', ...keys('git'));
@@ -555,7 +560,11 @@ describe('命令行模拟客户端', () => {
     try {
       await press(c, ...keys('tmqi'));
       // 模拟按键超时：在等回复时又按了回车，然后判定断开
-      const priv = c as unknown as { queue: { name: string; at: number }[]; pending: unknown; goOffline(why: string): void };
+      const priv = c as unknown as {
+        queue: { name: string; at: number }[];
+        pending: unknown;
+        goOffline(why: string): void;
+      };
       priv.pending = { seq: 999, at: 0, key: true, label: 'x' };
       priv.queue.push({ name: 'RET', at: 0 });
       priv.goOffline('测试');
@@ -622,8 +631,14 @@ describe('命令行模拟客户端', () => {
       await logged(c, new RegExp(`前台应用 ${a.replace(/\./g, '\\.')} → 进入时中文`));
       const web = `http://127.0.0.1:${server.port}`;
       const post = (method: string, path: string, body: object, headers = {}) =>
-        fetch(web + path, { method, headers: { origin: web, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
-      const cookie = (await post('POST', '/api/session', { password: PASSWORD })).headers.getSetCookie()[0]!.split(';')[0]!;
+        fetch(web + path, {
+          method,
+          headers: { origin: web, 'content-type': 'application/json', ...headers },
+          body: JSON.stringify(body),
+        });
+      const cookie = (await post('POST', '/api/session', { password: PASSWORD })).headers
+        .getSetCookie()[0]!
+        .split(';')[0]!;
       assert.equal((await post('PATCH', '/api/apps', { id: a, mode: 'en' }, { cookie })).status, 200);
       await until(() => c.mode === 'en'); // 设置页改了前台应用的设置：马上跟着变
       await logged(c, /设置页改了 .* → 现在英文/);
@@ -697,7 +712,10 @@ describe('命令行模拟客户端', () => {
       c.query('nope');
       await until(() => c.idle);
       const out = c.logs.slice(from).join('\n');
-      assert.match(out, /\? seg\n {2}s\d+ 中文 光标在第 2 个单元前 {2}显示「你好我」\n {2}你\(ni,锁1首\) 好\(hk,锁1\) ·我\(wo\)/);
+      assert.match(
+        out,
+        /\? seg\n {2}s\d+ 中文 光标在第 2 个单元前 {2}显示「你好我」\n {2}你\(ni,锁1首\) 好\(hk,锁1\) ·我\(wo\)/,
+      );
       assert.match(out, /\? locks\n {2}锁1「你好」/);
       assert.match(out, /\? cand\n {2}候选 1\/\d+: \*1\.我/);
       assert.match(out, /\? ctx\n {2}光标前没有字/);
@@ -709,7 +727,10 @@ describe('命令行模拟客户端', () => {
       await press(c, 'RET');
       c.query('learned');
       await until(() => c.idle);
-      assert.match(c.logs.slice(-6).join('\n'), /\? learned\n {2}segId: s\d+\n {2}length: 3\n {2}deleted: 0\n {2}changes: \{kind=word/);
+      assert.match(
+        c.logs.slice(-6).join('\n'),
+        /\? learned\n {2}segId: s\d+\n {2}length: 3\n {2}deleted: 0\n {2}changes: \{kind=word/,
+      );
     } finally {
       c.stop();
     }

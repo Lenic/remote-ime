@@ -18,9 +18,22 @@
 // 全部是普通的同步函数，不用 RxJS；连接层（第 6 个 PR）把协议消息转成这里的 key / op。
 
 import type { Candidate, SentenceDecoder } from '../engine/decoder.ts';
+
 import { paginate, wordsPerPage, DEFAULT_PER_PAGE } from '../engine/pages.ts';
 import { splitKeys, takesSemicolon } from '../engine/shuangpin.ts';
-import { convertSymbol, DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isHalfWidthSymbol, isPunctKey, NUMBER_PUNCT, spaceAfterSymbol, spaceAroundSymbol, spaceBeforeSymbol } from './punct.ts';
+
+import {
+  convertSymbol,
+  DEFAULT_END_PUNCT,
+  fullWidth,
+  hasUnclosed,
+  isHalfWidthSymbol,
+  isPunctKey,
+  NUMBER_PUNCT,
+  spaceAfterSymbol,
+  spaceAroundSymbol,
+  spaceBeforeSymbol,
+} from './punct.ts';
 
 export type Lang = 'zh' | 'en';
 
@@ -83,13 +96,25 @@ export type SegmentResult =
 
 /** 段内操作，对应需求 5.2 的按键（docs/architecture.md 第 3 节 seg.op）。 */
 export type SegmentOp =
-  | { op: 'right' } | { op: 'left' } | { op: 'wordLeft' } | { op: 'start' } | { op: 'end' }
-  | { op: 'candNext' } | { op: 'candPrev' } | { op: 'pageNext' } | { op: 'pagePrev' }
+  | { op: 'right' }
+  | { op: 'left' }
+  | { op: 'wordLeft' }
+  | { op: 'start' }
+  | { op: 'end' }
+  | { op: 'candNext' }
+  | { op: 'candPrev' }
+  | { op: 'pageNext' }
+  | { op: 'pagePrev' }
   | { op: 'space' }
   /** 选当前页第 index 个候选，从 1 开始（数字键） */
   | { op: 'pick'; index: number }
-  | { op: 'deleteLeft' } | { op: 'deleteRight' } | { op: 'deleteWord' }
-  | { op: 'undoLock' } | { op: 'cancel' } | { op: 'commit' } | { op: 'toggleLang' };
+  | { op: 'deleteLeft' }
+  | { op: 'deleteRight' }
+  | { op: 'deleteWord' }
+  | { op: 'undoLock' }
+  | { op: 'cancel' }
+  | { op: 'commit' }
+  | { op: 'toggleLang' };
 
 export type SegmentOpName = SegmentOp['op'];
 
@@ -176,15 +201,24 @@ interface Syl {
   lockId?: number;
   edited?: boolean;
 }
-interface Pending { kind: 'pending'; key: string }
+interface Pending {
+  kind: 'pending';
+  key: string;
+}
 interface En {
   kind: 'en';
   ch: string;
   /** 中文状态下打的逗号、冒号，现在两边都是数字所以是半角；两边不都是数字时变回全角（fixNumberPunct） */
   number?: true;
 }
-interface Punct { kind: 'punct'; ch: string }
-interface Emoji { kind: 'emoji'; text: string }
+interface Punct {
+  kind: 'punct';
+  ch: string;
+}
+interface Emoji {
+  kind: 'emoji';
+  text: string;
+}
 type Item = Syl | Pending | En | Punct | Emoji;
 
 /** 一次选择锁定：撤销时用来恢复选之前的样子。 */
@@ -347,7 +381,8 @@ export class Segment {
           if (!u.keys || u.keys.length !== 2) throw new RangeError(`音节单元的 keys 应是两个键：${JSON.stringify(u)}`);
           const syl: Syl = { kind: 'syl', pair: u.keys };
           if (u.lockId !== undefined) {
-            if (u.kind !== 'hanzi' || Array.from(u.text).length !== 1) throw new RangeError(`锁定的单元应是一个汉字：${JSON.stringify(u)}`);
+            if (u.kind !== 'hanzi' || Array.from(u.text).length !== 1)
+              throw new RangeError(`锁定的单元应是一个汉字：${JSON.stringify(u)}`);
             syl.fixed = u.text;
             syl.lockId = u.lockId;
             if (u.edited) syl.edited = true;
@@ -373,7 +408,8 @@ export class Segment {
           throw new RangeError(`不认识的单元：${JSON.stringify(u)}`);
       }
     }
-    if (!Number.isInteger(r.cursor) || r.cursor < 0 || r.cursor > seg.items.length) throw new RangeError(`光标 ${r.cursor} 超出 0..${seg.items.length}`);
+    if (!Number.isInteger(r.cursor) || r.cursor < 0 || r.cursor > seg.items.length)
+      throw new RangeError(`光标 ${r.cursor} 超出 0..${seg.items.length}`);
     seg.cursor = r.cursor;
     for (const id of [...ids].sort((a, b) => a - b)) seg.records.push({ id, displaced: new Map() });
     seg.nextLockId = Math.max(0, ...ids) + 1;
@@ -426,7 +462,8 @@ export class Segment {
     if (/^[\p{Cc}]$/u.test(ch)) return this.result(); // Tab、回车等控制字符不起作用（回车是 commit 操作）
     // 看得见候选时数字就是选候选，不管现在是中文还是英文；边打边出的候选没有这么多个时照常输入
     const bar = /^[0-9]$/.test(ch) ? this.bar() : null;
-    if (bar && !this.waiting(bar, unseen) && (bar.kind === 'mid' || bar.pages[this.page]![Number(ch) - 1])) return this.pick(Number(ch));
+    if (bar && !this.waiting(bar, unseen) && (bar.kind === 'mid' || bar.pages[this.page]![Number(ch) - 1]))
+      return this.pick(Number(ch));
     if (this.lang === 'en') {
       this.typingEn = true;
       this.insert({ kind: 'en', ch });
@@ -706,7 +743,7 @@ export class Segment {
     while (start > 0 && codeKey(this.items[start - 1]!) !== null) start--;
     const run = this.items.slice(start, this.cursor).map((it) => codeKey(it)!);
     let from = 0;
-    for (let i = 0; i < run.length; ) {
+    for (let i = 0; i < run.length;) {
       if (run[i] === ';') from = ++i;
       else if (run[i + 1] === ';' && !takesSemicolon(run[i]!)) from = i += 2;
       else i += 2;
@@ -758,7 +795,7 @@ export class Segment {
     const word: ([number, number] | undefined)[] = new Array(n).fill(undefined);
     const runs: Run[] = [];
     let before = this.context;
-    for (let i = 0; i < n; ) {
+    for (let i = 0; i < n;) {
       const it = this.items[i]!;
       if (it.kind !== 'syl') {
         text[i] = it.kind === 'pending' ? it.key : it.kind === 'emoji' ? it.text : it.ch;
@@ -808,7 +845,7 @@ export class Segment {
     }
     // 锁定段：同一个 lockId 的连续几个固定字是一段
     const spans: { start: number; end: number; text: string }[] = [];
-    for (let k = 0; k < syls.length; ) {
+    for (let k = 0; k < syls.length;) {
       const id = syls[k]!.lockId;
       if (syls[k]!.fixed === undefined || id === undefined) {
         k++;
@@ -897,7 +934,8 @@ export class Segment {
       for (const text of emoji(word)) if (!out.has(text)) out.set(text, { text, kind: 'emoji', start, end });
     };
     const shown = (start: number, end: number) => {
-      if (end - start > 1 || (L.word[start]![0] === start && L.word[start]![1] === end)) add(L.text.slice(start, end).join(''), start, end);
+      if (end - start > 1 || (L.word[start]![0] === start && L.word[start]![1] === end))
+        add(L.text.slice(start, end).join(''), start, end);
     };
     const at = this.cursor;
     if (at >= run.end) {
@@ -908,9 +946,15 @@ export class Segment {
       for (let e = run.end; e > at; e--) shown(at, e);
     }
     const from = (c: Candidate) => add(c.text, run.start + c.start, run.start + c.end);
-    found.filter((c) => c.kind === 'word' || c.kind === 'longest').slice(0, EMOJI_SOURCES).forEach(from);
+    found
+      .filter((c) => c.kind === 'word' || c.kind === 'longest')
+      .slice(0, EMOJI_SOURCES)
+      .forEach(from);
     const first = out.size > 0;
-    found.filter((c) => c.kind === 'char').slice(0, EMOJI_SOURCES).forEach(from);
+    found
+      .filter((c) => c.kind === 'char')
+      .slice(0, EMOJI_SOURCES)
+      .forEach(from);
     return first ? [...out.values()] : [undefined, ...out.values()];
   }
 
@@ -953,7 +997,7 @@ export class Segment {
     };
     const wordAt = chars.lastIndexOf(' ') + 1;
     const starts: number[] = [];
-    for (let p = wordAt; starts.length < 2 && p >= 2 && chars[p - 2] !== ' '; ) {
+    for (let p = wordAt; starts.length < 2 && p >= 2 && chars[p - 2] !== ' ';) {
       p = chars.lastIndexOf(' ', p - 2) + 1;
       if (skipOpen(p) >= wordAt) break; // 前面那串只有符号（-- g），不是词
       starts.unshift(skipOpen(p));
@@ -1083,7 +1127,12 @@ export class Segment {
     const id = this.nextLockId++;
     const rec: LockRecord = { id, displaced: new Map(), cursorItem: this.items[this.cursor] ?? null };
     if (cand.rest) {
-      const added = cand.rest.map((pair, i): Syl => ({ kind: 'syl', pair, fixed: chars[chars.length - cand.rest!.length + i]!, lockId: id }));
+      const added = cand.rest.map((pair, i): Syl => ({
+        kind: 'syl',
+        pair,
+        fixed: chars[chars.length - cand.rest!.length + i]!,
+        lockId: id,
+      }));
       this.items.splice(run.end, this.items.length - run.end, ...added);
       rec.guessed = { added, pending: tail.pending };
     }
@@ -1305,7 +1354,10 @@ function autoSpaces(units: readonly Unit[]): Set<number> {
     let end = i + 1;
     while (inRun(units[end])) end++;
     if (units.slice(i, end).some((u) => ALNUM.test(u.text))) {
-      const run = units.slice(i, end).map((u) => u.text).join('');
+      const run = units
+        .slice(i, end)
+        .map((u) => u.text)
+        .join('');
       if (isHan(units[i - 1]) && (ALNUM.test(run[0]!) || spaceBeforeSymbol(run))) at.add(i);
       if (isHan(units[end]) && (ALNUM.test(run.at(-1)!) || spaceAfterSymbol(run))) at.add(end);
     } else if (end === i + 1 && spaceAroundSymbol(units[i]!.text) && isHan(units[i - 1]) && isHan(units[end])) {

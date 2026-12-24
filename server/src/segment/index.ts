@@ -7,8 +7,22 @@
 //   seg.op({ op: 'commit' });            // { type: 'committed', text: '我', units: [...] }
 
 export {
-  committedText, DEFAULT_SEGMENT_OPTIONS, Segment, SegmentClosedError,
-  type CandidateBar, type DeletedWord, type Lang, type SegmentDeps, type SegmentOp, type SegmentOpName,
-  type SegmentOptions, type SegmentResult, type SegmentResume, type SegmentStart, type SegmentState, type Unit, type UnitKind,
+  committedText,
+  DEFAULT_SEGMENT_OPTIONS,
+  Segment,
+  SegmentClosedError,
+  type CandidateBar,
+  type DeletedWord,
+  type Lang,
+  type SegmentDeps,
+  type SegmentOp,
+  type SegmentOpName,
+  type SegmentOptions,
+  type SegmentResult,
+  type SegmentResume,
+  type SegmentStart,
+  type SegmentState,
+  type Unit,
+  type UnitKind,
 } from './segment.ts';
 export { DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isPunctKey, PAIRS } from './punct.ts';

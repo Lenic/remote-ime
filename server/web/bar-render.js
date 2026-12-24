@@ -6,7 +6,10 @@
 
 /** @param {string} t */
 export function escapeHtml(t) {
-  return String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c);
+  return String(t).replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c,
+  );
 }
 
 /**
@@ -18,7 +21,10 @@ export function escapeHtml(t) {
  */
 export function barHtml(bar, orientation = 'horizontal') {
   const items = bar.items
-    .map((it, i) => `<span class="cand${i === bar.highlight ? ' hl' : ''}"><span class="n">${i + 1}</span><span class="t" data-t="${escapeHtml(it.text)}">${escapeHtml(it.text)}</span></span>`)
+    .map(
+      (it, i) =>
+        `<span class="cand${i === bar.highlight ? ' hl' : ''}"><span class="n">${i + 1}</span><span class="t" data-t="${escapeHtml(it.text)}">${escapeHtml(it.text)}</span></span>`,
+    )
     .join('');
   const pager = bar.pages > 1 ? `<span class="page">${bar.page + 1}/${bar.pages}</span>` : '';
   const dir = orientation === 'vertical' ? 'vertical' : 'horizontal';
