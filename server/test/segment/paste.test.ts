@@ -109,7 +109,8 @@ describe('粘贴', () => {
     s.op({ op: 'left' });
     assert.equal(view(s), '我·喜|欢');
     s.paste('X');
-    assert.equal(view(s), '我·喜X|欢');
+    // 左边只剩“我xi”，正好是系统词“我系”
+    assert.equal(view(s), '我系X|欢');
     s.op({ op: 'deleteLeft' });
     assert.equal(view(s), '我·喜|欢');
   });
@@ -146,11 +147,11 @@ describe('粘贴', () => {
     s.op({ op: 'start' });
     assert.equal(cands(s)![0], '你');
     s.key(' ');
-    assert.equal(view(s), '[你]|foo喜·欢');
+    assert.equal(view(s), '[你]|foo喜欢');
     // 光标右边是这一块：没有候选，空格跳过它
     assert.equal(cands(s), null);
     s.key(' ');
-    assert.equal(view(s), '[你]foo|喜·欢');
+    assert.equal(view(s), '[你]foo|喜欢');
   });
 
   test('粘进来的汉字当右边的字的上下文，里面的标点英文不算', () => {

@@ -7,6 +7,8 @@
 //   词库有用户学到的词间搭配时（Lexicon.pairBonus），再加上“前一个词之后是这个词”的加分。
 // - 增量：位置 p 的结果只依赖 p 之前的编码，所以段尾加键只算新位置，中间改动从改动处往右重算。
 //   句尾分数只在最后单独算，不写进缓存，这样加键时前面的结果不用重算。
+// - 整段正好是词库里的一个词时直接用它：librime 造句时不用“一个词盖住整串”的边，那边整串是词时另有短语候选，
+//   我们没有，照搬的话单独打一个词只能靠短词和单字拼。
 // - 锁定：一段 [start, end) 固定成某段文字，搜索里经过这段的边只能是它本身，所以重新转换时锁定的字不变。
 //   引擎只管“哪些位置固定成什么字”，锁定词的分组、锁定顺序和撤销由段状态机管。
 // - 不合法的两键（比如 fq）找不到任何字：这个音节原样显示两个字母，不参与语法打分，也不当上下文。
@@ -22,14 +24,9 @@ export interface DecoderOptions {
   maxHomophones: number;
   /** 每个位置往后扩展时取分数最高的几条，默认 7（第 0 步：3 条和 7 条只差 2 句，16 条和 7 条一样） */
   beam: number;
-  /**
-   * 整句也允许用“一个词盖住整串”这条边。librime 造句时不用这条边（整串是词时另有短语候选），
-   * 默认照 librime 关掉；第 0 步的 79.42% 是关掉时量的。
-   */
-  wholeWordEdge: boolean;
 }
 
-export const DEFAULT_DECODER_OPTIONS: Readonly<DecoderOptions> = { maxHomophones: 8, beam: 7, wholeWordEdge: false };
+export const DEFAULT_DECODER_OPTIONS: Readonly<DecoderOptions> = { maxHomophones: 8, beam: 7 };
 
 /** 候选要能翻到词库里的每个字、每个同音词，查词时不限个数（一个音最多八百多个字）。 */
 const ALL_ENTRIES = 1_000_000;
@@ -301,8 +298,8 @@ export class SentenceDecoder {
 
   /**
    * 到位置 j 的各条部分句子，按最后一个词各留最好的一条。
-   * tops(i) 给出位置 i 的前 beam 条；skipFrom 是不用的起点（整句时去掉“一个词盖住整串”），
-   * 但用户自造词例外：整段正好是一个自造词时直接用它（设计选择，比如只打一个人名）。
+   * tops(i) 给出位置 i 的前 beam 条；从 wholeFrom 起的词盖住整段，其中有用户自造词时只看自造词
+   * （设计选择：你改字造出来的人名，单独打时不该又变回同音的常用词）。
    */
   private stateAt(
     j: number,
@@ -311,7 +308,7 @@ export class SentenceDecoder {
     preceding: string,
     rear: boolean,
     spans: readonly Lock[],
-    skipFrom = -1,
+    wholeFrom = -1,
   ): State {
     const st: State = new Map();
     const lo = Math.max(from, j - this.lexicon.maxSyllables);
@@ -330,7 +327,7 @@ export class SentenceDecoder {
         continue;
       }
       let entries = this.edges(i, j, spans);
-      if (i === skipFrom) entries = entries.filter((e) => e.made);
+      if (i === wholeFrom && entries.some((e) => e.made)) entries = entries.filter((e) => e.made);
       if (entries.length === 0) continue;
       for (const line of lines) {
         const ctx = this.contextOf(line, preceding);
@@ -384,9 +381,7 @@ export class SentenceDecoder {
     if (n === 0) return { text: '', units: [], words: [], weight: 0 };
     this.ensureStates();
     const tops: Tops = (i) => this.tops[i] ?? null;
-    const skip = n >= 2 && !this.opts.wholeWordEdge ? 0 : -1;
-    let fin = this.stateAt(n, 0, tops, this.preceding, true, this.spans, skip);
-    if (fin.size === 0 && skip >= 0) fin = this.stateAt(n, 0, tops, this.preceding, true, this.spans);
+    const fin = this.stateAt(n, 0, tops, this.preceding, true, this.spans, 0);
     let best: Line | null = null;
     for (const l of fin.values()) if (!best || l.weight > best.weight) best = l;
     return SentenceDecoder.toDecoded(best);

@@ -210,7 +210,7 @@ describe('第 8 节 段里切换中英时转换字母', () => {
     seg.op({ op: 'left' });
     seg.op({ op: 'left' });
     toggle(seg);
-    assert.equal(view(seg), '你·好|wo'); // 整串正好是一个系统词时拆开（架构 4.2）
+    assert.equal(view(seg), '你好|wo');
   });
 
   test('有大写字母的当英文单词，不转换', () => {
@@ -326,7 +326,7 @@ describe('第 8 节 段里切换中英时转换字母', () => {
     toggle(b);
     toggle(b);
     assert.equal(type(b, 'i').type, 'state');
-    assert.equal(b.state().text, '我喜');
+    assert.equal(b.state().text, '我系');
   });
 
   test('转换的结果和在中文状态下打同样的键一样', () => {

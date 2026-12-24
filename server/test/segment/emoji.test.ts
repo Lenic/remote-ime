@@ -121,11 +121,11 @@ describe('出在哪', () => {
   });
 });
 
-test('整段只有这一个词、照 librime 拆成单字显示时（架构 4.2），候选里的词照样带出它的 emoji', () => {
+test('整段只有这一个词时直接显示它（架构 4.2），带出它的 emoji，同音词的排在后面', () => {
   const s = seg('kafz');
-  assert.equal(view(s), '卡·费|');
-  assert.ok(cands(s)!.includes('咖啡'));
-  assert.deepEqual(emojiOfPages(s), ['🧾']);
+  assert.equal(view(s), '咖啡|');
+  assert.ok(cands(s)!.includes('卡费'));
+  assert.deepEqual(emojiOfPages(s), ['☕', '🧾']);
 });
 
 describe('选 emoji', () => {
