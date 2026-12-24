@@ -45,22 +45,21 @@ public enum Clip {
     }
 }
 
-/// macOS 15.4 起，应用自己去读剪贴板要用户允许（“从其他 App 粘贴”，Paste from Other Apps）。没有提前申请的接口：
-/// 第一次读的时候系统弹窗问，问过以后才出现在系统设置的列表里，在那里能改成一直允许。
+/// macOS 15.4 起有了剪贴板权限（“从其他 App 粘贴”，Paste from Other Apps），但到 27.2.1 多半还没启用。
+/// 没有提前申请的接口：系统要问的话，第一次读的时候弹窗，问过以后才出现在系统设置的列表里，在那里能改成一直允许。
 public enum ClipboardAccess: Equatable, Sendable {
-    /// 系统还没问过（苹果的 .default）
+    /// 系统还没问过（苹果的 .default）；会不会问看不出来，所以菜单里不提
     case notAsked
     /// 每次读都问
     case ask
     case allowed, denied
 
-    /// 输入法菜单里写的一行；一直允许时不写。
+    /// 输入法菜单里写的一行，只在系统问过、以后还会拦的时候写。
     public var menuLine: String? {
         switch self {
-        case .notAsked: return "读剪贴板：系统还没问过，第一次在段里粘贴时可能会问"
         case .ask: return "读剪贴板：每次都会问；在系统设置里改成允许就不问了"
         case .denied: return "读剪贴板：没有权限，段里不能粘贴"
-        case .allowed: return nil
+        case .notAsked, .allowed: return nil
         }
     }
 
