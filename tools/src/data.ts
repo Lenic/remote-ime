@@ -101,6 +101,9 @@ async function main(): Promise<void> {
         `  英文：读入 ${stats.englishLines} 行，去重后 ${stats.english} 个\n` +
         `  emoji：${stats.emoji} 个词有 emoji`,
     );
+    if (stats.lostChars.length > 0) {
+      console.log(`注意：这些字在词表里，但读音都不是正常的拼音，打不出来：${stats.lostChars.join('')}`);
+    }
   }
 }
 

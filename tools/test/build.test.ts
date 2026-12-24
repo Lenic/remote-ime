@@ -59,17 +59,31 @@ test('没写词频的当 0', () => {
 });
 
 test('音节不合法或和字数对不上的跳过，字数对得上的照收', () => {
-  // 嗯 ǹg、卡拉OK kǎ lā o k 跳过
+  // 呣 ḿ、卡拉OK kǎ lā o k 跳过
   assert.equal(stats.zhSkipped, 2);
-  assert.deepEqual(words('ng'), []);
+  assert.deepEqual(words('m'), []);
   assert.deepEqual(words('a gu'), [{ text: 'A股', freq: 400 }]);
-  assert.equal(stats.zhLines, 20);
-  assert.equal(stats.words, 16);
+  assert.equal(stats.zhLines, 24);
+  assert.equal(stats.words, 19);
+});
+
+test('嗯的 n、ng 两种读音都记成 en，词里的也一样', () => {
+  assert.deepEqual(words('en'), [
+    { text: '嗯', freq: 800 },
+    { text: '恩', freq: 300 },
+  ]);
+  assert.deepEqual(words('en en'), [{ text: '嗯嗯', freq: 1400 }]);
+  assert.deepEqual(words('ng'), []);
+  assert.deepEqual(words('n'), []);
+});
+
+test('一个读音都没收进来的单字列出来，免得又有常用字打不出来却没人知道', () => {
+  assert.deepEqual(stats.lostChars, ['呣']);
 });
 
 test('音节表是词库里出现过的音节', () => {
   const sylls = (db.prepare('SELECT pinyin FROM syllable ORDER BY pinyin').all() as { pinyin: string }[]).map((r) => r.pinyin);
-  assert.deepEqual(sylls, ['a', 'feng', 'fen', 'gu', 'ju', 'lo', 'lv', 'lve', 'san', 'se', 'zhang'].sort());
+  assert.deepEqual(sylls, ['a', 'en', 'feng', 'fen', 'gu', 'ju', 'lo', 'lv', 'lve', 'san', 'se', 'zhang'].sort());
   assert.equal(stats.syllables, sylls.length);
 });
 
@@ -101,7 +115,7 @@ test('meta 记下表结构版本、来源和条数', () => {
   assert.equal(meta.gram_file, 'wanxiang/test/x.gram');
   assert.equal(meta.zh_tables, 'zi,jichu,mingren');
   assert.equal(meta.en_table, 'en');
-  assert.equal(meta.word_count, '16');
+  assert.equal(meta.word_count, '19');
   assert.equal(meta.english_count, '7');
   assert.equal(meta.emoji_count, '7');
   // 最长的词有几个音节：和 word 表里的一致
@@ -123,7 +137,7 @@ test('建好后不留 .part 文件', () => {
 test('重建覆盖旧库', () => {
   writeFileSync(join(tmp, 'again.db'), 'not a database');
   const again = build('again.db');
-  assert.equal(again.stats.words, 16);
+  assert.equal(again.stats.words, 19);
   again.db.close();
 });
 
