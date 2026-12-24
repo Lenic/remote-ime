@@ -67,14 +67,14 @@ describe('命令行模拟客户端', () => {
     const c = await connected();
     try {
       await press(c, ...keys('vhsjfg'));
-      assert.equal(view(c), '张三·风|'); // 整段正好是一个系统词时照 librime 拆开（架构 4.2）
+      assert.equal(view(c), '张三风|');
       const bar = () => c.seg?.state.candidates ?? null;
       assert.equal(bar()!.highlight, -1); // 段尾边打边出的，默认不高亮
-      await press(c, 'M-b');
+      await press(c, '<left>');
       const k = bar()!.items.findIndex((x) => x.text === '丰');
       assert.ok(k >= 0);
       await press(c, String(k + 1));
-      assert.equal(view(c), '张三·[丰]|');
+      assert.equal(view(c), '[张][三][丰]|');
       await press(c, 'RET');
       assert.equal(c.seg, null);
       assert.equal(c.doc, '张三丰');
@@ -470,12 +470,12 @@ describe('命令行模拟客户端', () => {
     const c = await connected();
     try {
       await press(c, ...keys('tmqiv'));
-      assert.equal(view(c), '天·气v|');
+      assert.equal(view(c), '天气v|');
       const port = server.port;
       await server.close();
       await until(() => c.link === 'offline');
       await press(c, 'C-a'); // 断线时别的键不起作用
-      assert.equal(view(c), '天·气v|');
+      assert.equal(view(c), '天气v|');
       await press(c, 'RET');
       assert.equal(c.doc, '天气v');
       assert.equal(c.seg, null);
@@ -520,7 +520,7 @@ describe('命令行模拟客户端', () => {
       await press(c, 'C-\\', ...keys('abcd'), 'C-\\', '<left>', '<left>');
       assert.equal(c.docCursor, 2);
       await press(c, ...keys('nihk'));
-      assert.equal(view(c), '你·好|'); // 整段正好是一个系统词时拆开（架构 4.2）
+      assert.equal(view(c), '你好|');
       assert.equal(sent.find((m) => m.type === 'seg.start')!.context, 'ab');
       await press(c, 'RET');
       assert.equal(c.doc, 'ab你好cd');
@@ -563,7 +563,7 @@ describe('命令行模拟客户端', () => {
     const c = await connected();
     try {
       await press(c, 'C-\\', ...keys(';nihk  '), 'M-j');
-      assert.equal(view(c), '；你·好|'); // 整段正好是一个系统词时拆开（架构 4.2）
+      assert.equal(view(c), '；你好|');
       await press(c, 'RET');
       assert.equal(c.doc, '；你好');
       await press(c, ...keys(' Hello'), 'M-j');
@@ -585,7 +585,7 @@ describe('命令行模拟客户端', () => {
     const c = await connected();
     try {
       await press(c, 'C-\\', ...keys('a,nihk '), 'M-j');
-      assert.equal(view(c), '，你·好|');
+      assert.equal(view(c), '，你好|');
       assert.equal(c.doc, 'a');
       await press(c, 'M-j');
       assert.equal(view(c), ',nihk|');
@@ -778,7 +778,7 @@ describe('命令行模拟客户端', () => {
       await press(c, ...keys('vhsjfg'), 'M-b', '2', 'RET');
       const lines = c.logs.slice(-9);
       assert.match(lines[0]!, /^v 开段 s\d+，光标前没有字 → v\|\s+[\d.]+ms$/);
-      assert.match(lines[6]!, /^M-b → 张三·\|风 {3}候选 1\/\d+: \*1\.\S+ 2\.\S+/);
+      assert.match(lines[6]!, /^M-b → \|张三\S {3}候选 1\/\d+: \*1\.\S+ 2\.\S+/);
       assert.match(lines.at(-1)!, /^RET → 上屏「张三\S」/);
       await press(c, ...keys('ni'), 'C-g', 'C-g');
       assert.match(c.logs.at(-1)!, /^C-g（连按两次） → 取消整段/);

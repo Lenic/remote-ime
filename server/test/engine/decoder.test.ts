@@ -39,19 +39,59 @@ describe('整句解码', () => {
     assert.equal(decoder('woxihr', { '我|西环': 20 }).decode().text, '我西环');
   });
 
-  test('照 librime 不用“一个词盖住整串”的边，可以打开', () => {
+  test('整段正好是词库里的一个词时直接用它；打得长一点、短一点照旧', () => {
+    const words = (keys: string, table = {}) =>
+      decoder(keys, table)
+        .decode()
+        .words.map((w) => w.text);
+    assert.deepEqual(words('xihr'), ['喜欢']);
+    assert.deepEqual(words('xi'), ['喜']);
+    assert.deepEqual(words('xihrni'), ['喜欢', '你']);
+  });
+
+  test('整段是一个词也只是多一条路：拆开的分数更高时照样拆开', () => {
     assert.deepEqual(
-      decoder('xihr')
+      decoder('xihr', { '喜|换': 30 })
         .decode()
         .words.map((w) => w.text),
-      ['喜', '欢'],
+      ['喜', '换'],
     );
+  });
+
+  test('整段是一个词时也看左边：同音词里选搭得上的', () => {
+    const d = decoder('xihr', { '去|西环': 20 });
+    assert.equal(d.decode().text, '喜欢');
+    d.setContext('去');
     assert.deepEqual(
-      decoder('xihr', {}, { wholeWordEdge: true })
-        .decode()
-        .words.map((w) => w.text),
+      d.decode().words.map((w) => w.text),
+      ['西环'],
+    );
+  });
+
+  test('整段是一个词时锁定照旧管用：锁一半就拆开，整个锁住就是锁的那个，解锁后变回来', () => {
+    const d = decoder('xihr');
+    d.lock({ start: 1, end: 2, text: '换' });
+    assert.deepEqual(
+      d.decode().words.map((w) => w.text),
+      ['喜', '换'],
+    );
+    d.lock({ start: 0, end: 2, text: '西环' });
+    assert.deepEqual(
+      d.decode().words.map((w) => w.text),
+      ['西环'],
+    );
+    d.unlock(0);
+    assert.deepEqual(
+      d.decode().words.map((w) => w.text),
       ['喜欢'],
     );
+  });
+
+  test('整段是一个词时，光标移到最前面，第一个候选就是它，别的词还在', () => {
+    const list = decoder('xihr').candidates(0);
+    assert.equal(list[0]!.text, '喜欢');
+    assert.ok(list.some((c) => c.text === '西环'));
+    assert.ok(list.some((c) => c.text === '喜'));
   });
 
   test('空段', () => {
@@ -358,8 +398,9 @@ describe('同音字、同音词很多时', () => {
     assert.equal(d.decode().text, chars[0]);
     assert.deepEqual(of(list, 'char'), chars.slice(1));
     const two = typed('uiui');
-    assert.deepEqual(of(two.tailCandidates(3), 'word'), words);
-    assert.equal(of(two.tailCandidates(3), 'char').length, chars.length - 1);
+    assert.equal(two.decode().text, words[0]);
+    assert.deepEqual(of(two.tailCandidates(3), 'word'), words.slice(1));
+    assert.equal(of(two.tailCandidates(3), 'char').length, chars.length); // 显示着的“事”不在这些字里
   });
 
   test('词频靠后的字，和左边搭得上就排到前面', () => {
