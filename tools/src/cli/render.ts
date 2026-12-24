@@ -54,7 +54,7 @@ export function segmentCells(state: SegmentState, separator: string): { cells: C
     if (u.sep) cells.push({ ch: separator, sgr: style.dim });
     if (i === state.cursor) cursorCell = cells.length;
     const sgr = u.lockId !== undefined ? style.thick : style.thin;
-    for (const ch of graphemes(u.text)) cells.push({ ch, sgr });
+    for (const ch of graphemes(u.shown ?? u.text)) cells.push({ ch, sgr });
   });
   // 英文段的引导符：段里还没有内容时画它，光标在它后面
   for (const ch of Array.from(state.leader ?? '')) cells.push({ ch, sgr: style.dim });
@@ -68,7 +68,7 @@ export function segmentText(state: SegmentState, separator = '·'): string {
   state.units.forEach((u, i) => {
     if (u.sep) s += separator;
     if (i === state.cursor) s += '|';
-    s += u.lockId !== undefined ? `[${u.text}]` : u.text;
+    s += u.lockId !== undefined ? `[${u.text}]` : (u.shown ?? u.text);
   });
   s += state.leader ?? '';
   if (state.cursor >= state.units.length) s += '|';
@@ -90,7 +90,7 @@ export function candidateLines(state: SegmentState, vertical: boolean): string[]
 export const HELP = [
   '中文打字母开段  ` 英文段  M-j 转光标前的字母和标点，段里切换中英  C-\\ 切换中英  C-o 切换应用  C-q 查询  C-c 退出',
   '没有段时是文档的键：←→ C-b/C-f  C-a/C-e Home/End  退格 C-d Delete  回车换行',
-  '段内：M-f →/← 右/左移一字  M-b 左移一词  C-a/C-e 段首段尾  C-f/C-b ↑↓ 高亮  M-n/M-p PgDn/PgUp 翻页',
+  '段内：M-f →/← 右/左移一字  M-b 左移一词  C-a/C-e 段首段尾  C-f/C-b ↑↓ 高亮  M-n/M-p PgDn/PgUp 翻页  C-v/C-y 粘贴剪贴板，在终端里直接粘贴也行',
   '      停下打字才出候选，显示着时数字选，Tab 选高亮的下一个（没有高亮选第一个），C-f 马上叫出来；有高亮时空格也选（边打边出的默认没有高亮，空格照打）  段尾空格后打英文，再按空格提交  回车提交  退格/C-d 删字  M-S-d 或 Shift+Delete 删词  C-g/Esc 收起边打边出的候选、撤销锁定',
   '      连按两次 C-g 取消整段；断线时只有回车（按显示的上屏）和 C-g（取消）；M- 要 Option 当 Meta',
 ];

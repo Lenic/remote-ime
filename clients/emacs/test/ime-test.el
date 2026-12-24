@@ -37,7 +37,8 @@
                (candNext . ["C-f" "<down>"]) (candPrev . ["C-b" "<up>"])
                (pageNext . ["M-n" "<next>"]) (pagePrev . ["M-p" "<prior>"])
                (space . ["SPC"]) (pickNext . ["TAB"]) (deleteLeft . ["DEL"]) (deleteRight . ["C-d"]) (deleteWord . ["M-S-d"])
-               (undoLock . ["C-g" "<escape>"]) (commit . ["RET"]) (toggleLang . ["M-j"]))))
+               (undoLock . ["C-g" "<escape>"]) (commit . ["RET"]) (toggleLang . ["M-j"])
+               (paste . ["C-v" "C-y" "M-v"]))))
   "服务端下发的配置（hello.ok 里的样子；contextChars 故意设小）。")
 
 (defun ime-test--server (obj)
@@ -1829,6 +1830,103 @@
       (ime--watch-undo))
     (should (equal (alist-get 'type (ime-test--last)) "commit.undo"))
     (should (equal (alist-get 'deleted (ime-test--last)) 1))))
+
+;;;; 粘贴进段里
+
+(defmacro ime-test--with-kill (kills &rest body)
+  "KILLS 是 kill-ring（nil 是空的），段里是“我”。"
+  (declare (indent 1))
+  `(ime-test--with
+     (let ((kill-ring ,kills) (kill-ring-yank-pointer nil) (interprogram-paste-function nil))
+       (setq kill-ring-yank-pointer kill-ring)
+       (ime-test--login)
+       (ime-test--type ?w)
+       (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+       ,@body)))
+
+(ert-deftest ime-test-paste-keys ()
+  "三个键都把 kill-ring 最新的一条发给服务端，去掉文字属性和控制字符；kill-ring 不动。"
+  (ime-test--with-kill (list (propertize "a\r\nb\e[0m。" 'face 'bold) "旧的")
+    (dolist (k '("C-y" "C-v" "M-v"))
+      (ime-test--key k)
+      (should (equal (alist-get 'type (ime-test--last)) "seg.paste"))
+      (should (equal (alist-get 'text (ime-test--last)) "a\nb[0m。"))
+      (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1)))
+    (should (equal (length kill-ring) 2))
+    (should (eq kill-ring-yank-pointer kill-ring))))
+
+(ert-deftest ime-test-paste-through-keymap ()
+  "真的按键：段里归我们，没有段时还是 Emacs 自己的 yank。"
+  (ime-test--with-kill (list "foo")
+    (switch-to-buffer (current-buffer))
+    (execute-kbd-macro (kbd "C-y"))
+    (should (equal (alist-get 'type (ime-test--last)) "seg.paste"))
+    (ime-test--server `((type . "seg.committed") (seq . ,(ime-test--last-seq))
+                        (segId . ,(plist-get ime--seg :id)) (text . "我foo")))
+    (execute-kbd-macro (kbd "C-y"))
+    (should (equal (buffer-string) "我foofoo"))))
+
+(ert-deftest ime-test-paste-nothing ()
+  "kill-ring 是空的、只有控制字符：不发，段不动。"
+  (dolist (kills (list nil (list "\e") (list "")))
+    (ime-test--with-kill kills
+      (let ((n (length ime-test--sent)))
+        (ime-test--key "C-y")
+        (should (= (length ime-test--sent) n))
+        (should ime--seg)
+        (should-not ime--queue)))))
+
+(ert-deftest ime-test-paste-limit ()
+  (ime-test--with-kill (list (make-string (1+ ime--paste-max) ?好))
+    (let ((n (length ime-test--sent)))
+      (ime-test--key "C-y")
+      (should (= (length ime-test--sent) n)))
+    (setcar kill-ring (make-string ime--paste-max ?好))
+    (ime-test--key "C-y")
+    (should (equal (alist-get 'type (ime-test--last)) "seg.paste"))
+    (ime-test--state `(units . [((kind . "paste") (text . ,(car kill-ring)))]) '(cursor . 1))
+    (setcar kill-ring "x")
+    (let ((n (length ime-test--sent)))
+      (ime-test--key "C-y")
+      (should (= (length ime-test--sent) n)))))
+
+(ert-deftest ime-test-paste-shown-and-resume ()
+  "段里画缩略；断线时按全文上屏，重连时发回全文。"
+  (ime-test--with-kill (list "第一行\n最后")
+    (ime-test--key "C-y")
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")
+                                ((kind . "paste") (text . "第一行\n最后") (shown . "第一行⏎最后（共 6 字）"))])
+                     '(cursor . 1) '(text . "我第一行\n最后"))
+    (should (equal (substring-no-properties (overlay-get ime--overlay 'before-string)) "我第一行⏎最后（共 6 字）"))
+    (should (equal (ime--code-string (plist-get ime--seg :state)) "wo | 第一行⏎最后（共 6 字）"))
+    (ime--resume)
+    (should (equal (elt (alist-get 'units (ime-test--last)) 1) '((kind . "paste") (text . "第一行\n最后"))))
+    (ime--go-offline nil)
+    (let ((n (length ime-test--sent)))
+      (ime-test--key "C-y")
+      (should (= (length ime-test--sent) n)))
+    (ime-test--key "RET")
+    (should (equal (buffer-string) "我第一行\n最后"))))
+
+(ert-deftest ime-test-paste-in-shell ()
+  "命令行的 buffer 里换行、Tab 换成空格，别的 buffer 原样。"
+  (dolist (case '((eshell-mode . "我ls  pwd ") (text-mode . "我ls\n\tpwd\n")))
+    (ime-test--with-kill (list "ls")
+      (setq major-mode (car case))
+      (ime-test--key "RET")
+      (ime-test--server `((type . "seg.committed") (seq . ,(ime-test--last-seq))
+                          (segId . ,(plist-get ime--seg :id)) (text . "我ls\n\tpwd\n")))
+      (should (equal (buffer-string) (cdr case))))))
+
+(ert-deftest ime-test-paste-after-segment-ended ()
+  "按下时有段，轮到时段已经上屏了：补进 buffer，不开新的一段。"
+  (ime-test--with-kill (list "w")
+    (ime-test--key "RET")
+    (ime-test--key "C-y")
+    (ime-test--server `((type . "seg.committed") (seq . ,(ime-test--last-seq))
+                        (segId . ,(plist-get ime--seg :id)) (text . "我")))
+    (should-not ime--seg)
+    (should (equal (buffer-string) "我w"))))
 
 (provide 'ime-test)
 ;;; ime-test.el ends here

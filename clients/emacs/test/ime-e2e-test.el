@@ -272,5 +272,19 @@
     (ime-e2e--press "RET")
     (should (equal (buffer-string) "git GitLab gi3 git1"))))
 
+(ert-deftest ime-e2e-paste ()
+  "段里 C-y：有句号也不提交，太长的缩着画，M-b 一次跳过、退格一次删掉，上屏的是全文。"
+  (ime-e2e--with
+    (let ((kill-ring (list (concat "开头。\n" (make-string 200 ?中) "\n结尾。"))) (interprogram-paste-function nil))
+      (setq kill-ring-yank-pointer kill-ring)
+      (ime-e2e--press "n i C-y h k")
+      (should (equal (ime-e2e--shown) (concat "你" (car kill-ring) "好")))
+      (should (equal (alist-get 'shown (elt (alist-get 'units (plist-get ime--seg :state)) 1))
+                     "开头。⏎中中中中中中中中…（共 208 字）…中中中中中中中中⏎结尾。"))
+      (ime-e2e--press "M-b M-b C-d")
+      (should (equal (ime-e2e--shown) "你好"))
+      (ime-e2e--press "C-y RET")
+      (should (equal (buffer-string) (concat "你" (car kill-ring) "好"))))))
+
 (provide 'ime-e2e-test)
 ;;; ime-e2e-test.el ends here

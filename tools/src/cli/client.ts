@@ -12,6 +12,8 @@
 //   心跳    每 heartbeatMs 发 ping，连续 heartbeatMisses 次没回、或者按了键 keyTimeoutMs 还没回复，就判定断开
 //   应用    给了应用列表（--app）时模拟 macOS：连上和切换应用时发 app.focus，按回复定中英；切换中英时发 app.lang
 //   日志    每个操作一行（按了什么 → 段、候选、上屏、延迟），排版在 log.ts；界面和日志文件（logfile.ts）从 onLog 拿
+//   粘贴    段里按 C-v、C-y（键位表里的 paste）读剪贴板，或者在终端里直接粘贴（paste()）；没有段时直接粘贴的进文档。
+//           内容不写进日志，只写有几个字
 //   查询    query()：客户端这边的（段、候选、锁定、上下文、配置、连接、应用）直接答，服务端的发 query 消息
 //
 // 按键名用 Emacs 的写法（见 keys.ts）。终端里没法单按 Shift，切换中英文用 C-\（Emacs 的 toggle-input-method）；
@@ -20,10 +22,11 @@
 
 import type { ClientMessage, Config, QueryKind, ServerMessage } from '../../../server/src/net/index.ts';
 import type { CandidateBar, Lang, SegmentOpName, SegmentState } from '../../../server/src/segment/index.ts';
+import { cleanPaste, MAX_PASTE_CHARS, pasteLabel } from '../../../server/src/segment/index.ts';
 import { DEFAULT_CONFIG, MAX_START_TEXT, PROTOCOL_VERSION, QUERY_KINDS, SERVER_VERSION } from '../../../server/src/net/index.ts';
 import { convertSymbol } from '../../../server/src/segment/punct.ts';
 import { printable } from './keys.ts';
-import { candLine, compact, contextNote, formatResult, lockGroups, segLine, stateLine, unitDetail } from './log.ts';
+import { candLine, compact, contextNote, formatResult, lockGroups, redactText, segLine, stateLine, unitDetail } from './log.ts';
 
 /** 切换中英文的键：终端里没法单按 Shift，用 Emacs 的 C-\ 代替。 */
 export const TOGGLE_KEY = 'C-\\';
@@ -38,6 +41,7 @@ export const LOCAL_KEYS: Readonly<Record<string, SegmentOpName>> = { 'S-<delete>
 const SWITCH_APP = '<<switch-app>>';
 const FOCUS = '<<focus>>';
 const QUERY = '<<query>>';
+const PASTE = '<<paste>>';
 
 /** 候选条冒出来以后这么久（毫秒）之内按的键不算看见了它：人来不及反应，多半是正好接着打字。 */
 export const BAR_GRACE_MS = 200;
@@ -73,6 +77,8 @@ export interface ClientOptions {
   noContext?: boolean;
   /** 模拟的应用（macOS 的 bundle id，浏览器里的网站写成 bundle id@域名）；给了就发 app.focus / app.lang，每个应用一份文档 */
   apps?: string[];
+  /** 读系统剪贴板；读不了时抛错，说明为什么 */
+  readClipboard?: () => string;
   /** 毫秒时间，测试用 */
   now?: () => number;
   /** 每条日志（也存在 logs 里） */
@@ -111,6 +117,8 @@ export interface AppDoc {
    * 只按过退格（光标在这段末尾）、左右移动且光标仍在这段里时保留，按别的键就丢掉。
    */
   last: { keep: number; len: number } | null;
+  /** 文档里有粘贴的内容：光标前的文字不写进日志 */
+  pasted?: boolean;
 }
 
 export class ImeClient {
@@ -141,9 +149,9 @@ export class ImeClient {
   private pending: Pending | null = null;
   /**
    * 排着的键和按下它的时刻：连按两次 C-g 看的是按键间隔，服务端慢也不会判断错；
-   * unseen 是按下时没看见边打边出的候选条
+   * unseen 是按下时没看见边打边出的候选条；text 是粘贴的内容
    */
-  private readonly queue: { name: string; at: number; unseen?: boolean }[] = [];
+  private readonly queue: { name: string; at: number; unseen?: boolean; text?: string }[] = [];
   /** 正在处理的这个键是什么时候按的、按的时候看没看见候选条 */
   private pressedAt = 0;
   private pressedUnseen = false;
@@ -231,9 +239,9 @@ export class ImeClient {
   /** 按下一个键：接着打字就收起边打边出的候选条，重新等停顿；翻看候选的键马上叫出来。 */
   private touchBar(name: string, unseen: boolean): void {
     const op = name === TOGGLE_KEY ? 'toggleLang' : this.opOf(name);
-    if (op && STAY_OPS.has(op)) return;
+    if (op && op !== 'paste' && STAY_OPS.has(op)) return;
     if (op === 'pickNext' && unseen) return; // 没看见候选时不起作用，接着等停顿
-    const browse = op !== null && BROWSE_OPS.has(op);
+    const browse = op !== null && op !== 'paste' && BROWSE_OPS.has(op);
     if (!browse && !op && !printable(name)) return; // 不起作用的键
     if (this.barTimer) clearTimeout(this.barTimer);
     this.barTimer = null;
@@ -444,12 +452,14 @@ export class ImeClient {
         break;
       case 'seg.committed':
         if (this.seg?.id === m.segId) {
+          const { state } = this.seg;
           this.seg = null;
+          this.notePasted(state);
           this.insert(m.text);
           const length = Array.from(m.text).length;
           this.undo = { segId: m.segId, length, deleted: 0, at: this.now() };
           this.app.last = length ? { keep: length, len: length } : null;
-          this.log(`${label} → 上屏「${m.text.replace(/\n/g, '⏎')}」${rtt}`);
+          this.log(`${label} → 上屏「${redactText(m.text, state).replace(/\n/g, '⏎')}」${rtt}`);
         }
         break;
       case 'seg.cancelled':
@@ -505,9 +515,10 @@ export class ImeClient {
     }
     if (seg && segId === seg.id && (code === 'no_segment' || code === 'bad_resume')) {
       this.seg = null;
+      this.notePasted(seg.state);
       this.insert(seg.state.text, true);
       this.notice = `服务端没法接着编辑这一段（${message}），已按显示的文字上屏`;
-      this.log(`没法重建，按显示的上屏「${seg.state.text}」`);
+      this.log(`没法重建，按显示的上屏「${redactText(seg.state.text, seg.state)}」`);
       return;
     }
     this.notice = `服务端：${message}`;
@@ -522,6 +533,62 @@ export class ImeClient {
     this.queue.push({ name, at, unseen });
     if (!name.startsWith('<<')) this.touchBar(name, unseen);
     this.drain();
+  }
+
+  /** 在终端里粘贴了一块文字（不是一个键一个键打的）：有段时进段里，没有段时进文档。 */
+  paste(text: string): void {
+    const at = this.now();
+    this.queue.push({ name: PASTE, at, unseen: this.barUnseen(at), text });
+    this.drain();
+  }
+
+  /** 记下前台应用的文档里有粘贴的内容。 */
+  private notePasted(state: SegmentState): void {
+    if (state.units.some((u) => u.kind === 'paste')) this.app.pasted = true;
+  }
+
+  /** 按 C-v、C-y 时读剪贴板；读不到时说为什么，段不动。 */
+  private pasteClipboard(name: string): void {
+    let text: string;
+    try {
+      if (!this.opts.readClipboard) throw new Error('这里读不了剪贴板，在终端里直接粘贴');
+      text = this.opts.readClipboard();
+    } catch (err) {
+      this.notice = err instanceof Error ? err.message : String(err);
+      this.log(`${name} → 没粘贴：${this.notice}`);
+      return;
+    }
+    this.pasteText(text, name);
+  }
+
+  private pasteText(raw: string, name: string): void {
+    const text = cleanPaste(raw);
+    const label = `${name} ${pasteLabel(text)}`;
+    if (!text) {
+      this.notice = '剪贴板里没有文字';
+      this.log(`${name} → ${this.notice}`);
+      return;
+    }
+    const seg = this.seg;
+    if (!seg) {
+      this.app.pasted = true;
+      this.insert(text, true);
+      this.log(`${label} → 进文档`);
+      return;
+    }
+    if (!this.online) {
+      this.log(`${label}（断线）→ 不起作用，重连后接着编辑`);
+      return;
+    }
+    const count = (s: string) => Array.from(s).length;
+    const used = seg.state.units.reduce((n, u) => (u.kind === 'paste' ? n + count(u.text) : n), 0);
+    if (used + count(text) > MAX_PASTE_CHARS) {
+      this.notice = `一段里最多粘贴 ${MAX_PASTE_CHARS} 个字，没粘贴`;
+      this.log(`${label} → ${this.notice}`);
+      return;
+    }
+    this.lastUndoLockAt = -Infinity;
+    this.request({ type: 'seg.paste', segId: seg.id, text }, true, label);
   }
 
   /**
@@ -566,7 +633,7 @@ export class ImeClient {
       case 'seg':
         if (!seg) return ['没有段'];
         return [
-          `${seg.id} ${seg.state.lang === 'zh' ? '中文' : '英文'} 光标在第 ${seg.state.cursor} 个单元前  显示「${seg.state.units.map((u) => u.text).join('')}」`,
+          `${seg.id} ${seg.state.lang === 'zh' ? '中文' : '英文'} 光标在第 ${seg.state.cursor} 个单元前  显示「${redactText(seg.state.units.map((u) => u.text).join(''), seg.state)}」`,
           seg.state.units.map(unitDetail).join(' ') || '（空）',
         ];
       case 'cand':
@@ -581,7 +648,7 @@ export class ImeClient {
         const a = this.app;
         if (this.opts.noContext) return [a.last ? `lastCommit=${a.last.keep}（上次提交的那段还剩 ${a.last.len} 个字）` : '不发 lastCommit（没有可用的上次提交）'];
         const context = a.chars.slice(Math.max(0, a.cursor - this.config.contextChars), a.cursor).join('');
-        return [contextNote(context, undefined)];
+        return [contextNote(context, undefined, a.pasted)];
       }
       case 'config': {
         if (arg) {
@@ -614,10 +681,13 @@ export class ImeClient {
 
   private drain(): void {
     while (!this.pending && this.queue.length) {
-      const { name, at, unseen } = this.queue.shift()!;
+      const { name, at, unseen, text } = this.queue.shift()!;
       this.pressedAt = at;
       this.pressedUnseen = unseen ?? false;
-      this.handleKey(name);
+      if (name === PASTE) {
+        this.undo = null;
+        this.pasteText(text!, '粘贴');
+      } else this.handleKey(name);
       this.changed();
     }
   }
@@ -696,7 +766,7 @@ export class ImeClient {
     const original = a.chars.splice(i, a.cursor - i).join('');
     a.cursor = i;
     a.last = null;
-    this.startSeg({ lang: 'en', text }, `M-j「${text}」`);
+    this.startSeg({ lang: 'en', text }, a.pasted ? 'M-j' : `M-j「${text}」`);
     this.seg!.original = original;
     this.queue.unshift({ name: TOGGLE_KEY, at: this.now() });
   }
@@ -734,7 +804,7 @@ export class ImeClient {
     this.request(
       { type: 'seg.start', segId: id, ...start, ...(context !== undefined ? { context } : {}), ...(lastCommit ? { lastCommit } : {}) },
       true,
-      `${key} 开段 ${id}${start.lang === 'en' ? '（英文）' : ''}，${contextNote(context, lastCommit)}`,
+      `${key} 开段 ${id}${start.lang === 'en' ? '（英文）' : ''}，${contextNote(context, lastCommit, a.pasted)}`,
     );
   }
 
@@ -760,6 +830,7 @@ export class ImeClient {
       return op('undoLock');
     }
     this.lastUndoLockAt = -Infinity;
+    if (bound === 'paste') return this.pasteClipboard(name);
     if (bound) return op(bound);
     const ch = printable(name);
     if (ch) return this.request({ type: 'seg.key', segId, key: ch, ...unseen }, true, name);
@@ -771,10 +842,11 @@ export class ImeClient {
   private offlineSegKey(name: string): void {
     const bound = this.opOf(name);
     if (bound === 'commit') {
-      const text = this.seg!.state.text;
+      const { state } = this.seg!;
       this.seg = null;
-      this.insert(text, true);
-      this.log(`${name}（断线）→ 按显示的上屏「${text}」`);
+      this.notePasted(state);
+      this.insert(state.text, true);
+      this.log(`${name}（断线）→ 按显示的上屏「${redactText(state.text, state)}」`);
     } else if (bound === 'undoLock') {
       this.dropSeg(true);
       this.log(`${name}（断线）→ 丢掉段`);
@@ -783,9 +855,9 @@ export class ImeClient {
     }
   }
 
-  private opOf(name: string): SegmentOpName | null {
+  private opOf(name: string): SegmentOpName | 'paste' | null {
     for (const [op, keys] of Object.entries(this.config.keymap)) {
-      if (keys.includes(name)) return op as SegmentOpName;
+      if (keys.includes(name)) return op as SegmentOpName | 'paste';
     }
     return LOCAL_KEYS[name] ?? null;
   }
@@ -798,10 +870,11 @@ export class ImeClient {
         this.request({ type: 'seg.op', segId: this.seg.id, op: 'commit' }, true, '切换应用前提交段');
         return;
       }
-      const text = this.seg.state.text;
+      const { state } = this.seg;
       this.seg = null;
-      this.insert(text, true);
-      this.log(`切换应用（断线）→ 按显示的上屏「${text}」`);
+      this.notePasted(state);
+      this.insert(state.text, true);
+      this.log(`切换应用（断线）→ 按显示的上屏「${redactText(state.text, state)}」`);
     }
     this.undo = null;
     for (const a of this.apps) a.last = null; // 换了应用，上次提交的那段不再当上下文（架构 6.2）
