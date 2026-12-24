@@ -7,8 +7,10 @@
 // 全部是普通的同步函数。
 
 import type { SysDict } from '../engine/sysdict.ts';
-import { learnedBonus, unixNow } from './lexicon.ts';
+
 import type { UserStore } from './store.ts';
+
+import { learnedBonus, unixNow } from './lexicon.ts';
 
 /** user.db 里英文词的“读音”。 */
 export const EN_PINYIN = '@en';
@@ -33,8 +35,13 @@ const DOMAIN = /\.(?:com|org|net|edu|gov|io|dev|app|ai|co|cn|jp|info)$/;
  * 只有一个点的（Node.js、README.md）照记：分不清是名字还是文件名，记错了用 M-S-d 删。
  */
 export function isAddressLike(word: string): boolean {
-  return /^www\./i.test(word) || DOMAIN.test(word) || /\.[^.]{2,}\./.test(word)
-    || /^v\d+(?:\.\d+)+$/i.test(word) || /^(?=.*\d)[0-9a-f]{7,}$/.test(word);
+  return (
+    /^www\./i.test(word) ||
+    DOMAIN.test(word) ||
+    /\.[^.]{2,}\./.test(word) ||
+    /^v\d+(?:\.\d+)+$/i.test(word) ||
+    /^(?=.*\d)[0-9a-f]{7,}$/.test(word)
+  );
 }
 
 /**
@@ -87,10 +94,11 @@ export class EnglishLexicon {
     const add = (text: string, freq: number) => score.set(text, Math.log(freq + 1));
     const hasCase = lower !== prefix;
     // 有大写时大小写对得上的可能词频很低，多取一些再排
-    for (const w of this.sys.englishPrefix(prefix, (hasCase ? limit * 10 : limit) + (hidden?.size ?? 0) + 1)) add(w.text, w.freq);
+    for (const w of this.sys.englishPrefix(prefix, (hasCase ? limit * 10 : limit) + (hidden?.size ?? 0) + 1))
+      add(w.text, w.freq);
     for (const w of this.store.wordsAt(EN_PINYIN)) {
       if (!w.text.toLowerCase().startsWith(lower)) continue;
-      if (!score.has(w.text)) add(w.text, w.made ? EN_MADE_FREQ : this.sys.englishFreq(w.text) ?? 0);
+      if (!score.has(w.text)) add(w.text, w.made ? EN_MADE_FREQ : (this.sys.englishFreq(w.text) ?? 0));
       score.set(w.text, score.get(w.text)! + learnedBonus(EN_WORD_BONUS, w.count, w.last, now));
     }
     score.delete(prefix);
@@ -104,7 +112,10 @@ export class EnglishLexicon {
 
   /** 这个词认不认得：词表里有（没隐藏），或者自造过。 */
   private known(text: string): boolean {
-    return !!this.store.word(EN_PINYIN, text)?.made || (this.sys.englishFreq(text) !== undefined && !this.store.isHidden(EN_PINYIN, text));
+    return (
+      !!this.store.word(EN_PINYIN, text)?.made ||
+      (this.sys.englishFreq(text) !== undefined && !this.store.isHidden(EN_PINYIN, text))
+    );
   }
 
   /**

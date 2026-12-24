@@ -31,6 +31,9 @@ export function checkSameOrigin(req: IncomingMessage): string | null {
   const { origin, host } = req.headers;
   const site = req.headers['sec-fetch-site'];
   const reads = req.method === 'GET' || req.method === 'HEAD';
-  const ok = origin !== undefined ? origin === `http://${host}` : reads && (site === undefined || site === 'same-origin' || site === 'none');
+  const ok =
+    origin !== undefined
+      ? origin === `http://${host}`
+      : reads && (site === undefined || site === 'same-origin' || site === 'none');
   return ok ? null : '只接受设置页自己发来的请求';
 }

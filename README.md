@@ -40,6 +40,7 @@
 | 2026-12-24 | 3.1 写明建库时会列出打不出来的单字；已经建过库的，重跑一次 `pnpm data build` 才打得出“嗯” |
 | 2026-12-24 | 3.3 的按键加 Tab，Roadmap“中途加的”加一项 |
 | 2026-12-24 | 3.3 写明怎么粘贴进段里、日志里不写粘贴的内容，Roadmap“中途加的”加一项 |
+| 2026-12-24 | 第 3 节加查和修代码风格的命令；Roadmap 加上设置页的两项（Lenic 定） |
 
 ## 目录
 
@@ -78,9 +79,11 @@ corepack enable
 pnpm install
 pnpm typecheck   # 各包跑 tsc 类型检查
 pnpm test        # 各包跑 node --test
+pnpm lint        # 查代码风格：ESLint 和 Prettier
+pnpm lint:fix    # 能自动修的都修好
 ```
 
-代码直接用 TypeScript 写，Node 原生去掉类型后运行，不需要编译步骤；`tsc` 只做类型检查。推到 GitHub 后 CI 会跑同样的类型检查和测试。
+代码直接用 TypeScript 写，Node 原生去掉类型后运行，不需要编译步骤；`tsc` 只做类型检查。推到 GitHub 后 CI 会跑同样的类型检查、测试和代码风格检查。风格的规则、在编辑器里怎么用见 [CONTRIBUTING.md](CONTRIBUTING.md) 第 8 节。
 
 ### 3.1 准备数据
 
@@ -181,7 +184,9 @@ pnpm bench    # 起一个服务端，把评测的 311 句一个键一个键地�
 
 按顺序做：
 
-1. [ ] R2 备份和词库合并在两台 Mac 上真的用一遍
+1. [ ] 设置页换成 React + TypeScript + Vite，界面先不变
+2. [ ] 设置页用 shadcn/ui 重做界面，分成几个 Tab
+3. [ ] R2 备份和词库合并在两台 Mac 上真的用一遍（等 Lenic 开通 R2，不用等前两项）
 
 ### 5.3 以后
 
@@ -250,3 +255,4 @@ pnpm bench    # 起一个服务端，把评测的 311 句一个键一个键地�
 - [x] 统一版本号、更新记录和这份 Roadmap（#65）
 - [x] Tab 选高亮的下一个候选，没有高亮时选第一个，不用去按数字 1（#72）
 - [x] 把剪贴板的内容粘贴进没上屏的段里（#72）
+- [x] 用 ESLint 和 Prettier 统一代码风格，自动检查里也查（#71）

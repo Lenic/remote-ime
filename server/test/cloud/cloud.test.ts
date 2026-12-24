@@ -1,26 +1,31 @@
 // 备份到 R2（server/src/cloud/）：连接、每日备份、留几份、取回，这台电脑的标识，和本机留几份。
 
+import type { CloudOptions } from '../../src/cloud/index.ts';
+
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { gunzipSync } from 'node:zlib';
 
-import { Cloud, CloudError, type CloudOptions } from '../../src/cloud/index.ts';
 import { Sealer } from '../../src/cloud/crypt.ts';
+import { Cloud, CloudError } from '../../src/cloud/index.ts';
 import { mergeSettings, parseEndpoint } from '../../src/cloud/settings.ts';
 import { importUserData, LOCAL_KEEP_WITH_CLOUD, pruneBackups } from '../../src/learn/backup.ts';
 import { UserStore } from '../../src/learn/store.ts';
 import { setPassword } from '../../src/net/index.ts';
 import { tempDir } from '../engine/fixtures.ts';
 import { until } from '../net/fixtures.ts';
+
 import { FakeR2, FAST, PASSPHRASE } from './fake-r2.ts';
 
 const DAY = 86_400_000;
 const T0 = new Date(2026, 11, 23, 9, 30).getTime();
 
 let r2: FakeR2;
-before(async () => { r2 = await FakeR2.start(); });
+before(async () => {
+  r2 = await FakeR2.start();
+});
 after(() => r2.stop());
 beforeEach(() => {
   r2.objects.clear();
@@ -34,8 +39,29 @@ function computer(machine: string, opts: Partial<CloudOptions> & { dir?: string 
   const clock = { now: T0 };
   const logs: string[] = [];
   const store = new UserStore(join(t.dir, 'user.db'));
-  const open = () => new Cloud({ ...FAST, dataDir: t.dir, backupDir: join(t.dir, 'backups'), store, machine: () => machine, now: () => clock.now, log: (l) => logs.push(l), ...opts });
-  return { dir: t.dir, clock, logs, store, open, cloud: open(), close() { store.close(); t.cleanup(); } };
+  const open = () =>
+    new Cloud({
+      ...FAST,
+      dataDir: t.dir,
+      backupDir: join(t.dir, 'backups'),
+      store,
+      machine: () => machine,
+      now: () => clock.now,
+      log: (l) => logs.push(l),
+      ...opts,
+    });
+  return {
+    dir: t.dir,
+    clock,
+    logs,
+    store,
+    open,
+    cloud: open(),
+    close() {
+      store.close();
+      t.cleanup();
+    },
+  };
 }
 
 const input = () => ({ ...r2.target, passphrase: PASSPHRASE });
@@ -102,17 +128,33 @@ describe('填连接设置', () => {
     assert.deepEqual(parseEndpoint(id, 'b-1'), { endpoint: host, bucket: 'b-1' });
     assert.deepEqual(parseEndpoint(`${host}/`, 'b-1'), { endpoint: host, bucket: 'b-1' });
     assert.deepEqual(parseEndpoint(`${host}/b-1`, ''), { endpoint: host, bucket: 'b-1' });
-    assert.deepEqual(parseEndpoint(`${id}.eu.r2.cloudflarestorage.com`, 'b-1').endpoint, `https://${id}.eu.r2.cloudflarestorage.com`);
+    assert.deepEqual(
+      parseEndpoint(`${id}.eu.r2.cloudflarestorage.com`, 'b-1').endpoint,
+      `https://${id}.eu.r2.cloudflarestorage.com`,
+    );
     assert.throws(() => parseEndpoint(`${host}/b-1`, 'b-2'), /不一样/);
-    for (const bad of ['', 'http://example.com', 'ftp://x', `${host}?a=1`, 'https://u:p@x.com']) assert.throws(() => parseEndpoint(bad, 'b-1'), RangeError, bad);
+    for (const bad of ['', 'http://example.com', 'ftp://x', `${host}?a=1`, 'https://u:p@x.com'])
+      assert.throws(() => parseEndpoint(bad, 'b-1'), RangeError, bad);
   });
 
   test('缺的、不对的说得出是哪一项；改的时候空着就沿用原来的', () => {
-    const full = { endpoint: 'https://x.example', bucket: 'b-1', accessKeyId: 'k', secretAccessKey: 's', passphrase: PASSPHRASE };
+    const full = {
+      endpoint: 'https://x.example',
+      bucket: 'b-1',
+      accessKeyId: 'k',
+      secretAccessKey: 's',
+      passphrase: PASSPHRASE,
+    };
     const s = mergeSettings({ ...full, accessKeyId: ' k\n' }, null);
     assert.equal(s.accessKeyId, 'k');
     assert.equal(s.keep, 30);
-    for (const [k, re] of [['endpoint', /地址/], ['bucket', /存储桶/], ['accessKeyId', /Access Key ID/], ['secretAccessKey', /Secret/], ['passphrase', /至少 12/]] as const) {
+    for (const [k, re] of [
+      ['endpoint', /地址/],
+      ['bucket', /存储桶/],
+      ['accessKeyId', /Access Key ID/],
+      ['secretAccessKey', /Secret/],
+      ['passphrase', /至少 12/],
+    ] as const) {
       assert.throws(() => mergeSettings({ ...full, [k]: '' }, null), re);
     }
     assert.throws(() => mergeSettings({ ...full, bucket: 'Has Space' }, null), /存储桶/);
@@ -169,7 +211,10 @@ describe('填连接设置', () => {
     await a.cloud.configure({}); // 只改连接，不该被别的电脑的旧口令拦住
     await c.cloud.configure(fresh);
     assert.ok(c.cloud.view.settings);
-    await assert.rejects(c.cloud.configure({ passphrase: 'a third passphrase' }), (e) => e instanceof CloudError && e.code === 'passphrase');
+    await assert.rejects(
+      c.cloud.configure({ passphrase: 'a third passphrase' }),
+      (e) => e instanceof CloudError && e.code === 'passphrase',
+    );
     for (const x of [a, b, c]) x.close();
   });
 
@@ -217,10 +262,17 @@ describe('每日备份', () => {
       for (const plain of ['张三丰', 'zhang', '公司', 'zhihu']) assert.ok(!body.includes(Buffer.from(plain)));
     }
     const { salt } = read(a.dir, 'cloud.json');
-    const json = gunzipSync(await new Sealer(PASSPHRASE, Buffer.from(salt!, 'base64'), FAST.scryptN).open(key, r2.objects.get(key)!.body)).toString('utf8');
-    const { exportedAt: _, ...data } = JSON.parse(json);
+    const json = gunzipSync(
+      await new Sealer(PASSPHRASE, Buffer.from(salt!, 'base64'), FAST.scryptN).open(key, r2.objects.get(key)!.body),
+    ).toString('utf8');
+    const data = JSON.parse(json);
+    delete data.exportedAt;
     assert.deepEqual(data, {
-      format: 'remote-ime-user', version: 2, pairs: [], hidden: [], config: { perPage: 7 },
+      format: 'remote-ime-user',
+      version: 2,
+      pairs: [],
+      hidden: [],
+      config: { perPage: 7 },
       words: [{ pinyin: 'zhang san feng', text: '张三丰', count: 2, last: 9, made: true }],
       apps: [{ id: 'com.example.chat', mode: 'zh', last: null }],
     });
@@ -237,7 +289,11 @@ describe('每日备份', () => {
       await until(() => a.cloud.view.status.last?.date === '2026-12-23');
       r2.requests.length = 0;
       await new Promise((r) => setTimeout(r, 40));
-      assert.deepEqual(r2.requests.filter((r) => r.startsWith('PUT') && r.includes('/backup/')), [], '今天备份过了，不再传');
+      assert.deepEqual(
+        r2.requests.filter((r) => r.startsWith('PUT') && r.includes('/backup/')),
+        [],
+        '今天备份过了，不再传',
+      );
       assert.ok(r2.requests.filter((r) => r.startsWith('PUT')).length <= 1, '学到的没变，也不再传');
 
       r2.fail = () => 'drop';
@@ -268,7 +324,8 @@ describe('每日备份', () => {
       await a.cloud.backup();
       a.clock.now += DAY;
     }
-    const dates = (id: string) => r2.keys.filter((k) => k.startsWith(`remote-ime/v1/${id}/backup/`)).map((k) => k.slice(-10));
+    const dates = (id: string) =>
+      r2.keys.filter((k) => k.startsWith(`remote-ime/v1/${id}/backup/`)).map((k) => k.slice(-10));
     assert.deepEqual(dates(a.cloud.device.id), ['2026-12-25', '2026-12-26', '2026-12-27']);
     assert.deepEqual(dates(b.cloud.device.id), ['2026-12-23']);
 
@@ -319,10 +376,13 @@ describe('从 R2 取回', () => {
     await b.cloud.backup();
     r2.objects.set('remote-ime/v1/README', { body: Buffer.from('别的东西'), at: new Date() });
     const list = await b.cloud.list();
-    assert.deepEqual(list.map((d) => [d.device.name, d.device.mine, d.backups.map((x) => x.date)]), [
-      [b.cloud.device.name, true, ['2026-12-23']],
-      ['公司 Mac', false, ['2026-12-24', '2026-12-23']],
-    ]);
+    assert.deepEqual(
+      list.map((d) => [d.device.name, d.device.mine, d.backups.map((x) => x.date)]),
+      [
+        [b.cloud.device.name, true, ['2026-12-23']],
+        ['公司 Mac', false, ['2026-12-24', '2026-12-23']],
+      ],
+    );
     assert.ok(list[1]!.backups[0]!.size > 50 && list[1]!.backups[0]!.at === T0 + DAY);
 
     const got = await b.cloud.download(a.cloud.device.id, '2026-12-23');
@@ -332,7 +392,12 @@ describe('从 R2 取回', () => {
     assert.equal(b.store.site('zhihu.com')?.last, 'zh', '备份里没有网站，现在的留着');
 
     await assert.rejects(b.cloud.download(a.cloud.device.id, '2026-12-01'), /没有这份/);
-    for (const [id, date] of [['../x', '2026-12-23'], [a.cloud.device.id, '../info'], [1, 2]]) await assert.rejects(b.cloud.download(id, date), RangeError);
+    for (const [id, date] of [
+      ['../x', '2026-12-23'],
+      [a.cloud.device.id, '../info'],
+      [1, 2],
+    ])
+      await assert.rejects(b.cloud.download(id, date), RangeError);
     a.close();
     b.close();
   });
@@ -369,9 +434,20 @@ describe('本机留几份', () => {
 
   test('按份数清：留最新的 3 份每日备份；导入前做的不占份数，和那天的一起留、一起清', () => {
     const t = tempDir();
-    const names = ['user-2026-11-01.db', 'user-2026-12-19-1.db', 'user-2026-12-20.db', 'user-2026-12-21.db', 'user-2026-12-22.db', ...[1, 2, 3, 4].map((n) => `user-2026-12-22-${n}.db`), 'notes.txt'];
+    const names = [
+      'user-2026-11-01.db',
+      'user-2026-12-19-1.db',
+      'user-2026-12-20.db',
+      'user-2026-12-21.db',
+      'user-2026-12-22.db',
+      ...[1, 2, 3, 4].map((n) => `user-2026-12-22-${n}.db`),
+      'notes.txt',
+    ];
     for (const name of names) writeFileSync(join(t.dir, name), '');
-    assert.deepEqual(pruneBackups(t.dir, new Date(T0), { count: LOCAL_KEEP_WITH_CLOUD }), ['user-2026-11-01.db', 'user-2026-12-19-1.db']);
+    assert.deepEqual(pruneBackups(t.dir, new Date(T0), { count: LOCAL_KEEP_WITH_CLOUD }), [
+      'user-2026-11-01.db',
+      'user-2026-12-19-1.db',
+    ]);
     assert.deepEqual(readdirSync(t.dir).sort(), names.slice(2).sort());
     writeFileSync(join(t.dir, 'user-2026-12-23.db'), '');
     assert.deepEqual(pruneBackups(t.dir, new Date(T0), { count: LOCAL_KEEP_WITH_CLOUD }), ['user-2026-12-20.db']);

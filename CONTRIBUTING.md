@@ -6,7 +6,7 @@
 |---|---|
 | 状态 | 现行约定（2026-12-16 Lenic 定，2026-12-18 整理补充） |
 | 适用范围 | 本仓库；文档标准与测试规则适用于所有项目，不只本仓库 |
-| 本文职责 | 分支与 PR、文档写法、依赖管理、测试、版本与发版五项协作约定 |
+| 本文职责 | 分支与 PR、文档写法、依赖管理、测试、版本与发版、代码风格六项协作约定 |
 
 ### 修订记录
 
@@ -18,6 +18,7 @@
 | 2026-12-21 | 新版重写：依赖管理里的工作区成员改为根目录 + `server/` + `tools/` |
 | 2026-12-23 | 第 3 节加：每个 PR 同步更新 README 的 Roadmap（Lenic 定） |
 | 2026-12-23 | 加第 7 节“版本与发版”：Lenic 定“按照正常的版本管理思路来升级版本”，具体规则是整理时补的 |
+| 2026-12-24 | 加第 8 节“代码风格”：Lenic 定用 ESLint + Prettier 和 import 的排序；TypeScript 因此降到 6.0（第 5 节） |
 
 ## 目录
 
@@ -28,6 +29,7 @@
 - [5. 依赖管理](#5-依赖管理)
 - [6. 测试](#6-测试)
 - [7. 版本与发版](#7-版本与发版)
+- [8. 代码风格](#8-代码风格)
 
 ## 1. 总览
 
@@ -40,6 +42,7 @@
 | 测试 | 每个改动补测试，改完跑全量并报告 |
 | 计划 | 只有 README 的 Roadmap 一份，每个 PR 同步更新 |
 | 版本 | 全项目一个版本号，攒一批发一版；每个 PR 在 `CHANGELOG.md` 里记一行 |
+| 代码风格 | 提交前跑 `pnpm lint:fix`；不合规则的 PR 自动检查会失败 |
 
 ## 2. 分支
 
@@ -107,6 +110,7 @@
 - pnpm 由 corepack 管理，版本固化在根目录 `package.json` 的 `packageManager` 字段；首次 `corepack enable` 后直接用 `pnpm`。
 - 依赖用 pnpm workspace 管理（根目录 + `server/` + `tools/`，以后的 TypeScript 包也加进 `pnpm-workspace.yaml`），锁文件 `pnpm-lock.yaml` 进仓库；不要用 npm/yarn，不要提交 `package-lock.json`。
 - 升级 Node/pnpm 时同步改 `.node-version`、`packageManager` 与 `engines`，并重新 `pnpm install` 更新锁文件。
+- TypeScript 停在 6.0（`package.json` 里写 `~6.0.3`）：`typescript-eslint` 现在只支持到 6.0。它支持 7 以后再一起升。
 
 ## 6. 测试
 
@@ -170,3 +174,30 @@
 - 只有改了以后旧的客户端或旧的服务端没法正常用，才把协议版本加 1；只是多加一个对方可以不认的字段，不用加。
 - 三个地方一起改：`server/src/net/protocol.ts`、`clients/macos/Sources/RemoteImeCore/Protocol.swift`、`clients/emacs/ime.el`。
 - 这样的一批至少升中间一位，“更新时要做”三样都写，并写明要一起更新，不然会连不上。
+
+## 8. 代码风格
+
+2026-12-24 Lenic 定。JS 和 TS 用 ESLint 查写法和 import 的顺序，用 Prettier 排版；JSON 和 YAML 只用 Prettier 排版。
+
+### 8.1 命令
+
+| 命令 | 做什么 |
+| --- | --- |
+| `pnpm lint` | 只查不改，有问题就失败。自动检查里跑的就是它 |
+| `pnpm lint:fix` | 先让 ESLint 修，再让 Prettier 排版；剩下要手工改的会列出来 |
+
+提交前跑一次 `pnpm lint:fix`。合并别人的分支后也可以跑，风格会变回一样的。
+
+### 8.2 规则
+
+- **import**：类型和值分开写，类型在前。每一类里先第三方包和 `node:`，再 `../`，再 `./`，组之间空一行，组内按字母排。规则在 `eslint.config.js`。
+- **排版**：单引号，每行最多 120 个字符，其余用 Prettier 的默认值。规则在 `prettier.config.js`。
+- **不归 Prettier 管的**：Markdown、CSS、HTML、测试用的样本、`clients/`，理由写在 `.prettierignore` 里。Swift 和 Emacs Lisp 也不归它们管。
+- **确实要破例**：用 `eslint-disable` 只关那一条规则，`--` 后面写理由。
+
+### 8.3 在编辑器里用
+
+用仓库里 `pnpm install` 装的那一份，不用全局的，免得版本不一样、排出来的也不一样。
+
+- **Emacs**：`apheleia` 存盘时自动用 Prettier 排版；ESLint 的提示可以用 `flymake-eslint`。import 的顺序归 ESLint 管，只装 Prettier 排不了，提交前还是要跑 `pnpm lint:fix`。
+- **VS Code**：装 ESLint 和 Prettier 两个官方扩展，它们自己会找到仓库里的配置。

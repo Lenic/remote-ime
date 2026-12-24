@@ -6,10 +6,11 @@
 // 候选条的文件启动时读一次、之后不变：更新代码后服务端还没重启时，不会发出新页面、却不认识它要的新文件
 // （2026-12-23 皮肤刚加时就是这样，候选条成了光秃秃的字）。
 
+import type { IncomingMessage, ServerResponse } from 'node:http';
+
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { BAR_SKINS } from './config.ts';
 
@@ -31,7 +32,9 @@ export const WEB_FILES: Readonly<Record<string, { type: string; file: URL }>> = 
   'bar.html': { type: HTML, file: local('bar.html') },
   'bar-render.js': { type: JS, file: local('bar-render.js') },
   // “简洁”写在 bar.html 里，没有单独的文件
-  ...Object.fromEntries(BAR_SKINS.filter((s) => s !== 'plain').map((s) => [`skins/${s}.css`, { type: CSS, file: local(`skins/${s}.css`) }])),
+  ...Object.fromEntries(
+    BAR_SKINS.filter((s) => s !== 'plain').map((s) => [`skins/${s}.css`, { type: CSS, file: local(`skins/${s}.css`) }]),
+  ),
   'settings.html': { type: HTML, file: local('settings.html') },
   'settings/style.css': { type: CSS, file: local('settings/style.css') },
   'settings/app.js': { type: JS, file: local('settings/app.js') },
@@ -58,7 +61,10 @@ const BAR_CONTENT = new Map(
  * 候选条页面的版本（内容的哈希），随 hello.ok 下发。macOS 客户端把它写进页面地址，
  * 所以服务端更新、重启以后，一直开着的客户端也会换上新页面。
  */
-export const BAR_VERSION = [...BAR_CONTENT].reduce((h, [name, body]) => h.update(`${name} ${body.length}\n`).update(body), createHash('sha256')).digest('hex').slice(0, 12);
+export const BAR_VERSION = [...BAR_CONTENT]
+  .reduce((h, [name, body]) => h.update(`${name} ${body.length}\n`).update(body), createHash('sha256'))
+  .digest('hex')
+  .slice(0, 12);
 
 /**
  * 设置页的内容安全策略：脚本、样式、请求都只能是服务端自己的，不能被别的网页嵌进框里。
@@ -88,7 +94,7 @@ export async function serveWeb(req: IncomingMessage, res: ServerResponse): Promi
   }
   let body: Buffer;
   try {
-    body = BAR_CONTENT.get(name) ?? await readFile(entry.file);
+    body = BAR_CONTENT.get(name) ?? (await readFile(entry.file));
   } catch {
     res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
     res.end('读不到页面文件\n');

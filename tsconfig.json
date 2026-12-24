@@ -1,0 +1,6 @@
+// 这份不管编译，也不用来查类型（各包有自己的 tsconfig.json）：
+// ESLint 的 import 排序规则要在仓库根目录找到一份 tsconfig.json，才认得出 paths 里的别名。
+{
+  "extends": "./tsconfig.base.json",
+  "files": []
+}

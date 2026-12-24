@@ -40,7 +40,8 @@ export const saveSiteMode = (id, mode) => request('PATCH', '/api/sites', { id, m
 export const forgetSite = (id) => request('DELETE', '/api/sites', { id });
 export const forgetAllSites = () => request('DELETE', '/api/sites', { all: true });
 /** view 是 { kind, q, sort, offset, limit }，见 server/src/learn/words.ts。 */
-export const loadWords = ({ kind, q, sort, offset, limit }) => request('GET', `/api/words?${new URLSearchParams({ kind, q, sort, offset, limit })}`);
+export const loadWords = ({ kind, q, sort, offset, limit }) =>
+  request('GET', `/api/words?${new URLSearchParams({ kind, q, sort, offset, limit })}`);
 const onlyKeys = (words) => ({ words: words.map(({ pinyin, text }) => ({ pinyin, text })) });
 export const forgetWords = (words) => request('DELETE', '/api/words', onlyKeys(words));
 export const restoreWords = (words) => request('DELETE', '/api/hidden', onlyKeys(words));

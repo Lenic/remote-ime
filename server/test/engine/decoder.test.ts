@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 
-import { FULL_SCORE_CHARS, SentenceDecoder, type Lock } from '../../src/engine/decoder.ts';
+import { FULL_SCORE_CHARS, SentenceDecoder } from '../../src/engine/decoder.ts';
 import { paginate } from '../../src/engine/pages.ts';
-import { SysDict } from '../../src/engine/sysdict.ts';
 import { splitKeys } from '../../src/engine/shuangpin.ts';
+import { SysDict } from '../../src/engine/sysdict.ts';
+
 import { TableGrammar, tempDir, writeSysDict } from './fixtures.ts';
 
 const { dir, cleanup } = tempDir();
@@ -28,7 +29,10 @@ describe('整句解码', () => {
     const r = decoder('woxihr').decode();
     assert.equal(r.text, '我喜欢');
     assert.deepEqual(r.units, ['我', '喜', '欢']);
-    assert.deepEqual(r.words, [{ text: '我', start: 0, end: 1 }, { text: '喜欢', start: 1, end: 3 }]);
+    assert.deepEqual(r.words, [
+      { text: '我', start: 0, end: 1 },
+      { text: '喜欢', start: 1, end: 3 },
+    ]);
   });
 
   test('语法模型的搭配能改变结果', () => {
@@ -36,8 +40,18 @@ describe('整句解码', () => {
   });
 
   test('照 librime 不用“一个词盖住整串”的边，可以打开', () => {
-    assert.deepEqual(decoder('xihr').decode().words.map((w) => w.text), ['喜', '欢']);
-    assert.deepEqual(decoder('xihr', {}, { wholeWordEdge: true }).decode().words.map((w) => w.text), ['喜欢']);
+    assert.deepEqual(
+      decoder('xihr')
+        .decode()
+        .words.map((w) => w.text),
+      ['喜', '欢'],
+    );
+    assert.deepEqual(
+      decoder('xihr', {}, { wholeWordEdge: true })
+        .decode()
+        .words.map((w) => w.text),
+      ['喜欢'],
+    );
   });
 
   test('空段', () => {
@@ -189,9 +203,15 @@ describe('增量重算', () => {
 describe('候选', () => {
   test('最长的词排第一，其余词和单字各按分数排', () => {
     const c = decoder('woxihr').candidates(1);
-    assert.deepEqual(c.map((x) => [x.text, x.kind]), [
-      ['喜欢', 'longest'], ['西环', 'word'], ['喜', 'char'], ['西', 'char'],
-    ]);
+    assert.deepEqual(
+      c.map((x) => [x.text, x.kind]),
+      [
+        ['喜欢', 'longest'],
+        ['西环', 'word'],
+        ['喜', 'char'],
+        ['西', 'char'],
+      ],
+    );
     assert.deepEqual([c[0]!.start, c[0]!.end], [1, 3]);
     for (let i = 2; i < c.length - 1; i++) assert.ok(c[i]!.score >= c[i + 1]!.score);
   });
@@ -231,7 +251,10 @@ describe('候选', () => {
     d.lock({ start: 0, end: 2, text: '张三' });
     d.lock({ start: 3, end: 4, text: '我' });
     assert.equal(d.candidateEnd(1), 3);
-    assert.deepEqual(d.candidates(1).map((x) => x.text), ['三']);
+    assert.deepEqual(
+      d.candidates(1).map((x) => x.text),
+      ['三'],
+    );
   });
 
   test('光标在范围末尾或段尾没有候选', () => {
@@ -247,7 +270,13 @@ describe('段尾候选', () => {
     const d = decoder('woxihr');
     assert.equal(d.decode().text, '我喜欢');
     const c = d.tailCandidates(3);
-    assert.deepEqual(c.map((x) => [x.text, x.kind, x.start, x.end]), [['西环', 'word', 1, 3], ['换', 'char', 2, 3]]);
+    assert.deepEqual(
+      c.map((x) => [x.text, x.kind, x.start, x.end]),
+      [
+        ['西环', 'word', 1, 3],
+        ['换', 'char', 2, 3],
+      ],
+    );
     // 分数是接上这个词的整句分数，和锁定它以后重算的整句一样
     d.lock({ start: 1, end: 3, text: '西环' });
     assert.ok(Math.abs(d.decode().weight - c[0]!.score) < 1e-9);
@@ -307,13 +336,20 @@ describe('同音字、同音词很多时', () => {
     for (const p of splitKeys(keys).pairs) d.push(p);
     return d;
   };
-  const of = (list: { kind: string; text: string }[], ...kinds: string[]) => list.filter((c) => kinds.includes(c.kind)).map((c) => c.text);
+  const of = (list: { kind: string; text: string }[], ...kinds: string[]) =>
+    list.filter((c) => kinds.includes(c.kind)).map((c) => c.text);
 
   test('光标左移后：每个字、每个词都翻得到，各出一次，按词频排', () => {
     const list = typed('uiuikk').candidates(0);
     assert.deepEqual(of(list, 'longest', 'word'), words);
     assert.deepEqual(of(list, 'char'), chars);
-    assert.deepEqual(paginate(list).flat().map((c) => c.text).sort(), [...words, ...chars].sort());
+    assert.deepEqual(
+      paginate(list)
+        .flat()
+        .map((c) => c.text)
+        .sort(),
+      [...words, ...chars].sort(),
+    );
   });
 
   test('段尾：除了显示着的那个，都翻得到', () => {

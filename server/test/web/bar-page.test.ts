@@ -4,15 +4,19 @@
 // 本机没有 Chrome 时跳过；CI 设 REMOTE_IME_BROWSER_E2E=1，这时缺了算失败。
 // 设 REMOTE_IME_SCREENSHOT_DIR 时把每套皮肤的浅色、深色截图存到那个目录。
 
+import type { AddressInfo } from 'node:net';
+
+import type { TestServer } from '../net/fixtures.ts';
+
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 
 import { BAR_SKINS, serveWeb } from '../../src/net/index.ts';
-import { startTestServer, type TestServer } from '../net/fixtures.ts';
+import { startTestServer } from '../net/fixtures.ts';
+
 import { Chrome, chromePath } from './chrome.ts';
 
 if (process.env.REMOTE_IME_BROWSER_E2E === '1' && !chromePath) throw new Error('找不到 Chrome');
@@ -25,7 +29,9 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
   async function open(url: string): Promise<void> {
     await page.goto(url);
     // 浏览器里没有外壳：装一个假的，记下页面回报的消息
-    await page.eval(`window.msgs = []; window.webkit = { messageHandlers: { remoteIme: { postMessage: (m) => { msgs.push(m); } } } }; 1`);
+    await page.eval(
+      `window.msgs = []; window.webkit = { messageHandlers: { remoteIme: { postMessage: (m) => { msgs.push(m); } } } }; 1`,
+    );
   }
 
   before(async () => {
@@ -42,14 +48,18 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
   const items = ['实时', 'internal', '是', '时', '☕'].map((text) => ({ text }));
   const segment = { units: [{ text: '我们' }, { text: '实时', locked: true }], cursor: 2 };
   /** 画一次，返回回报的大小，和候选条、每个候选的位置。 */
-  const draw = (p: object, highlight = -1): Promise<{
+  const draw = (
+    p: object,
+    highlight = -1,
+  ): Promise<{
     size: { w: number; h: number; margin: number; glass?: number };
     box: number[];
     cands: number[][];
     radius: string;
     background: string;
     shadow: string;
-  }> => page.eval(`(() => {
+  }> =>
+    page.eval(`(() => {
     remoteIme.render(${JSON.stringify({ candidates: { items, page: 0, pages: 3, highlight }, ...p })});
     const rect = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; };
     const box = document.querySelector('.box');
@@ -68,7 +78,10 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
       const { size, box } = await draw({ skin });
       assert.ok(size.margin > 0, skin);
       assert.deepEqual(box.slice(0, 2), [size.margin, size.margin], skin);
-      assert.ok(Math.abs(size.w - box[2]! - size.margin * 2) <= 1 && Math.abs(size.h - box[3]! - size.margin * 2) <= 1, skin);
+      assert.ok(
+        Math.abs(size.w - box[2]! - size.margin * 2) <= 1 && Math.abs(size.h - box[3]! - size.margin * 2) <= 1,
+        skin,
+      );
       const reach = await page.eval(`(() => {
         // 计算后的样子：颜色在前，后面是 x y 模糊 扩散，可能有 inset
         const shadows = getComputedStyle(document.querySelector('.box')).boxShadow.split(/,(?![^(]*\\))/);
@@ -98,7 +111,11 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
     assert.equal(none.box[3], 30);
     for (let i = 0; i < items.length; i++) {
       const d = await draw({ skin: 'macos' }, i);
-      assert.deepEqual([d.size.w, d.size.h, d.box, d.cands], [none.size.w, none.size.h, none.box, none.cands], `高亮第 ${i + 1} 个`);
+      assert.deepEqual(
+        [d.size.w, d.size.h, d.box, d.cands],
+        [none.size.w, none.size.h, none.box, none.cands],
+        `高亮第 ${i + 1} 个`,
+      );
     }
   });
 
@@ -110,12 +127,16 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
       assert.equal(glass.size.glass, 15);
       assert.equal(glass.background, 'rgba(255, 255, 255, 0.25)');
       assert.equal(glass.shadow, 'none');
-      assert.deepEqual([glass.size.w, glass.size.h, glass.box, glass.cands], [macos.size.w, macos.size.h, macos.box, macos.cands]);
+      assert.deepEqual(
+        [glass.size.w, glass.size.h, glass.box, glass.cands],
+        [macos.size.w, macos.size.h, macos.box, macos.cands],
+      );
       // 垫不了玻璃（旧客户端不说、旧系统、开着“减弱透明度”）：和 macOS 皮肤完全一样
       for (const no of [{}, { glass: false }]) assert.deepEqual(await draw({ skin: 'glass', ...no, ...p }, 1), macos);
     }
     // 能垫玻璃，但用的是别的皮肤：不垫
-    for (const skin of ['macos', 'plain', 'nope']) assert.equal((await draw({ skin, glass: true })).size.glass, undefined, skin);
+    for (const skin of ['macos', 'plain', 'nope'])
+      assert.equal((await draw({ skin, glass: true })).size.glass, undefined, skin);
     // 什么都没有画：不垫
     await page.eval(`remoteIme.render({ candidates: null, skin: 'glass', glass: true })`);
     assert.equal(await page.eval(`'glass' in msgs.findLast((m) => m.type === 'size')`), false);
@@ -151,7 +172,10 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
       return (hex.length === 3 ? [...hex].map((c) => c + c) : hex.match(/../g)!).map((h) => parseInt(h, 16));
     };
     /** 薄底的明暗（255 或 0）和不透明度 */
-    const veil = css.match(/--veil: light-dark\(rgb\((\d+) \1 \1 \/ (\d+)%\), rgb\((\d+) \3 \3 \/ (\d+)%\)\);/)!.slice(1).map(Number);
+    const veil = css
+      .match(/--veil: light-dark\(rgb\((\d+) \1 \1 \/ (\d+)%\), rgb\((\d+) \3 \3 \/ (\d+)%\)\);/)!
+      .slice(1)
+      .map(Number);
     const lum = (c: number[]) => {
       const [r, g, b] = c.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
       return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
@@ -161,7 +185,10 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
       return (x! + 0.05) / (y! + 0.05);
     };
     // macOS 27.0 上截图量的（26.7 上没有这么极端）：浅色的玻璃垫在黑底上，深色的垫在白底上
-    for (const [which, glass] of [[0, 0x99], [1, 0xb6]] as const) {
+    for (const [which, glass] of [
+      [0, 0x99],
+      [1, 0xb6],
+    ] as const) {
       const [shade, percent] = [veil[which * 2]!, veil[which * 2 + 1]!];
       const worst = (glass * (100 - percent) + shade * percent) / 100;
       for (const name of ['text', 'number']) {
@@ -175,7 +202,8 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
     // 2026-12-23 真机遇到：没重启的旧服务端发出了新页面，却不认识皮肤文件，回 404
     let missing = true;
     const proxy = createServer((req, res) => {
-      if (missing && req.url!.startsWith('/web/skins/')) return void res.writeHead(404, { 'content-type': 'text/plain' }).end('没有这个页面\n');
+      if (missing && req.url!.startsWith('/web/skins/'))
+        return void res.writeHead(404, { 'content-type': 'text/plain' }).end('没有这个页面\n');
       void serveWeb(req, res);
     });
     await new Promise<void>((ok) => proxy.listen(0, '127.0.0.1', ok));
@@ -189,14 +217,18 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
       assert.equal(noGlass.radius, '8px');
       assert.equal(noGlass.size.glass, undefined);
       missing = false;
-      await page.waitFor(`(remoteIme.render(${JSON.stringify({ candidates: { items, page: 0, pages: 3, highlight: -1 }, skin: 'macos' })}), getComputedStyle(document.querySelector('.box')).borderTopLeftRadius === '15px')`);
+      await page.waitFor(
+        `(remoteIme.render(${JSON.stringify({ candidates: { items, page: 0, pages: 3, highlight: -1 }, skin: 'macos' })}), getComputedStyle(document.querySelector('.box')).borderTopLeftRadius === '15px')`,
+      );
       assert.equal((await draw({ skin: 'plain' })).radius, '8px');
       // 只有玻璃那一份没取到：用底下那套，取到了自己换成玻璃
       const half = await draw({ skin: 'glass', glass: true });
       assert.equal(half.radius, '15px');
       assert.equal(half.size.glass, undefined);
       assert.equal(half.background, 'rgb(238, 238, 238)');
-      await page.waitFor(`(remoteIme.render(${JSON.stringify({ candidates: { items, page: 0, pages: 3, highlight: -1 }, skin: 'glass', glass: true })}), msgs.findLast((m) => m.type === 'size').glass === 15)`);
+      await page.waitFor(
+        `(remoteIme.render(${JSON.stringify({ candidates: { items, page: 0, pages: 3, highlight: -1 }, skin: 'glass', glass: true })}), msgs.findLast((m) => m.type === 'size').glass === 15)`,
+      );
     } finally {
       proxy.closeAllConnections();
       proxy.close();
@@ -206,7 +238,11 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
 
   test('终端里的段、竖排都画得出来，没有报错', async () => {
     for (const skin of BAR_SKINS) {
-      for (const [name, p] of Object.entries({ bar: {}, terminal: { segment }, vertical: { orientation: 'vertical' } })) {
+      for (const [name, p] of Object.entries({
+        bar: {},
+        terminal: { segment },
+        vertical: { orientation: 'vertical' },
+      })) {
         assert.equal((await draw({ skin, ...p }, 0)).cands.length, items.length);
         if (!shotDir) continue;
         await page.screenshot(join(shotDir, `bar-${skin}-${name}-light.png`), { width: 420 });

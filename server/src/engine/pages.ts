@@ -16,7 +16,11 @@ export function wordsPerPage(perPage: number): number {
 }
 
 /** reserved(p)：第 p 页（从 0 开始）留出最后一个位置。 */
-export function paginate(candidates: readonly Candidate[], perPage = DEFAULT_PER_PAGE, reserved: (page: number) => boolean = () => false): Candidate[][] {
+export function paginate(
+  candidates: readonly Candidate[],
+  perPage = DEFAULT_PER_PAGE,
+  reserved: (page: number) => boolean = () => false,
+): Candidate[][] {
   if (!Number.isInteger(perPage) || perPage < MIN_PER_PAGE || perPage > MAX_PER_PAGE) {
     throw new RangeError(`每页候选数 ${perPage} 不在 ${MIN_PER_PAGE} 到 ${MAX_PER_PAGE} 之间`);
   }

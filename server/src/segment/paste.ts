@@ -26,6 +26,7 @@ const count = (text: string) => Array.from(text).length;
  * 控制字符进了终端会被当成按键（ESC 开头的能改终端的设置），进了别的应用也没有用。
  */
 export function cleanPaste(text: string): string {
+  // eslint-disable-next-line no-control-regex -- 要去掉的就是控制字符
   return text.replace(/\r\n?/g, '\n').replace(/[\0-\x08\x0b-\x1f\x7f-\x9f]/g, '');
 }
 
