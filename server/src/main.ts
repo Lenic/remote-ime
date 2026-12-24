@@ -15,7 +15,16 @@ import { parseArgs } from 'node:util';
 import { openCore } from './core.ts';
 import { defaultDataDir } from './data-dir.ts';
 import { SYSDICT_FILE } from './engine/index.ts';
-import { ConfigStore, DEFAULT_HOST, DEFAULT_PORT, hasPassword, MIN_PASSWORD_LENGTH, setPassword, SETTINGS_PATH, startServer } from './net/index.ts';
+import {
+  ConfigStore,
+  DEFAULT_HOST,
+  DEFAULT_PORT,
+  hasPassword,
+  MIN_PASSWORD_LENGTH,
+  setPassword,
+  SETTINGS_PATH,
+  startServer,
+} from './net/index.ts';
 import { promptHidden } from './prompt.ts';
 
 const USAGE = `用法：pnpm server [--data-dir <目录>] [--host <地址>] [--port <端口>] [--set-password]`;
@@ -54,7 +63,9 @@ async function main(): Promise<void> {
   }
   const dataDir = resolve(values['data-dir'] ?? defaultDataDir());
   if (!existsSync(join(dataDir, SYSDICT_FILE))) {
-    throw new Error(`数据目录 ${dataDir} 里没有 ${SYSDICT_FILE}：先跑一次 pnpm data${values['data-dir'] ? ` --data-dir ${values['data-dir']}` : ''}`);
+    throw new Error(
+      `数据目录 ${dataDir} 里没有 ${SYSDICT_FILE}：先跑一次 pnpm data${values['data-dir'] ? ` --data-dir ${values['data-dir']}` : ''}`,
+    );
   }
   const port = Number(values.port);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`端口不对：${values.port}`);
@@ -69,9 +80,12 @@ async function main(): Promise<void> {
     const config = new ConfigStore(core.store);
     const server = await startServer({ core, config, host: values.host, port });
     const at = `${server.host.includes(':') ? `[${server.host}]` : server.host}:${server.port}`;
-    console.error(`[remote-ime] 已启动：ws://${at}，数据目录 ${dataDir}，加载 ${Math.round(performance.now() - t)} 毫秒`);
+    console.error(
+      `[remote-ime] 已启动：ws://${at}，数据目录 ${dataDir}，加载 ${Math.round(performance.now() - t)} 毫秒`,
+    );
     console.error(`[remote-ime] 设置页：http://${at}${SETTINGS_PATH}`);
-    if (!core.engine.dict.hasEmoji) console.error('[remote-ime] 词库是旧的，没有 emoji 候选：重跑一次 pnpm data，再重启服务端');
+    if (!core.engine.dict.hasEmoji)
+      console.error('[remote-ime] 词库是旧的，没有 emoji 候选：重跑一次 pnpm data，再重启服务端');
 
     let stopping = false;
     const stop = async () => {

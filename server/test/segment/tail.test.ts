@@ -1,9 +1,12 @@
 // 段尾的中文候选（需求第 6 节“在段尾边打边出”，架构 4.3）：什么时候出、数字怎么选、往后猜的词、C-g。
 
+import type { SegmentOpName, SegmentState } from '../../src/segment/index.ts';
+
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { Segment, type SegmentOpName, type SegmentState } from '../../src/segment/index.ts';
+import { Segment } from '../../src/segment/index.ts';
+
 import { cands, make, show, stateOf, type, view } from './fixtures.ts';
 
 const op = (s: Segment, ...ops: Exclude<SegmentOpName, 'pick'>[]): SegmentState => {
@@ -24,7 +27,13 @@ describe('段尾边打边出', () => {
     const c = s.state().candidates!;
     assert.equal(c.highlight, -1);
     assert.equal(c.dismiss, undefined);
-    assert.deepEqual(c.items.map((i) => [i.text, i.kind]), [['西环', 'word'], ['换', 'char']]);
+    assert.deepEqual(
+      c.items.map((i) => [i.text, i.kind]),
+      [
+        ['西环', 'word'],
+        ['换', 'char'],
+      ],
+    );
   });
 
   test('只打了声母、段里没有汉字时不出', () => {
@@ -73,7 +82,10 @@ describe('段尾边打边出', () => {
     assert.equal(view(s), '我·张三风|');
     s.key(String(cands(s)!.indexOf('丰') + 1));
     assert.equal(view(s), '我·[张三丰]|');
-    assert.deepEqual(s.state().units.map((u) => !!u.edited), [false, false, false, true]);
+    assert.deepEqual(
+      s.state().units.map((u) => !!u.edited),
+      [false, false, false, true],
+    );
   });
 
   test('超过候选个数的数字照常输入；正在打英文时不出', () => {
@@ -183,7 +195,10 @@ describe('候选条还没显示时按的键（unseen）', () => {
 describe('往后猜的词', () => {
   test('刚开头只有一个音节：猜以它开头的词，单字留在后面', () => {
     const c = seg('ni').state().candidates!;
-    assert.deepEqual(c.items.map((i) => [i.text, i.kind]), [['你好', 'guess']]);
+    assert.deepEqual(
+      c.items.map((i) => [i.text, i.kind]),
+      [['你好', 'guess']],
+    );
     assert.deepEqual(cands(seg('xi')), ['喜欢', '西环', '西', '系', '洗']);
     assert.deepEqual(cands(seg('vh')), ['张三风', '张三', '章']);
   });
@@ -193,7 +208,10 @@ describe('往后猜的词', () => {
     s.key('1');
     const st = s.state();
     assert.equal(show(st), '[你好]|');
-    assert.deepEqual(st.units.map((u) => u.keys), ['ni', 'hk']);
+    assert.deepEqual(
+      st.units.map((u) => u.keys),
+      ['ni', 'hk'],
+    );
     assert.ok(!st.units.some((u) => u.edited), '不算改过的字，不会当成新词');
     type(s, 'wo');
     assert.equal(view(s), '[你好]·我|');
@@ -227,7 +245,10 @@ describe('往后猜的词', () => {
     const s = seg('woxi', {}, { '我|喜': 10 });
     assert.equal(view(s), '我·喜|');
     assert.deepEqual(cands(s), ['我系', '喜欢', '西环', '西', '系']);
-    assert.deepEqual(s.state().candidates!.items.map((i) => i.kind), ['word', 'guess', 'guess', 'char', 'char']);
+    assert.deepEqual(
+      s.state().candidates!.items.map((i) => i.kind),
+      ['word', 'guess', 'guess', 'char', 'char'],
+    );
   });
 });
 
@@ -318,7 +339,10 @@ test('M-S-d 照旧删光标左边的词，候选里也不再出', () => {
   const h = make();
   type(h.seg, 'woxihr');
   op(h.seg, 'deleteWord');
-  assert.deepEqual(h.deleted.map((d) => d.text), ['喜欢']);
+  assert.deepEqual(
+    h.deleted.map((d) => d.text),
+    ['喜欢'],
+  );
   const s = new Segment(h.deps, {});
   type(s, 'xi');
   assert.deepEqual(cands(s)!.slice(0, 2), ['西环', '西']);
@@ -341,10 +365,14 @@ test('随机打字、选、撤：选一次再撤一次总是回到原样', () =>
       s.key(String(k + 1));
       const after = s.state();
       assert.equal(after.cursor, after.units.length);
-      const body = after.units.filter((u) => u.kind !== 'pending').map((u) => u.text).join('');
+      const body = after.units
+        .filter((u) => u.kind !== 'pending')
+        .map((u) => u.text)
+        .join('');
       assert.ok(body.endsWith(text), `${body} ${text}`);
       picks++;
-      if (rnd(3)) assert.deepEqual({ ...stateOf(s.op({ op: 'undoLock' })), candidates: null }, { ...before, candidates: null });
+      if (rnd(3))
+        assert.deepEqual({ ...stateOf(s.op({ op: 'undoLock' })), candidates: null }, { ...before, candidates: null });
     }
   }
   assert.ok(picks > 300, String(picks));

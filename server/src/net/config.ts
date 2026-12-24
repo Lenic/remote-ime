@@ -5,12 +5,17 @@
 // 所以以后改默认值，没改过的人自动跟着变。终端名单只存加了哪些、去了哪些，道理一样：
 // 你加过一个终端以后，我们再往自带的名单里加新的，你也能用上。
 
-import { BehaviorSubject, type Observable } from 'rxjs';
+import type { Observable } from 'rxjs';
+
+import type { UserStore } from '../learn/store.ts';
+import type { SegmentOptions } from '../segment/segment.ts';
+
+import { BehaviorSubject } from 'rxjs';
 
 import { DEFAULT_PER_PAGE, MAX_PER_PAGE, MIN_PER_PAGE } from '../engine/pages.ts';
-import { CONFIG_SETTING, type UserStore } from '../learn/store.ts';
+import { CONFIG_SETTING } from '../learn/store.ts';
 import { DEFAULT_END_PUNCT } from '../segment/punct.ts';
-import type { SegmentOptions } from '../segment/segment.ts';
+
 import { MAX_CONTEXT_CHARS } from './protocol.ts';
 
 /**
@@ -20,8 +25,29 @@ import { MAX_CONTEXT_CHARS } from './protocol.ts';
  * 数字键选候选、连按两次取消（cancel）是固定的，不在表里配：数字键原样用 seg.key 发，
  * 服务端在出候选条时当选择；连按两次 undoLock 的键在 doubleCancelMs 内就发 cancel。
  */
-export type Keymap = Partial<Record<'right' | 'left' | 'wordLeft' | 'start' | 'end' | 'candNext' | 'candPrev' | 'pageNext' | 'pagePrev'
-  | 'space' | 'pickNext' | 'deleteLeft' | 'deleteRight' | 'deleteWord' | 'undoLock' | 'commit' | 'toggleLang' | 'paste', string[]>>;
+export type Keymap = Partial<
+  Record<
+    | 'right'
+    | 'left'
+    | 'wordLeft'
+    | 'start'
+    | 'end'
+    | 'candNext'
+    | 'candPrev'
+    | 'pageNext'
+    | 'pagePrev'
+    | 'space'
+    | 'pickNext'
+    | 'deleteLeft'
+    | 'deleteRight'
+    | 'deleteWord'
+    | 'undoLock'
+    | 'commit'
+    | 'toggleLang'
+    | 'paste',
+    string[]
+  >
+>;
 
 /** 默认键位表，按需求 5.2；不带修饰键的 ← → ↑ ↓ PageUp PageDown 是备用键（架构第 2 节）。 */
 export const DEFAULT_KEYMAP: Readonly<Required<Keymap>> = {
@@ -143,7 +169,12 @@ function applyPanelApps({ added, removed }: PanelAppsChange): string[] {
 }
 
 const isPanelAppsChange = (v: unknown): v is PanelAppsChange =>
-  typeof v === 'object' && v !== null && 'added' in v && Array.isArray(v.added) && 'removed' in v && Array.isArray(v.removed);
+  typeof v === 'object' &&
+  v !== null &&
+  'added' in v &&
+  Array.isArray(v.added) &&
+  'removed' in v &&
+  Array.isArray(v.removed);
 
 export const DEFAULT_CONFIG: Readonly<Config> = {
   autoSpace: true,
@@ -212,19 +243,38 @@ const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   keyTimeoutMs: inLimits('keyTimeoutMs'),
   undoWindowMs: inLimits('undoWindowMs'),
   lastCommitTtlMs: inLimits('lastCommitTtlMs'),
-  panelApps: (v) => Array.isArray(v) && v.length <= 200 && v.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 256),
+  panelApps: (v) =>
+    Array.isArray(v) && v.length <= 200 && v.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 256),
   macosToggleKey: (v) => (MACOS_TOGGLE_KEYS as readonly unknown[]).includes(v),
   emacsToggleKey: (v) => typeof v === 'string', // 是不是能用的键见 checkEmacsToggleKey，要说清楚哪里不对
   keymap: (v) =>
-    typeof v === 'object' && v !== null && !Array.isArray(v)
-    && Object.entries(v).every(([op, keys]) => Object.hasOwn(DEFAULT_KEYMAP, op) && Array.isArray(keys) && keys.every((k) => typeof k === 'string')),
+    typeof v === 'object' &&
+    v !== null &&
+    !Array.isArray(v) &&
+    Object.entries(v).every(
+      ([op, keys]) =>
+        Object.hasOwn(DEFAULT_KEYMAP, op) && Array.isArray(keys) && keys.every((k) => typeof k === 'string'),
+    ),
 };
 
 // ---------- 键位表里的按键 ----------
 
 /** 各客户端都认得的、不是单个字符的键（Emacs 写法）。 */
 const NAMED_KEYS = new Set([
-  'SPC', 'RET', 'DEL', 'TAB', '<delete>', '<escape>', '<left>', '<right>', '<up>', '<down>', '<prior>', '<next>', '<home>', '<end>',
+  'SPC',
+  'RET',
+  'DEL',
+  'TAB',
+  '<delete>',
+  '<escape>',
+  '<left>',
+  '<right>',
+  '<up>',
+  '<down>',
+  '<prior>',
+  '<next>',
+  '<home>',
+  '<end>',
 ]);
 
 /**
@@ -241,7 +291,12 @@ export function canonicalKey(kbd: string): string | null {
     mods.add('S');
     base = base.toLowerCase();
   }
-  return [...mods].sort().map((x) => `${x}-`).join('') + base;
+  return (
+    [...mods]
+      .sort()
+      .map((x) => `${x}-`)
+      .join('') + base
+  );
 }
 
 /** 没有键就没法收场的操作：提交、取消。 */
@@ -350,8 +405,13 @@ function toStored({ panelApps, ...rest }: ConfigPatch): Record<string, unknown> 
 /** 段状态机用到的那几项。 */
 export function segmentOptions(c: Config): SegmentOptions {
   return {
-    perPage: c.perPage, autoSpace: c.autoSpace, endPunct: c.endPunct, englishKey: c.englishKey,
-    englishCandidates: c.englishCandidates, chineseCandidates: c.chineseCandidates, emojiCandidates: c.emojiCandidates,
+    perPage: c.perPage,
+    autoSpace: c.autoSpace,
+    endPunct: c.endPunct,
+    englishKey: c.englishKey,
+    englishCandidates: c.englishCandidates,
+    chineseCandidates: c.chineseCandidates,
+    emojiCandidates: c.emojiCandidates,
   };
 }
 
@@ -376,7 +436,10 @@ export class ConfigStore {
     try {
       const p = JSON.parse(raw) as ConfigPatch;
       // 存着的配置里有不合法或不认识的项（比如以后去掉的配置）时只丢掉那一项
-      const toggle = typeof p.emacsToggleKey === 'string' && p.emacsToggleKey !== DEFAULT_CONFIG.emacsToggleKey ? p.emacsToggleKey : undefined;
+      const toggle =
+        typeof p.emacsToggleKey === 'string' && p.emacsToggleKey !== DEFAULT_CONFIG.emacsToggleKey
+          ? p.emacsToggleKey
+          : undefined;
       if (toggle !== undefined && p.keymap === undefined) {
         const km = yieldNewDefaults({}, toggle);
         if (Object.keys(km).length) patch.keymap = km;
@@ -444,7 +507,7 @@ export class ConfigStore {
     } catch (err) {
       // 改的是键位表：撞上的是切换键，不是表里的操作
       if (err instanceof KeyConflictError && patch.emacsToggleKey === undefined) {
-        throw new RangeError(`${next.emacsToggleKey} 已经用作 Emacs 切换中英文的键了`);
+        throw new RangeError(`${next.emacsToggleKey} 已经用作 Emacs 切换中英文的键了`, { cause: err });
       }
       throw err;
     }

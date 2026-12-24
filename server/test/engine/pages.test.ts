@@ -1,13 +1,15 @@
+import type { Candidate, CandidateKind } from '../../src/engine/decoder.ts';
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { Candidate, CandidateKind } from '../../src/engine/decoder.ts';
 import { paginate, wordsPerPage } from '../../src/engine/pages.ts';
 
 const make = (longest: number, words: number, chars: number): Candidate[] => {
   const out: Candidate[] = [];
   const add = (kind: CandidateKind, n: number) => {
-    for (let i = 0; i < n; i++) out.push({ text: `${kind}${i}`, start: 0, end: kind === 'char' ? 1 : 2, score: -i, kind });
+    for (let i = 0; i < n; i++)
+      out.push({ text: `${kind}${i}`, start: 0, end: kind === 'char' ? 1 : 2, score: -i, kind });
   };
   add('longest', longest);
   add('word', words);

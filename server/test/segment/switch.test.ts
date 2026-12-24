@@ -1,10 +1,13 @@
 // 2026-12-22 试用后改的手感：M-b 按词左移（需求 5.2）、段尾空格接着打英文（5.3）、
 // 段里切换中英时把字母转成中文、反引号引导符（第 8 节）。
 
+import type { SegmentResult } from '../../src/segment/index.ts';
+
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { Segment, type SegmentResult } from '../../src/segment/index.ts';
+import { Segment } from '../../src/segment/index.ts';
+
 import { cands, make, stateOf, type, view } from './fixtures.ts';
 
 function committed(r: SegmentResult): string {
@@ -190,7 +193,13 @@ describe('第 8 节 段里切换中英时转换字母', () => {
   });
 
   test('往左到空格、数字、符号、汉字的右边为止', () => {
-    for (const [s, want] of [['hello nihk', 'hello 你好'], ['3nihk', '3 你好'], ['a-nihk', 'a- 你好'], ['a/nihk', 'a/你好'], ["it's nihk", "it's 你好"]] as const) {
+    for (const [s, want] of [
+      ['hello nihk', 'hello 你好'],
+      ['3nihk', '3 你好'],
+      ['a-nihk', 'a- 你好'],
+      ['a/nihk', 'a/你好'],
+      ["it's nihk", "it's 你好"],
+    ] as const) {
       assert.equal(toggle(english(s)).text, want);
     }
     assert.equal(toggle(english('nihk', 'wo')).text, '我你好');
@@ -239,7 +248,11 @@ describe('第 8 节 段里切换中英时转换字母', () => {
   });
 
   test('转出来的句号、问号、叹号不提交整段', () => {
-    for (const [s, want] of [['ok.', 'ok。'], ['ok?', 'ok？'], ['ok!', 'ok！']] as const) {
+    for (const [s, want] of [
+      ['ok.', 'ok。'],
+      ['ok?', 'ok？'],
+      ['ok!', 'ok！'],
+    ] as const) {
       const seg = english(s);
       assert.equal(toggle(seg).text, want);
       type(seg, 'nihk');
@@ -293,7 +306,10 @@ describe('第 8 节 段里切换中英时转换字母', () => {
     // 今天天气 → 这里用“你 天 气(qi 打成 qo) 好”
     const s = toggle(english('nitmqohkw'));
     assert.equal(s.text, '你天qo好w');
-    assert.deepEqual(s.units.map((u) => u.kind), ['hanzi', 'hanzi', 'raw', 'hanzi', 'pending']);
+    assert.deepEqual(
+      s.units.map((u) => u.kind),
+      ['hanzi', 'hanzi', 'raw', 'hanzi', 'pending'],
+    );
   });
 
   test('没打完的键后面接着打的英文，和它合起来算编码', () => {

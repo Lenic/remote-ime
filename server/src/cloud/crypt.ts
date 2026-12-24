@@ -46,7 +46,9 @@ export class Sealer {
     const id = salt.toString('hex');
     let key = this.keys.get(id);
     if (!key) {
-      key = new Promise((ok, fail) => scrypt(this.passphrase, salt, 32, { ...SCRYPT, N: this.N }, (err, k) => (err ? fail(err) : ok(k))));
+      key = new Promise((ok, fail) =>
+        scrypt(this.passphrase, salt, 32, { ...SCRYPT, N: this.N }, (err, k) => (err ? fail(err) : ok(k))),
+      );
       this.keys.set(id, key);
     }
     return key;
@@ -55,14 +57,18 @@ export class Sealer {
   /** 加密一份内容；name 是对象的名字，解密时要一样。 */
   async seal(name: string, data: Uint8Array): Promise<Buffer> {
     const header = Buffer.concat([MAGIC, Buffer.from([VERSION]), this.salt, randomBytes(NONCE_BYTES)]);
-    const cipher = createCipheriv('aes-256-gcm', await this.key(this.salt), header.subarray(-NONCE_BYTES), { authTagLength: TAG_BYTES });
+    const cipher = createCipheriv('aes-256-gcm', await this.key(this.salt), header.subarray(-NONCE_BYTES), {
+      authTagLength: TAG_BYTES,
+    });
     cipher.setAAD(Buffer.concat([header, Buffer.from(name)]));
     return Buffer.concat([header, cipher.update(data), cipher.final(), cipher.getAuthTag()]);
   }
 
   async open(name: string, file: Buffer): Promise<Buffer> {
-    if (file.length < HEADER_BYTES + TAG_BYTES || !file.subarray(0, MAGIC.length).equals(MAGIC)) throw new SealError('不是 remote-ime 加密的文件');
-    if (file[MAGIC.length] !== VERSION) throw new SealError(`加密格式的版本是 ${file[MAGIC.length]}，这个服务端只认 ${VERSION}：先更新服务端`);
+    if (file.length < HEADER_BYTES + TAG_BYTES || !file.subarray(0, MAGIC.length).equals(MAGIC))
+      throw new SealError('不是 remote-ime 加密的文件');
+    if (file[MAGIC.length] !== VERSION)
+      throw new SealError(`加密格式的版本是 ${file[MAGIC.length]}，这个服务端只认 ${VERSION}：先更新服务端`);
     const header = file.subarray(0, HEADER_BYTES);
     const key = await this.key(header.subarray(MAGIC.length + 1, MAGIC.length + 1 + SALT_BYTES));
     const plain = createDecipheriv('aes-256-gcm', key, header.subarray(-NONCE_BYTES), { authTagLength: TAG_BYTES });

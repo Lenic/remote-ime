@@ -1,14 +1,16 @@
+import type { AddressInfo } from 'node:net';
+
+import type { DataFile } from '../src/wanxiang.ts';
+
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 
 import { checkFiles, fetchFiles, formatSize, sha256File } from '../src/fetch.ts';
-import type { DataFile } from '../src/wanxiang.ts';
 
 // 本机起一个 HTTP 服务充当下载源，不连外网
 const bodies: Record<string, string> = {
@@ -92,7 +94,10 @@ test('大小对不上时报错', async () => {
 });
 
 test('HTTP 出错时报错，说明是哪个文件、哪个地址，不留文件', async () => {
-  await assert.rejects(fetchFiles([file('/missing.txt')], dir), /下载 missing\.txt 没成功：HTTP 404.*\n.*\/missing\.txt/);
+  await assert.rejects(
+    fetchFiles([file('/missing.txt')], dir),
+    /下载 missing\.txt 没成功：HTTP 404.*\n.*\/missing\.txt/,
+  );
   assert.ok(!existsSync(join(dir, 'missing.txt.part')));
 });
 
@@ -115,7 +120,13 @@ test('以前固定过的版本接着用，不重下', async () => {
 
 test('上游换过的文件：检查过能用就收下，再跑不重下', async () => {
   const checked: string[] = [];
-  const files = [file('/a.txt', { sha256: sha('pinned'), size: 6000, acceptChanged: (p) => void checked.push(readFileSync(p, 'utf8')) })];
+  const files = [
+    file('/a.txt', {
+      sha256: sha('pinned'),
+      size: 6000,
+      acceptChanged: (p) => void checked.push(readFileSync(p, 'utf8')),
+    }),
+  ];
   const changed = [{ name: 'a.txt', sha256: sha('hello\n') }];
   assert.deepEqual(await fetchFiles(files, dir), { downloaded: ['a.txt'], kept: [], changed });
   assert.deepEqual(checked, ['hello\n']);
@@ -136,7 +147,14 @@ test('上游换过的文件：检查过能用就收下，再跑不重下', async
 });
 
 test('上游换过的文件检查不过时报错，原来的文件不动', async () => {
-  const files = [file('/a.txt', { sha256: sha('pinned'), acceptChanged: () => { throw new Error('读不懂'); } })];
+  const files = [
+    file('/a.txt', {
+      sha256: sha('pinned'),
+      acceptChanged: () => {
+        throw new Error('读不懂');
+      },
+    }),
+  ];
   mkdirSync(dir);
   writeFileSync(join(dir, 'a.txt'), 'before');
   await assert.rejects(fetchFiles(files, dir), /a\.txt 和固定版本不一致，而且不能用：读不懂/);

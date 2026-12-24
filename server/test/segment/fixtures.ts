@@ -1,15 +1,25 @@
 // 段状态机测试用的小数据：一个小系统词库（复用引擎测试的写库函数）、一个能“删词”的词库外壳，
 // 和几个读状态的小工具。真数据的评测见 tools 的 `pnpm eval`。
 
+import type { PairTable } from '../../src/engine/shuangpin.ts';
+import type { Completion, Entry, Lexicon } from '../../src/engine/sysdict.ts';
+import type {
+  DeletedWord,
+  SegmentDeps,
+  SegmentOptions,
+  SegmentResult,
+  SegmentStart,
+  SegmentState,
+} from '../../src/segment/index.ts';
+
 import { join } from 'node:path';
 import { after } from 'node:test';
 
 import { SentenceDecoder } from '../../src/engine/decoder.ts';
-import type { PairTable } from '../../src/engine/shuangpin.ts';
-import { SysDict, type Completion, type Entry, type Lexicon } from '../../src/engine/sysdict.ts';
+import { SysDict } from '../../src/engine/sysdict.ts';
 import { Learner } from '../../src/learn/learner.ts';
 import { UserStore } from '../../src/learn/store.ts';
-import { Segment, type DeletedWord, type SegmentDeps, type SegmentOptions, type SegmentResult, type SegmentStart, type SegmentState } from '../../src/segment/index.ts';
+import { Segment } from '../../src/segment/index.ts';
 import { TableGrammar, tempDir, writeSysDict } from '../engine/fixtures.ts';
 
 /**
@@ -19,32 +29,88 @@ import { TableGrammar, tempDir, writeSysDict } from '../engine/fixtures.ts';
  */
 export const WORDS: [string, string, number][] = [
   ['wo', '我', 1000],
-  ['xi', '喜', 500], ['xi', '西', 400], ['xi', '系', 300], ['xi', '洗', 200], ['xi', '戏', 100], ['xi', '细', 90],
-  ['huan', '欢', 300], ['huan', '换', 200],
-  ['xi huan', '喜欢', 5000], ['xi huan', '西环', 10],
+  ['xi', '喜', 500],
+  ['xi', '西', 400],
+  ['xi', '系', 300],
+  ['xi', '洗', 200],
+  ['xi', '戏', 100],
+  ['xi', '细', 90],
+  ['huan', '欢', 300],
+  ['huan', '换', 200],
+  ['xi huan', '喜欢', 5000],
+  ['xi huan', '西环', 10],
   ['wo xi', '我系', 1],
-  ['ni', '你', 1000], ['hao', '好', 1000], ['ni hao', '你好', 3000],
-  ['zhang', '张', 100], ['zhang', '章', 50], ['san', '三', 100], ['feng', '风', 500], ['feng', '丰', 10],
-  ['zhang san', '张三', 1000], ['zhang san feng', '张三风', 5000], ['san feng', '三峰', 100],
-  ['tian', '天', 100], ['qi', '气', 100], ['qi', '起', 90], ['tian qi', '天气', 2000],
+  ['ni', '你', 1000],
+  ['hao', '好', 1000],
+  ['ni hao', '你好', 3000],
+  ['zhang', '张', 100],
+  ['zhang', '章', 50],
+  ['san', '三', 100],
+  ['feng', '风', 500],
+  ['feng', '丰', 10],
+  ['zhang san', '张三', 1000],
+  ['zhang san feng', '张三风', 5000],
+  ['san feng', '三峰', 100],
+  ['tian', '天', 100],
+  ['qi', '气', 100],
+  ['qi', '起', 90],
+  ['tian qi', '天气', 2000],
   ['xing', '行', 100],
   ['a', '啊', 100],
-  ['ka', '卡', 100], ['ka', '咖', 50], ['fei', '费', 100], ['fei', '飞', 90], ['fei', '非', 80], ['fei', '肥', 70],
-  ['ka fei', '咖啡', 3000], ['ka fei', '卡费', 10],
+  ['ka', '卡', 100],
+  ['ka', '咖', 50],
+  ['fei', '费', 100],
+  ['fei', '飞', 90],
+  ['fei', '非', 80],
+  ['fei', '肥', 70],
+  ['ka fei', '咖啡', 3000],
+  ['ka fei', '卡费', 10],
 ];
 
 /** [英文词, 词频]：词频照万象的真数据，同一个词可以有几种大小写。 */
 export const ENGLISH: [string, number][] = [
-  ['window', 8055], ['win', 8053], ['Windows', 6698], ['wind', 5827], ['winter', 5567], ['wine', 4798], ['winning', 3202], ['winner', 2410],
-  ['git', 149], ['GitHub', 7], ['GitLab', 7], ['GitHub Actions', 6],
-  ['Claude', 179], ['Claude Code', 3], ['the', 4709228], ['there', 249594], ['code', 5000], ['cold', 6000],
-  ['MPa', 1], ['MPLS', 7], ['mpeg', 13], ['mpv', 1], ['Node.js', 7], ['node', 584], ['log', 900], ['login', 5], ['logic', 700],
-  ['Yes, I am.', 0], ['yes', 7000], ['AI', 5], ['air', 9000],
+  ['window', 8055],
+  ['win', 8053],
+  ['Windows', 6698],
+  ['wind', 5827],
+  ['winter', 5567],
+  ['wine', 4798],
+  ['winning', 3202],
+  ['winner', 2410],
+  ['git', 149],
+  ['GitHub', 7],
+  ['GitLab', 7],
+  ['GitHub Actions', 6],
+  ['Claude', 179],
+  ['Claude Code', 3],
+  ['the', 4709228],
+  ['there', 249594],
+  ['code', 5000],
+  ['cold', 6000],
+  ['MPa', 1],
+  ['MPLS', 7],
+  ['mpeg', 13],
+  ['mpv', 1],
+  ['Node.js', 7],
+  ['node', 584],
+  ['log', 900],
+  ['login', 5],
+  ['logic', 700],
+  ['Yes, I am.', 0],
+  ['yes', 7000],
+  ['AI', 5],
+  ['air', 9000],
 ];
 
 /** 词 → emoji。 */
 export const EMOJI: Record<string, string[]> = {
-  天气: ['⛅', '☀️'], 你好: ['👋'], 你好天气: ['🌈'], 咖啡: ['☕'], 卡费: ['🧾'], 咖: ['🫘'], 飞: ['✈️'],
+  天气: ['⛅', '☀️'],
+  你好: ['👋'],
+  你好天气: ['🌈'],
+  咖啡: ['☕'],
+  卡费: ['🧾'],
+  咖: ['🫘'],
+  飞: ['✈️'],
 };
 
 const { dir, cleanup } = tempDir();
@@ -70,10 +136,16 @@ export class HidingLexicon implements Lexicon {
     return this.inner.pairs;
   }
   lookup(pairs: readonly string[], limit: number): readonly Entry[] {
-    return this.inner.lookup(pairs, limit + this.hidden.size).filter((e) => !this.hidden.has(e.text)).slice(0, limit);
+    return this.inner
+      .lookup(pairs, limit + this.hidden.size)
+      .filter((e) => !this.hidden.has(e.text))
+      .slice(0, limit);
   }
   complete(pairs: readonly string[], limit: number, nextKey?: string): readonly Completion[] {
-    return dict.complete(pairs, limit + this.hidden.size, nextKey).filter((e) => !this.hidden.has(e.text)).slice(0, limit);
+    return dict
+      .complete(pairs, limit + this.hidden.size, nextKey)
+      .filter((e) => !this.hidden.has(e.text))
+      .slice(0, limit);
   }
 }
 
@@ -86,7 +158,11 @@ export interface Harness {
   learner: Learner;
 }
 
-export function make(start: SegmentStart = {}, opts: Partial<SegmentOptions> = {}, table: Record<string, number> = {}): Harness {
+export function make(
+  start: SegmentStart = {},
+  opts: Partial<SegmentOptions> = {},
+  table: Record<string, number> = {},
+): Harness {
   const lexicon = new HidingLexicon(dict);
   const grammar = new TableGrammar(table);
   const deleted: DeletedWord[] = [];

@@ -15,7 +15,9 @@ export const backupKey = (id: string, date: string): string => backupPrefix(id) 
 
 /** 对象名 → 哪台电脑、什么；不是我们写的返回 null。 */
 export function parseKey(key: string): { id: string; kind: 'info' | 'learn' | 'backup'; date: string } | null {
-  const m = /^([^/]+)\/(info|learn|backup)(?:\/(\d{4}-\d{2}-\d{2}))?$/.exec(key.startsWith(PREFIX) ? key.slice(PREFIX.length) : '');
+  const m = /^([^/]+)\/(info|learn|backup)(?:\/(\d{4}-\d{2}-\d{2}))?$/.exec(
+    key.startsWith(PREFIX) ? key.slice(PREFIX.length) : '',
+  );
   if (!m || !isUuid(m[1]) || (m[2] === 'backup') !== (m[3] !== undefined)) return null;
   return { id: m[1], kind: m[2] as 'info' | 'learn' | 'backup', date: m[3] ?? '' };
 }

@@ -1,11 +1,15 @@
 // 测试用的假 R2：本机的一个 HTTP 服务器，存、取、列、删，核对签名，回复的样子照 S3 的。
 // 没有拿真的 R2 测过；签名的算法另外用 AWS 文档里的例子核对（s3.test.ts）。
 
-import { createHash } from 'node:crypto';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { signRequest, type S3Target } from '../../src/cloud/s3.ts';
+import type { S3Target } from '../../src/cloud/s3.ts';
+
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+
+import { signRequest } from '../../src/cloud/s3.ts';
 
 export const KEYS = { accessKeyId: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', secretAccessKey: 'f'.repeat(64) };
 export const PASSPHRASE = '正确的马 电池 订书钉 abc';
@@ -67,8 +71,10 @@ export class FakeR2 {
     const t = String(req.headers['x-amz-date']);
     const now = new Date(t.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z'));
     const extra: Record<string, string> = {};
-    for (const h of ['content-type', 'if-match', 'if-none-match']) if (typeof req.headers[h] === 'string') extra[h] = req.headers[h];
-    if (signRequest(this.target, method, url, body, now, extra).authorization !== auth) return error(403, 'SignatureDoesNotMatch');
+    for (const h of ['content-type', 'if-match', 'if-none-match'])
+      if (typeof req.headers[h] === 'string') extra[h] = req.headers[h];
+    if (signRequest(this.target, method, url, body, now, extra).authorization !== auth)
+      return error(403, 'SignatureDoesNotMatch');
     if (bucket !== this.bucket) return error(404, 'NoSuchBucket');
 
     if (!key) return this.list(url.searchParams, res);
@@ -76,7 +82,8 @@ export class FakeR2 {
     switch (method) {
       case 'PUT':
         if (extra['if-none-match'] === '*' && found) return error(412, 'PreconditionFailed');
-        if (extra['if-match'] && extra['if-match'] !== (found && `"${md5(found.body)}"`)) return error(412, 'PreconditionFailed');
+        if (extra['if-match'] && extra['if-match'] !== (found && `"${md5(found.body)}"`))
+          return error(412, 'PreconditionFailed');
         this.objects.set(key, { body, at: now });
         if (planned === 'lost') return void req.socket.destroy();
         res.writeHead(200, { etag: `"${md5(body)}"` });
@@ -100,9 +107,15 @@ export class FakeR2 {
     const page = all.slice(0, this.pageSize);
     const more = all.length > page.length;
     res.writeHead(200, { 'content-type': 'application/xml' });
-    res.end(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${this.bucket}</Name>${page.map((k) => {
-      const o = this.objects.get(k)!;
-      return `<Contents><Key>${xml(k)}</Key><Size>${o.body.length}</Size><LastModified>${o.at.toISOString()}</LastModified><ETag>${xml(`"${md5(o.body)}"`)}</ETag><StorageClass>STANDARD</StorageClass></Contents>`;
-    }).join('')}<IsTruncated>${more}</IsTruncated>${more ? `<NextContinuationToken>${xml(page.at(-1)!)}</NextContinuationToken>` : ''}<KeyCount>${page.length}</KeyCount></ListBucketResult>`);
+    res.end(
+      `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${this.bucket}</Name>${page
+        .map((k) => {
+          const o = this.objects.get(k)!;
+          return `<Contents><Key>${xml(k)}</Key><Size>${o.body.length}</Size><LastModified>${o.at.toISOString()}</LastModified><ETag>${xml(`"${md5(o.body)}"`)}</ETag><StorageClass>STANDARD</StorageClass></Contents>`;
+        })
+        .join(
+          '',
+        )}<IsTruncated>${more}</IsTruncated>${more ? `<NextContinuationToken>${xml(page.at(-1)!)}</NextContinuationToken>` : ''}<KeyCount>${page.length}</KeyCount></ListBucketResult>`,
+    );
   }
 }

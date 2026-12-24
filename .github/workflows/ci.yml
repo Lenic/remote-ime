@@ -59,6 +59,30 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  lint:
+    # 单独一个任务：格式不对时测试照样跑完，两边的结果都看得到
+    name: 代码风格
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: 启用 corepack
+        run: corepack enable
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      # 失败了在本机跑 pnpm lint:fix，见 CONTRIBUTING.md 第 8 节
+      - name: ESLint 和 Prettier
+        run: pnpm lint
+
   macos:
     # 两台：macOS 15 的 SDK 里没有液态玻璃，看旧系统上照样编得过、退回原来的样子；macOS 26 的有，测玻璃本身
     name: macOS 客户端（${{ matrix.os }}）
