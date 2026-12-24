@@ -250,8 +250,9 @@ final class PasteTests: XCTestCase {
     }
 
     func testAccessLines() {
-        XCTAssertNil(ClipboardAccess.allowed.menuLine)
-        for a in [ClipboardAccess.notAsked, .ask, .denied] { XCTAssertTrue(a.menuLine!.hasPrefix("读剪贴板：")) }
+        // 还没问过时看不出系统会不会问，不提
+        for a in [ClipboardAccess.notAsked, .allowed] { XCTAssertNil(a.menuLine) }
+        for a in [ClipboardAccess.ask, .denied] { XCTAssertTrue(a.menuLine!.hasPrefix("读剪贴板：")) }
         XCTAssertEqual(ClipboardAccess.settingsURL.scheme, "x-apple.systempreferences")
     }
 }

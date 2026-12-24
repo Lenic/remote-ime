@@ -169,8 +169,8 @@ final class Ime {
         }
         lines.append(keyTapLine)
         if let help = keyTapHelp { lines.append(help) }
-        let clip = pasteboard.access
-        if let line = clip?.menuLine { lines.append(line) }
+        let clipboardLine = pasteboard.access?.menuLine
+        if let line = clipboardLine { lines.append(line) }
         lines += ["现在：\(Ime.label(client.shownLang, client.link))"]
         if let toggle = toggleKeyLine { lines.append(toggle) }
         if let page = page { lines.append(PageFinder.menuLine(page)) }
@@ -187,8 +187,8 @@ final class Ime {
             items.append(NSMenuItem(title: "申请键盘拦截权限…", action: #selector(MenuActions.requestKeyTap(_:)), keyEquivalent: ""))
             items.append(NSMenuItem(title: "重新启动输入法", action: #selector(MenuActions.restart(_:)), keyEquivalent: ""))
         }
-        if let clip = clip, clip != .allowed {
-            items.append(NSMenuItem(title: "申请读剪贴板的权限…", action: #selector(MenuActions.requestClipboard(_:)), keyEquivalent: ""))
+        if clipboardLine != nil {
+            items.append(NSMenuItem(title: "打开剪贴板权限的设置…", action: #selector(MenuActions.openClipboardSettings(_:)), keyEquivalent: ""))
         }
         for item in items {
             item.target = target
@@ -244,15 +244,6 @@ final class Ime {
         NSApp.terminate(nil)
     }
 
-    /// 剪贴板的权限没有申请的接口，读一次系统才会问；问过以后在系统设置里改。读到的内容不用。
-    func requestClipboard() {
-        if pasteboard.access == .notAsked {
-            pasteboard.read { _ in }
-        } else {
-            NSWorkspace.shared.open(ClipboardAccess.settingsURL)
-        }
-    }
-
     /// 用默认浏览器打开服务端的设置页（登录和改配置都在网页里）。
     func openSettingsPage() {
         if let ws = URL(string: Settings.serverURL), let page = Display.settingsPageURL(webSocket: ws) {
@@ -297,9 +288,8 @@ final class MenuActions: NSObject, NSMenuDelegate {
         NSWorkspace.shared.open((KeyTap.access.missing.first ?? .control).settingsURL)
     }
 
-    @objc func requestClipboard(_ sender: Any?) {
-        // 菜单关掉以后再读，免得系统的弹窗和菜单搅在一起
-        DispatchQueue.main.async { Ime.shared.requestClipboard() }
+    @objc func openClipboardSettings(_ sender: Any?) {
+        NSWorkspace.shared.open(ClipboardAccess.settingsURL)
     }
 
     @objc func restart(_ sender: Any?) {

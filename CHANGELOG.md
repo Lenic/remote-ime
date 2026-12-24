@@ -25,7 +25,7 @@
 - 段还没上屏时，能把剪贴板的内容粘贴进去：macOS 按 ⌃V、⌃Y 或 ⌘V，Emacs 按 `C-y`、`C-v` 或 `M-v`。
   - 内容里有句号也不会上屏，接着打字就行；退格一次删掉整块。
   - 太长或有换行时，段里只显示开头、总字数和结尾，上屏的是全文。终端里换行会变成空格，命令不会自己执行。
-  - macOS 第一次粘贴时，系统可能会问能不能读剪贴板。怎么选、在哪里改见 [clients/macos/README.md](clients/macos/README.md) 1.7 节。
+  - macOS 现在多半不会问能不能读剪贴板，直接粘贴就行；弹窗问了就选允许，见 [clients/macos/README.md](clients/macos/README.md) 1.7 节。
 - 切换中英文的键能在设置页里改，macOS 和 Emacs 各设各的，默认还是单按 Shift 和 `M-j`。macOS 能选只认左或右 Shift、右 ⌘、右 ⌥；Emacs 能填一个带 `C-` 或 `M-` 的键。
 - macOS 上按着 Shift 点鼠标选文字，不会再顺带切换中英。
 - 新电脑上 `pnpm data` 能跑通了。以后万象再换掉语法模型，会先检查新的能不能用，能用就装上，不再直接报错。
