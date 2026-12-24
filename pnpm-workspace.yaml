@@ -1,3 +1,4 @@
 packages:
   - server
+  - server/web
   - tools

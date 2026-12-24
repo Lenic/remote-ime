@@ -37,6 +37,20 @@ import type { Cloud } from '../cloud/index.ts';
 import type { ImportData } from '../learn/backup.ts';
 import type { AppMode, HiddenWord, UserStore } from '../learn/store.ts';
 
+import type {
+  AppsReply,
+  CloudBackupsReply,
+  CloudReply,
+  ConfigReply,
+  ConfigSaved,
+  CountReply,
+  ErrorReply,
+  ImportCheck,
+  ImportResult,
+  SitesReply,
+  Tally,
+  WordsReply,
+} from './api-types.ts';
 import type { Lockout } from './auth.ts';
 import type { ConfigPatch, ConfigStore } from './config.ts';
 
@@ -170,7 +184,12 @@ async function readJson(
   return v as Record<string, unknown>;
 }
 
-function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+function send<T extends object>(
+  res: ServerResponse,
+  status: number,
+  body: T,
+  headers: Record<string, string> = {},
+): void {
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
@@ -192,11 +211,17 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, deps:
   } catch (err) {
     if (err instanceof HttpError) {
       // 正文可能还没读完，回完就断开这个连接
-      send(res, err.status, { error: err.message }, err.status === 413 ? { connection: 'close' } : {});
+      send<ErrorReply>(res, err.status, { error: err.message }, err.status === 413 ? { connection: 'close' } : {});
     } else if (err instanceof RangeError) {
-      send(res, 400, { error: err.message, ...(err instanceof KeyConflictError ? { conflict: err.conflict } : {}) });
+      send<ErrorReply>(res, 400, {
+        error: err.message,
+        ...(err instanceof KeyConflictError ? { conflict: err.conflict } : {}),
+      });
     } else if (err instanceof CloudError || err instanceof S3Error || err instanceof SealError) {
-      send(res, 502, { error: err.message, ...(err instanceof CloudError && err.code ? { code: err.code } : {}) });
+      send<ErrorReply>(res, 502, {
+        error: err.message,
+        ...(err instanceof CloudError && err.code ? { code: err.code } : {}),
+      });
     } else throw err;
   }
   return true;
@@ -225,7 +250,7 @@ async function route(
       log('设置页退出登录');
       return send(res, 200, {}, { 'set-cookie': setCookie(req, '', 0) });
     case 'GET /api/config':
-      return send(res, 200, {
+      return send<ConfigReply>(res, 200, {
         config: config.get(),
         defaults: DEFAULT_CONFIG,
         limits: CONFIG_LIMITS,
@@ -235,10 +260,10 @@ async function route(
       const patch = (await readJson(req)) as ConfigPatch;
       const next = config.set(patch);
       log(`设置页改了配置：${Object.keys(patch).join('、')}`);
-      return send(res, 200, { config: next });
+      return send<ConfigSaved>(res, 200, { config: next });
     }
     case 'GET /api/apps':
-      return send(res, 200, { apps: store.apps(), terminals: BUILTIN_TERMINALS });
+      return send<AppsReply>(res, 200, { apps: store.apps(), terminals: BUILTIN_TERMINALS });
     case 'PATCH /api/apps': {
       const { id, mode } = await readJson(req);
       const row = typeof id === 'string' ? store.app(id) : undefined;
@@ -258,7 +283,7 @@ async function route(
       return send(res, 200, {});
     }
     case 'GET /api/sites':
-      return send(res, 200, { sites: store.sites() });
+      return send<SitesReply>(res, 200, { sites: store.sites() });
     case 'PATCH /api/sites': {
       const { id, mode } = await readJson(req);
       if (!isSite(id)) throw new HttpError(400, 'id 应是域名');
@@ -279,7 +304,7 @@ async function route(
       return send(res, 200, {});
     }
     case 'GET /api/words':
-      return send(
+      return send<WordsReply>(
         res,
         200,
         listWords(store, {
@@ -293,12 +318,12 @@ async function route(
     case 'DELETE /api/words': {
       const count = forgetWords(store, checkWords((await readJson(req)).words));
       log(`设置页删了 ${count} 个用户词`);
-      return send(res, 200, { count });
+      return send<CountReply>(res, 200, { count });
     }
     case 'DELETE /api/hidden': {
       const count = restoreWords(store, checkWords((await readJson(req)).words));
       log(`设置页恢复了 ${count} 个删掉的系统词`);
-      return send(res, 200, { count });
+      return send<CountReply>(res, 200, { count });
     }
     case 'GET /api/export': {
       const sites = params.get('sites') === '1';
@@ -337,7 +362,7 @@ async function route(
       await deps.cloud().sync();
       return sendCloud(res, deps);
     case 'GET /api/cloud/backups':
-      return send(res, 200, { devices: await deps.cloud().list() });
+      return send<CloudBackupsReply>(res, 200, { devices: await deps.cloud().list() });
     case 'POST /api/cloud/restore/check':
     case 'POST /api/cloud/restore': {
       const { device, date, undo } = await readJson(req);
@@ -352,7 +377,7 @@ async function route(
 }
 
 const sendCloud = (res: ServerResponse, { cloud }: ApiDeps) =>
-  send(res, 200, {
+  send<CloudReply>(res, 200, {
     ...cloud().view,
     limits: { keep: CLOUD_KEEP_LIMITS, passphrase: MIN_PASSPHRASE_LENGTH },
     defaults: { keep: DEFAULT_CLOUD_KEEP },
@@ -383,16 +408,13 @@ async function fileErrors<T>(read: () => T | Promise<T>): Promise<T> {
 }
 
 /** 导入前的对照：文件里、现在各有多少。 */
-function compare({ data, exportedAt }: Imported, { store, config }: ApiDeps) {
+function compare({ data, exportedAt }: Imported, { store, config }: ApiDeps): ImportCheck {
   const now = { ...store.snapshot(), apps: store.apps(), sites: store.sites(), config: config.stored() };
   return { exportedAt, file: tally(data), now: tally(now) };
 }
 
 /** 先备份，再整份替换；配置马上推给所有客户端。 */
-function replaceAll(
-  data: ImportData,
-  { store, config, cloud, backupDir, log, now }: ApiDeps,
-): { backup: string; ignored: string[] } {
+function replaceAll(data: ImportData, { store, config, cloud, backupDir, log, now }: ApiDeps): ImportResult {
   let backup: string;
   try {
     backup = importUserData(store, data, backupDir, new Date(now?.() ?? Date.now()));
@@ -406,9 +428,7 @@ function replaceAll(
 }
 
 /** 每一类各有多少，给导入前的确认看；没有的那几类是 null。 */
-function tally(
-  d: ImportData,
-): Record<'words' | 'made' | 'pairs' | 'hidden', number> & Record<'apps' | 'sites' | 'config', number | null> {
+function tally(d: ImportData): Tally {
   return {
     words: d.words.length,
     made: d.words.filter((w) => w.made).length,

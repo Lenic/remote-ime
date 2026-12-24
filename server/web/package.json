@@ -1,0 +1,21 @@
+{
+  "name": "@remote-ime/web",
+  "private": true,
+  "type": "module",
+  "description": "设置页的源码和构建（settings.html、settings/）；候选条的文件也在这个目录，但不经过构建",
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "^6.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "vite": "^8.4.5"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0"
+  }
+}

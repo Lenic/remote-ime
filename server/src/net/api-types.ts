@@ -1,0 +1,89 @@
+// 设置页接口回的内容（接口的说明在 api.ts 开头）。服务端照着回，网页（server/web/settings/api.ts）照着用，
+// 两边是同一份：这边改了字段，那边没跟着改，pnpm typecheck 就会报。
+// 只有类型，网页用 import type 引过去，不会把服务端的代码带进浏览器。
+
+import type { CloudView, DeviceBackups } from '../cloud/index.ts';
+import type { AppRow } from '../learn/store.ts';
+import type { WordPage } from '../learn/words.ts';
+
+import type { Config, CONFIG_LIMITS, Keymap } from './config.ts';
+
+/** GET /api/config */
+export interface ConfigReply {
+  config: Readonly<Config>;
+  defaults: Readonly<Config>;
+  /** 数字配置项的范围 [最小, 最大] */
+  limits: Readonly<Record<keyof typeof CONFIG_LIMITS, readonly [number, number]>>;
+  server: { name: string; version: string };
+}
+
+/** PATCH /api/config */
+export type ConfigSaved = Pick<ConfigReply, 'config'>;
+
+/** GET /api/apps */
+export interface AppsReply {
+  apps: AppRow[];
+  /** 自带的终端名单：bundle id → 名字 */
+  terminals: Readonly<Record<string, string>>;
+}
+
+/** GET /api/sites；id 是域名 */
+export interface SitesReply {
+  sites: AppRow[];
+}
+
+/** GET /api/words */
+export type WordsReply = WordPage;
+
+/** DELETE /api/words、/api/hidden：真的删了、恢复了几个 */
+export interface CountReply {
+  count: number;
+}
+
+/** 每一类各有多少；导入的文件里没有的那几类是 null */
+export interface Tally {
+  words: number;
+  /** 学到的词里有几个是自造的 */
+  made: number;
+  pairs: number;
+  hidden: number;
+  apps: number | null;
+  sites: number | null;
+  config: number | null;
+}
+
+/** POST /api/import/check、/api/cloud/restore/check */
+export interface ImportCheck {
+  /** 文件是什么时候导出的，没写就是 null */
+  exportedAt: string | null;
+  file: Tally;
+  now: Tally;
+}
+
+/** POST /api/import、/api/cloud/restore */
+export interface ImportResult {
+  /** 换掉以前的数据备份在哪 */
+  backup: string;
+  /** 这个版本用不上、跳过了的配置项 */
+  ignored: string[];
+}
+
+/** GET /api/cloud，和会改它的那几个接口 */
+export interface CloudReply extends CloudView {
+  limits: { keep: readonly [number, number]; passphrase: number };
+  defaults: { keep: number };
+}
+
+/** GET /api/cloud/backups */
+export interface CloudBackupsReply {
+  devices: DeviceBackups[];
+}
+
+/** 出错时回的 */
+export interface ErrorReply {
+  error: string;
+  /** 键位撞了：已经用着这个键的操作 */
+  conflict?: keyof Keymap;
+  /** R2 那边没成功时的原因代号 */
+  code?: string;
+}

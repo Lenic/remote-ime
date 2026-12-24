@@ -42,6 +42,7 @@
 | 2026-12-24 | 3.3 写明怎么粘贴进段里、日志里不写粘贴的内容，Roadmap“中途加的”加一项 |
 | 2026-12-24 | 第 3 节加查和修代码风格的命令；Roadmap 加上设置页的两项（Lenic 定） |
 | 2026-12-24 | 3.2 去掉评测参数 `--whole-word`（整段是一个词时直接用它，不再是开关），Roadmap“中途加的”加一项 |
+| 2026-12-24 | 设置页换成 React + TypeScript + Vite：改第 2 节、3.7 的“改页面”，Roadmap 里这一项做完 |
 
 ## 目录
 
@@ -62,13 +63,13 @@
 | 目录 | 内容 |
 | --- | --- |
 | `server/` | 服务端：引擎、段状态机、学习、连接层 |
-| `server/web/` | 候选条和设置页的网页，由服务端提供 |
+| `server/web/` | 候选条和设置页的网页，由服务端提供；设置页用 React 写，Vite 打包 |
 | `clients/emacs/` | Emacs 客户端（第 2 步） |
 | `clients/macos/` | macOS 客户端（第 3 步） |
 | `tools/` | 万象数据下载、系统词库构建、评测脚本、命令行模拟客户端、WebSocket 延迟测试 |
 | `docs/` | 需求、架构、实测报告 |
 
-根目录是 pnpm 工作区，`server` 和 `tools` 是其中的包。v1 的代码已从 main 删掉，要看旧代码查 git 历史（删除前的最后一个提交是 `8ef1f52`）。
+根目录是 pnpm 工作区，`server`、`server/web` 和 `tools` 是其中的包。v1 的代码已从 main 删掉，要看旧代码查 git 历史（删除前的最后一个提交是 `8ef1f52`）。
 
 ## 3. 开发
 
@@ -84,7 +85,7 @@ pnpm lint        # 查代码风格：ESLint 和 Prettier
 pnpm lint:fix    # 能自动修的都修好
 ```
 
-代码直接用 TypeScript 写，Node 原生去掉类型后运行，不需要编译步骤；`tsc` 只做类型检查。推到 GitHub 后 CI 会跑同样的类型检查、测试和代码风格检查。风格的规则、在编辑器里怎么用见 [CONTRIBUTING.md](CONTRIBUTING.md) 第 8 节。
+代码直接用 TypeScript 写，Node 原生去掉类型后运行，不需要编译步骤；`tsc` 只做类型检查。只有设置页要打包，`pnpm server` 启动时自动做（3.7）。推到 GitHub 后 CI 会跑同样的类型检查、测试和代码风格检查。风格的规则、在编辑器里怎么用见 [CONTRIBUTING.md](CONTRIBUTING.md) 第 8 节。
 
 ### 3.1 准备数据
 
@@ -162,7 +163,7 @@ pnpm bench    # 起一个服务端，把评测的 311 句一个键一个键地�
 - **导出和导入**：把词库、应用的中英设置和配置存成一个 JSON 文件，换电脑时导入。导入是整个换掉，之前自动备份一份；想退回去见[架构方案](docs/architecture.md)第 8 节。
 - **备份到 Cloudflare R2**：每天一份，加密后传到你自己的存储桶，换电脑或词库坏了能取回来；几台电脑连同一个存储桶，学到的词会合在一起，删掉的也一起删；要先在 Cloudflare 开通，步骤见 [docs/r2-setup.md](docs/r2-setup.md)。
 - **应用、网站和终端**：列出用过的应用，和浏览器里切换过中英的网站，逐个选进去时是中文、英文还是记住上次，不要的能删掉；终端名单可以从用过的应用里加，也可以移除。
-- **改页面**：没有打包，改完存盘、刷新浏览器就能看到，见 [server/web/README.md](server/web/README.md)。
+- **改页面**：`pnpm server` 开着时再跑 `pnpm dev`，打开 `http://127.0.0.1:17322/web/settings.html`，改完存盘就能看到；平时用的那一页，重启 `pnpm server` 时自动构建。见 [server/web/README.md](server/web/README.md) 第 2、3 节。
 - **测试**：`pnpm test` 会用本机的 Chrome（无界面、临时的用户目录）把页面点一遍，没装 Chrome 就跳过；`CHROME_PATH` 可以指定别的位置。
 
 ## 4. 许可证和数据署名
@@ -185,9 +186,8 @@ pnpm bench    # 起一个服务端，把评测的 311 句一个键一个键地�
 
 按顺序做：
 
-1. [ ] 设置页换成 React + TypeScript + Vite，界面先不变
-2. [ ] 设置页用 shadcn/ui 重做界面，分成几个 Tab
-3. [ ] R2 备份和词库合并在两台 Mac 上真的用一遍（等 Lenic 开通 R2，不用等前两项）
+1. [ ] 设置页用 shadcn/ui 重做界面，分成几个 Tab
+2. [ ] R2 备份和词库合并在两台 Mac 上真的用一遍（等 Lenic 开通 R2，不用等前一项）
 
 ### 5.3 以后
 
@@ -235,6 +235,7 @@ pnpm bench    # 起一个服务端，把评测的 311 句一个键一个键地�
 - [x] 在新电脑上也能跑通 `pnpm data`，万象再换语法模型也不会卡住（#67）
 - [x] 安装和使用的[常见问题](docs/faq.md)：签名证书、权限这些（#68）
 - [x] 没有段时切换中英文的键能在设置页里改（#69）
+- [x] 设置页换成 React + TypeScript + Vite，界面不变（#76）
 
 **中途加的**
 

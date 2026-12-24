@@ -10,3 +10,6 @@ node_modules/
 # macOS 客户端的编译产物
 clients/macos/.build/
 clients/macos/build/
+
+# 设置页的构建产物，pnpm server 需要时自己做
+server/web/dist/

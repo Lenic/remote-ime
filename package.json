@@ -16,6 +16,7 @@
     "data": "pnpm --filter @remote-ime/tools data",
     "eval": "pnpm --filter @remote-ime/tools eval",
     "server": "pnpm --filter @remote-ime/server start",
+    "dev": "pnpm --filter @remote-ime/web dev",
     "cli": "pnpm --filter @remote-ime/tools cli",
     "bench": "pnpm --filter @remote-ime/tools bench",
     "set-version": "node tools/src/version.ts"
