@@ -1,4 +1,4 @@
-// 粘贴进段里（docs/requirements.md 5.5）：整块保留、不提交、不学，中英文和候选照旧，太长时缩着显示。
+// 粘贴进段里（docs/requirements.md 5.7）：整块保留、不提交、不学，中英文和候选照旧，太长时缩着显示。
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';

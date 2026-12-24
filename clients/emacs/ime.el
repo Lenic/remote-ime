@@ -520,7 +520,7 @@ TIME 是按 C-g / Esc 的时刻。
       (ime--seg-op id "undoLock" unseen)
       (unless dismiss (setq ime--last-undo-lock at)))))
 
-;;;; 粘贴进段里（需求 5.5，架构 2.5）
+;;;; 粘贴进段里（需求 5.7，架构 2.5）
 
 (defconst ime--paste-max 10000
   "一段里粘贴的内容加起来最多几个字，和 server/src/segment/paste.ts 的 MAX_PASTE_CHARS 一致。

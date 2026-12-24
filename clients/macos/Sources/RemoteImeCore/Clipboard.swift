@@ -1,4 +1,4 @@
-// 段里粘贴剪贴板（docs/requirements.md 5.5，docs/architecture.md 2.5）里不碰 AppKit 的部分：
+// 段里粘贴剪贴板（docs/requirements.md 5.7，docs/architecture.md 2.5）里不碰 AppKit 的部分：
 // 读到的是什么、发给服务端之前怎么整理、终端里上屏前怎么改、系统的剪贴板权限现在是哪一种。
 // 真的去读在 RemoteImeUI/PasteboardReader.swift，什么时候读、读回来放哪由 ImeClient 管。
 

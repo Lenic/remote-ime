@@ -57,12 +57,26 @@ final class PasteboardReaderTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["CI"] == "true" else { throw XCTSkip("只在 CI 上读系统的剪贴板") }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString("remote-ime", forType: .string)
+        XCTAssertEqual(readAndReport("自己写的"), .text("remote-ime"))
+        // 别的程序写的：系统要问的话没有人点，会读不回来。所以只记下来，不当成失败
+        let copy = Process()
+        let pipe = Pipe()
+        copy.executableURL = URL(fileURLWithPath: "/usr/bin/pbcopy")
+        copy.standardInput = pipe
+        try copy.run()
+        pipe.fileHandleForWriting.write(Data("other".utf8))
+        try pipe.fileHandleForWriting.close()
+        copy.waitUntilExit()
+        _ = readAndReport("别的程序写的")
+    }
+
+    private func readAndReport(_ who: String) -> ClipboardContent? {
         let reader = PasteboardReader()
         let before = reader.access
         let start = Date()
         let got = read(reader, timeout: 3)
-        // 自己写进去的自己读，系统可能本来就放行，所以只记下来，不当成别的应用复制的也这样
-        print("系统剪贴板：读前 \(String(describing: before))，\(String(describing: got))，\(Int(Date().timeIntervalSince(start) * 1000)) 毫秒，读后 \(String(describing: reader.access))")
-        XCTAssertEqual(got, .text("remote-ime"))
+        let ms = Int(Date().timeIntervalSince(start) * 1000)
+        print("系统剪贴板（\(who)）：读前 \(String(describing: before))，读到 \(String(describing: got))，\(ms) 毫秒，读后 \(String(describing: reader.access))")
+        return got
     }
 }
