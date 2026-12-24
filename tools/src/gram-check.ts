@@ -29,7 +29,9 @@ export function checkGram(path: string): void {
   const gram = new Octagram(path); // 太短、文件头不对在这里抛
   try {
     if (size < gram.byteLength) throw new Error(`语法模型不完整：该有 ${gram.byteLength} 字节，只有 ${size} 字节`);
-    const found = PROBES.filter(([context, word]) => gram.query(context, word)[0] > WANXIANG_GRAMMAR.nonCollocationPenalty).length;
+    const found = PROBES.filter(
+      ([context, word]) => gram.query(context, word)[0] > WANXIANG_GRAMMAR.nonCollocationPenalty,
+    ).length;
     // 上游清理数据时可能删掉个别搭配，所以不要求全中
     if (found < PROBES.length / 2) {
       throw new Error(`语法模型里查不到常用搭配（${PROBES.length} 个里只有 ${found} 个），格式可能变了`);

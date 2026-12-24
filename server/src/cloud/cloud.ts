@@ -7,22 +7,31 @@
 // 每台电脑只写自己的目录：传成功了，再删自己多出来的旧备份。全在后台做，和打字无关；没有网就过一会儿再试。
 // 定时用 RxJS；这里的操作一个接一个做，不会同时传两份。
 
+import type { Subscription } from 'rxjs';
+
+import type { ImportData } from '../learn/backup.ts';
+
+import type { Device } from './device.ts';
+import type { S3Object, S3Options } from './s3.ts';
+import type { CloudInput, CloudSettings } from './settings.ts';
+import type { LearnState } from './sync.ts';
+
 import { copyFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { gunzip, gzip } from 'node:zlib';
+import { exhaustMap, timer } from 'rxjs';
 
-import { exhaustMap, Subscription, timer } from 'rxjs';
-
-import { backupNow, exportUserData, localDate, parseExport, type ImportData } from '../learn/backup.ts';
+import { backupNow, exportUserData, localDate, parseExport } from '../learn/backup.ts';
 import { CONFIG_SETTING, UserStore } from '../learn/store.ts';
+
 import { Sealer, SealError } from './crypt.ts';
-import { checkDeviceName, DeviceStore, isUuid, type Device } from './device.ts';
+import { checkDeviceName, DeviceStore, isUuid } from './device.ts';
 import { readPrivate, writePrivate } from './files.ts';
 import { backupKey, backupPrefix, infoKey, parseKey, PREFIX } from './keys.ts';
-import { S3, S3Error, type S3Object, type S3Options } from './s3.ts';
-import { checkKeep, deleteSettings, mergeSettings, readSettings, writeSettings, type CloudInput, type CloudSettings } from './settings.ts';
-import { syncOnce, type LearnState } from './sync.ts';
+import { S3, S3Error } from './s3.ts';
+import { checkKeep, deleteSettings, mergeSettings, readSettings, writeSettings } from './settings.ts';
+import { syncOnce } from './sync.ts';
 
 export const CLOUD_STATE_FILE = 'cloud-state.json';
 
@@ -131,7 +140,8 @@ export class Cloud {
     opts.store.belongTo(this.device.id, this.devices.copiedFrom?.name);
     try {
       this.use(readSettings(opts.dataDir));
-      const state = readPrivate(this.stateFile) as { device?: string; last?: CloudStatus['last']; learn?: LearnState; replaced?: Replaced[] } | undefined;
+      const state = readPrivate(this.stateFile) as
+        { device?: string; last?: CloudStatus['last']; learn?: LearnState; replaced?: Replaced[] } | undefined;
       // 目录是从别的电脑拷来的：那台传过的不算这台的
       if (state?.device === this.device.id) {
         this.last = state.last ?? null;
@@ -158,7 +168,13 @@ export class Cloud {
       device: this.device,
       settings: s && { endpoint: s.endpoint, bucket: s.bucket, key: `…${s.accessKeyId.slice(-4)}`, keep: s.keep },
       status: { last: this.last, error: this.error, running: this.uploading },
-      merge: { on: !!s?.merge, at: this.merged, error: this.mergeError, peers: s?.merge ? this.opts.store.peers.map((p) => p.name) : [], replaced: this.replaced.filter((r) => existsSync(r.backup)) },
+      merge: {
+        on: !!s?.merge,
+        at: this.merged,
+        error: this.mergeError,
+        peers: s?.merge ? this.opts.store.peers.map((p) => p.name) : [],
+        replaced: this.replaced.filter((r) => existsSync(r.backup)),
+      },
     };
   }
 
@@ -169,7 +185,9 @@ export class Cloud {
 
   /** 开始定时备份；返回的 Subscription 取消订阅即停止。 */
   start(firstMs = FIRST_CHECK_MS, everyMs = CHECK_EVERY_MS): Subscription {
-    return timer(firstMs, everyMs).pipe(exhaustMap(() => this.check())).subscribe();
+    return timer(firstMs, everyMs)
+      .pipe(exhaustMap(() => this.check()))
+      .subscribe();
   }
 
   /** 今天还没传就传一份，再合并一次；出错只记下来（backup()、sync() 自己记）。 */
@@ -216,7 +234,8 @@ export class Cloud {
       this.use(next);
       // 换了地方或口令：今天的要重新传一份
       const moved = !!old && (old.endpoint !== next.endpoint || old.bucket !== next.bucket);
-      if (moved || (old && old.passphrase !== next.passphrase)) this.setState({ last: null, learn: moved ? {} : { ...this.learn, hash: '' } });
+      if (moved || (old && old.passphrase !== next.passphrase))
+        this.setState({ last: null, learn: moved ? {} : { ...this.learn, hash: '' } });
       this.error = null;
       this.mergeError = null;
       this.log('连上了 R2');
@@ -229,7 +248,8 @@ export class Cloud {
    */
   private async knows(s3: S3, sealer: Sealer, found: readonly S3Object[]): Promise<boolean> {
     const own = infoKey(this.device.id);
-    const infos = found.filter((o) => parseKey(o.key)?.kind === 'info' && o.size <= MAX_INFO_BYTES)
+    const infos = found
+      .filter((o) => parseKey(o.key)?.kind === 'info' && o.size <= MAX_INFO_BYTES)
       .sort((a, b) => Number(b.key === own) - Number(a.key === own) || b.at - a.at); // 自己的、新的先试：每台都要算一次密钥
     let tried = 0;
     for (const { key } of infos) {
@@ -282,7 +302,10 @@ export class Cloud {
     checkDeviceName(name);
     return this.run(async () => {
       this.devices.rename(name);
-      if (this.settings) await this.putInfo(this.s3, this.sealer).catch((err: unknown) => this.log(`R2 上的名字还没改，下次备份时再写：${messageOf(err)}`));
+      if (this.settings)
+        await this.putInfo(this.s3, this.sealer).catch((err: unknown) =>
+          this.log(`R2 上的名字还没改，下次备份时再写：${messageOf(err)}`),
+        );
     });
   }
 
@@ -304,7 +327,9 @@ export class Cloud {
         const { id } = this.device;
         const date = localDate(now);
         // 用导出的格式，里面有什么由那边一项一项列出来：密码、网站不在里面
-        const data = exportUserData(store, now, { config: JSON.parse(store.setting(CONFIG_SETTING) ?? '{}') as Record<string, unknown> });
+        const data = exportUserData(store, now, {
+          config: JSON.parse(store.setting(CONFIG_SETTING) ?? '{}') as Record<string, unknown>,
+        });
         const key = backupKey(id, date);
         await this.putInfo(this.s3, this.sealer);
         await this.s3.put(key, await this.sealer.seal(key, await zip(JSON.stringify(data))));
@@ -329,7 +354,9 @@ export class Cloud {
 
   /** 只删自己的、最旧的那几份。 */
   private async prune(id: string, keep: number): Promise<void> {
-    const mine = (await this.s3.list(backupPrefix(id))).filter((o) => parseKey(o.key)).sort((a, b) => (a.key < b.key ? 1 : -1));
+    const mine = (await this.s3.list(backupPrefix(id)))
+      .filter((o) => parseKey(o.key))
+      .sort((a, b) => (a.key < b.key ? 1 : -1));
     for (const { key } of mine.slice(keep)) await this.s3.delete(key);
   }
 
@@ -342,8 +369,13 @@ export class Cloud {
       const { store } = this.opts;
       try {
         await syncOnce({
-          store, devices: this.devices, s3: this.s3, sealer: this.sealer, log: this.log,
-          state: this.learn, save: (learn) => this.setState({ learn }),
+          store,
+          devices: this.devices,
+          s3: this.s3,
+          sealer: this.sealer,
+          log: this.log,
+          state: this.learn,
+          save: (learn) => this.setState({ learn }),
           beforeReplace: (name) => this.backupBeforeReplace(name),
         });
         this.merged = this.now();
@@ -363,7 +395,11 @@ export class Cloud {
     try {
       backup = backupNow(this.opts.store, this.opts.backupDir, new Date(at), false)!;
     } catch (err) {
-      throw new CloudError(`另一台电脑导入过数据，这台要跟着换，可是换之前的备份没做成，所以先没有换：${messageOf(err)}`, undefined, { cause: err });
+      throw new CloudError(
+        `另一台电脑导入过数据，这台要跟着换，可是换之前的备份没做成，所以先没有换：${messageOf(err)}`,
+        undefined,
+        { cause: err },
+      );
     }
     this.log(`另一台电脑导入过数据，这台跟着换，换之前的备份是 ${backup}`);
     this.setState({ replaced: [{ name, at, backup }, ...this.view.merge.replaced] });
@@ -416,17 +452,28 @@ export class Cloud {
       for (const [id, { info, backups }] of found) {
         const mine = id === this.device.id;
         if (!backups.length) continue;
-        const name = mine ? this.device.name : info && info.size <= MAX_INFO_BYTES ? await this.readName(info.key) : null;
+        const name = mine
+          ? this.device.name
+          : info && info.size <= MAX_INFO_BYTES
+            ? await this.readName(info.key)
+            : null;
         out.push({ device: { id, name, mine }, backups: backups.sort((a, b) => (a.date < b.date ? 1 : -1)) });
       }
-      return out.sort((a, b) => Number(b.device.mine) - Number(a.device.mine) || (a.device.name ?? '').localeCompare(b.device.name ?? '', 'zh'));
+      return out.sort(
+        (a, b) =>
+          Number(b.device.mine) - Number(a.device.mine) ||
+          (a.device.name ?? '').localeCompare(b.device.name ?? '', 'zh'),
+      );
     });
   }
 
   private async readName(key: string): Promise<string | null> {
     try {
       const file = await this.s3.get(key, MAX_INFO_BYTES);
-      return file && String((JSON.parse((await this.sealer.open(key, file.body)).toString('utf8')) as { name: unknown }).name);
+      return (
+        file &&
+        String((JSON.parse((await this.sealer.open(key, file.body)).toString('utf8')) as { name: unknown }).name)
+      );
     } catch (err) {
       if (err instanceof S3Error) throw err;
       return null;
@@ -437,11 +484,14 @@ export class Cloud {
   download(id: unknown, date: unknown): Promise<{ data: ImportData; exportedAt: string }> {
     return this.run(async () => {
       this.connected();
-      if (!isUuid(id) || typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new RangeError('要给 device 和 date');
+      if (!isUuid(id) || typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date))
+        throw new RangeError('要给 device 和 date');
       const key = backupKey(id, date);
       const file = await this.s3.get(key);
       if (!file) throw new CloudError('R2 上没有这份备份，可能刚被清掉了');
-      const json = JSON.parse((await unzip(await this.sealer.open(key, file.body), { maxOutputLength: MAX_BACKUP_BYTES })).toString('utf8')) as { exportedAt: string };
+      const json = JSON.parse(
+        (await unzip(await this.sealer.open(key, file.body), { maxOutputLength: MAX_BACKUP_BYTES })).toString('utf8'),
+      ) as { exportedAt: string };
       return { data: parseExport(json), exportedAt: json.exportedAt };
     });
   }
@@ -466,7 +516,13 @@ export class Cloud {
     if (change.last !== undefined) this.last = change.last;
     if (change.learn) this.learn = change.learn;
     if (change.replaced) this.replaced = change.replaced;
-    if (this.last || this.replaced.length || Object.keys(this.learn).length) writePrivate(this.stateFile, { device: this.device.id, last: this.last, learn: this.learn, ...(this.replaced.length ? { replaced: this.replaced } : {}) });
+    if (this.last || this.replaced.length || Object.keys(this.learn).length)
+      writePrivate(this.stateFile, {
+        device: this.device.id,
+        last: this.last,
+        learn: this.learn,
+        ...(this.replaced.length ? { replaced: this.replaced } : {}),
+      });
     else rmSync(this.stateFile, { force: true });
   }
 }

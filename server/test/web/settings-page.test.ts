@@ -4,20 +4,24 @@
 // 本机没有 Chrome 时跳过；CI 设 REMOTE_IME_BROWSER_E2E=1，这时缺了算失败。
 // 设 REMOTE_IME_SCREENSHOT_DIR 时把浅色、深色的页面截图存到那个目录。
 
+import type { AddressInfo } from 'node:net';
+
+import type { TestServer } from '../net/fixtures.ts';
+
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 
-import { DEFAULT_PANEL_APPS, SETTINGS_PATH } from '../../src/net/index.ts';
 import { Cloud } from '../../src/cloud/index.ts';
 import { UserStore } from '../../src/learn/store.ts';
+import { DEFAULT_PANEL_APPS, SETTINGS_PATH } from '../../src/net/index.ts';
 import { FakeR2, FAST, PASSPHRASE } from '../cloud/fake-r2.ts';
 import { tempDir } from '../engine/fixtures.ts';
-import { PASSWORD, startTestServer, TestSocket, type TestServer } from '../net/fixtures.ts';
+import { PASSWORD, startTestServer, TestSocket } from '../net/fixtures.ts';
+
 import { Chrome, chromePath } from './chrome.ts';
 
 const required = process.env.REMOTE_IME_BROWSER_E2E === '1';
@@ -40,10 +44,31 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     store.putApp({ id: 'com.example.a-very-long-bundle-identifier.without-a-name', mode: 'last', last: 'en' });
     // 30 个自造词：张一丰、张一明……，够翻两页
     const last = Date.UTC(2026, 11, 23) / 1000;
-    const middle = [['yi', '一'], ['er', '二'], ['san', '三'], ['si', '四'], ['wu', '五'], ['liu', '六'], ['qi', '七'], ['ba', '八'], ['jiu', '九'], ['shi', '十']];
+    const middle = [
+      ['yi', '一'],
+      ['er', '二'],
+      ['san', '三'],
+      ['si', '四'],
+      ['wu', '五'],
+      ['liu', '六'],
+      ['qi', '七'],
+      ['ba', '八'],
+      ['jiu', '九'],
+      ['shi', '十'],
+    ];
     for (const [i, [a, b]] of middle.entries()) {
-      for (const [j, [c, d]] of [['feng', '丰'], ['ming', '明'], ['hua', '华']].entries()) {
-        store.putWord({ pinyin: `zhang ${a} ${c}`, text: `张${b}${d}`, count: i + 1, last: last - (i * 3 + j) * 3600, made: true });
+      for (const [j, [c, d]] of [
+        ['feng', '丰'],
+        ['ming', '明'],
+        ['hua', '华'],
+      ].entries()) {
+        store.putWord({
+          pinyin: `zhang ${a} ${c}`,
+          text: `张${b}${d}`,
+          count: i + 1,
+          last: last - (i * 3 + j) * 3600,
+          made: true,
+        });
       }
     }
     store.putWord({ pinyin: 'xi huan', text: '喜欢', count: 12, last, made: false });
@@ -136,7 +161,9 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.fill(field('停下打字多久出候选'), '0.3');
     assert.equal((await pushed()).candidateDelayMs, 300);
 
-    await page.eval(`(() => { const e = document.querySelector('${row('macOS')} select'); e.value = 'right-command'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await page.eval(
+      `(() => { const e = document.querySelector('${row('macOS')} select'); e.value = 'right-command'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    );
     assert.equal((await pushed()).macosToggleKey, 'right-command');
     await page.fill(field('Emacs'), ' C-t ');
     assert.equal((await pushed()).emacsToggleKey, 'C-t');
@@ -145,7 +172,12 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
 
     await page.fill(field('提交整段'), 'RET  C-j');
     assert.deepEqual((await pushed()).keymap.commit, ['RET', 'C-j']);
-    assert.equal(await page.eval(`document.querySelector(${JSON.stringify(field('选高亮的下一个候选，没有高亮就选第一个'))}).value`), 'TAB');
+    assert.equal(
+      await page.eval(
+        `document.querySelector(${JSON.stringify(field('选高亮的下一个候选，没有高亮就选第一个'))}).value`,
+      ),
+      'TAB',
+    );
     await page.fill(field('选高亮的下一个候选，没有高亮就选第一个'), 'TAB C-o');
     assert.deepEqual((await pushed()).keymap.pickNext, ['TAB', 'C-o']);
     s.close();
@@ -162,7 +194,10 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.waitFor(`document.querySelector('${row('微信')} [aria-pressed=true]').innerText === '英文'`);
     s.close();
 
-    assert.equal(await page.eval(`document.querySelector('section[aria-label="应用"] summary').innerText`), '没切换过的 2 个应用');
+    assert.equal(
+      await page.eval(`document.querySelector('section[aria-label="应用"] summary').innerText`),
+      '没切换过的 2 个应用',
+    );
     await page.eval(`document.querySelector('section[aria-label="应用"] details').open = true`);
     await click(`${row('访达')} button`, '中文');
     await saved('访达');
@@ -181,7 +216,10 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     assert.equal(store.site('zhihu.com')?.mode, 'en');
     await click(`${row('zh.wikipedia.org')} button`, '删除');
     await page.waitFor(`!document.querySelector('${row('zh.wikipedia.org')}')`);
-    assert.deepEqual(store.sites().map((s) => s.id), ['mail.example.co.jp', 'zhihu.com']);
+    assert.deepEqual(
+      store.sites().map((s) => s.id),
+      ['mail.example.co.jp', 'zhihu.com'],
+    );
     await shots('sites');
     await click(`${section} .actions button`, '全部删除');
     assert.equal(store.sites().length, 2, '还要再点一下');
@@ -200,7 +238,9 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     const add = row('加一个终端');
     const options = await page.eval(`[...document.querySelectorAll('${add} option')].map((o) => o.innerText)`);
     assert.ok(options.includes('Warp') && options.includes('微信') && !options.includes('Ghostty'), options.join());
-    await page.eval(`(() => { const e = document.querySelector('${add} select'); e.value = 'com.tencent.xinWeChat'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await page.eval(
+      `(() => { const e = document.querySelector('${add} select'); e.value = 'com.tencent.xinWeChat'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    );
     await page.waitFor(`!document.querySelector('${add} button:last-child').disabled`);
     await click(`${add} button`, '添加');
     await page.waitFor(`!!document.querySelector('section[aria-label="终端"] ${row('微信')}')`);
@@ -214,30 +254,50 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
 
   const words = 'section[aria-label="用户词库"]';
   const tab = (name: string) => click(`${words} .choice button`, name);
-  const listed = () => page.eval(`[...document.querySelectorAll('${words} .word')].map((e) => e.innerText)`) as Promise<string[]>;
+  const listed = () =>
+    page.eval(`[...document.querySelectorAll('${words} .word')].map((e) => e.innerText)`) as Promise<string[]>;
   const listedIs = (count: number, first: string) =>
-    page.waitFor(`document.querySelectorAll('${words} .word').length === ${count} && document.querySelector('${words} .word')?.innerText === '${first}'`);
+    page.waitFor(
+      `document.querySelectorAll('${words} .word').length === ${count} && document.querySelector('${words} .word')?.innerText === '${first}'`,
+    );
   const tick = (word: string) => click(`${words} li label`, word);
   /** 往搜索框里打字，不按回车：打完停一下就该搜。 */
   const search = async (text: string) => {
-    await page.eval(`(() => { const e = document.querySelector('${words} input[type=search]'); e.focus(); e.select(); })()`);
+    await page.eval(
+      `(() => { const e = document.querySelector('${words} input[type=search]'); e.focus(); e.select(); })()`,
+    );
     if (text) await page.send('Input.insertText', { text });
-    else for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+    else
+      for (const type of ['keyDown', 'keyUp'])
+        await page.send('Input.dispatchKeyEvent', {
+          type,
+          key: 'Backspace',
+          code: 'Backspace',
+          windowsVirtualKeyCode: 8,
+        });
   };
 
   test('用户词库：翻页、搜索、排序；勾上几个删掉；系统词只忘次数；删掉的能恢复', async () => {
     const { store } = ts.core;
     await listedIs(20, '张一丰');
-    assert.equal(await page.eval(`${textOf(`${words} .choice`)}.replace(/\\s+/g, ' ')`), '自造词 30 系统词 1 英文 1 删掉的 1');
+    assert.equal(
+      await page.eval(`${textOf(`${words} .choice`)}.replace(/\\s+/g, ' ')`),
+      '自造词 30 系统词 1 英文 1 删掉的 1',
+    );
     await shots('words');
     await click(`${words} .pages button`, '下一页');
     await listedIs(10, '张七华');
-    await page.eval(`(() => { const e = document.querySelector('${words} select'); e.value = 'count'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await page.eval(
+      `(() => { const e = document.querySelector('${words} select'); e.value = 'count'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    );
     await listedIs(20, '张十丰');
 
     await search('zhangsan');
     await listedIs(3, '张三丰');
-    assert.equal(await page.eval(`document.querySelector('${words} .bar button[disabled]')?.innerText`), '删除选中的 0 个');
+    assert.equal(
+      await page.eval(`document.querySelector('${words} .bar button[disabled]')?.innerText`),
+      '删除选中的 0 个',
+    );
     await tick('张三丰');
     await tick('张三华');
     await click(`${words} .bar button`, '删除选中的 2 个');
@@ -270,7 +330,9 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.waitFor(`document.querySelectorAll('${words} .word').length === 8`);
     await click(`${words} label`, '选中这一页');
     await click(`${words} .bar button`, '删除选中的 8 个');
-    await page.waitFor(`document.querySelectorAll('${words} .word').length === 20 && !document.querySelector('${words} .pages')`);
+    await page.waitFor(
+      `document.querySelectorAll('${words} .word').length === 20 && !document.querySelector('${words} .pages')`,
+    );
     assert.equal((await listed()).length, 20);
   });
 
@@ -279,7 +341,9 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     const dir = mkdtempSync(join(tmpdir(), 'remote-ime-export-'));
     const section = 'section[aria-label="导出和导入"]';
     const choose = async (file: string) => {
-      const { result } = await page.send('Runtime.evaluate', { expression: `document.querySelector('${section} input[type=file]')` });
+      const { result } = await page.send('Runtime.evaluate', {
+        expression: `document.querySelector('${section} input[type=file]')`,
+      });
       await page.send('DOM.setFileInputFiles', { files: [file], objectId: result.objectId });
     };
     try {
@@ -299,7 +363,9 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       await choose(file);
       const confirm = `${section} .confirm`;
       await page.waitFor(`!!document.querySelector('${confirm}')`);
-      const table = await page.eval(`[...document.querySelectorAll('${confirm} tbody tr')].map((r) => [...r.children].map((c) => c.innerText).join('|'))`);
+      const table = await page.eval(
+        `[...document.querySelectorAll('${confirm} tbody tr')].map((r) => [...r.children].map((c) => c.innerText).join('|'))`,
+      );
       assert.equal(table[0], '学到的词|22（自造 22）|21（自造 21）');
       assert.equal(table[4], '网站的中英设置|0|文件里没有，不变');
       await shots('import');
@@ -351,7 +417,10 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       // 去 Cloudflare 的页面复制密钥，再切回来
       await page.eval(`document.dispatchEvent(new Event('visibilitychange'))`);
       await new Promise((r) => setTimeout(r, 200));
-      assert.equal(await page.eval(`document.querySelector('${section} input[name=accessKeyId]').value`), r2.target.accessKeyId);
+      assert.equal(
+        await page.eval(`document.querySelector('${section} input[name=accessKeyId]').value`),
+        r2.target.accessKeyId,
+      );
       assert.equal(await page.eval(`document.querySelector('${section} input[name=passphrase]').type`), 'password');
       await click(`${section} label`, '显示密钥和口令');
       await page.waitFor(`document.querySelector('${section} input[name=passphrase]').type === 'text'`);
@@ -376,7 +445,14 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       // 它的钟快一分钟：时间只记到秒，它导入和这台加入要是在同一秒，会算成加入以前的导入，这台就不跟着换
       const other = new UserStore(join(t.dir, 'user.db'), { now: () => Math.floor(Date.now() / 1000) + 60 });
       other.putWord({ pinyin: 'zhao liu', text: '赵六', count: 1, last: 1, made: true });
-      const cloud = new Cloud({ ...FAST, dataDir: t.dir, backupDir: join(t.dir, 'backups'), store: other, machine: () => 'other', log: () => {} });
+      const cloud = new Cloud({
+        ...FAST,
+        dataDir: t.dir,
+        backupDir: join(t.dir, 'backups'),
+        store: other,
+        machine: () => 'other',
+        log: () => {},
+      });
       await cloud.rename('家里 Mac');
       await cloud.configure({ ...r2.target, passphrase: PASSPHRASE });
       await cloud.sync();
@@ -430,7 +506,9 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
 
       await click(`${section} button`, '断开…');
       await said('R2 上的备份不动');
-      await page.eval(`[...document.querySelectorAll('${section} button')].find((b) => b.innerText === '断开').click()`);
+      await page.eval(
+        `[...document.querySelectorAll('${section} button')].find((b) => b.innerText === '断开').click()`,
+      );
       await page.waitFor(`!!document.querySelector('${section} input[name=endpoint]')`);
       assert.equal(ts.core.cloud.view.settings, null);
     } finally {
@@ -514,13 +592,17 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.waitFor(`!!document.querySelector('main')`);
     assert.equal(await page.eval(`!!document.querySelector('.stuck')`), false);
     // 文件都在、接口没有
-    await page.eval(`(() => { const real = window.fetch; window.fetch = (p, o) => p === '/api/sites' ? Promise.resolve(new Response('{"error":"没有这个接口"}', { status: 404 })) : real(p, o); })()`);
+    await page.eval(
+      `(() => { const real = window.fetch; window.fetch = (p, o) => p === '/api/sites' ? Promise.resolve(new Response('{"error":"没有这个接口"}', { status: 404 })) : real(p, o); })()`,
+    );
     await page.eval(`document.dispatchEvent(new Event('visibilitychange'))`);
     await page.waitFor(`${textOf('.error')}?.includes('服务端还是旧的')`);
   });
 
   test('别的网页（本机另一个端口）带着 cookie 也读不到、改不了、连不上', async () => {
-    const other = createServer((_req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<p>别的网页</p>'));
+    const other = createServer((_req, res) =>
+      res.writeHead(200, { 'content-type': 'text/html' }).end('<p>别的网页</p>'),
+    );
     await new Promise<void>((ok) => other.listen(0, '127.0.0.1', ok));
     try {
       ts.logs.length = 0;

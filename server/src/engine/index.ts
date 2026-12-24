@@ -8,21 +8,49 @@
 //   dec.decode().text;              // 整句
 //   paginate(dec.candidates(1));    // 光标在第 1 个音节前时的候选页
 
+import type { DecoderOptions } from './decoder.ts';
+import type { OctagramOptions } from './gram.ts';
+import type { Lexicon } from './sysdict.ts';
+
 import { join } from 'node:path';
 
-import { SentenceDecoder, type DecoderOptions } from './decoder.ts';
-import { Octagram, type OctagramOptions } from './gram.ts';
-import { SysDict, type Lexicon } from './sysdict.ts';
+import { SentenceDecoder } from './decoder.ts';
+import { Octagram } from './gram.ts';
+import { SysDict } from './sysdict.ts';
 
 export { hanziContext } from './context.ts';
 export {
-  DEFAULT_DECODER_OPTIONS, FULL_SCORE_CHARS, RAW_PAIR_WEIGHT, SentenceDecoder,
-  type Candidate, type CandidateKind, type Decoded, type DecoderOptions, type Lock, type Word,
+  DEFAULT_DECODER_OPTIONS,
+  FULL_SCORE_CHARS,
+  RAW_PAIR_WEIGHT,
+  SentenceDecoder,
+  type Candidate,
+  type CandidateKind,
+  type Decoded,
+  type DecoderOptions,
+  type Lock,
+  type Word,
 } from './decoder.ts';
-export { DEFAULT_GRAM_CACHE_BYTES, encodeChars, Octagram, WANXIANG_GRAMMAR, type Grammar, type GrammarParams, type OctagramOptions } from './gram.ts';
+export {
+  DEFAULT_GRAM_CACHE_BYTES,
+  encodeChars,
+  Octagram,
+  WANXIANG_GRAMMAR,
+  type Grammar,
+  type GrammarParams,
+  type OctagramOptions,
+} from './gram.ts';
 export { DEFAULT_PER_PAGE, MAX_PER_PAGE, MIN_PER_PAGE, paginate, wordsPerPage } from './pages.ts';
 export { encodeSyllable, isShuangpinKey, PairTable, splitKeys } from './shuangpin.ts';
-export { entryWeight, readingsOf, SYSDICT_SCHEMA_VERSION, SysDict, UNKNOWN_WORD_WEIGHT, type Entry, type Lexicon } from './sysdict.ts';
+export {
+  entryWeight,
+  readingsOf,
+  SYSDICT_SCHEMA_VERSION,
+  SysDict,
+  UNKNOWN_WORD_WEIGHT,
+  type Entry,
+  type Lexicon,
+} from './sysdict.ts';
 
 /** 数据目录里系统词库的文件名，和 tools/src/data.ts 一致。 */
 export const SYSDICT_FILE = 'sysdict.db';

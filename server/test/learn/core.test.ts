@@ -10,6 +10,7 @@ import { Segment } from '../../src/segment/index.ts';
 import { FakeR2, FAST, PASSPHRASE } from '../cloud/fake-r2.ts';
 import { tempDir, writeGram, writeSysDict } from '../engine/fixtures.ts';
 import { stateOf, type, view } from '../segment/fixtures.ts';
+
 import { pickText, WORDS } from './fixtures.ts';
 
 function dataDir(): { dir: string; cleanup: () => void } {
@@ -83,7 +84,12 @@ describe('服务端核心', () => {
       mkdirSync(backups);
       for (const d of ['16', '17', '18', '19']) writeFileSync(join(backups, `user-2026-12-${d}.db`), '');
       const now = new Date(2026, 11, 21, 9);
-      const open = () => openCore({ dataDir: dir, persist: { now: () => now }, cloud: { ...FAST, machine: () => 'm', now: () => now.getTime(), log: () => {} } });
+      const open = () =>
+        openCore({
+          dataDir: dir,
+          persist: { now: () => now },
+          cloud: { ...FAST, machine: () => 'm', now: () => now.getTime(), log: () => {} },
+        });
       let core = open();
       assert.equal(readdirSync(backups).length, 5);
       await core.cloud.configure({ ...r2.target, passphrase: PASSPHRASE });

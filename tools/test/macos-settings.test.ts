@@ -28,7 +28,10 @@ describe('macOS 客户端的服务端密码', { skip: enabled ? false : '只在 
   const dir = enabled ? mkdtempSync(join(tmpdir(), 'remote-ime-settings-')) : '';
   const bin = (app: string) => join(app, 'Contents', 'MacOS', 'RemoteIme');
   // 和输入法一样经系统读，不直接读文件：系统什么时候把偏好设置写进文件没有准数，机器忙时会超过 10 秒
-  const stored = () => JSON.parse(ok('plutil', ['-extract', 'serverPasswords', 'json', '-o', '-', '-'], ok('defaults', ['export', DOMAIN, '-'])));
+  const stored = () =>
+    JSON.parse(
+      ok('plutil', ['-extract', 'serverPasswords', 'json', '-o', '-', '-'], ok('defaults', ['export', DOMAIN, '-'])),
+    );
 
   after(() => {
     if (!enabled) return;

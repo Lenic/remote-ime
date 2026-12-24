@@ -2,12 +2,22 @@
 
 /* eslint-disable no-control-regex -- 查的就是终端控制码 */
 
+import type { SegmentState } from '../../../server/src/segment/index.ts';
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { SegmentState } from '../../../server/src/segment/index.ts';
 import { ImeClient } from '../../src/cli/client.ts';
-import { candidateLines, charWidth, clip, logRows, renderScreen, segmentCells, segmentText, textWidth } from '../../src/cli/render.ts';
+import {
+  candidateLines,
+  charWidth,
+  clip,
+  logRows,
+  renderScreen,
+  segmentCells,
+  segmentText,
+  textWidth,
+} from '../../src/cli/render.ts';
 
 const strip = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
 
@@ -19,7 +29,15 @@ const state: SegmentState = {
   ],
   cursor: 2,
   lang: 'zh',
-  candidates: { items: [{ text: '丰', kind: 'longest' }, { text: '风', kind: 'char' }], page: 0, pages: 2, highlight: 1 },
+  candidates: {
+    items: [
+      { text: '丰', kind: 'longest' },
+      { text: '风', kind: 'char' },
+    ],
+    page: 0,
+    pages: 2,
+    highlight: 1,
+  },
   text: '张三丰',
 };
 
@@ -34,16 +52,31 @@ test('字宽：汉字和全角标点两列', () => {
 test('段：锁定的字粗下划线，分隔符在光标左边', () => {
   assert.equal(segmentText(state), '[张][三]·|丰');
   const { cells, cursorCell } = segmentCells(state, '·');
-  assert.deepEqual(cells.map((c) => c.ch), ['张', '三', '·', '丰']);
+  assert.deepEqual(
+    cells.map((c) => c.ch),
+    ['张', '三', '·', '丰'],
+  );
   assert.equal(cursorCell, 3);
   assert.notEqual(cells[0]!.sgr, cells[3]!.sgr);
   assert.equal(segmentText({ ...state, cursor: 3 }), '[张][三]·丰|');
 });
 
 test('一个 emoji 有几个码点也只占一格，光标不会停在中间', () => {
-  const s: SegmentState = { units: [{ kind: 'emoji', text: '🙆‍♂️' }, { kind: 'hanzi', text: '好', keys: 'hk' }], cursor: 1, lang: 'zh', candidates: null, text: '🙆‍♂️好' };
+  const s: SegmentState = {
+    units: [
+      { kind: 'emoji', text: '🙆‍♂️' },
+      { kind: 'hanzi', text: '好', keys: 'hk' },
+    ],
+    cursor: 1,
+    lang: 'zh',
+    candidates: null,
+    text: '🙆‍♂️好',
+  };
   const { cells, cursorCell } = segmentCells(s, '·');
-  assert.deepEqual(cells.map((c) => c.ch), ['🙆‍♂️', '好']);
+  assert.deepEqual(
+    cells.map((c) => c.ch),
+    ['🙆‍♂️', '好'],
+  );
   assert.equal(cursorCell, 1);
 });
 
@@ -51,7 +84,10 @@ test('英文段的引导符：段里还没有内容时画，光标在它后面',
   const empty: SegmentState = { units: [], cursor: 0, lang: 'en', candidates: null, text: '', leader: '`' };
   assert.equal(segmentText(empty), '`|');
   const { cells, cursorCell } = segmentCells(empty, 'ˌ');
-  assert.deepEqual(cells.map((c) => c.ch), ['`']);
+  assert.deepEqual(
+    cells.map((c) => c.ch),
+    ['`'],
+  );
   assert.equal(cursorCell, 1);
 });
 
@@ -79,7 +115,7 @@ test('整屏：状态、文档接上段、候选条、说明，光标放在段�
   assert.match(text, /\[中\] 已连接/);
   assert.match(text, /第一行/);
   assert.match(text, /前面张三ˌ丰/);
-  assert.match(text, /1\.丰  2\.风/);
+  assert.match(text, /1\.丰 {2}2\.风/);
   // 文档从第 4 行开始，段在第 5 行；“前面张三ˌ”占 9 列，光标在第 10 列
   assert.match(screen, /\x1b\[5;10H$/);
 });

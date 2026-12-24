@@ -28,7 +28,8 @@ function blocks(icns: Buffer): [string, Buffer][] {
 /** 解开 PNG 的像素。只认脚本写出来的那种：一个 IDAT。压缩后的字节随 zlib 版本变，所以比像素，不比文件。 */
 function pixels(png: Buffer): Buffer {
   for (let at = 8; at < png.length; at += png.readUInt32BE(at) + 12) {
-    if (png.toString('latin1', at + 4, at + 8) === 'IDAT') return inflateSync(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+    if (png.toString('latin1', at + 4, at + 8) === 'IDAT')
+      return inflateSync(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
   }
   throw new Error('没有 IDAT');
 }
@@ -36,7 +37,10 @@ function pixels(png: Buffer): Buffer {
 test('仓库里的图标和脚本画的一致', () => {
   assert.ok(read('Resources/menu-icon.pdf').equals(menuPdf()), HINT);
   const found = blocks(read('Resources/AppIcon.icns'));
-  assert.deepEqual(found.map(([type]) => type), APP_SIZES.map(([type]) => type));
+  assert.deepEqual(
+    found.map(([type]) => type),
+    APP_SIZES.map(([type]) => type),
+  );
   for (const [i, [type, size]] of APP_SIZES.entries()) {
     assert.ok(pixels(found[i]![1]).equals(appPixels(size)), `${type}：${HINT}`);
   }

@@ -1,13 +1,21 @@
 // WebSocket 服务器（server/src/net/server.ts）：真的起一个端口、用 Node 自带的 WebSocket 连。
 // 登录、超时、消息上限、心跳空闲断开、配置推送、日志里不记打的字。
 
+import type { TestServer } from './fixtures.ts';
+
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 
 import { BAR_VERSION, CLOSE_CODES, isLoopback, Lockout, MAX_MESSAGE_BYTES, startServer } from '../../src/net/index.ts';
-import { openTestCore, PASSWORD, startTestServer, TestSocket, until, type TestServer } from './fixtures.ts';
 
-const hello = (password = PASSWORD, version = 2) => ({ type: 'hello', version, client: { name: 'test', version: '1' }, password });
+import { openTestCore, PASSWORD, startTestServer, TestSocket, until } from './fixtures.ts';
+
+const hello = (password = PASSWORD, version = 2) => ({
+  type: 'hello',
+  version,
+  client: { name: 'test', version: '1' },
+  password,
+});
 
 describe('WebSocket 服务器', () => {
   let ts: TestServer;
@@ -215,7 +223,10 @@ describe('WebSocket 服务器：配置推送、空闲断开、消息上限、日
     const ts = await startTestServer();
     const tc = openTestCore();
     try {
-      await assert.rejects(startServer({ core: tc.core, config: tc.config, port: ts.server.port }), /端口 \d+ 已经有程序在用/);
+      await assert.rejects(
+        startServer({ core: tc.core, config: tc.config, port: ts.server.port }),
+        /端口 \d+ 已经有程序在用/,
+      );
     } finally {
       tc.close();
       await ts.stop();

@@ -2,6 +2,7 @@
 // 导入前的对照表和导入后的说明，从 R2 恢复时（cloud.js）也用。
 
 import { html, useRef, useState } from '../vendor/preact-htm.js';
+
 import * as api from './api.js';
 
 /** 导入前的对照表：[服务端回的名字, 显示的名字]。 */
@@ -40,13 +41,15 @@ export function Confirm({ label, tallies: { file, now }, act, busy, onYes, onNo,
       <table>
         <thead><tr><th></th><th>现在</th><th>换成</th></tr></thead>
         <tbody>
-          ${PARTS.map(([part, name]) => html`
+          ${PARTS.map(
+            ([part, name]) => html`
             <tr key=${part}>
               <th scope="row">${name}</th>
               <td>${cell(now, part)}</td>
               <td>${file[part] === null ? '文件里没有，不变' : cell(file, part)}</td>
             </tr>
-          `)}
+          `,
+          )}
         </tbody>
       </table>
       <p class="actions">
@@ -90,23 +93,26 @@ export function TransferSection({ checkExpired, reload }) {
     }
   }
 
-  const exportAll = () => run(async () => saveFile(`remote-ime-${today()}.json`, JSON.stringify(await api.exportData(sites))));
+  const exportAll = () =>
+    run(async () => saveFile(`remote-ime-${today()}.json`, JSON.stringify(await api.exportData(sites))));
 
-  const choose = (input) => run(async () => {
-    const [chosen] = input.files;
-    if (!chosen) return;
-    setAsking(null);
-    const text = await chosen.text();
-    input.value = ''; // 再选同一个文件也要有反应
-    setAsking({ name: chosen.name, text, ...(await api.checkImport(text)) });
-  });
+  const choose = (input) =>
+    run(async () => {
+      const [chosen] = input.files;
+      if (!chosen) return;
+      setAsking(null);
+      const text = await chosen.text();
+      input.value = ''; // 再选同一个文件也要有反应
+      setAsking({ name: chosen.name, text, ...(await api.checkImport(text)) });
+    });
 
-  const importAll = () => run(async () => {
-    const result = await api.importData(asking.text);
-    setAsking(null);
-    await reload();
-    setDone(result);
-  });
+  const importAll = () =>
+    run(async () => {
+      const result = await api.importData(asking.text);
+      setAsking(null);
+      await reload();
+      setDone(result);
+    });
 
   return html`
     <section aria-label="导出和导入">
@@ -127,11 +133,14 @@ export function TransferSection({ checkExpired, reload }) {
         </span>
       </div>
       ${error && html`<p class="error" role="alert">${error}</p>`}
-      ${asking && html`
+      ${
+        asking &&
+        html`
         <${Confirm} label="确认导入" tallies=${asking} act="备份并导入" busy=${busy} onYes=${importAll} onNo=${() => setAsking(null)}>
           用“${asking.name}”换掉现在的数据？${asking.exportedAt && `它是 ${new Date(asking.exportedAt).toLocaleString('zh-CN')} 导出的。`}
         <//>
-      `}
+      `
+      }
       ${done && html`<${Replaced} what="导入" ...${done} />`}
     </section>
   `;

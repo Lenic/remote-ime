@@ -2,14 +2,14 @@
 // 已有且哈希对得上的文件不重下；下载先写 `.part`，校验通过才改名，失败时删掉，不留半截文件。
 // 上游会在同一个地址换掉的文件（语法模型）和固定版本不一致时，检查过能用就收下。
 
+import type { DataFile } from './wanxiang.ts';
+
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-
-import type { DataFile } from './wanxiang.ts';
 
 export interface FetchOptions {
   /** 换掉全局 fetch，测试用。 */
@@ -75,7 +75,11 @@ export async function checkFiles(files: readonly DataFile[], dir: string): Promi
   return bad;
 }
 
-export async function fetchFiles(files: readonly DataFile[], dir: string, opts: FetchOptions = {}): Promise<FetchResult> {
+export async function fetchFiles(
+  files: readonly DataFile[],
+  dir: string,
+  opts: FetchOptions = {},
+): Promise<FetchResult> {
   const doFetch = opts.fetch ?? fetch;
   const log = opts.log ?? (() => {});
   await mkdir(dir, { recursive: true });
@@ -120,7 +124,12 @@ interface Downloaded {
 }
 
 /** 下载到 part，边写边算哈希。连不上、HTTP 出错、下到一半断了都抛错，说明是哪个文件。 */
-async function download(f: DataFile, part: string, doFetch: typeof fetch, log: (msg: string) => void): Promise<Downloaded> {
+async function download(
+  f: DataFile,
+  part: string,
+  doFetch: typeof fetch,
+  log: (msg: string) => void,
+): Promise<Downloaded> {
   const hash = createHash('sha256');
   let bytes = 0;
   try {
@@ -153,7 +162,9 @@ async function download(f: DataFile, part: string, doFetch: typeof fetch, log: (
 function acceptOrThrow(f: DataFile, part: string, got: Downloaded): void {
   const diff = `期望 ${f.size} 字节、SHA-256 ${f.sha256}，下载到 ${got.bytes} 字节、${got.sha256}`;
   if (!f.acceptChanged) {
-    throw new Error(`${f.name} 和固定版本不一致：${diff}。\n  这个地址的内容不该变，多半是没下全，或者中间的代理换了内容。`);
+    throw new Error(
+      `${f.name} 和固定版本不一致：${diff}。\n  这个地址的内容不该变，多半是没下全，或者中间的代理换了内容。`,
+    );
   }
   try {
     f.acceptChanged(part);
