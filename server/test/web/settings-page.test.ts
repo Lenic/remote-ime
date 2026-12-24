@@ -31,6 +31,8 @@ if (required && !chromePath) throw new Error('找不到 Chrome');
 
 const shotDir = process.env.REMOTE_IME_SCREENSHOT_DIR;
 
+const TABS = ['常用', '按键', '应用和网站', '词库和备份', '高级'];
+
 describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不到 Chrome', timeout: 120_000 }, () => {
   let ts: TestServer;
   let base: string;
@@ -87,13 +89,39 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
 
   const row = (label: string) => `[role=group][aria-label="${label}"]`;
   const field = (label: string) => `${row(label)} input`;
+  const toggle = (label: string) => `${row(label)} [role=switch]`;
+  const alert = (label: string) => `${row(label)} [role=alert]`;
+  const confirmBox = (label: string) => `[role=group][aria-label="${label}"]`;
   const textOf = (selector: string) => `document.querySelector(${JSON.stringify(selector)})?.innerText`;
+  const find = (selector: string, text = '') =>
+    `[...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.innerText.includes(${JSON.stringify(text)}))`;
   // 等到要点的东西出现再点：配置推给客户端时，页面自己可能还没收到保存的回应、还没画出“恢复默认”
   const click = async (selector: string, text = '') => {
-    const target = `[...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.innerText.includes(${JSON.stringify(text)}))`;
-    // 上一件事还没做完时按钮是灰的，这时点了没有反应
-    await page.waitFor(`((e) => !!e && !e.disabled)(${target})`);
+    const target = find(selector, text);
+    // 上一件事还没做完时按钮是灰的，这时点了没有反应；在别的 Tab 里的看不见，人也点不到
+    await page.waitFor(`((e) => !!e && !e.disabled && e.checkVisibility())(${target})`);
     await page.eval(`${target}.click()`);
+  };
+  /** 换到一个 Tab。 */
+  const openTab = async (name: string) => {
+    await click('[role=tab]', name);
+    await page.waitFor(`${find('[role=tab]', name)}.getAttribute('aria-selected') === 'true'`);
+  };
+  // 收起来的下拉框还留在页面里，只是看不见
+  const options = `[...document.querySelectorAll('[role=option]')].filter((e) => e.checkVisibility())`;
+  /** 打开一个下拉框，返回里面有哪些。 */
+  const open = async (dropdown: string): Promise<string[]> => {
+    await page.mouse(`document.querySelector(${JSON.stringify(dropdown)})`);
+    return page.waitFor(`((all) => all.length && all.map((o) => o.innerText))(${options})`);
+  };
+  /** 在打开的下拉框里点一项，等它收起来。 */
+  const pick = async (option: string) => {
+    await page.mouse(`${options}.find((e) => e.innerText === ${JSON.stringify(option)})`);
+    await page.waitFor(`!${options}.length`);
+  };
+  const choose = async (dropdown: string, option: string) => {
+    await open(dropdown);
+    await pick(option);
   };
   const saved = (label: string) => page.waitFor(`${textOf(row(label))}.includes('已保存')`);
   async function shots(name: string): Promise<void> {
@@ -107,7 +135,7 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.waitFor(`!!document.querySelector('input[type=password]')`);
     await shots('login');
     await page.fill('input[type=password]', 'wrong');
-    await page.waitFor(`${textOf('.error')} === '密码不对'`);
+    await page.waitFor(`${textOf('[role=alert]')} === '密码不对'`);
     await page.fill('input[type=password]', PASSWORD);
     await page.waitFor(`${textOf('main')}?.includes('词与词之间的分隔符')`);
     assert.equal(await page.eval('document.cookie'), '');
@@ -115,7 +143,86 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.goto('about:blank');
     await page.goto(`${base}${SETTINGS_PATH}`);
     await page.waitFor(`!!document.querySelector('main')`);
-    await shots('config');
+    for (const name of TABS) {
+      await openTab(name);
+      await shots(`tab-${name}`);
+    }
+    await openTab('常用');
+  });
+
+  test('当前的 Tab 写在网址里：刷新还在这里，后退回到上一个，写错了就是第一个', async () => {
+    const at = async (name: string) => {
+      await page.waitFor(`document.querySelector('[role=tab][aria-selected=true]')?.innerText === '${name}'`);
+      // 只看得见这一个 Tab 里的东西
+      assert.equal(
+        await page.eval(`[...document.querySelectorAll('[role=tabpanel]')].filter((e) => e.checkVisibility()).length`),
+        1,
+      );
+    };
+    // 换的时候每一帧都只看得见一个，不会两个叠着闪一下
+    const seen = await page.eval(`(async () => {
+      const seen = [];
+      ${find('[role=tab]', '高级')}.click();
+      for (let i = 0; i < 10; i++) {
+        await new Promise((ok) => requestAnimationFrame(ok));
+        const panels = [...document.querySelectorAll('[role=tabpanel]')].filter((e) => e.checkVisibility());
+        seen.push(panels.map((e) => e.querySelector('h2').innerText).join('+'));
+      }
+      return [...new Set(seen)];
+    })()`);
+    assert.deepEqual(
+      seen.filter((s: string) => s !== '显示'),
+      ['连接和断线'],
+    );
+    await openTab('按键');
+    assert.equal(await page.eval('location.hash'), '#keys');
+    await page.eval('location.reload()');
+    await page.waitFor(`document.readyState === 'complete'`);
+    await at('按键');
+    await openTab('高级');
+    assert.equal(await page.eval('location.hash'), '#advanced');
+    await page.eval('history.back()');
+    await at('按键');
+    await page.eval(`location.hash = 'nothing'`);
+    await at('常用');
+  });
+
+  test('填完直接换 Tab：照样存；没存成的在那个 Tab 上标出来；填了一半的换回来还在', async () => {
+    const type = async (label: string, text: string) => {
+      await page.eval(
+        `(() => { const e = document.querySelector(${JSON.stringify(field(label))}); e.focus(); e.select(); })()`,
+      );
+      await page.send('Input.insertText', { text });
+    };
+    const marked = `${find('[role=tab]', '常用')}.querySelector('[aria-label="有没存上的"]')`;
+    await openTab('常用');
+    await type('每页候选数', '8');
+    await page.mouse(find('[role=tab]', '按键'));
+    await page.waitFor(`document.querySelector('[role=tab][aria-selected=true]').innerText === '按键'`);
+    await page.waitFor(`document.querySelector(${JSON.stringify(row('每页候选数'))}).textContent.includes('已保存')`);
+    assert.equal(ts.config.get().perPage, 8);
+    assert.equal(await page.eval(`!!${marked}`), false);
+
+    await openTab('常用');
+    await type('每页候选数', '99');
+    await page.mouse(find('[role=tab]', '按键'));
+    await page.waitFor(`!!${marked}`);
+    assert.equal(ts.config.get().perPage, 8);
+    await shots('unsaved');
+    await openTab('常用');
+    assert.equal(await page.eval(`document.querySelector(${JSON.stringify(field('每页候选数'))}).value`), '99');
+    await click(`${row('每页候选数')} button`, '恢复默认');
+    await page.waitFor(`!${marked}`);
+
+    // 光标还在框里就按后退键：先存再换
+    await openTab('高级');
+    await openTab('常用');
+    await type('每页候选数', '6');
+    await page.eval('history.back()');
+    await page.waitFor(`document.querySelector('[role=tab][aria-selected=true]').innerText === '高级'`);
+    for (let i = 0; i < 100 && ts.config.get().perPage !== 6; i++) await new Promise((r) => setTimeout(r, 30));
+    assert.equal(ts.config.get().perPage, 6);
+    await openTab('常用');
   });
 
   test('每种控件都能改，改完马上存、推给连着的客户端', async () => {
@@ -126,16 +233,16 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       return m.config;
     };
 
-    await click(field('中英文之间自动加空格'));
+    await click(toggle('中英文之间自动加空格'));
     assert.equal((await pushed()).autoSpace, false);
     await saved('中英文之间自动加空格');
-    await click(field('打中文时出候选'));
+    await click(toggle('打中文时出候选'));
     assert.equal((await pushed()).chineseCandidates, false);
     await saved('打中文时出候选');
-    await click(field('候选里带 emoji'));
+    await click(toggle('候选里带 emoji'));
     assert.equal((await pushed()).emojiCandidates, false);
     await saved('候选里带 emoji');
-    await click(field('打英文时出候选'));
+    await click(toggle('打英文时出候选'));
     assert.equal((await pushed()).englishCandidates, false);
     await saved('打英文时出候选');
 
@@ -163,9 +270,8 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.fill(field('停下打字多久出候选'), '0.3');
     assert.equal((await pushed()).candidateDelayMs, 300);
 
-    await page.eval(
-      `(() => { const e = document.querySelector('${row('macOS')} select'); e.value = 'right-command'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`,
-    );
+    await openTab('按键');
+    await choose(`${row('macOS')} [role=combobox]`, '右 ⌘');
     assert.equal((await pushed()).macosToggleKey, 'right-command');
     await page.fill(field('Emacs'), ' C-t ');
     assert.equal((await pushed()).emacsToggleKey, 'C-t');
@@ -187,6 +293,7 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
 
   test('应用：设过或切换过的直接列出来，其余收着；改了马上存；删掉就不见了', async () => {
     const { store } = ts.core;
+    await openTab('应用和网站');
     const s = await TestSocket.login(ts.url);
     await s.request({ type: 'app.focus', app: 'com.tencent.xinWeChat' });
     assert.equal(await page.eval(`${textOf(row('微信'))}.includes('com.tencent.xinWeChat · 上次是中文')`), true);
@@ -197,14 +304,19 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     s.close();
 
     assert.equal(
-      await page.eval(`document.querySelector('section[aria-label="应用"] summary').innerText`),
+      await page.eval(`document.querySelector('section[aria-label="应用"] [aria-expanded=false]').innerText`),
       '没切换过的 2 个应用',
     );
-    await page.eval(`document.querySelector('section[aria-label="应用"] details').open = true`);
+    assert.equal(await page.eval(`!!document.querySelector('${row('访达')}')`), false);
+    await click('section[aria-label="应用"] button', '没切换过的 2 个应用');
     await click(`${row('访达')} button`, '中文');
     await saved('访达');
     assert.equal(store.app('com.apple.finder')?.mode, 'zh');
-    assert.equal(await page.eval(`!!document.querySelector('${`details ${row('访达')}`}')`), true, '改完不从眼前跳走');
+    assert.equal(
+      await page.eval(`!!document.querySelector('[data-slot=collapsible] ${row('访达')}')`),
+      true,
+      '改完不从眼前跳走',
+    );
     await click(`${row('Code')} button`, '删除');
     await page.waitFor(`!document.querySelector('${row('Code')}')`);
     assert.equal(store.app('com.microsoft.VSCode'), undefined);
@@ -223,11 +335,11 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       ['mail.example.co.jp', 'zhihu.com'],
     );
     await shots('sites');
-    await click(`${section} .actions button`, '全部删除');
+    await click(`${section} button`, '全部删除…');
     assert.equal(store.sites().length, 2, '还要再点一下');
-    await click(`${section} .actions button`, '不删了');
-    await click(`${section} .actions button`, '全部删除');
-    await click(`${section} .actions button`, '删掉全部 2 个');
+    await click(`${section} button`, '不删了');
+    await click(`${section} button`, '全部删除');
+    await click(`${section} button`, '删掉全部 2 个');
     await page.waitFor(`${textOf(section)}.includes('还没有记下网站')`);
     assert.deepEqual(store.sites(), []);
   });
@@ -238,12 +350,12 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.waitFor(`!document.querySelector('${row('Warp')}')`);
     assert.ok(!list().includes('dev.warp.Warp-Stable'));
     const add = row('加一个终端');
-    const options = await page.eval(`[...document.querySelectorAll('${add} option')].map((o) => o.innerText)`);
-    assert.ok(options.includes('Warp') && options.includes('微信') && !options.includes('Ghostty'), options.join());
-    await page.eval(
-      `(() => { const e = document.querySelector('${add} select'); e.value = 'com.tencent.xinWeChat'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    const candidates = await open(`${add} [role=combobox]`);
+    assert.ok(
+      candidates.includes('Warp') && candidates.includes('微信') && !candidates.includes('Ghostty'),
+      candidates.join(),
     );
-    await page.waitFor(`!document.querySelector('${add} button:last-child').disabled`);
+    await pick('微信');
     await click(`${add} button`, '添加');
     await page.waitFor(`!!document.querySelector('section[aria-label="终端"] ${row('微信')}')`);
     assert.equal(list().at(-1), 'com.tencent.xinWeChat');
@@ -255,12 +367,14 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
   });
 
   const words = 'section[aria-label="用户词库"]';
-  const tab = (name: string) => click(`${words} .choice button`, name);
+  const tab = (name: string) => click(`${words} [role=group] button`, name);
   const listed = () =>
-    page.eval(`[...document.querySelectorAll('${words} .word')].map((e) => e.innerText)`) as Promise<string[]>;
+    page.eval(`[...document.querySelectorAll('${words} [data-slot=word]')].map((e) => e.innerText)`) as Promise<
+      string[]
+    >;
   const listedIs = (count: number, first: string) =>
     page.waitFor(
-      `document.querySelectorAll('${words} .word').length === ${count} && document.querySelector('${words} .word')?.innerText === '${first}'`,
+      `document.querySelectorAll('${words} [data-slot=word]').length === ${count} && document.querySelector('${words} [data-slot=word]')?.innerText === '${first}'`,
     );
   const tick = (word: string) => click(`${words} li label`, word);
   /** 往搜索框里打字，不按回车：打完停一下就该搜。 */
@@ -280,31 +394,27 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
   };
 
   test('用户词库：翻页、搜索、排序；勾上几个删掉；系统词只忘次数；删掉的能恢复', async () => {
+    await openTab('词库和备份');
     const { store } = ts.core;
     await listedIs(20, '张一丰');
     assert.equal(
-      await page.eval(`${textOf(`${words} .choice`)}.replace(/\\s+/g, ' ')`),
+      await page.eval(`${textOf(`${words} [role=group]`)}.replace(/\\s+/g, ' ')`),
       '自造词 30 系统词 1 英文 1 删掉的 1',
     );
     await shots('words');
-    await click(`${words} .pages button`, '下一页');
+    await click(`${words} [data-slot=pages] button`, '下一页');
     await listedIs(10, '张七华');
-    await page.eval(
-      `(() => { const e = document.querySelector('${words} select'); e.value = 'count'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`,
-    );
+    await choose(`${words} [role=combobox]`, '次数多的在前');
     await listedIs(20, '张十丰');
 
     await search('zhangsan');
     await listedIs(3, '张三丰');
-    assert.equal(
-      await page.eval(`document.querySelector('${words} .bar button[disabled]')?.innerText`),
-      '删除选中的 0 个',
-    );
+    assert.equal(await page.eval(`${find(`${words} button[disabled]`, '选中的')}?.innerText`), '删除选中的 0 个');
     await tick('张三丰');
     await tick('张三华');
-    await click(`${words} .bar button`, '删除选中的 2 个');
+    await click(`${words} button`, '删除选中的 2 个');
     await listedIs(1, '张三明');
-    await page.waitFor(`${textOf(`${words} .saved`)} === '删除了 2 个'`);
+    await page.waitFor(`${textOf(`${words} [role=status]`)} === '删除了 2 个'`);
     assert.equal(store.word('zhang san feng', '张三丰'), undefined);
     assert.ok(store.word('zhang san ming', '张三明'));
 
@@ -314,31 +424,32 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await tab('系统词');
     await listedIs(1, '喜欢');
     await tick('喜欢');
-    await click(`${words} .bar button`, '忘掉选中的 1 个');
+    await click(`${words} button`, '忘掉选中的 1 个');
     await page.waitFor(`${textOf(words)}.includes('忘掉了 1 个')`);
     assert.equal(store.word('xi huan', '喜欢'), undefined);
     assert.ok(!store.isHidden('xi huan', '喜欢'));
     await tab('删掉的');
     await listedIs(1, '西环');
     await click(`${words} label`, '选中这一页');
-    await click(`${words} .bar button`, '恢复选中的 1 个');
+    await click(`${words} button`, '恢复选中的 1 个');
     await page.waitFor(`${textOf(words)}.includes('恢复了 1 个')`);
     assert.ok(!store.isHidden('xi huan', '西环'));
 
     // 最后一页删空了，退到前一页
     await search('');
     await tab('自造词');
-    await click(`${words} .pages button`, '下一页');
-    await page.waitFor(`document.querySelectorAll('${words} .word').length === 8`);
+    await click(`${words} [data-slot=pages] button`, '下一页');
+    await page.waitFor(`document.querySelectorAll('${words} [data-slot=word]').length === 8`);
     await click(`${words} label`, '选中这一页');
-    await click(`${words} .bar button`, '删除选中的 8 个');
+    await click(`${words} button`, '删除选中的 8 个');
     await page.waitFor(
-      `document.querySelectorAll('${words} .word').length === 20 && !document.querySelector('${words} .pages')`,
+      `document.querySelectorAll('${words} [data-slot=word]').length === 20 && !document.querySelector('${words} [data-slot=pages]')`,
     );
     assert.equal((await listed()).length, 20);
   });
 
   test('导出存成文件；导入先对照、再点一次才换，换完整页是新的，配置推给客户端', async () => {
+    await openTab('词库和备份');
     const { store } = ts.core;
     const dir = mkdtempSync(join(tmpdir(), 'remote-ime-export-'));
     const section = 'section[aria-label="导出和导入"]';
@@ -363,7 +474,7 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       ts.config.set({ perPage: 9 });
       const s = await TestSocket.login(ts.url);
       await choose(file);
-      const confirm = `${section} .confirm`;
+      const confirm = `${section} ${confirmBox('确认导入')}`;
       await page.waitFor(`!!document.querySelector('${confirm}')`);
       const table = await page.eval(
         `[...document.querySelectorAll('${confirm} tbody tr')].map((r) => [...r.children].map((c) => c.innerText).join('|'))`,
@@ -388,18 +499,19 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       assert.ok(existsSync(backup), backup);
       assert.equal(store.word('li si', '李四'), undefined);
       await page.waitFor(`document.querySelector(${JSON.stringify(field('每页候选数'))}).value === '7'`);
-      await page.waitFor(`${textOf(`${words} .choice`)}.includes('自造词 20')`);
+      await page.waitFor(`${textOf(`${words} [role=group]`)}.includes('自造词 20')`);
       s.close();
 
       writeFileSync(join(dir, 'other.json'), '{"a":1}');
       await choose(join(dir, 'other.json'));
-      await page.waitFor(`${textOf(`${section} .error`)} === '不是 remote-ime 的用户数据导出文件'`);
+      await page.waitFor(`${textOf(`${section} [role=alert]`)} === '不是 remote-ime 的用户数据导出文件'`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
   test('备份到 R2：填好就连接并备份；填的时候切走再回来不会丢；看得到备份、恢复得了；口令对不上时说清楚；断开', async () => {
+    await openTab('词库和备份');
     const { store } = ts.core;
     const r2 = await FakeR2.start();
     const section = 'section[aria-label="备份到 R2"]';
@@ -474,7 +586,7 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       await page.waitFor(`!${textOf(section)}.includes('导入或恢复过备份')`);
       other.close();
       t.cleanup();
-      await click(`${section} ${field('和别的电脑合并词库')}`);
+      await click(`${section} ${toggle('和别的电脑合并词库')}`);
       await page.waitFor(`!${textOf(section)}.includes('现在算上了')`);
       assert.equal(ts.core.cloud.view.merge.on, false);
       store.deleteWord('zhao liu', '赵六');
@@ -484,7 +596,7 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       await click(`${section} button`, '看 R2 上的备份');
       await said('公司 Mac（这台）');
       await click(`${section} button`, '恢复…');
-      await page.waitFor(`!!document.querySelector('${section} .confirm')`);
+      await page.waitFor(`!!document.querySelector('${section} ${confirmBox('确认恢复')}')`);
       await shots('r2-restore');
       for (const width of [860, 390]) {
         await page.resize(width);
@@ -519,6 +631,7 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
   });
 
   test('恢复默认', async () => {
+    await openTab('常用');
     await click(`${row('每页候选数')} button`, '恢复默认');
     await page.waitFor(`document.querySelector(${JSON.stringify(field('每页候选数'))}).value === '5'`);
     assert.equal(ts.config.get().perPage, 5);
@@ -527,23 +640,26 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
 
   test('填得不对：旁边写原因，不保存；改对了提示就没了', async () => {
     await page.fill(field('每页候选数'), '99');
-    await page.waitFor(`${textOf(`${row('每页候选数')} .error`)} === '要填 5 到 9 之间的数'`);
+    await page.waitFor(`${textOf(alert('每页候选数'))} === '要填 5 到 9 之间的数'`);
+    await openTab('按键');
     await page.fill(field('右移一个字'), 'M-b');
-    await page.waitFor(`${textOf(`${row('右移一个字')} .error`)} === '这个键已经用在“左移到词首”上了'`);
+    await page.waitFor(`${textOf(alert('右移一个字'))} === '这个键已经用在“左移到词首”上了'`);
     await page.fill(field('左移一个字'), 'b');
-    await page.waitFor(`${textOf(`${row('左移一个字')} .error`)}?.includes('要用来打字')`);
+    await page.waitFor(`${textOf(alert('左移一个字'))}?.includes('要用来打字')`);
     await page.fill(field('Emacs'), 'C-f');
-    await page.waitFor(`${textOf(`${row('Emacs')} .error`)} === '这个键已经用在“下一个候选”上了'`);
+    await page.waitFor(`${textOf(alert('Emacs'))} === '这个键已经用在“下一个候选”上了'`);
     assert.equal(ts.config.get().emacsToggleKey, 'M-j');
     assert.equal(ts.config.get().perPage, 5);
     assert.deepEqual(ts.config.get().keymap.right, ['M-f', '<right>']);
     await shots('errors');
+    await openTab('常用');
     await page.fill(field('每页候选数'), '6');
     await saved('每页候选数');
-    assert.equal(await page.eval(`!!document.querySelector(${JSON.stringify(`${row('每页候选数')} .error`)})`), false);
+    assert.equal(await page.eval(`!!document.querySelector(${JSON.stringify(alert('每页候选数'))})`), false);
   });
 
   test('输入框：打字时不存，按回车或离开才存一次；只是切到别的窗口不算离开，没改也不存', async () => {
+    await openTab('常用');
     const input = `document.querySelector(${JSON.stringify(field('参考光标前多少个字'))})`;
     const saves = () => ts.logs.filter((l) => l.startsWith('设置页改了配置'));
     const type = async (text: string) => {
@@ -563,63 +679,80 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     assert.equal(saves().length, 1);
     // 不对的留在框里，改回原来的，提示就没了，也不用再存
     await page.fill(field('参考光标前多少个字'), '999');
-    await page.waitFor(`!!document.querySelector(${JSON.stringify(`${row('参考光标前多少个字')} .error`)})`);
+    await page.waitFor(`!!document.querySelector(${JSON.stringify(alert('参考光标前多少个字'))})`);
     assert.equal(await page.eval(`${input}.value`), '999');
     await page.fill(field('参考光标前多少个字'), '120');
-    await page.waitFor(`!document.querySelector(${JSON.stringify(`${row('参考光标前多少个字')} .error`)})`);
+    await page.waitFor(`!document.querySelector(${JSON.stringify(alert('参考光标前多少个字'))})`);
     assert.equal(saves().length, 1);
   });
 
   test('没存成：开关、下拉框回到原来的，旁边写原因', async () => {
+    await openTab('常用');
     const before = ts.config.get();
     await page.eval(
       `(() => { window.realFetch = window.fetch; window.fetch = (p, o) => o?.method === 'PATCH' ? Promise.reject(new TypeError('断了')) : window.realFetch(p, o); })()`,
     );
-    await click(field('中英文之间自动加空格'));
-    await page.waitFor(`${textOf(`${row('中英文之间自动加空格')} .error`)} === '连不上服务端，它在运行吗？'`);
+    await click(toggle('中英文之间自动加空格'));
+    await page.waitFor(`${textOf(alert('中英文之间自动加空格'))} === '连不上服务端，它在运行吗？'`);
     assert.equal(
-      await page.eval(`document.querySelector(${JSON.stringify(field('中英文之间自动加空格'))}).checked`),
-      before.autoSpace,
+      await page.eval(
+        `document.querySelector(${JSON.stringify(toggle('中英文之间自动加空格'))}).getAttribute('aria-checked')`,
+      ),
+      String(before.autoSpace),
     );
-    const select = `document.querySelector('${row('macOS')} select')`;
-    await page.eval(
-      `(() => { const e = ${select}; e.value = 'left-shift'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`,
-    );
-    await page.waitFor(`!!document.querySelector('${row('macOS')} .error')`);
-    assert.equal(await page.eval(`${select}.value`), before.macosToggleKey);
+    await openTab('按键');
+    const dropdown = `${row('macOS')} [role=combobox]`;
+    const shown = await page.eval(textOf(dropdown));
+    await choose(dropdown, '左 Shift');
+    await page.waitFor(`!!document.querySelector('${alert('macOS')}')`);
+    assert.equal(before.macosToggleKey, 'right-command');
+    assert.equal(shown, '右 ⌘');
+    assert.equal(await page.eval(textOf(dropdown)), shown);
     await page.eval('window.fetch = window.realFetch');
   });
 
   test('宽窗口、窄窗口里都不横向溢出，说明和控件不重叠，出错提示也不顶歪', async () => {
+    await openTab('常用');
     await page.fill(field('每页候选数'), '99'); // 带着一条出错提示一起量
-    await page.waitFor(`!!document.querySelector(${JSON.stringify(`${row('每页候选数')} .error`)})`);
-    await page.eval(`document.querySelectorAll('details').forEach((d) => { d.open = true; })`);
-    for (const width of [1200, 860, 390]) {
-      await page.resize(width);
-      const problems = await page.eval(`(() => {
-        const out = [];
-        const box = (e) => e.getBoundingClientRect();
-        if (document.documentElement.scrollWidth > innerWidth) out.push('页面比窗口宽');
-        for (const e of document.querySelectorAll('.bar > *, .words li *')) {
-          const card = box(e.closest('section'));
-          if (box(e).left < card.left || box(e).right > card.right) out.push('超出卡片：' + (e.innerText || e.tagName));
-        }
-        for (const r of document.querySelectorAll('.row')) {
-          const name = r.getAttribute('aria-label');
-          const [card, about, control] = [r.parentElement, r.querySelector('.about'), r.querySelector('.control')].map(box);
-          if (control.left < card.left || control.right > card.right || about.right > card.right) out.push(name + '：超出卡片');
-          if (about.right > control.left && about.bottom > control.top) out.push(name + '：说明和控件重叠');
-          if (about.width < 180) out.push(name + '：说明太窄');
-          for (const c of r.querySelectorAll('.control > *')) if (box(c).height > 70) out.push(name + '：控件被挤成好几行');
-        }
-        return out;
-      })()`);
-      assert.deepEqual(problems, [], `宽 ${width}`);
+    await page.waitFor(`!!document.querySelector(${JSON.stringify(alert('每页候选数'))})`);
+    for (const name of TABS) {
+      await openTab(name);
+      for (const width of [1200, 860, 390]) {
+        await page.resize(width);
+        const problems = await page.eval(`(() => {
+          const out = [];
+          const box = (e) => e.getBoundingClientRect();
+          const all = (selector) => [...document.querySelectorAll(selector)].filter((e) => e.checkVisibility());
+          if (document.documentElement.scrollWidth > innerWidth) out.push('页面比窗口宽');
+          const list = box(document.querySelector('[role=tablist]'));
+          for (const t of all('[role=tab]')) {
+            if (box(t).left < list.left || box(t).right > list.right || t.scrollWidth > t.clientWidth) out.push('Tab 放不下：' + t.innerText);
+          }
+          for (const e of all('section :is(button, input, label, li *, p)')) {
+            const card = box(e.closest('section'));
+            if (box(e).width && (box(e).left < card.left || box(e).right > card.right)) out.push('超出卡片：' + (e.innerText || e.tagName));
+          }
+          const rows = all('[data-slot=field]').filter((r) => r.querySelector('[data-slot=control]'));
+          if (!rows.length) out.push('一行都没有');
+          for (const r of rows) {
+            const name = r.getAttribute('aria-label');
+            const [card, about, control] = [r.parentElement, r.querySelector('[data-slot=field-content]'), r.querySelector('[data-slot=control]')].map(box);
+            if (control.left < card.left || control.right > card.right || about.right > card.right) out.push(name + '：超出卡片');
+            if (about.right > control.left && about.bottom > control.top) out.push(name + '：说明和控件重叠');
+            if (about.width < 180) out.push(name + '：说明太窄');
+            for (const c of r.querySelectorAll('[data-slot=control] > *')) if (box(c).height > 76) out.push(name + '：控件被挤成好几行');
+          }
+          return out;
+        })()`);
+        assert.deepEqual(problems, [], `${name}，宽 ${width}`);
+      }
     }
+    await openTab('常用');
     await page.fill(field('每页候选数'), '6');
   });
 
   test('在别处改了配置，切回来就是新的', async () => {
+    await openTab('常用');
     ts.config.set({ separator: '/' });
     await page.eval(`document.dispatchEvent(new Event('visibilitychange'))`);
     await page.waitFor(`document.querySelector(${JSON.stringify(field('词与词之间的分隔符'))}).value === '/'`);
@@ -645,7 +778,7 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       `(() => { const real = window.fetch; window.fetch = (p, o) => p === '/api/sites' ? Promise.resolve(new Response('{"error":"没有这个接口"}', { status: 404 })) : real(p, o); })()`,
     );
     await page.eval(`document.dispatchEvent(new Event('visibilitychange'))`);
-    await page.waitFor(`${textOf('.error')}?.includes('服务端还是旧的')`);
+    await page.waitFor(`${textOf('[role=alert]')}?.includes('服务端还是旧的')`);
   });
 
   test('别的网页（本机另一个端口）带着 cookie 也读不到、改不了、连不上', async () => {

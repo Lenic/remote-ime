@@ -1,161 +1,114 @@
-/* 设置页的样式。颜色只在 :root 里定，深色模式换一套值。 */
+/*
+  设置页的样式：Tailwind + shadcn/ui。大小、间距直接写在 .tsx 的 className 里，这里只有三样：
+  颜色（换颜色只改这里）、整页的底子、不归组件管的几条。
+*/
 
+/* 只从这个目录里找用到的类名；不写的话会连候选条、说明文档一起扫 */
+@import "tailwindcss" source("./");
+@import "tw-animate-css";
+@import "./shadcn.css";
+
+/* 深色模式跟着系统走。shadcn 默认要在 <html> 上加 .dark，这里没有手动切换，用不着 */
+@custom-variant dark (@media (prefers-color-scheme: dark));
+
+/*
+  颜色：灰的是 shadcn 的 neutral。改过的有：--primary 用这一页原来的蓝，也用来画焦点；
+  --input（输入框的边、关着的开关）比 shadcn 的深，免得看不出哪里能点；--success 是加的。
+*/
 :root {
   color-scheme: light dark;
-  --bg: #f5f5f7;
-  --card: #ffffff;
-  --text: #1d1d1f;
-  --muted: #6b6b70;
-  --line: #e3e3e6;
-  --field: #ffffff;
-  --field-line: #8a8a90;
-  --accent: #0a63c9;
-  --on-accent: #ffffff;
-  --error: #c0271d;
-  --ok: #1d7a35;
+  --radius: 0.625rem;
+  --background: oklch(0.975 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: #0a63c9;
+  --primary-foreground: #ffffff;
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.955 0 0);
+  --muted-foreground: oklch(0.5 0 0);
+  --accent: oklch(0.955 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.53 0.21 27.325);
+  --success: #1d7a35;
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.8 0 0);
+  --ring: #0a63c9;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #1c1c1e;
-    --card: #2a2a2d;
-    --text: #f2f2f4;
-    --muted: #a5a5ab;
-    --line: #3b3b3f;
-    --field: #1c1c1e;
-    --field-line: #7c7c83;
-    --accent: #6cb0ff;
-    --on-accent: #10233a;
-    --error: #ff8a80;
-    --ok: #7bd88f;
+    --background: oklch(0.145 0 0);
+    --foreground: oklch(0.985 0 0);
+    --card: oklch(0.205 0 0);
+    --card-foreground: oklch(0.985 0 0);
+    --popover: oklch(0.205 0 0);
+    --popover-foreground: oklch(0.985 0 0);
+    --primary: #6cb0ff;
+    --primary-foreground: #10233a;
+    --secondary: oklch(0.269 0 0);
+    --secondary-foreground: oklch(0.985 0 0);
+    --muted: oklch(0.269 0 0);
+    --muted-foreground: oklch(0.708 0 0);
+    --accent: oklch(0.269 0 0);
+    --accent-foreground: oklch(0.985 0 0);
+    --destructive: oklch(0.704 0.191 22.216);
+    --success: #7bd88f;
+    --border: oklch(1 0 0 / 10%);
+    --input: oklch(1 0 0 / 28%);
+    --ring: #6cb0ff;
   }
 }
 
-* { box-sizing: border-box; }
-
-body {
-  margin: 0 auto;
-  max-width: 46rem;
-  padding: 2rem 1rem 4rem;
-  background: var(--bg);
-  color: var(--text);
-  font: 15px/1.5 -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+/* 上面的颜色 → Tailwind 的类名：--primary 就是 bg-primary、text-primary 这些 */
+@theme inline {
+  --font-sans: -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  --font-mono: ui-monospace, Menlo, monospace;
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
 }
 
-h1 { margin: 0; font-size: 1.4rem; }
-h2 { margin: 0 0 .25rem; font-size: 1rem; }
-a { color: var(--accent); }
-code { font: .9em ui-monospace, Menlo, monospace; }
-
-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
-.lead { margin: .5rem 0 1.5rem; color: var(--muted); }
-footer { margin-top: 2rem; color: var(--muted); font-size: .85rem; }
-footer p { margin: .25rem 0; }
-
-section, details, .login {
-  margin-bottom: 1.25rem;
-  padding: 1rem 1.25rem;
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 12px;
+@layer base {
+  * { @apply border-border outline-ring/50; }
+  body { @apply mx-auto max-w-3xl bg-background px-4 pt-8 pb-16 font-sans text-sm text-foreground antialiased; }
+  code { @apply font-mono text-[0.9em]; }
+  button:not(:disabled), [role="tab"], [role="switch"], [role="checkbox"], [role="combobox"] { cursor: pointer; }
 }
-summary { cursor: pointer; font-weight: 600; }
-/* 卡片里的折叠栏：和上下的行一样，不再套一层卡片 */
-section details { margin: 0; padding: .7rem 0 0; background: none; border: 0; border-top: 1px solid var(--line); border-radius: 0; }
-section summary { font-weight: inherit; color: var(--muted); }
 
-/* 一行设置 */
-.row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem 1.5rem; padding: .7rem 0; }
-.row + .row { border-top: 1px solid var(--line); }
-.about { flex: 1 1 14rem; overflow-wrap: anywhere; }
-.control { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: .4rem .6rem; margin-left: auto; }
-.hint { color: var(--muted); font-size: .85rem; }
-.unit { color: var(--muted); }
-.saved { color: var(--ok); font-size: .85rem; }
-.error { color: var(--error); font-size: .9rem; }
+/*
+  Base UI 的下拉框要藏起自己的滚动条（上下有箭头），它想往页面里塞一段 <style>，安全策略不许。
+  main.tsx 里关掉了那一段，样式写在这里。
+*/
+.base-ui-disable-scrollbar { @apply no-scrollbar; }
 
-.actions { display: flex; justify-content: flex-end; gap: .6rem; margin: .5rem 0 0; }
-
-/* 控件 */
-input, button, select { font: inherit; color: inherit; }
-input[type="text"], input[type="password"], input[type="search"], select {
-  padding: .3rem .55rem;
-  background: var(--field);
-  border: 1px solid var(--field-line);
-  border-radius: 7px;
-}
-button {
-  padding: .3rem .8rem;
-  background: var(--accent);
-  color: var(--on-accent);
-  border: 1px solid transparent;
-  border-radius: 7px;
-  cursor: pointer;
-}
-select { max-width: 14rem; }
-button.plain:disabled { color: var(--muted); }
-button:disabled { opacity: .6; cursor: default; }
-button.plain { padding: .15rem .3rem; background: none; color: var(--accent); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-.choice { display: flex; flex-wrap: wrap; gap: .35rem; }
-.choice button { background: var(--field); color: var(--text); border-color: var(--field-line); }
-.choice button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-
-input[role="switch"] {
-  appearance: none;
-  width: 2.6rem;
-  height: 1.5rem;
-  margin: 0;
-  background: var(--field-line);
-  border-radius: 1rem;
-  cursor: pointer;
-}
-input[role="switch"]::before {
-  content: "";
-  display: block;
-  width: 1.2rem;
-  height: 1.2rem;
-  margin: .15rem;
-  background: var(--card);
-  border-radius: 50%;
-  transition: translate .12s;
-}
-input[role="switch"]:checked { background: var(--accent); }
-input[role="switch"]:checked::before { translate: 1.1rem; }
-
-/* 用户词库、导出和导入 */
-.bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .6rem 1rem; margin: .7rem 0; }
-.bar input[type="search"] { flex: 1 1 12rem; max-width: 16rem; min-width: 0; }
-.check { display: flex; align-items: center; gap: .6rem; cursor: pointer; }
-.words { margin: 0; padding: 0; list-style: none; }
-.words li { border-top: 1px solid var(--line); }
-.words li:last-child { border-bottom: 1px solid var(--line); }
-.words .check { flex-wrap: wrap; gap: .1rem .6rem; padding: .4rem 0; }
-.word { overflow-wrap: anywhere; }
-.when { margin-left: auto; }
-.confirm { margin-top: .7rem; padding-top: .7rem; border-top: 1px solid var(--line); }
-.confirm p { margin: 0 0 .5rem; overflow-wrap: anywhere; }
-table { width: 100%; border-collapse: collapse; }
-th, td { padding: .3rem .5rem .3rem 0; text-align: left; font-weight: inherit; }
-thead th { color: var(--muted); font-size: .85rem; }
-tbody tr { border-top: 1px solid var(--line); }
-
-/* 连接 R2 的几个框 */
-.connect { display: grid; gap: .7rem; margin-top: .7rem; padding-top: .7rem; border-top: 1px solid var(--line); }
-.connect label:not(.check) { display: grid; gap: .2rem; }
-.connect input:not([type="checkbox"]) { width: 100%; }
-.actions { flex-wrap: wrap; align-items: center; }
-
-/* 页面没加载完整时的提示：等两秒再出，正常打开时看不到 */
+/* 页面没加载完整时的提示（settings.html）：等两秒再出，正常打开时看不到 */
 .stuck { animation: appear 0s 2s both; }
 @keyframes appear { from { visibility: hidden; } to { visibility: visible; } }
 
-/* 登录框 */
-.login { display: grid; gap: 1rem; max-width: 22rem; margin: 12vh auto 0; padding: 1.5rem; }
-.login label { display: grid; gap: .3rem; }
-.login p { margin: 0; }
-
 @media (prefers-reduced-motion: reduce) {
-  * { transition: none !important; }
+  *, ::before, ::after { transition: none !important; }
 }

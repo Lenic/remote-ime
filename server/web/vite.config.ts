@@ -1,5 +1,6 @@
 // 设置页的构建和开发服务器。候选条（bar.html 那几个文件）不归它管，原样发给客户端。
 
+import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
@@ -11,7 +12,9 @@ export default defineConfig({
   // 和服务端发出去的地址一样：/web/settings.html
   base: '/web/',
   publicDir: false,
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
+  // tsconfig.json 里的 @/：shadcn 生成的组件互相引用时用它
+  resolve: { tsconfigPaths: true },
   build: {
     // 手工跑 build 时放这里；服务端自己构建时另给位置（server/src/net/settings-page.ts）
     outDir: 'dist/manual',

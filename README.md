@@ -43,6 +43,7 @@
 | 2026-12-24 | 第 3 节加查和修代码风格的命令；Roadmap 加上设置页的两项（Lenic 定） |
 | 2026-12-24 | 3.2 去掉评测参数 `--whole-word`（整段是一个词时直接用它，不再是开关），Roadmap“中途加的”加一项 |
 | 2026-12-24 | 设置页换成 React + TypeScript + Vite：改第 2 节、3.7 的“改页面”，Roadmap 里这一项做完 |
+| 2026-12-24 | 设置页用 shadcn/ui 重做、分成五个 Tab：改第 2 节、3.7，第 4 节加 shadcn/ui 的授权，Roadmap 里这一项做完 |
 
 ## 目录
 
@@ -63,7 +64,7 @@
 | 目录 | 内容 |
 | --- | --- |
 | `server/` | 服务端：引擎、段状态机、学习、连接层 |
-| `server/web/` | 候选条和设置页的网页，由服务端提供；设置页用 React 写，Vite 打包 |
+| `server/web/` | 候选条和设置页的网页，由服务端提供；设置页用 React 和 shadcn/ui 写，Vite 打包 |
 | `clients/emacs/` | Emacs 客户端（第 2 步） |
 | `clients/macos/` | macOS 客户端（第 3 步） |
 | `tools/` | 万象数据下载、系统词库构建、评测脚本、命令行模拟客户端、WebSocket 延迟测试 |
@@ -158,12 +159,22 @@ pnpm bench    # 起一个服务端，把评测的 311 句一个键一个键地�
 
 服务端开着时，用浏览器打开 `http://127.0.0.1:17321/web/settings.html`（`pnpm server` 启动时会打印这个地址），用服务端密码登录。macOS 的输入法菜单里有“打开设置页”，Emacs 里是 `M-x ime-open-settings`。
 
-- **改配置**：改一项存一项，所有客户端马上生效，正在打的那一段不变。能改显示、输入、切换中英文的键、段里的按键和连接这几类。
+分成五个 Tab，当前的写在网址里（比如 `settings.html#keys`），刷新还在原处，浏览器的后退键回到上一个：
+
+| Tab | 里面有什么 |
+| --- | --- |
+| 常用 | 显示、输入 |
+| 按键 | 切换中英文的键、段里的按键 |
+| 应用和网站 | 每个应用、每个网站的中英状态，终端名单 |
+| 词库和备份 | 用户词库、备份到 Cloudflare R2、导出和导入 |
+| 高级 | 连接和断线，一般不用改 |
+
+- **改配置**：改一项存一项，所有客户端马上生效，正在打的那一段不变。没存成的，原因写在那一项旁边；这时去了别的 Tab，原来的 Tab 上有个红点。
 - **用户词库**：看学到了哪些词，能搜、能勾上几个一起删；用 M-S-d 删掉的系统词可以恢复。
 - **导出和导入**：把词库、应用的中英设置和配置存成一个 JSON 文件，换电脑时导入。导入是整个换掉，之前自动备份一份；想退回去见[架构方案](docs/architecture.md)第 8 节。
 - **备份到 Cloudflare R2**：每天一份，加密后传到你自己的存储桶，换电脑或词库坏了能取回来；几台电脑连同一个存储桶，学到的词会合在一起，删掉的也一起删；要先在 Cloudflare 开通，步骤见 [docs/r2-setup.md](docs/r2-setup.md)。
 - **应用、网站和终端**：列出用过的应用，和浏览器里切换过中英的网站，逐个选进去时是中文、英文还是记住上次，不要的能删掉；终端名单可以从用过的应用里加，也可以移除。
-- **改页面**：`pnpm server` 开着时再跑 `pnpm dev`，打开 `http://127.0.0.1:17322/web/settings.html`，改完存盘就能看到；平时用的那一页，重启 `pnpm server` 时自动构建。见 [server/web/README.md](server/web/README.md) 第 2、3 节。
+- **改页面**：`pnpm server` 开着时再跑 `pnpm dev`，打开 `http://127.0.0.1:17322/web/settings.html`，改完存盘就能看到；平时用的那一页，重启 `pnpm server` 时自动构建。见 [server/web/README.md](server/web/README.md) 第 2、3、6 节。
 - **测试**：`pnpm test` 会用本机的 Chrome（无界面、临时的用户目录）把页面点一遍，没装 Chrome 就跳过；`CHROME_PATH` 可以指定别的位置。
 
 ## 4. 许可证和数据署名
@@ -171,6 +182,8 @@ pnpm bench    # 起一个服务端，把评测的 311 句一个键一个键地�
 本仓库代码以 MIT 协议发布，见 [LICENSE](LICENSE)。
 
 输入法用的词库、语法模型、英文词表和 emoji 词表来自[万象拼音](https://github.com/amzxyz/rime_wanxiang)（作者 amzxyz），以 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 授权。这些数据不进仓库，由构建脚本下载并校验（见 3.1）；设置页底部也写明了来源和授权。
+
+设置页的界面组件（`server/web/settings/ui/`）来自 [shadcn/ui](https://ui.shadcn.com)，以 MIT 协议授权，见 [LICENSE.md](server/web/settings/ui/LICENSE.md)。
 
 ## 5. Roadmap
 
@@ -184,10 +197,7 @@ pnpm bench    # 起一个服务端，把评测的 311 句一个键一个键地�
 
 ### 5.2 接下来
 
-按顺序做：
-
-1. [ ] 设置页用 shadcn/ui 重做界面，分成几个 Tab
-2. [ ] R2 备份和词库合并在两台 Mac 上真的用一遍（等 Lenic 开通 R2，不用等前一项）
+- [ ] R2 备份和词库合并在两台 Mac 上真的用一遍（等 Lenic 开通 R2）
 
 ### 5.3 以后
 
@@ -236,6 +246,7 @@ pnpm bench    # 起一个服务端，把评测的 311 句一个键一个键地�
 - [x] 安装和使用的[常见问题](docs/faq.md)：签名证书、权限这些（#68）
 - [x] 没有段时切换中英文的键能在设置页里改（#69）
 - [x] 设置页换成 React + TypeScript + Vite，界面不变（#76）
+- [x] 设置页用 shadcn/ui 重做界面，分成五个 Tab（#77）
 
 **中途加的**
 
