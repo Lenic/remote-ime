@@ -40,7 +40,11 @@ export class Chrome {
       } else if (m.method === 'Runtime.exceptionThrown') {
         const d = m.params.exceptionDetails;
         this.errors.push(d.exception?.description ?? d.text);
-      } else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error' && m.params.entry.source !== 'network') {
+      } else if (
+        m.method === 'Log.entryAdded' &&
+        m.params.entry.level === 'error' &&
+        m.params.entry.source !== 'network'
+      ) {
         this.errors.push(m.params.entry.text);
       }
     });
@@ -48,9 +52,18 @@ export class Chrome {
 
   static async launch(): Promise<Chrome> {
     const dir = mkdtempSync(join(tmpdir(), 'remote-ime-chrome-'));
-    const p = spawn(chromePath!, [
-      '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run', '--no-default-browser-check', 'about:blank',
-    ], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const p = spawn(
+      chromePath!,
+      [
+        '--headless=new',
+        '--remote-debugging-port=0',
+        `--user-data-dir=${dir}`,
+        '--no-first-run',
+        '--no-default-browser-check',
+        'about:blank',
+      ],
+      { stdio: ['ignore', 'ignore', 'pipe'] },
+    );
     const exited = new Promise<void>((ok) => p.once('exit', () => ok()));
     const stop = async () => {
       p.kill();
@@ -115,17 +128,28 @@ export class Chrome {
     for (;;) {
       const v = await this.eval(expression).catch(() => undefined); // 正在换页面时会出错，再试
       if (v) return v;
-      if (Date.now() > end) throw new Error(`等不到：${expression}\n页面现在：${await this.eval('document.body?.innerText').catch(String)}\n错误：${this.errors.join('\n')}`);
+      if (Date.now() > end)
+        throw new Error(
+          `等不到：${expression}\n页面现在：${await this.eval('document.body?.innerText').catch(String)}\n错误：${this.errors.join('\n')}`,
+        );
       await new Promise((r) => setTimeout(r, 30));
     }
   }
 
   /** 像人一样改一个输入框：全选、打字、按回车。 */
   async fill(selector: string, text: string): Promise<void> {
-    await this.eval(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); e.focus(); e.select(); })()`);
+    await this.eval(
+      `(() => { const e = document.querySelector(${JSON.stringify(selector)}); e.focus(); e.select(); })()`,
+    );
     await this.send('Input.insertText', { text });
     for (const type of ['keyDown', 'keyUp']) {
-      await this.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) });
+      await this.send('Input.dispatchKeyEvent', {
+        type,
+        key: 'Enter',
+        code: 'Enter',
+        windowsVirtualKeyCode: 13,
+        ...(type === 'keyDown' ? { text: '\r' } : {}),
+      });
     }
   }
 
@@ -136,10 +160,15 @@ export class Chrome {
 
   /** 整页截图，存成 PNG。 */
   async screenshot(file: string, opts: { dark?: boolean; width?: number } = {}): Promise<void> {
-    await this.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: opts.dark ? 'dark' : 'light' }] });
+    await this.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-color-scheme', value: opts.dark ? 'dark' : 'light' }],
+    });
     await this.resize(opts.width ?? 860);
     const { cssContentSize: s } = await this.send('Page.getLayoutMetrics');
-    const { data } = await this.send('Page.captureScreenshot', { captureBeyondViewport: true, clip: { x: 0, y: 0, width: s.width, height: s.height, scale: 1 } });
+    const { data } = await this.send('Page.captureScreenshot', {
+      captureBeyondViewport: true,
+      clip: { x: 0, y: 0, width: s.width, height: s.height, scale: 1 },
+    });
     writeFileSync(file, Buffer.from(data, 'base64'));
   }
 }

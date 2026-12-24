@@ -1,12 +1,15 @@
 // emoji 候选（需求第 6 节“emoji 候选”，架构 4.3）：出在哪、怎么选、C-g 换回去、和锁定的词的关系、不学。
 
+import type { SegmentOpName, SegmentState } from '../../src/segment/index.ts';
+
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import { SentenceDecoder } from '../../src/engine/decoder.ts';
 import { analyze } from '../../src/learn/learner.ts';
-import { Segment, type SegmentOpName, type SegmentState } from '../../src/segment/index.ts';
+import { Segment } from '../../src/segment/index.ts';
 import { TableGrammar } from '../engine/fixtures.ts';
+
 import { cands, dict, make, stateOf, type, view } from './fixtures.ts';
 
 const op = (s: Segment, ...ops: Exclude<SegmentOpName, 'pick'>[]): SegmentState => {
@@ -80,8 +83,16 @@ describe('出在哪', () => {
   test('排得太后的单字不带 emoji', () => {
     const { deps } = make();
     const texts = Array.from({ length: 30 }, (_, i) => String.fromCodePoint(0x4e00 + i));
-    const lexicon = { pairs: dict.pairs, maxSyllables: 1, lookup: (_: readonly string[], n: number) => texts.map((text, i) => ({ text, weight: -i })).slice(0, n) };
-    const t = new Segment({ ...deps, createDecoder: () => new SentenceDecoder(lexicon, new TableGrammar()), emoji: (w) => (w === texts[16] ? ['🎲'] : w === texts[17] ? ['🪨'] : []) });
+    const lexicon = {
+      pairs: dict.pairs,
+      maxSyllables: 1,
+      lookup: (_: readonly string[], n: number) => texts.map((text, i) => ({ text, weight: -i })).slice(0, n),
+    };
+    const t = new Segment({
+      ...deps,
+      createDecoder: () => new SentenceDecoder(lexicon, new TableGrammar()),
+      emoji: (w) => (w === texts[16] ? ['🎲'] : w === texts[17] ? ['🪨'] : []),
+    });
     type(t, 'xi');
     assert.deepEqual(emojiOfPages(t).filter(Boolean), ['🎲'], '显示着的是 texts[0]，候选里第 16 个是 texts[16]');
   });
@@ -128,10 +139,16 @@ describe('选 emoji', () => {
     const r = s.op({ op: 'commit' });
     assert.ok(r.type === 'committed');
     assert.equal(r.text, '我☕你好喜欢');
-    assert.deepEqual(r.units.map((u) => u.kind), ['hanzi', 'emoji', 'hanzi', 'hanzi', 'hanzi', 'hanzi']);
+    assert.deepEqual(
+      r.units.map((u) => u.kind),
+      ['hanzi', 'emoji', 'hanzi', 'hanzi', 'hanzi', 'hanzi'],
+    );
     const a = analyze(r.units);
     assert.deepEqual(a.newWords, []);
-    assert.deepEqual(a.runs.map((x) => x.map((w) => w.text)), [['我'], ['你好', '喜欢']]);
+    assert.deepEqual(
+      a.runs.map((x) => x.map((w) => w.text)),
+      [['我'], ['你好', '喜欢']],
+    );
   });
 
   test('C-g 换回那个词，候选收着，再打数字就是数字', () => {

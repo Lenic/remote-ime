@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import { Segment } from '../../src/segment/index.ts';
+
 import { cands, make, show, stateOf, type, view } from './fixtures.ts';
 
 /** “我张三风”，张三风已整个锁定，光标在段尾。 */
@@ -34,9 +35,16 @@ describe('第 6 节 候选条', () => {
     seg.op({ op: 'start' });
     seg.op({ op: 'right' });
     const c = seg.state().candidates!;
-    assert.deepEqual(c.items.map((i) => [i.text, i.kind]), [
-      ['喜欢', 'longest'], ['西环', 'word'], ['喜', 'char'], ['西', 'char'], ['系', 'char'],
-    ]);
+    assert.deepEqual(
+      c.items.map((i) => [i.text, i.kind]),
+      [
+        ['喜欢', 'longest'],
+        ['西环', 'word'],
+        ['喜', 'char'],
+        ['西', 'char'],
+        ['系', 'char'],
+      ],
+    );
     assert.equal(c.pages, 2);
   });
 
@@ -80,7 +88,10 @@ describe('5.3 空格、数字、回车', () => {
     seg.op({ op: 'right' });
     const s = stateOf(seg.op({ op: 'space' }));
     assert.equal(show(s), '我·[喜欢]·|你');
-    assert.deepEqual(s.units.map((u) => !!u.lockStart), [false, true, false, false]);
+    assert.deepEqual(
+      s.units.map((u) => !!u.lockStart),
+      [false, true, false, false],
+    );
   });
 
   test('移动高亮后按 Space 选高亮的那个', () => {
@@ -118,7 +129,13 @@ describe('5.3 空格、数字、回车', () => {
   test('候选条没有显示时，数字键直接输入到段里', () => {
     const { seg } = make();
     type(seg, 'wo3');
-    assert.deepEqual(seg.state().units.map((u) => [u.kind, u.text]), [['hanzi', '我'], ['en', '3']]);
+    assert.deepEqual(
+      seg.state().units.map((u) => [u.kind, u.text]),
+      [
+        ['hanzi', '我'],
+        ['en', '3'],
+      ],
+    );
   });
 
   test('光标在段尾时按 Space 先输入空格，再按一次才提交，最后这个空格不上屏', () => {
@@ -187,9 +204,14 @@ describe('5.4 锁定与撤销', () => {
     assert.deepEqual(cands(seg), ['欢', '换']);
     const s = stateOf(seg.key('2'));
     assert.equal(show(s), '我·[喜换]|');
-    assert.deepEqual(s.units.map((u) => [u.lockId, !!u.lockStart, !!u.edited, !!u.sep]), [
-      [undefined, false, false, false], [1, true, false, true], [1, false, true, false],
-    ]);
+    assert.deepEqual(
+      s.units.map((u) => [u.lockId, !!u.lockStart, !!u.edited, !!u.sep]),
+      [
+        [undefined, false, false, false],
+        [1, true, false, true],
+        [1, false, true, false],
+      ],
+    );
   });
 
   test('张三风改一个字成张三丰：显示仍是一个词', () => {
@@ -235,7 +257,10 @@ describe('5.4 锁定与撤销', () => {
     type(seg, 'xi');
     assert.equal(seg.state().text, '我张喜三风');
     const u = seg.state().units;
-    assert.deepEqual(u.map((x) => x.lockId), [undefined, 1, undefined, 1, 1]);
+    assert.deepEqual(
+      u.map((x) => x.lockId),
+      [undefined, 1, undefined, 1, 1],
+    );
   });
 
   test('C-g 按锁定时间倒序逐个撤销，词和光标恢复到选之前的样子', () => {
@@ -312,9 +337,14 @@ describe('提交时带上锁定信息（第 5 个 PR 学习用）', () => {
     assert.equal(r.type, 'committed');
     if (r.type !== 'committed') return;
     assert.equal(r.text, '我喜换');
-    assert.deepEqual(r.units.map((u) => [u.text, u.keys, u.lockId, !!u.edited]), [
-      ['我', 'wo', undefined, false], ['喜', 'xi', 1, false], ['换', 'hr', 1, true],
-    ]);
+    assert.deepEqual(
+      r.units.map((u) => [u.text, u.keys, u.lockId, !!u.edited]),
+      [
+        ['我', 'wo', undefined, false],
+        ['喜', 'xi', 1, false],
+        ['换', 'hr', 1, true],
+      ],
+    );
   });
 });
 
@@ -356,7 +386,13 @@ describe('断线重连：用客户端的副本重建这一段', () => {
 
   test('副本不对时报错', () => {
     const { deps } = make();
-    assert.throws(() => Segment.resume(deps, { lang: 'zh', cursor: 0, units: [{ kind: 'hanzi', text: '我' }] }), RangeError);
-    assert.throws(() => Segment.resume(deps, { lang: 'zh', cursor: 5, units: [{ kind: 'hanzi', text: '我', keys: 'wo' }] }), RangeError);
+    assert.throws(
+      () => Segment.resume(deps, { lang: 'zh', cursor: 0, units: [{ kind: 'hanzi', text: '我' }] }),
+      RangeError,
+    );
+    assert.throws(
+      () => Segment.resume(deps, { lang: 'zh', cursor: 5, units: [{ kind: 'hanzi', text: '我', keys: 'wo' }] }),
+      RangeError,
+    );
   });
 });

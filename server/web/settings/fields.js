@@ -76,9 +76,11 @@ export function Choice({ options, ...props }) {
     <${Row} ...${props}>
       ${(save) => html`
         <div class="choice">
-          ${options.map(([v, text]) => html`
+          ${options.map(
+            ([v, text]) => html`
             <button key=${v} aria-pressed=${v === props.value} onClick=${() => save(v)}>${text}</button>
-          `)}
+          `,
+          )}
         </div>
       `}
     <//>
@@ -105,9 +107,11 @@ export function Several({ options, ...props }) {
     <${Row} ...${props}>
       ${(save) => html`
         <div class="choice">
-          ${options.map((v) => html`
+          ${options.map(
+            (v) => html`
             <button key=${v} aria-pressed=${props.value.includes(v)} onClick=${() => save(flip(v))}>${v}</button>
-          `)}
+          `,
+          )}
         </div>
       `}
     <//>

@@ -12,14 +12,72 @@
 // 除了 persist.ts，全部是普通的同步函数。
 
 export {
-  backupFile, backupNow, dailyBackup, DEFAULT_BACKUP_KEEP_DAYS, EXPORT_FORMAT, EXPORT_VERSION, exportUserData,
-  hasBackup, importUserData, LOCAL_KEEP_WITH_CLOUD, localDate, parseExport, pruneBackups, type ExportFile, type ImportData, type Retention,
+  backupFile,
+  backupNow,
+  dailyBackup,
+  DEFAULT_BACKUP_KEEP_DAYS,
+  EXPORT_FORMAT,
+  EXPORT_VERSION,
+  exportUserData,
+  hasBackup,
+  importUserData,
+  LOCAL_KEEP_WITH_CLOUD,
+  localDate,
+  parseExport,
+  pruneBackups,
+  type ExportFile,
+  type ImportData,
+  type Retention,
 } from './backup.ts';
-export { analyze, Learner, MAX_NEW_WORD_CHARS, MIN_NEW_WORD_CHARS, type Analysis, type LearnerOptions, type LearnChange, type LearnReceipt, type LearnWord } from './learner.ts';
 export {
-  BONUS_HALF_LIFE_DAYS, learnedBonus, MADE_WORD_FREQ, unixNow, USER_PAIR_BONUS, USER_WORD_BONUS, UserLexicon, type UserLexiconOptions,
+  analyze,
+  Learner,
+  MAX_NEW_WORD_CHARS,
+  MIN_NEW_WORD_CHARS,
+  type Analysis,
+  type LearnerOptions,
+  type LearnChange,
+  type LearnReceipt,
+  type LearnWord,
+} from './learner.ts';
+export {
+  BONUS_HALF_LIFE_DAYS,
+  learnedBonus,
+  MADE_WORD_FREQ,
+  unixNow,
+  USER_PAIR_BONUS,
+  USER_WORD_BONUS,
+  UserLexicon,
+  type UserLexiconOptions,
 } from './lexicon.ts';
 export { EN_PINYIN, EnglishLexicon } from './english.ts';
-export { DEFAULT_BACKUP_CHECK_MS, DEFAULT_FLUSH_DELAY_MS, startPersistence, storeChanges, type PersistOptions } from './persist.ts';
-export { CONFIG_SETTING, USERDB_SCHEMA_VERSION, UserStore, type AppMode, type AppRow, type HiddenWord, type UserData, type UserPair, type UserSettings, type UserWord } from './store.ts';
-export { forgetWords, listWords, restoreWords, WORD_KINDS, WORD_SORTS, type WordKind, type WordPage, type WordQuery, type WordSort } from './words.ts';
+export {
+  DEFAULT_BACKUP_CHECK_MS,
+  DEFAULT_FLUSH_DELAY_MS,
+  startPersistence,
+  storeChanges,
+  type PersistOptions,
+} from './persist.ts';
+export {
+  CONFIG_SETTING,
+  USERDB_SCHEMA_VERSION,
+  UserStore,
+  type AppMode,
+  type AppRow,
+  type HiddenWord,
+  type UserData,
+  type UserPair,
+  type UserSettings,
+  type UserWord,
+} from './store.ts';
+export {
+  forgetWords,
+  listWords,
+  restoreWords,
+  WORD_KINDS,
+  WORD_SORTS,
+  type WordKind,
+  type WordPage,
+  type WordQuery,
+  type WordSort,
+} from './words.ts';

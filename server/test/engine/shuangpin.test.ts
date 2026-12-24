@@ -5,10 +5,25 @@ import { encodeSyllable, isShuangpinKey, PairTable, splitKeys, takesSemicolon } 
 
 test('全拼音节转微软双拼两键', () => {
   const cases: [string, string][] = [
-    ['zhuang', 'vd'], ['chi', 'ii'], ['shi', 'ui'], ['xiong', 'xs'], ['ying', 'y;'],
-    ['lv', 'ly'], ['nve', 'nt'], ['jue', 'jt'], ['ju', 'ju'], ['er', 'or'],
-    ['a', 'oa'], ['ai', 'ol'], ['ang', 'oh'], ['ou', 'ob'], ['o', 'oo'],
-    ['luo', 'lo'], ['lo', 'lo'], ['xian', 'xm'], ['kuai', 'ky'],
+    ['zhuang', 'vd'],
+    ['chi', 'ii'],
+    ['shi', 'ui'],
+    ['xiong', 'xs'],
+    ['ying', 'y;'],
+    ['lv', 'ly'],
+    ['nve', 'nt'],
+    ['jue', 'jt'],
+    ['ju', 'ju'],
+    ['er', 'or'],
+    ['a', 'oa'],
+    ['ai', 'ol'],
+    ['ang', 'oh'],
+    ['ou', 'ob'],
+    ['o', 'oo'],
+    ['luo', 'lo'],
+    ['lo', 'lo'],
+    ['xian', 'xm'],
+    ['kuai', 'ky'],
   ];
   for (const [py, keys] of cases) assert.equal(encodeSyllable(py), keys, py);
 });

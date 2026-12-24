@@ -2,6 +2,7 @@
 // 密钥和口令只往服务端送，服务端从不发回来，所以这里显示不了已经存着的。
 
 import { html, useEffect, useState } from '../vendor/preact-htm.js';
+
 import * as api from './api.js';
 import { NumberField, TextField, Toggle } from './fields.js';
 import { Confirm, Replaced } from './transfer.js';
@@ -9,11 +10,18 @@ import { Confirm, Replaced } from './transfer.js';
 const GUIDE = 'https://github.com/Lenic/remote-ime/blob/main/docs/r2-setup.md';
 
 const timeOf = (ms) => new Date(ms).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
-const sizeOf = (bytes) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
+const sizeOf = (bytes) =>
+  bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
 /** 连接用的几个框。已经连着时密钥和口令可以空着，沿用原来的。 */
 function ConnectForm({ settings, limits, busy, onSubmit, onCancel }) {
-  const [form, setForm] = useState({ endpoint: settings?.endpoint ?? '', bucket: settings?.bucket ?? '', accessKeyId: '', secretAccessKey: '', passphrase: '' });
+  const [form, setForm] = useState({
+    endpoint: settings?.endpoint ?? '',
+    bucket: settings?.bucket ?? '',
+    accessKeyId: '',
+    secretAccessKey: '',
+    passphrase: '',
+  });
   const [shown, setShown] = useState(false);
   const keep = settings && '不改就空着';
   const field = (name, label, { hint, secret, placeholder } = {}) => html`
@@ -33,7 +41,10 @@ function ConnectForm({ settings, limits, busy, onSubmit, onCancel }) {
     </label>
   `;
   return html`
-    <form class="connect" onSubmit=${(e) => { e.preventDefault(); onSubmit(form); }}>
+    <form class="connect" onSubmit=${(e) => {
+      e.preventDefault();
+      onSubmit(form);
+    }}>
       ${field('endpoint', 'S3 地址', { hint: '建完令牌那一页最下面的地址，或者只填账户 ID', placeholder: 'https://….r2.cloudflarestorage.com' })}
       ${field('bucket', '存储桶的名字')}
       ${field('accessKeyId', 'Access Key ID', { placeholder: settings ? `${settings.key}，${keep}` : '' })}
@@ -131,36 +142,39 @@ export function CloudSection({ stamp, checkExpired, reload }) {
     }
   };
 
-  const connect = (input, force = false) => run(async () => {
-    setMismatch(null);
-    let linked;
-    try {
-      linked = await api.connectCloud({ ...input, force });
-    } catch (err) {
-      if (err.body?.code === 'passphrase') setMismatch(input);
-      throw err;
-    }
-    setCloud(linked);
-    setEditing(false);
-    await backup();
-    if (linked.merge.on) await sync();
-  });
+  const connect = (input, force = false) =>
+    run(async () => {
+      setMismatch(null);
+      let linked;
+      try {
+        linked = await api.connectCloud({ ...input, force });
+      } catch (err) {
+        if (err.body?.code === 'passphrase') setMismatch(input);
+        throw err;
+      }
+      setCloud(linked);
+      setEditing(false);
+      await backup();
+      if (linked.merge.on) await sync();
+    });
 
-  const disconnect = () => run(async () => {
-    setLeaving(false);
-    setCloud(await api.disconnectCloud());
-    setDevices(null);
-    setAsking(null);
-  });
+  const disconnect = () =>
+    run(async () => {
+      setLeaving(false);
+      setCloud(await api.disconnectCloud());
+      setDevices(null);
+      setAsking(null);
+    });
 
   const pick = (which, name) => run(async () => setAsking({ which, name, ...(await api.checkRestore(which)) }));
 
-  const restoreIt = () => run(async () => {
-    const result = await api.restore(asking.which);
-    setAsking(null);
-    await reload();
-    setDone(result);
-  });
+  const restoreIt = () =>
+    run(async () => {
+      const result = await api.restore(asking.which);
+      setAsking(null);
+      await reload();
+      setDone(result);
+    });
 
   const change = (name) => async (value) => {
     try {
@@ -171,7 +185,8 @@ export function CloudSection({ stamp, checkExpired, reload }) {
     }
   };
 
-  if (!cloud) return html`<section aria-label="备份到 R2"><h2>每天备份到 Cloudflare R2</h2>${error && html`<p class="error" role="alert">${error}</p>`}</section>`;
+  if (!cloud)
+    return html`<section aria-label="备份到 R2"><h2>每天备份到 Cloudflare R2</h2>${error && html`<p class="error" role="alert">${error}</p>`}</section>`;
   const { device, settings, status, merge, limits, defaults } = cloud;
   return html`
     <section aria-label="备份到 R2">
@@ -188,7 +203,10 @@ export function CloudSection({ stamp, checkExpired, reload }) {
         initial=${device.name}
         onSave=${change('name')}
       />
-      ${settings && !editing && html`
+      ${
+        settings &&
+        !editing &&
+        html`
         <div class="row" role="group" aria-label="备份情况">
           <div class="about">
             <div class="label">${status.last ? `上次备份成功：${timeOf(status.last.at)}` : '还没有备份成功过'}</div>
@@ -207,24 +225,33 @@ export function CloudSection({ stamp, checkExpired, reload }) {
           `}
           value=${merge.on}
           initial=${merge.on}
-          onSave=${async (on) => { await change('merge')(on); if (on) await sync(); }}
+          onSave=${async (on) => {
+            await change('merge')(on);
+            if (on) await sync();
+          }}
           extra=${merge.on && html`<button class="plain" disabled=${busy} onClick=${() => run(sync)}>现在合并</button>`}
         />
         <p class="actions">
-          ${leaving
-            ? html`
+          ${
+            leaving
+              ? html`
               <span class="hint">会删掉这台电脑上存的密钥和口令，R2 上的备份不动。</span>
               <button disabled=${busy} onClick=${disconnect}>断开</button>
               <button class="plain" onClick=${() => setLeaving(false)}>不断开</button>
             `
-            : html`
+              : html`
               <button class="plain" disabled=${busy} onClick=${() => run(async () => setDevices((await api.listCloudBackups()).devices))}>看 R2 上的备份</button>
               <button class="plain" disabled=${busy} onClick=${() => setEditing(true)}>改连接…</button>
               <button class="plain" disabled=${busy} onClick=${() => setLeaving(true)}>断开…</button>
-            `}
+            `
+          }
         </p>
-      `}
-      ${!asking && merge.replaced.map((r) => html`
+      `
+      }
+      ${
+        !asking &&
+        merge.replaced.map(
+          (r) => html`
         <div class="row" role="group" aria-label="跟着换过" key=${r.at}>
           <div class="about">
             “${r.name || '另一台电脑'}”导入或恢复过备份，这台的词库在 ${timeOf(r.at)}跟着换了。
@@ -232,24 +259,42 @@ export function CloudSection({ stamp, checkExpired, reload }) {
           </div>
           <div class="control"><button class="plain" disabled=${busy} onClick=${() => pick({ undo: r.at })}>换回来…</button></div>
         </div>
-      `)}
-      ${(!settings || editing) && html`
+      `,
+        )
+      }
+      ${
+        (!settings || editing) &&
+        html`
         ${!settings && status.error && html`<p class="error" role="alert">${status.error.message}</p>`}
-        <${ConnectForm} settings=${settings} limits=${limits} busy=${busy} onSubmit=${(form) => connect(form)} onCancel=${settings && (() => { setEditing(false); setMismatch(null); setError(''); })} />
-      `}
+        <${ConnectForm} settings=${settings} limits=${limits} busy=${busy} onSubmit=${(form) => connect(form)} onCancel=${
+          settings &&
+          (() => {
+            setEditing(false);
+            setMismatch(null);
+            setError('');
+          })
+        } />
+      `
+      }
       ${error && html`<p class="error" role="alert">${error}</p>`}
-      ${mismatch && html`
+      ${
+        mismatch &&
+        html`
         <p class="actions">
           <span class="hint">用新口令的话，用旧口令传的那些备份就打不开了。</span>
           <button disabled=${busy} onClick=${() => connect(mismatch, true)}>还是用这个口令</button>
         </p>
-      `}
+      `
+      }
       ${settings && devices && html`<${BackupList} devices=${devices} busy=${busy} onPick=${pick} />`}
-      ${asking && html`
+      ${
+        asking &&
+        html`
         <${Confirm} label="确认恢复" tallies=${asking} act="备份并恢复" busy=${busy} onYes=${restoreIt} onNo=${() => setAsking(null)}>
           用${asking.which.undo ? '跟着换之前自动做' : `“${asking.name}”${asking.which.date} `}的备份换掉这台电脑现在的数据？${merge.on && '开着合并，别的电脑学到的词也会一起换掉。'}
         <//>
-      `}
+      `
+      }
       ${done && html`<${Replaced} what="恢复" ...${done} />`}
     </section>
   `;

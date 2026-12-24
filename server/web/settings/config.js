@@ -1,6 +1,7 @@
 // 配置页：有哪些配置、怎么分组、怎么说明，都在这里。加一项配置就是加一个控件。
 
 import { html } from '../vendor/preact-htm.js';
+
 import { AppsSection, SitesSection, TerminalsSection } from './apps.js';
 import { CloudSection } from './cloud.js';
 import { Choice, NumberField, Select, Several, TextField, Toggle } from './fields.js';
@@ -36,7 +37,21 @@ function parsePair(text) {
   return pair;
 }
 
-export function ConfigPage({ config, defaults, limits, server, apps, terminals, sites, stamp, save, forApps, forSites, checkExpired, reload }) {
+export function ConfigPage({
+  config,
+  defaults,
+  limits,
+  server,
+  apps,
+  terminals,
+  sites,
+  stamp,
+  save,
+  forApps,
+  forSites,
+  checkExpired,
+  reload,
+}) {
   /** 一项配置共同的属性：现在的值、默认值、怎么存。用法：<${Toggle} label="…" ...${item('autoSpace')} /> */
   const item = (name) => ({
     value: config[name],
@@ -79,8 +94,15 @@ export function ConfigPage({ config, defaults, limits, server, apps, terminals, 
           parse=${parsePair}
           ...${item('lockMarks')}
         />
-        <${Choice} label="候选条方向" options=${[['horizontal', '横排'], ['vertical', '竖排']]} ...${item('barOrientation')} />
-        <${Choice} label="候选条的皮肤" hint="只管 macOS，浅色、深色跟着系统走。液态玻璃要 macOS 26 以上，用不了时和 macOS 那套一样" options=${[['macos', 'macOS'], ['glass', '液态玻璃'], ['plain', '简洁']]} ...${item('barSkin')} />
+        <${Choice} label="候选条方向" options=${[
+          ['horizontal', '横排'],
+          ['vertical', '竖排'],
+        ]} ...${item('barOrientation')} />
+        <${Choice} label="候选条的皮肤" hint="只管 macOS，浅色、深色跟着系统走。液态玻璃要 macOS 26 以上，用不了时和 macOS 那套一样" options=${[
+          ['macos', 'macOS'],
+          ['glass', '液态玻璃'],
+          ['plain', '简洁'],
+        ]} ...${item('barSkin')} />
         <${NumberField} label="每页候选数" hint="大约三个词配两个单字" size="3" ...${number('perPage')} />
       </section>
 
@@ -134,7 +156,13 @@ export function ConfigPage({ config, defaults, limits, server, apps, terminals, 
         <${Select}
           label="macOS"
           hint="单按一下：按下就松开，中间不按别的键。右 ⌘、右 ⌥ 要键盘拦截权限，没有时仍用单按 Shift"
-          options=${[['shift', 'Shift（左右都行）'], ['left-shift', '左 Shift'], ['right-shift', '右 Shift'], ['right-command', '右 ⌘'], ['right-option', '右 ⌥']]}
+          options=${[
+            ['shift', 'Shift（左右都行）'],
+            ['left-shift', '左 Shift'],
+            ['right-shift', '右 Shift'],
+            ['right-command', '右 ⌘'],
+            ['right-option', '右 ⌥'],
+          ]}
           ...${item('macosToggleKey')}
         />
         <${TextField}
@@ -158,10 +186,14 @@ export function ConfigPage({ config, defaults, limits, server, apps, terminals, 
         <${Choice}
           label="macOS 里 M- 是哪个键"
           hint="没有键盘拦截权限时一律用 ⌥。Emacs 里跟着 Emacs 自己的设置"
-          options=${[['command', '⌘ Command'], ['option', '⌥ Option']]}
+          options=${[
+            ['command', '⌘ Command'],
+            ['option', '⌥ Option'],
+          ]}
           ...${item('macosMeta')}
         />
-        ${ops.map(([op, label]) => html`
+        ${ops.map(
+          ([op, label]) => html`
           <${TextField}
             key=${op}
             label=${label}
@@ -171,7 +203,8 @@ export function ConfigPage({ config, defaults, limits, server, apps, terminals, 
             parse=${(text) => text.split(/\s+/).filter(Boolean)}
             ...${keys(op)}
           />
-        `)}
+        `,
+        )}
       </section>
 
       <${CloudSection} stamp=${stamp} checkExpired=${checkExpired} reload=${reload} />

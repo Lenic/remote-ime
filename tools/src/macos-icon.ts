@@ -22,7 +22,14 @@ const APP = { canvas: 1024, body: 824, radius: 185, glyph: 26, top: [0x4b, 0x91,
 
 /** icns 里的各个尺寸。16 和 32 的 1x 不放（PNG 格式的在应用图标里显示不对），系统会拿 2x 的缩小。 */
 export const APP_SIZES: readonly [type: string, pixels: number][] = [
-  ['ic11', 32], ['ic12', 64], ['ic07', 128], ['ic13', 256], ['ic08', 256], ['ic14', 512], ['ic09', 512], ['ic10', 1024],
+  ['ic11', 32],
+  ['ic12', 64],
+  ['ic07', 128],
+  ['ic13', 256],
+  ['ic08', 256],
+  ['ic14', 512],
+  ['ic09', 512],
+  ['ic10', 1024],
 ];
 
 /** PDF 里的圆角矩形路径（四段贝塞尔曲线）。 */
@@ -44,8 +51,10 @@ export function menuPdf(): Buffer {
   const i = line / 2;
   const content = [
     `0 G 0 g ${line} w`,
-    roundedPath(LEFT.x + i, LEFT.y + i, w - line, h - line, r - i), 'S',
-    roundedPath(RIGHT.x, RIGHT.y, w, h, r), 'f',
+    roundedPath(LEFT.x + i, LEFT.y + i, w - line, h - line, r - i),
+    'S',
+    roundedPath(RIGHT.x, RIGHT.y, w, h, r),
+    'f',
   ].join('\n');
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
@@ -83,7 +92,8 @@ export function appPixels(size: number): Buffer {
   const g = APP.glyph;
   const ox = (APP.canvas - MENU.width * g) / 2;
   const oy = (APP.canvas - MENU.height * g) / 2;
-  const key = (px: number, py: number, at: typeof LEFT) => distance(px, py, ox + at.x * g, oy + at.y * g, w * g, h * g, r * g);
+  const key = (px: number, py: number, at: typeof LEFT) =>
+    distance(px, py, ox + at.x * g, oy + at.y * g, w * g, h * g, r * g);
   let o = 0;
   for (let j = 0; j < size; j++) {
     o++;
@@ -125,7 +135,10 @@ export function png(size: number): Buffer {
   ihdr.set([8, 6, 0, 0, 0], 8); // 每色 8 位、RGBA
   return Buffer.concat([
     Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'),
-    chunk('IHDR', ihdr), chunk('sRGB', Buffer.from([0])), chunk('IDAT', deflateSync(appPixels(size), { level: 9 })), chunk('IEND', Buffer.alloc(0)),
+    chunk('IHDR', ihdr),
+    chunk('sRGB', Buffer.from([0])),
+    chunk('IDAT', deflateSync(appPixels(size), { level: 9 })),
+    chunk('IEND', Buffer.alloc(0)),
   ]);
 }
 
