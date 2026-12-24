@@ -524,7 +524,10 @@ export class UserStore {
     for (const p of r.pairs) ip.run(p.prev, p.next, p.count, p.last);
     const ih = this.db.prepare('INSERT OR REPLACE INTO hidden (pinyin, text, at) VALUES (?, ?, ?)');
     const im = this.db.prepare('INSERT OR REPLACE INTO mark (kind, a, b, at) VALUES (?, ?, ?, ?)');
-    for (const h of r.hidden) h.hidden ? ih.run(h.pinyin, h.text, h.at) : im.run('shown', h.pinyin, h.text, h.at);
+    for (const h of r.hidden) {
+      if (h.hidden) ih.run(h.pinyin, h.text, h.at);
+      else im.run('shown', h.pinyin, h.text, h.at);
+    }
     for (const d of r.deleted) im.run('word', d.pinyin, d.text, d.at);
     for (const d of r.unpaired) im.run('pair', d.text, '', d.at);
   }

@@ -218,7 +218,8 @@ describe('每日备份', () => {
     }
     const { salt } = read(a.dir, 'cloud.json');
     const json = gunzipSync(await new Sealer(PASSPHRASE, Buffer.from(salt!, 'base64'), FAST.scryptN).open(key, r2.objects.get(key)!.body)).toString('utf8');
-    const { exportedAt: _, ...data } = JSON.parse(json);
+    const data = JSON.parse(json);
+    delete data.exportedAt;
     assert.deepEqual(data, {
       format: 'remote-ime-user', version: 2, pairs: [], hidden: [], config: { perPage: 7 },
       words: [{ pinyin: 'zhang san feng', text: '张三丰', count: 2, last: 9, made: true }],

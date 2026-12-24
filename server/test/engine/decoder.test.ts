@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 
-import { FULL_SCORE_CHARS, SentenceDecoder, type Lock } from '../../src/engine/decoder.ts';
+import { FULL_SCORE_CHARS, SentenceDecoder } from '../../src/engine/decoder.ts';
 import { paginate } from '../../src/engine/pages.ts';
 import { SysDict } from '../../src/engine/sysdict.ts';
 import { splitKeys } from '../../src/engine/shuangpin.ts';

@@ -15,7 +15,7 @@ test('脚本里变量名后面紧跟中文时写成 ${…}', () => {
   assert.ok(files.includes('clients/macos/build.sh'));
   for (const f of files) {
     readFileSync(join(root, f), 'utf8').split('\n').forEach((line, i) => {
-      assert.doesNotMatch(line, /\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]/, `${f}:${i + 1}`);
+      assert.doesNotMatch(line, /\$[A-Za-z_][A-Za-z0-9_]*\P{ASCII}/u, `${f}:${i + 1}`);
     });
   }
 });

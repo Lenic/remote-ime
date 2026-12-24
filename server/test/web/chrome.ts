@@ -1,6 +1,8 @@
 // 用真的 Chrome 开网页的小工具：无界面启动，经过 Chrome 自带的调试协议（CDP）控制，不加依赖。
 // 每次用一个临时的用户目录，不碰你平时用的 Chrome。
 
+/* eslint-disable @typescript-eslint/no-explicit-any -- 调试协议的返回值和页面里算出来的值什么形状都有 */
+
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

@@ -14,6 +14,7 @@ import { PASSWORD, startTestServer, TestSocket, type TestServer } from './fixtur
 interface Reply {
   status: number;
   headers: IncomingHttpHeaders;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 每个接口返回的形状都不同，断言时逐项查
   body: any;
 }
 

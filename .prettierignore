@@ -1,0 +1,15 @@
+# Prettier 只管 JS、TS、JSON 和 YAML。
+
+# 中文文档：表格会被补空格对齐，改一个字整张表都算改动
+*.md
+
+# 网页的样式和外壳：现在是一行一条规则的紧凑写法，全拆开反而难看
+*.css
+*.html
+
+# 不是手写的，和测试用的样本
+pnpm-lock.yaml
+tools/test/fixtures/
+
+# 客户端是 Swift 和 Emacs Lisp，不归 Prettier 管
+clients/

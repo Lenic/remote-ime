@@ -421,7 +421,7 @@ export class ConfigStore {
     } catch (err) {
       // 改的是键位表：撞上的是切换键，不是表里的操作
       if (err instanceof KeyConflictError && patch.emacsToggleKey === undefined) {
-        throw new RangeError(`${next.emacsToggleKey} 已经用作 Emacs 切换中英文的键了`);
+        throw new RangeError(`${next.emacsToggleKey} 已经用作 Emacs 切换中英文的键了`, { cause: err });
       }
       throw err;
     }

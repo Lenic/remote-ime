@@ -116,7 +116,7 @@ export function CloudSection({ stamp, checkExpired, reload }) {
   const backup = async () => {
     try {
       setCloud(await api.backupToCloud());
-    } catch (err) {
+    } catch {
       setCloud(await api.loadCloud()); // 原因在 status 里，和自动备份失败时显示在同一个地方
     }
     setDevices((d) => d && null);
@@ -126,7 +126,7 @@ export function CloudSection({ stamp, checkExpired, reload }) {
     try {
       setCloud(await api.syncCloud());
       await reload(); // 用户词库那一栏跟着变
-    } catch (err) {
+    } catch {
       setCloud(await api.loadCloud()); // 原因在 merge 里
     }
   };

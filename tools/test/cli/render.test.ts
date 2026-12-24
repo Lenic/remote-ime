@@ -1,5 +1,7 @@
 // 命令行模拟客户端的画面（tools/src/cli/render.ts）。
 
+/* eslint-disable no-control-regex -- 查的就是终端控制码 */
+
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 

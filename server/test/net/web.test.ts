@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { barHtml, escapeHtml, segmentHtml } from '../../web/bar-render.js';
 import { BAR_SKINS, BAR_VERSION, SETTINGS_PATH, WEB_FILES, WEB_PREFIX } from '../../src/net/index.ts';
+import type * as Web from '../../src/net/web.ts';
 import { startTestServer, type TestServer } from './fixtures.ts';
 
 describe('网页', () => {
@@ -85,7 +86,7 @@ describe('网页', () => {
     // 复制一份服务端来改，不动仓库里的文件
     const dir = mkdtempSync(join(tmpdir(), 'remote-ime-web-'));
     const root = fileURLToPath(new URL('../../', import.meta.url));
-    const copy = async (name: string, edit = false): Promise<typeof import('../../src/net/web.ts')> => {
+    const copy = async (name: string, edit = false): Promise<typeof Web> => {
       const to = join(dir, name);
       for (const d of ['src', 'web']) cpSync(join(root, d), join(to, d), { recursive: true });
       cpSync(join(root, 'package.json'), join(to, 'package.json'));
