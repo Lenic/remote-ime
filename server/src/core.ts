@@ -9,23 +9,17 @@
 //   core.undoLearn(receipt, 2);   // 上屏后退格删了 2 个字
 //   core.close();
 
+import { join } from 'node:path';
 import type { Subscription } from 'rxjs';
 
-import type { CloudOptions } from './cloud/index.ts';
-import type { Engine, EngineOptions } from './engine/index.ts';
-import type { LearnReceipt } from './learn/learner.ts';
-import type { PersistOptions } from './learn/persist.ts';
-import type { SegmentDeps, Unit } from './segment/index.ts';
-
-import { join } from 'node:path';
-
-import { Cloud } from './cloud/index.ts';
-import { openEngine } from './engine/index.ts';
+import { Cloud, type CloudOptions } from './cloud/index.ts';
+import { openEngine, type Engine, type EngineOptions } from './engine/index.ts';
 import { LOCAL_KEEP_WITH_CLOUD } from './learn/backup.ts';
-import { Learner } from './learn/learner.ts';
+import { Learner, type LearnReceipt } from './learn/learner.ts';
 import { UserLexicon, unixNow } from './learn/lexicon.ts';
-import { startPersistence } from './learn/persist.ts';
+import { startPersistence, type PersistOptions } from './learn/persist.ts';
 import { UserStore } from './learn/store.ts';
+import type { SegmentDeps, Unit } from './segment/index.ts';
 
 /** 数据目录里用户数据的文件名和备份目录（architecture 第 8 节）。 */
 export const USERDB_FILE = 'user.db';
@@ -68,10 +62,7 @@ export function openCore(opts: CoreOptions): Core {
   let engine: Engine;
   let lexicon!: UserLexicon;
   try {
-    engine = openEngine(opts.dataDir, {
-      ...opts.engine,
-      lexicon: (dict) => (lexicon = new UserLexicon(dict, store, { now })),
-    });
+    engine = openEngine(opts.dataDir, { ...opts.engine, lexicon: (dict) => (lexicon = new UserLexicon(dict, store, { now })) });
   } catch (err) {
     store.close();
     throw err;

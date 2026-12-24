@@ -7,9 +7,7 @@
 // 同一个库里还有英文词表（english），englishPrefix / englishFreq 给英文候选用（docs/architecture.md 4.5）；
 // 和 emoji 词表（emoji），emoji() 给 emoji 候选用（4.3）。emoji 表是后加的，旧库里没有时就没有 emoji。
 
-import type { StatementSync } from 'node:sqlite';
-
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 
 import { encodeSyllable, PairTable } from './shuangpin.ts';
 
@@ -107,20 +105,14 @@ export class SysDict implements Lexicon {
       this.meta = meta;
       const version = meta.get('schema_version');
       if (version !== String(SYSDICT_SCHEMA_VERSION)) {
-        throw new Error(
-          `系统词库 ${path} 的表结构版本是 ${version ?? '空'}，需要 ${SYSDICT_SCHEMA_VERSION}；重跑一次 pnpm data build`,
-        );
+        throw new Error(`系统词库 ${path} 的表结构版本是 ${version ?? '空'}，需要 ${SYSDICT_SCHEMA_VERSION}；重跑一次 pnpm data build`);
       }
-      const syllables = (this.db.prepare('SELECT pinyin FROM syllable').all() as { pinyin: string }[]).map(
-        (r) => r.pinyin,
-      );
+      const syllables = (this.db.prepare('SELECT pinyin FROM syllable').all() as { pinyin: string }[]).map((r) => r.pinyin);
       this.pairs = new PairTable(syllables);
       this.maxSyllables = Number(meta.get('max_syllables')) || this.scanMaxSyllables();
       this.stmt = this.db.prepare('SELECT text, freq FROM word WHERE pinyin = ? ORDER BY freq DESC LIMIT ?');
       // 空格比字母和 ! 都小，所以“gao xing”到“gao xing!”正好是读音等于它、或以它加空格开头的词
-      this.prefixStmt = this.db.prepare(
-        'SELECT text, pinyin, freq FROM word WHERE pinyin >= ? AND pinyin < ? ORDER BY freq DESC LIMIT ?',
-      );
+      this.prefixStmt = this.db.prepare('SELECT text, pinyin, freq FROM word WHERE pinyin >= ? AND pinyin < ? ORDER BY freq DESC LIMIT ?');
       this.freqStmt = this.db.prepare('SELECT max(freq) AS freq FROM word WHERE pinyin = ? AND text = ?');
       // 万象的词表里混着些整句（“Yes, I am.”），当补全没用，跳过
       this.enPrefixStmt = this.db.prepare(
@@ -142,9 +134,7 @@ export class SysDict implements Lexicon {
 
   /** 旧库的 meta 里没有 max_syllables 时现算，全表扫一遍约 0.2 秒。 */
   private scanMaxSyllables(): number {
-    const row = this.db
-      .prepare("SELECT max(length(pinyin) - length(replace(pinyin, ' ', ''))) AS m FROM word")
-      .get() as { m: number | null };
+    const row = this.db.prepare("SELECT max(length(pinyin) - length(replace(pinyin, ' ', ''))) AS m FROM word").get() as { m: number | null };
     return (row.m ?? 0) + 1;
   }
 
@@ -234,10 +224,7 @@ export class SysDict implements Lexicon {
         if (prev === undefined || prev < w) best.set(row.text, w);
       }
     }
-    return [...best]
-      .map(([text, weight]) => ({ text, weight }))
-      .sort((a, b) => b.weight - a.weight)
-      .slice(0, limit);
+    return [...best].map(([text, weight]) => ({ text, weight })).sort((a, b) => b.weight - a.weight).slice(0, limit);
   }
 
   close(): void {

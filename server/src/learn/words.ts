@@ -8,9 +8,8 @@
 // 和 M-S-d 一样，删一个词连带删掉含它的搭配。不一样的是这里不隐藏系统词：这一页列的是学到的东西，
 // 删的也只是学到的那部分。全部是普通的同步函数。
 
-import type { HiddenWord, UserStore, UserWord } from './store.ts';
-
 import { EN_PINYIN } from './english.ts';
+import type { HiddenWord, UserStore, UserWord } from './store.ts';
 
 export const WORD_KINDS = ['made', 'sys', 'en', 'hidden'] as const;
 export type WordKind = (typeof WORD_KINDS)[number];
@@ -45,13 +44,7 @@ function matcher(q: string): (w: HiddenWord) => boolean {
     if (text.toLowerCase().includes(s)) return true;
     if (!byPinyin || pinyin === EN_PINYIN) return false;
     const syllables = pinyin.split(' ');
-    return (
-      syllables.join('').startsWith(letters) ||
-      syllables
-        .map((x) => x[0])
-        .join('')
-        .startsWith(letters)
-    );
+    return syllables.join('').startsWith(letters) || syllables.map((x) => x[0]).join('').startsWith(letters);
   };
 }
 
@@ -78,10 +71,7 @@ export function listWords(store: UserStore, { kind, q = '', sort = 'last', offse
   if (kind === 'hidden') return { counts, words: hidden.sort(byReading).slice(offset, offset + limit) };
   const other = sort === 'last' ? 'count' : 'last';
   found.sort((a, b) => b[sort] - a[sort] || b[other] - a[other] || byReading(a, b));
-  return {
-    counts,
-    words: found.slice(offset, offset + limit).map(({ pinyin, text, count, last }) => ({ pinyin, text, count, last })),
-  };
+  return { counts, words: found.slice(offset, offset + limit).map(({ pinyin, text, count, last }) => ({ pinyin, text, count, last })) };
 }
 
 /** 忘掉学到的几个词，连带含它们的搭配。返回真的删了几个。 */

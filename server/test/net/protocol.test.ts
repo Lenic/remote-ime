@@ -1,29 +1,14 @@
 // 协议消息的检查、密码、配置（server/src/net/protocol.ts、auth.ts、config.ts）。
 
-import type { Config, SegResumeMsg } from '../../src/net/index.ts';
-
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import { UserStore } from '../../src/learn/store.ts';
 import {
-  checkConfig,
-  checkPassword,
-  ConfigStore,
-  DEFAULT_CONFIG,
-  DEFAULT_KEYMAP,
-  DEFAULT_PANEL_APPS,
-  hashPassword,
-  hasPassword,
-  KeyConflictError,
-  Lockout,
-  MACOS_TOGGLE_KEYS,
-  parseClientMessage,
-  ProtocolError,
-  resumeOf,
-  setPassword,
-  verifyPassword,
+  checkConfig, checkPassword, ConfigStore, DEFAULT_CONFIG, DEFAULT_KEYMAP, DEFAULT_PANEL_APPS, hashPassword, hasPassword, KeyConflictError,
+  Lockout, MACOS_TOGGLE_KEYS, MAX_CONTEXT_CHARS, MAX_MESSAGE_BYTES, parseClientMessage, ProtocolError, resumeOf, setPassword, verifyPassword, type Config, type SegResumeMsg,
 } from '../../src/net/index.ts';
+import { MAX_PASTE_CHARS } from '../../src/segment/index.ts';
 
 const parse = (m: unknown) => parseClientMessage(JSON.stringify(m));
 
@@ -46,19 +31,7 @@ describe('协议消息', () => {
     assert.deepEqual(parse(m), m);
     assert.equal(parse({ type: 'hello', seq: 0, version: 2, client: { name: 'emacs' }, password: 'x' }).type, 'hello');
     assert.equal(parse({ type: 'seg.op', seq: 1, segId: 'a', op: 'pick', index: 2 }).type, 'seg.op');
-    assert.equal(
-      parse({
-        type: 'seg.start',
-        seq: 1,
-        segId: 'a',
-        lang: 'en',
-        context: '',
-        lastCommit: 3,
-        keys: 'nihk',
-        text: ',Ni ',
-      }).type,
-      'seg.start',
-    );
+    assert.equal(parse({ type: 'seg.start', seq: 1, segId: 'a', lang: 'en', context: '', lastCommit: 3, keys: 'nihk', text: ',Ni ' }).type, 'seg.start');
     assert.equal(parse({ type: 'ping', seq: 9 }).type, 'ping');
     assert.equal(parse({ type: 'app.lang', seq: 9, app: 'x', lang: 'zh' }).type, 'app.lang');
     assert.equal(parse({ type: 'app.focus', seq: 9, app: 'x', site: 'github.com' }).type, 'app.focus');
@@ -83,16 +56,8 @@ describe('协议消息', () => {
     rejects({ type: 'seg.start', seq: 1, segId: 'a', text: 'a\nb' }, 'bad_message', /text/);
     rejects({ type: 'seg.start', seq: 1, segId: 'a', text: 'a'.repeat(101) }, 'bad_message', /text/);
     rejects({ type: 'seg.start', seq: 1, segId: 'a', lastCommit: 1.5 }, 'bad_message', /lastCommit/);
-    rejects(
-      { type: 'seg.resume', seq: 1, segId: 'a', lang: 'zh', cursor: 0, units: [{ kind: 'nope', text: 'x' }] },
-      'bad_message',
-      /units/,
-    );
-    rejects(
-      { type: 'seg.resume', seq: 1, segId: 'a', lang: 'zh', cursor: 0, units: [], typingEn: 1 },
-      'bad_message',
-      /typingEn/,
-    );
+    rejects({ type: 'seg.resume', seq: 1, segId: 'a', lang: 'zh', cursor: 0, units: [{ kind: 'nope', text: 'x' }] }, 'bad_message', /units/);
+    rejects({ type: 'seg.resume', seq: 1, segId: 'a', lang: 'zh', cursor: 0, units: [], typingEn: 1 }, 'bad_message', /typingEn/);
     rejects({ type: 'hello', seq: 1, version: 2, client: {}, password: 'x' }, 'bad_message', /client/);
     rejects({ type: 'commit.undo', seq: 1, segId: 'a' }, 'bad_message', /deleted/);
     rejects({ type: 'app.focus', seq: 1, app: '' }, 'bad_message', /app/);
@@ -105,35 +70,33 @@ describe('协议消息', () => {
     assert.equal(parse({ type: 'query', seq: 1, what: 'word', arg: 'nihk' }).type, 'query');
     rejects({ type: 'seg.key', seq: 1, segId: 'a', key: '1', unseen: 1 }, 'bad_message', /unseen/);
     rejects({ type: 'seg.op', seq: 1, segId: 'a', op: 'undoLock', unseen: 'x' }, 'bad_message', /unseen/);
+    assert.equal(parse({ type: 'seg.paste', seq: 1, segId: 'a', text: '一\n二' }).type, 'seg.paste');
+    rejects({ type: 'seg.paste', seq: 1, segId: 'a' }, 'bad_message', /text/);
+    rejects({ type: 'seg.paste', seq: 1, text: 'x' }, 'bad_message', /segId/);
     const u = rejects({ type: 'fetch', seq: 4 }, 'unknown_type');
     assert.equal(u.seq, 4);
   });
 
   test('seg.resume 只把段状态机要的字段传下去', () => {
     const m = parse({
-      type: 'seg.resume',
-      seq: 1,
-      segId: 'a',
-      lang: 'zh',
-      cursor: 1,
-      context: '前',
-      typingEn: true,
-      units: [
-        { kind: 'hanzi', text: '我', keys: 'wo', lockId: 1, lockStart: true, sep: true, edited: true, junk: 1 },
-        { kind: 'pending', text: 'x' },
-      ],
+      type: 'seg.resume', seq: 1, segId: 'a', lang: 'zh', cursor: 1, context: '前', typingEn: true,
+      units: [{ kind: 'hanzi', text: '我', keys: 'wo', lockId: 1, lockStart: true, sep: true, edited: true, junk: 1 }, { kind: 'pending', text: 'x' }],
     }) as SegResumeMsg;
     assert.deepEqual(resumeOf(m), {
-      lang: 'zh',
-      cursor: 1,
-      context: '前',
-      units: [
-        { kind: 'hanzi', text: '我', keys: 'wo', lockId: 1, edited: true },
-        { kind: 'pending', text: 'x' },
-      ],
+      lang: 'zh', cursor: 1, context: '前',
+      units: [{ kind: 'hanzi', text: '我', keys: 'wo', lockId: 1, edited: true }, { kind: 'pending', text: 'x' }],
       typingEn: true,
     });
   });
+});
+
+test('粘满了的段，重连时一条消息放得下', () => {
+  for (const ch of ['😀', '好', '"', '\n']) {
+    const units = [{ kind: 'paste', text: ch.repeat(MAX_PASTE_CHARS) }, ...Array.from({ length: 200 }, () => ({ kind: 'hanzi', text: '我', keys: 'wo', lockId: 100, edited: true }))];
+    const m = JSON.stringify({ type: 'seg.resume', seq: 1e6, segId: 's1000', lang: 'zh', cursor: 0, context: '好'.repeat(MAX_CONTEXT_CHARS), units });
+    assert.ok(Buffer.byteLength(m) < MAX_MESSAGE_BYTES, `${ch}：${Buffer.byteLength(m)} 字节`);
+    assert.equal(parseClientMessage(m).type, 'seg.resume');
+  }
 });
 
 describe('密码', () => {
@@ -205,6 +168,8 @@ describe('配置', () => {
     assert.deepEqual(c.keymap.left, ['<left>']);
     assert.deepEqual(c.keymap.undoLock, ['C-g', '<escape>']);
     assert.deepEqual(c.keymap.toggleLang, ['M-j']); // 段里切换中英
+    assert.deepEqual(c.keymap.pickNext, ['TAB']); // 选高亮的下一个候选
+    assert.deepEqual(c.keymap.paste, ['C-v', 'C-y', 'M-v']); // 粘贴进段里
     // 没有段时的切换键，两个客户端各一个
     assert.equal(c.macosToggleKey, 'shift');
     assert.equal(c.emacsToggleKey, 'M-j');
@@ -259,8 +224,7 @@ describe('配置', () => {
     assert.throws(() => checkConfig({ keymap: { fly: ['x'] } as never }), /keymap/);
     assert.throws(() => checkConfig({ separator: '··' }), /separator/);
     checkConfig({ lockMarks: ['[', ']'] });
-    for (const bad of [['‹'], ['‹', ''], ['<<', '>>'], '‹›'])
-      assert.throws(() => checkConfig({ lockMarks: bad as never }), /lockMarks/);
+    for (const bad of [['‹'], ['‹', ''], ['<<', '>>'], '‹›']) assert.throws(() => checkConfig({ lockMarks: bad as never }), /lockMarks/);
     assert.throws(() => checkConfig({ panelApps: ['ok', ''] }), /panelApps/);
     cs.set({ panelApps: ['com.example.term'] }); // 设置页（第 4 步）改应用名单
     assert.deepEqual(cs.get().panelApps, ['com.example.term']);
@@ -275,33 +239,15 @@ describe('配置', () => {
     const store = new UserStore(':memory:');
     const cs = new ConfigStore(store);
     const emacs = (key: string) => cs.set({ emacsToggleKey: key }).emacsToggleKey;
-    for (const ok of ['C-t', 'M-J', 'M-S-k', 'C-;', 'C-\\', 'C-SPC', 's-j', 'C-M-j', 'M--'])
-      assert.equal(emacs(ok), ok);
+    for (const ok of ['C-t', 'M-J', 'M-S-k', 'C-;', 'C-\\', 'C-SPC', 's-j', 'C-M-j', 'M--']) assert.equal(emacs(ok), ok);
     for (const [bad, why] of [
-      ['', /不认识/],
-      ['Shift', /不认识/],
-      ['C-t M-j', /只能填一个键/],
-      ['j', /要用 C- 或 M-/],
-      ['J', /要用 C- 或 M-/],
-      ['S-SPC', /要用 C- 或 M-/],
-      ['RET', /要用 C- 或 M-/],
-      ['C-RET', /要用 C- 或 M-/],
-      ['M-<left>', /要用 C- 或 M-/],
+      ['', /不认识/], ['Shift', /不认识/], ['C-t M-j', /只能填一个键/],
+      ['j', /要用 C- 或 M-/], ['J', /要用 C- 或 M-/], ['S-SPC', /要用 C- 或 M-/], ['RET', /要用 C- 或 M-/], ['C-RET', /要用 C- 或 M-/], ['M-<left>', /要用 C- 或 M-/],
       ['C-S-;', /按不出来/],
-      ['C-x', /别的用处/],
-      ['C-c', /别的用处/],
-      ['C-g', /别的用处/],
-      ['M-x', /别的用处/],
-      ['C-m', /别的用处/],
-      ['M-[', /别的用处/],
-      ['M-O', /别的用处/],
-    ] as const)
-      assert.throws(() => emacs(bad), why, bad);
+      ['C-x', /别的用处/], ['C-c', /别的用处/], ['C-g', /别的用处/], ['M-x', /别的用处/], ['C-m', /别的用处/], ['M-[', /别的用处/], ['M-O', /别的用处/],
+    ] as const) assert.throws(() => emacs(bad), why, bad);
     // 段里已经有别的用处的键
-    assert.throws(
-      () => emacs('M-D'),
-      (e: unknown) => e instanceof KeyConflictError && e.conflict === 'deleteWord',
-    );
+    assert.throws(() => emacs('M-D'), (e: unknown) => e instanceof KeyConflictError && e.conflict === 'deleteWord');
     // 反过来：键位表也不能用切换键，除非是段里的切换
     emacs('C-t');
     assert.throws(() => cs.set({ keymap: { right: ['C-t'] } }), /C-t 已经用作 Emacs 切换中英文的键了/);
@@ -314,10 +260,7 @@ describe('配置', () => {
     emacs('C-t');
     assert.equal(emacs('M-j'), 'M-j', '能恢复默认');
     // 存着的两项对不上（手改了数据库）：只丢掉切换键
-    store.setSetting(
-      'config',
-      JSON.stringify({ emacsToggleKey: 'C-t', keymap: { right: ['C-t'] }, macosToggleKey: 'caps' }),
-    );
+    store.setSetting('config', JSON.stringify({ emacsToggleKey: 'C-t', keymap: { right: ['C-t'] }, macosToggleKey: 'caps' }));
     const orig = console.error;
     console.error = () => {};
     try {
@@ -330,6 +273,38 @@ describe('配置', () => {
     }
     for (const key of MACOS_TOGGLE_KEYS) assert.equal(cs.set({ macosToggleKey: key }).macosToggleKey, key);
     assert.throws(() => cs.set({ macosToggleKey: 'control' as never }), /macosToggleKey/);
+    store.close();
+  });
+
+  test('后来加的操作不抢你用着的键：键位表照旧，新操作先没有键', () => {
+    const store = new UserStore(':memory:');
+    // Tab 还没有用处的时候，把它给了“下一个候选”
+    store.setSetting('config', JSON.stringify({ keymap: { candNext: ['C-f', 'TAB'], commit: ['RET', 'C-j'] } }));
+    const cs = new ConfigStore(store);
+    assert.deepEqual(cs.get().keymap.candNext, ['C-f', 'TAB']);
+    assert.deepEqual(cs.get().keymap.commit, ['RET', 'C-j']);
+    assert.deepEqual(cs.get().keymap.pickNext, []);
+    // 把 Tab 腾出来就能给它
+    const km = cs.set({ keymap: { candNext: DEFAULT_KEYMAP.candNext as string[], pickNext: ['TAB'] } }).keymap;
+    assert.deepEqual(km.pickNext, ['TAB']);
+    assert.deepEqual(JSON.parse(store.setting('config')!), { keymap: { commit: ['RET', 'C-j'] } });
+    // 只占了新操作的一个键：别的键还给它；Emacs 的切换键也不抢
+    store.setSetting('config', JSON.stringify({ keymap: { pageNext: ['M-n', 'C-v'] }, emacsToggleKey: 'C-y' }));
+    const c = new ConfigStore(store).get();
+    assert.deepEqual(c.keymap.pageNext, ['M-n', 'C-v']);
+    assert.deepEqual(c.keymap.paste, ['M-v']);
+    assert.equal(c.emacsToggleKey, 'C-y');
+    store.setSetting('config', JSON.stringify({ emacsToggleKey: 'C-v' }));
+    assert.deepEqual(new ConfigStore(store).get().keymap, { ...DEFAULT_KEYMAP, paste: ['C-y', 'M-v'] });
+    // 自己写的两个操作撞了键，照旧整张不收
+    store.setSetting('config', JSON.stringify({ keymap: { left: ['C-t'], right: ['C-t'] } }));
+    const orig = console.error;
+    console.error = () => {};
+    try {
+      assert.deepEqual(new ConfigStore(store).get().keymap, DEFAULT_KEYMAP);
+    } finally {
+      console.error = orig;
+    }
     store.close();
   });
 

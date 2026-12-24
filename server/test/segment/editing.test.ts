@@ -1,12 +1,9 @@
 // 需求第 5 节：未确认段的显示和段内按键（5.1、5.2、5.5），每条需求一个或几个测试。
 
-import type { SegmentOp } from '../../src/segment/index.ts';
-
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { SegmentClosedError } from '../../src/segment/index.ts';
-
+import { SegmentClosedError, type SegmentOp } from '../../src/segment/index.ts';
 import { cands, make, stateOf, type, view } from './fixtures.ts';
 
 describe('5.1 显示', () => {
@@ -21,13 +18,7 @@ describe('5.1 显示', () => {
   test('双拼只敲了第一个键时显示这个字母', () => {
     const { seg } = make();
     const s = stateOf(type(seg, 'wox'));
-    assert.deepEqual(
-      s.units.map((u) => [u.kind, u.text]),
-      [
-        ['hanzi', '我'],
-        ['pending', 'x'],
-      ],
-    );
+    assert.deepEqual(s.units.map((u) => [u.kind, u.text]), [['hanzi', '我'], ['pending', 'x']]);
     assert.equal(s.text, '我x');
   });
 
@@ -36,10 +27,7 @@ describe('5.1 显示', () => {
     const s = stateOf(type(seg, 'woxihr'));
     assert.equal(view(seg), '我·喜欢|');
     assert.equal(s.units.length, 3);
-    assert.deepEqual(
-      s.units.map((u) => !!u.sep),
-      [false, true, false],
-    );
+    assert.deepEqual(s.units.map((u) => !!u.sep), [false, true, false]);
     seg.op({ op: 'left' });
     seg.op({ op: 'left' });
     assert.equal(view(seg), '我·|喜欢');
@@ -49,21 +37,12 @@ describe('5.1 显示', () => {
   test('不合法的两键原样显示两个字母', () => {
     const { seg } = make();
     const s = stateOf(type(seg, 'wozz'));
-    assert.deepEqual(
-      s.units.map((u) => [u.kind, u.text, u.keys]),
-      [
-        ['hanzi', '我', 'wo'],
-        ['raw', 'zz', 'zz'],
-      ],
-    );
+    assert.deepEqual(s.units.map((u) => [u.kind, u.text, u.keys]), [['hanzi', '我', 'wo'], ['raw', 'zz', 'zz']]);
   });
 
   test('每个汉字带上它的两个双拼键（断线时客户端据此重建）', () => {
     const { seg } = make();
-    assert.deepEqual(
-      stateOf(type(seg, 'woxihr')).units.map((u) => u.keys),
-      ['wo', 'xi', 'hr'],
-    );
+    assert.deepEqual(stateOf(type(seg, 'woxihr')).units.map((u) => u.keys), ['wo', 'xi', 'hr']);
   });
 });
 
@@ -219,17 +198,11 @@ describe('5.2 段内按键：M-S-d 删词', () => {
     type(a.seg, 'woxihr');
     a.seg.op({ op: 'left' });
     a.seg.op({ op: 'deleteWord' });
-    assert.deepEqual(
-      a.deleted.map((w) => w.text),
-      ['喜欢'],
-    );
+    assert.deepEqual(a.deleted.map((w) => w.text), ['喜欢']);
     const b = make();
     type(b.seg, 'woxihr');
     b.seg.op({ op: 'deleteWord' });
-    assert.deepEqual(
-      b.deleted.map((w) => w.text),
-      ['喜欢'],
-    );
+    assert.deepEqual(b.deleted.map((w) => w.text), ['喜欢']);
   });
 
   test('单字不从词库删', () => {

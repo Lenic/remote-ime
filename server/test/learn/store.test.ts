@@ -11,20 +11,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { SentenceDecoder } from '../../src/engine/decoder.ts';
 import { splitKeys } from '../../src/engine/shuangpin.ts';
 import {
-  backupFile,
-  dailyBackup,
-  exportUserData,
-  importUserData,
-  localDate,
-  parseExport,
-  pruneBackups,
+  backupFile, dailyBackup, exportUserData, importUserData, localDate, parseExport, pruneBackups,
 } from '../../src/learn/backup.ts';
 import { UserLexicon } from '../../src/learn/lexicon.ts';
 import { startPersistence } from '../../src/learn/persist.ts';
 import { USERDB_SCHEMA_VERSION, UserStore } from '../../src/learn/store.ts';
 import { TableGrammar, tempDir } from '../engine/fixtures.ts';
 import { type } from '../segment/fixtures.ts';
-
 import { dict, make, pairs, pickText, rows } from './fixtures.ts';
 
 function withDir<T>(fn: (dir: string) => T): T {
@@ -41,9 +34,7 @@ function allText(path: string): string[] {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     const out: string[] = [];
-    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(
-      (t) => t.name,
-    );
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name);
     for (const t of tables) {
       for (const row of db.prepare(`SELECT * FROM ${t}`).all() as Record<string, unknown>[]) {
         for (const v of Object.values(row)) if (typeof v === 'string') out.push(v);
@@ -106,9 +97,7 @@ describe('架构第 8 节 user.db', () => {
       h.learner.learn(r.units, true, false);
       h.store.close();
       const db = new DatabaseSync(path, { readOnly: true });
-      const tables = (
-        db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]
-      ).map((t) => t.name);
+      const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((t) => t.name);
       db.close();
       assert.deepEqual(tables, ['app', 'hidden', 'mark', 'meta', 'pair', 'peer', 'setting', 'site', 'word']);
       const texts = allText(path);
@@ -152,10 +141,7 @@ describe('架构第 8 节 user.db', () => {
       assert.deepEqual(again.app('com.apple.TextEdit'), { id: 'com.apple.TextEdit', mode: 'last', last: 'zh' });
       again.close();
       const check = new DatabaseSync(path);
-      assert.equal(
-        (check.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value,
-        '2',
-      );
+      assert.equal((check.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value, '2');
       check.close();
     });
   });
@@ -196,10 +182,7 @@ describe('架构第 8 节 user.db', () => {
       store.setSiteLang('zhihu.com', 'zh');
       store.setSiteLang('github.com', 'en');
       store.replaceAll({ words: [], pairs: [], hidden: [] });
-      assert.deepEqual(
-        store.apps().map((a) => a.id),
-        ['a', 'b'],
-      );
+      assert.deepEqual(store.apps().map((a) => a.id), ['a', 'b']);
       assert.equal(store.dirty, false);
       store.close();
       const again = new UserStore(path);
@@ -316,13 +299,7 @@ describe('需求第 10 节 每日备份', () => {
 
   test('超过 30 天的备份清掉，别的文件不动', () => {
     withDir((dir) => {
-      for (const name of [
-        'user-2026-11-20.db',
-        'user-2026-11-21.db',
-        'user-2026-12-20.db',
-        'user-2026-11-01-1.db',
-        'notes.txt',
-      ]) {
+      for (const name of ['user-2026-11-20.db', 'user-2026-11-21.db', 'user-2026-12-20.db', 'user-2026-11-01-1.db', 'notes.txt']) {
         writeFileSync(join(dir, name), '');
       }
       const removed = pruneBackups(dir, new Date(2026, 11, 21));
@@ -383,11 +360,7 @@ describe('需求第 10 节 导出和导入', () => {
       importUserData(b, parseExport(plain), backups, day);
       assert.deepEqual(b.apps(), a.apps());
       assert.equal(b.setting('config'), '{"perPage":7}');
-      assert.deepEqual(
-        b.sites().map((s) => s.id),
-        ['b.example'],
-        '文件里没带网站，现在的不动',
-      );
+      assert.deepEqual(b.sites().map((s) => s.id), ['b.example'], '文件里没带网站，现在的不动');
       assert.equal(b.setting('password_hash'), 'secret-b');
       importUserData(b, parseExport(full), backups, day);
       assert.deepEqual(b.sites(), a.sites());
@@ -438,48 +411,19 @@ describe('需求第 10 节 导出和导入', () => {
       h.commit('woxihr');
       const before = h.store.snapshot();
       assert.throws(() => parseExport({ format: 'other' }), /不是 remote-ime/);
-      const file = (extra: object) => ({
-        format: 'remote-ime-user',
-        version: 2,
-        words: [],
-        pairs: [],
-        hidden: [],
-        ...extra,
-      });
-      const word = (extra: object) =>
-        file({ words: [{ pinyin: 'zhang san', text: '张三', count: 1, last: 0, made: true, ...extra }] });
+      const file = (extra: object) => ({ format: 'remote-ime-user', version: 2, words: [], pairs: [], hidden: [], ...extra });
+      const word = (extra: object) => file({ words: [{ pinyin: 'zhang san', text: '张三', count: 1, last: 0, made: true, ...extra }] });
       parseExport(word({}));
-      parseExport(word({ pinyin: '@en', text: 'Yes, I am.' }));
+      parseExport(word({ pinyin: '@en', text: "Yes, I am." }));
       for (const [bad, why] of [
-        [file({ words: undefined }), /words/],
-        [file({ pairs: [null] }), /pairs/],
-        [file({ hidden: {} }), /hidden/],
-        [word({ pinyin: 'zhang' }), /一个字一个音节/],
-        [word({ pinyin: 'Zhang san' }), /全拼/],
-        [word({ text: '张\t' }), /制表符/],
-        [word({ count: -1 }), /非负整数/],
-        [word({ last: 1.5 }), /非负整数/],
-        [word({ text: 'x'.repeat(257) }), /256/],
-        [file({ apps: [{ id: 'a', mode: 'maybe', last: null }] }), /mode/],
-        [file({ sites: [{ id: 'a.com', mode: 'zh' }] }), /last/],
+        [file({ words: undefined }), /words/], [file({ pairs: [null] }), /pairs/], [file({ hidden: {} }), /hidden/],
+        [word({ pinyin: 'zhang' }), /一个字一个音节/], [word({ pinyin: 'Zhang san' }), /全拼/], [word({ text: '张\t' }), /制表符/],
+        [word({ count: -1 }), /非负整数/], [word({ last: 1.5 }), /非负整数/], [word({ text: 'x'.repeat(257) }), /256/],
+        [file({ apps: [{ id: 'a', mode: 'maybe', last: null }] }), /mode/], [file({ sites: [{ id: 'a.com', mode: 'zh' }] }), /last/],
         [file({ config: [] }), /config/],
-      ] as const)
-        assert.throws(() => parseExport(bad), why);
-      assert.throws(
-        () =>
-          parseExport({
-            format: 'remote-ime-user',
-            version: 1,
-            words: [{ pinyin: 'xi', text: '', count: 1, last: 0 }],
-            pairs: [],
-            hidden: [],
-          }),
-        /非空/,
-      );
-      assert.throws(
-        () => parseExport({ format: 'remote-ime-user', version: 3, words: [], pairs: [], hidden: [] }),
-        /版本/,
-      );
+      ] as const) assert.throws(() => parseExport(bad), why);
+      assert.throws(() => parseExport({ format: 'remote-ime-user', version: 1, words: [{ pinyin: 'xi', text: '', count: 1, last: 0 }], pairs: [], hidden: [] }), /非空/);
+      assert.throws(() => parseExport({ format: 'remote-ime-user', version: 3, words: [], pairs: [], hidden: [] }), /版本/);
       assert.deepEqual(h.store.snapshot(), before);
       assert.ok(!existsSync(join(dir, 'backups')));
       h.store.close();
@@ -495,11 +439,8 @@ describe('架构第 1 节 批量写库和每日备份的安排（RxJS）', () =>
       const h = make(new UserStore(path));
       const errors: unknown[] = [];
       const sub = startPersistence(h.store, {
-        backupDir: join(dir, 'backups'),
-        flushDelayMs: 30,
-        checkEveryMs: 60_000,
-        now: () => new Date(2026, 11, 21),
-        onError: (e) => errors.push(e),
+        backupDir: join(dir, 'backups'), flushDelayMs: 30, checkEveryMs: 60_000,
+        now: () => new Date(2026, 11, 21), onError: (e) => errors.push(e),
       });
       assert.ok(existsSync(join(dir, 'backups', 'user-2026-12-21.db')));
       h.commit('woxihr');

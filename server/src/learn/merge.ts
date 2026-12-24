@@ -80,18 +80,8 @@ export const unpairedAt = (m: Pick<Merged, 'unpaired'>, p: { prev: string; next:
   Math.max(m.unpaired.get(p.prev) ?? -1, m.unpaired.get(p.next) ?? -1);
 
 /** 先收齐各份里的删词和隐藏，再加次数。epoch 是各份里最晚的那个；比它早的那几份，只有在它之后的才算。 */
-export function mergeRecords(
-  records: readonly LearnRecord[],
-  epoch: number,
-  own?: Pick<Merged, 'deleted' | 'unpaired'>,
-): Merged {
-  const m: Merged = {
-    words: new Map(),
-    pairs: new Map(),
-    hidden: new Map(),
-    deleted: new Map(own?.deleted),
-    unpaired: new Map(own?.unpaired),
-  };
+export function mergeRecords(records: readonly LearnRecord[], epoch: number, own?: Pick<Merged, 'deleted' | 'unpaired'>): Merged {
+  const m: Merged = { words: new Map(), pairs: new Map(), hidden: new Map(), deleted: new Map(own?.deleted), unpaired: new Map(own?.unpaired) };
   const since = (r: LearnRecord) => (r.epoch < epoch ? epoch : -1);
   for (const r of records) {
     const t = since(r);
@@ -169,11 +159,7 @@ export const MAX_ROWS = 500_000;
 
 export function toFile(r: LearnRecord, name: string, stamp: string): LearnFile {
   return {
-    format: RECORD_FORMAT,
-    version: RECORD_VERSION,
-    stamp,
-    name,
-    epoch: r.epoch,
+    format: RECORD_FORMAT, version: RECORD_VERSION, stamp, name, epoch: r.epoch,
     words: r.words.map((w) => [w.pinyin, w.text, w.count, w.last, w.made ? 1 : 0]),
     pairs: r.pairs.map((p) => [p.prev, p.next, p.count, p.last]),
     hidden: r.hidden.map((h) => [h.pinyin, h.text, h.at, h.hidden ? 1 : 0]),
@@ -189,37 +175,21 @@ const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isS
 export function parseFile(json: unknown): { record: LearnRecord; name: string; stamp: string } {
   const f = json as Partial<LearnFile> | null;
   if (!f || typeof f !== 'object' || f.format !== RECORD_FORMAT) throw new TypeError('不是学习记录');
-  if (f.version !== RECORD_VERSION)
-    throw new TypeError(`学习记录的版本是 ${String(f.version)}，这个服务端只认 ${RECORD_VERSION}：先更新服务端`);
-  const total = [f.words, f.pairs, f.hidden, f.deleted, f.unpaired].reduce(
-    (n, v) => n + (Array.isArray(v) ? v.length : 0),
-    0,
-  );
+  if (f.version !== RECORD_VERSION) throw new TypeError(`学习记录的版本是 ${String(f.version)}，这个服务端只认 ${RECORD_VERSION}：先更新服务端`);
+  const total = [f.words, f.pairs, f.hidden, f.deleted, f.unpaired].reduce((n, v) => n + (Array.isArray(v) ? v.length : 0), 0);
   if (total > MAX_ROWS) throw new TypeError(`学习记录有 ${total} 行，太多了`);
   /** 每行前 texts 个是文字，后面的是数字。 */
   const rows = <T extends unknown[]>(v: T[] | undefined, texts: number, length: number): T[] => {
-    const ok =
-      Array.isArray(v) &&
-      v.every(
-        (r) => Array.isArray(r) && r.length === length && r.every((x, i) => (i < texts ? isText(x) : isCount(x))),
-      );
+    const ok = Array.isArray(v) && v.every((r) => Array.isArray(r) && r.length === length && r.every((x, i) => (i < texts ? isText(x) : isCount(x))));
     if (!ok) throw new TypeError('学习记录的内容不对');
     return v;
   };
-  if (!isCount(f.epoch) || typeof f.name !== 'string' || f.name.length > 256 || typeof f.stamp !== 'string')
-    throw new TypeError('学习记录的内容不对');
+  if (!isCount(f.epoch) || typeof f.name !== 'string' || f.name.length > 256 || typeof f.stamp !== 'string') throw new TypeError('学习记录的内容不对');
   return {
-    name: f.name,
-    stamp: f.stamp,
+    name: f.name, stamp: f.stamp,
     record: {
       epoch: f.epoch,
-      words: rows(f.words, 2, 5).map(([pinyin, text, count, last, made]) => ({
-        pinyin,
-        text,
-        count,
-        last,
-        made: !!made,
-      })),
+      words: rows(f.words, 2, 5).map(([pinyin, text, count, last, made]) => ({ pinyin, text, count, last, made: !!made })),
       pairs: rows(f.pairs, 2, 4).map(([prev, next, count, last]) => ({ prev, next, count, last })),
       hidden: rows(f.hidden, 2, 4).map(([pinyin, text, at, hidden]) => ({ pinyin, text, at, hidden: !!hidden })),
       deleted: rows(f.deleted, 2, 3).map(([pinyin, text, at]) => ({ pinyin, text, at })),

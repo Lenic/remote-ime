@@ -1,14 +1,12 @@
 // 测试用的小数据：一个小系统词库、一个小语法模型，和一个按表打分的假语法模型。
 // 真数据要几百 MB，不进仓库也不在 CI 里下载；用真数据的评测见 tools 的 `pnpm eval`。
 
-import type { Grammar } from '../../src/engine/gram.ts';
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import { encodeChars } from '../../src/engine/gram.ts';
+import { encodeChars, type Grammar } from '../../src/engine/gram.ts';
 
 /** 小词库：[全拼, 词, 词频] */
 export const WORDS: [string, string, number][] = [
@@ -92,10 +90,7 @@ export function writeSysDict(path: string, f: SysDictFixture = {}): void {
  * 只为测试读取代码，构建方法是最简单的逐个找空位。
  */
 export function writeGram(path: string, entries: Record<string, number>): void {
-  interface Node {
-    children: Map<number, Node>;
-    value?: number;
-  }
+  interface Node { children: Map<number, Node>; value?: number }
   const root: Node = { children: new Map() };
   for (const [key, value] of Object.entries(entries)) {
     let node = root;

@@ -30,10 +30,7 @@ after(() => db.close());
 
 // node:sqlite 的行是没有原型的对象，摊开成普通对象再比较
 const words = (pinyin: string) =>
-  db
-    .prepare('SELECT text, freq FROM word WHERE pinyin = ? ORDER BY freq DESC')
-    .all(pinyin)
-    .map((r) => ({ ...r }));
+  db.prepare('SELECT text, freq FROM word WHERE pinyin = ? ORDER BY freq DESC').all(pinyin).map((r) => ({ ...r }));
 
 test('中文词按无调全拼索引，同一读音按词频从高到低', () => {
   assert.deepEqual(words('zhang san'), [{ text: '张三', freq: 1200 }]);
@@ -71,9 +68,7 @@ test('音节不合法或和字数对不上的跳过，字数对得上的照收',
 });
 
 test('音节表是词库里出现过的音节', () => {
-  const sylls = (db.prepare('SELECT pinyin FROM syllable ORDER BY pinyin').all() as { pinyin: string }[]).map(
-    (r) => r.pinyin,
-  );
+  const sylls = (db.prepare('SELECT pinyin FROM syllable ORDER BY pinyin').all() as { pinyin: string }[]).map((r) => r.pinyin);
   assert.deepEqual(sylls, ['a', 'feng', 'fen', 'gu', 'ju', 'lo', 'lv', 'lve', 'san', 'se', 'zhang'].sort());
   assert.equal(stats.syllables, sylls.length);
 });
@@ -81,11 +76,9 @@ test('音节表是词库里出现过的音节', () => {
 test('英文词保留大小写，同一个词留词频最大的，按小写前缀能查到各种写法', () => {
   assert.equal(stats.english, 7);
   const prefix = (p: string) =>
-    (
-      db
-        .prepare('SELECT text FROM english WHERE lower >= ? AND lower < ? || char(1114111) ORDER BY freq DESC')
-        .all(p, p) as { text: string }[]
-    ).map((r) => r.text);
+    (db.prepare("SELECT text FROM english WHERE lower >= ? AND lower < ? || char(1114111) ORDER BY freq DESC").all(p, p) as { text: string }[]).map(
+      (r) => r.text,
+    );
   assert.deepEqual(prefix('git'), ['git', 'GitHub', 'github']);
   assert.deepEqual(prefix('win'), ['Windows', 'windows']);
   assert.deepEqual(prefix('claude c'), ['Claude Code']);
@@ -96,21 +89,13 @@ test('英文词保留大小写，同一个词留词频最大的，按小写前�
 test('emoji 表：去掉不是 emoji 的符号，补上 U+FE0F 再去重，单字的带框汉字不要', () => {
   const rows = db.prepare('SELECT word, emoji FROM emoji').all() as { word: string; emoji: string }[];
   assert.deepEqual(Object.fromEntries(rows.map((r) => [r.word, r.emoji])), {
-    笑: '😄 😊',
-    美元: '💵 💲',
-    太阳: '☀️',
-    不: '🙅‍♂️ 🙅‍♀️',
-    可以: '🙆‍♂️ 🉑',
-    中国: '🇨🇳',
-    一: '1️⃣',
+    笑: '😄 😊', 美元: '💵 💲', 太阳: '☀️', 不: '🙅‍♂️ 🙅‍♀️', 可以: '🙆‍♂️ 🉑', 中国: '🇨🇳', 一: '1️⃣',
   });
   assert.equal(stats.emoji, 7);
 });
 
 test('meta 记下表结构版本、来源和条数', () => {
-  const meta = Object.fromEntries(
-    (db.prepare('SELECT key, value FROM meta').all() as { key: string; value: string }[]).map((r) => [r.key, r.value]),
-  );
+  const meta = Object.fromEntries((db.prepare('SELECT key, value FROM meta').all() as { key: string; value: string }[]).map((r) => [r.key, r.value]));
   assert.equal(meta.schema_version, String(SCHEMA_VERSION));
   assert.equal(meta.wanxiang_commit, 'test');
   assert.equal(meta.gram_file, 'wanxiang/test/x.gram');
@@ -120,17 +105,13 @@ test('meta 记下表结构版本、来源和条数', () => {
   assert.equal(meta.english_count, '7');
   assert.equal(meta.emoji_count, '7');
   // 最长的词有几个音节：和 word 表里的一致
-  const row = db.prepare("SELECT max(length(pinyin) - length(replace(pinyin, ' ', ''))) + 1 AS m FROM word").get() as {
-    m: number;
-  };
+  const row = db.prepare("SELECT max(length(pinyin) - length(replace(pinyin, ' ', ''))) + 1 AS m FROM word").get() as { m: number };
   assert.equal(meta.max_syllables, String(row.m));
   assert.ok(row.m >= 3);
 });
 
 test('查询走 word_pinyin 索引', () => {
-  const plan = db
-    .prepare('EXPLAIN QUERY PLAN SELECT text, freq FROM word WHERE pinyin = ? ORDER BY freq DESC LIMIT 8')
-    .all('a') as { detail: string }[];
+  const plan = db.prepare('EXPLAIN QUERY PLAN SELECT text, freq FROM word WHERE pinyin = ? ORDER BY freq DESC LIMIT 8').all('a') as { detail: string }[];
   assert.match(plan.map((p) => p.detail).join('\n'), /USING INDEX word_pinyin/);
 });
 
@@ -153,10 +134,7 @@ test('不给 emoji 词表时建一张空表', () => {
 
 test('词表读不了时不留半截文件', () => {
   const outFile = join(tmp, 'broken.db');
-  assert.throws(
-    () => buildSysDict({ sourceDir: FIXTURES, zhTables: ['zi', 'missing'], enTable: 'en', outFile }),
-    /ENOENT/,
-  );
+  assert.throws(() => buildSysDict({ sourceDir: FIXTURES, zhTables: ['zi', 'missing'], enTable: 'en', outFile }), /ENOENT/);
   assert.ok(!existsSync(outFile));
   assert.ok(!existsSync(outFile + '.part'));
 });

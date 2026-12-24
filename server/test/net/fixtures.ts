@@ -1,12 +1,9 @@
 // 连接层测试用的小数据：一个小系统词库和语法模型、内存里的 user.db、设好的密码，和一个能收发的测试客户端。
 
-import type { Core } from '../../src/core.ts';
-import type { ImeServer, ServerMessage, ServerOptions } from '../../src/net/index.ts';
-
 import { join } from 'node:path';
 
-import { openCore } from '../../src/core.ts';
-import { ConfigStore, setPassword, startServer } from '../../src/net/index.ts';
+import { openCore, type Core } from '../../src/core.ts';
+import { ConfigStore, setPassword, startServer, type ImeServer, type ServerMessage, type ServerOptions } from '../../src/net/index.ts';
 import { FAST } from '../cloud/fake-r2.ts';
 import { tempDir, writeGram, writeSysDict } from '../engine/fixtures.ts';
 import { WORDS } from '../learn/fixtures.ts';
@@ -23,20 +20,9 @@ export interface TestCore {
 /** 双拼键：我 wo、喜 xi、欢 hr、你 ni、好 hk、张 vh、三 sj、风/丰 fg、天 tm、气 qi（见 learn/fixtures.ts）。 */
 export function openTestCore(): TestCore {
   const t = tempDir();
-  writeSysDict(join(t.dir, 'sysdict.db'), {
-    words: WORDS,
-    english: ENGLISH,
-    emoji: EMOJI,
-    maxSyllables: 3,
-    gramFile: 'test.gram',
-  });
+  writeSysDict(join(t.dir, 'sysdict.db'), { words: WORDS, english: ENGLISH, emoji: EMOJI, maxSyllables: 3, gramFile: 'test.gram' });
   writeGram(join(t.dir, 'test.gram'), { 我喜欢: 0 });
-  const core = openCore({
-    dataDir: t.dir,
-    userDb: ':memory:',
-    persist: false,
-    cloud: { ...FAST, machine: () => 'test', log: () => {} },
-  });
+  const core = openCore({ dataDir: t.dir, userDb: ':memory:', persist: false, cloud: { ...FAST, machine: () => 'test', log: () => {} } });
   setPassword(core.store, PASSWORD);
   const config = new ConfigStore(core.store);
   return {
@@ -88,9 +74,7 @@ export class TestSocket {
       this.ws.addEventListener('open', () => ok(), { once: true });
       this.ws.addEventListener('error', () => fail(new Error('连不上')), { once: true });
     });
-    this.closed = new Promise((ok) =>
-      this.ws.addEventListener('close', (e) => ok({ code: e.code, reason: e.reason }), { once: true }),
-    );
+    this.closed = new Promise((ok) => this.ws.addEventListener('close', (e) => ok({ code: e.code, reason: e.reason }), { once: true }));
     this.ws.addEventListener('message', (e) => {
       const m = JSON.parse(String(e.data)) as ServerMessage;
       const w = this.waiters.shift();

@@ -8,13 +8,11 @@
 //
 // 什么时候备份由 persist.ts 安排；这里全是普通的同步函数。
 
-import type { AppMode, AppRow, HiddenWord, UserData, UserPair, UserSettings, UserStore, UserWord } from './store.ts';
-
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { EN_PINYIN } from './english.ts';
-import { APP_MODES } from './store.ts';
+import { APP_MODES, type AppMode, type AppRow, type HiddenWord, type UserData, type UserPair, type UserSettings, type UserStore, type UserWord } from './store.ts';
 
 /** 备份默认保留几天（architecture 第 9 节）。 */
 export const DEFAULT_BACKUP_KEEP_DAYS = 30;
@@ -76,18 +74,10 @@ export function pruneBackups(dir: string, now: Date, keep: Retention = { days: D
     return m ? [{ name, date: m[1]!, daily: !m[2] }] : [];
   });
   /** 比这天早的不留 */
-  const limit =
-    'days' in keep
-      ? localDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - keep.days))
-      : (all
-          .filter((f) => f.daily)
-          .map((f) => f.date)
-          .sort()
-          .reverse()[keep.count - 1] ?? '');
-  const old = all
-    .filter((f) => f.date < limit)
-    .map((f) => f.name)
-    .sort();
+  const limit = 'days' in keep
+    ? localDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - keep.days))
+    : all.filter((f) => f.daily).map((f) => f.date).sort().reverse()[keep.count - 1] ?? '';
+  const old = all.filter((f) => f.date < limit).map((f) => f.name).sort();
   for (const name of old) rmSync(join(dir, name), { force: true });
   return old;
 }
@@ -114,19 +104,10 @@ export type ImportData = UserData & UserSettings;
  * 整份用户数据转成 JSON 对象。config 是存着的配置（只有改过的项）；
  * sites 为真才带上记下的网站：那份名单算半份浏览记录。密码的哈希从来不带。
  */
-export function exportUserData(
-  store: UserStore,
-  now: Date,
-  opts: { config?: Record<string, unknown>; sites?: boolean } = {},
-): ExportFile {
+export function exportUserData(store: UserStore, now: Date, opts: { config?: Record<string, unknown>; sites?: boolean } = {}): ExportFile {
   return {
-    format: EXPORT_FORMAT,
-    version: EXPORT_VERSION,
-    exportedAt: now.toISOString(),
-    ...store.snapshot(),
-    apps: store.apps(),
-    config: opts.config ?? {},
-    ...(opts.sites ? { sites: store.sites() } : {}),
+    format: EXPORT_FORMAT, version: EXPORT_VERSION, exportedAt: now.toISOString(),
+    ...store.snapshot(), apps: store.apps(), config: opts.config ?? {}, ...(opts.sites ? { sites: store.sites() } : {}),
   };
 }
 
@@ -164,41 +145,28 @@ function modeRow(row: Record<string, unknown>, what: string): AppRow {
   const { mode, last, name } = row;
   if (!(APP_MODES as readonly unknown[]).includes(mode)) throw wrong(`${what}的 mode `, APP_MODES.join('、') + ' 之一');
   if (last !== 'zh' && last !== 'en' && last !== null) throw wrong(`${what}的 last `, 'zh、en 或 null');
-  return {
-    id: str(row.id, `${what}的 id `),
-    mode: mode as AppMode,
-    last,
-    ...(name === undefined ? {} : { name: str(name, `${what}的名字`) }),
-  };
+  return { id: str(row.id, `${what}的 id `), mode: mode as AppMode, last, ...(name === undefined ? {} : { name: str(name, `${what}的名字`) }) };
 }
 
 /** 检查导入文件的格式，返回整理好的数据；格式不对时抛 TypeError，不动现有数据。 */
 export function parseExport(json: unknown): ImportData {
   const f = json as Partial<Record<keyof ExportFile, unknown>> | null;
-  if (!f || typeof f !== 'object' || f.format !== EXPORT_FORMAT)
-    throw new TypeError('不是 remote-ime 的用户数据导出文件');
+  if (!f || typeof f !== 'object' || f.format !== EXPORT_FORMAT) throw new TypeError('不是 remote-ime 的用户数据导出文件');
   if (f.version !== 1 && f.version !== EXPORT_VERSION) {
     throw new TypeError(`导出文件的版本是 ${String(f.version)}，这个服务端只认到 ${EXPORT_VERSION}：先更新服务端`);
   }
   const words: UserWord[] = list(f.words, 'words').map((w) => ({
-    ...reading(w),
-    count: int(w.count, '次数'),
-    last: int(w.last, '时间'),
-    made: w.made === true,
+    ...reading(w), count: int(w.count, '次数'), last: int(w.last, '时间'), made: w.made === true,
   }));
   const pairs: UserPair[] = list(f.pairs, 'pairs').map((p) => ({
-    prev: str(p.prev, '前词'),
-    next: str(p.next, '后词'),
-    count: int(p.count, '次数'),
-    last: int(p.last, '时间'),
+    prev: str(p.prev, '前词'), next: str(p.next, '后词'), count: int(p.count, '次数'), last: int(p.last, '时间'),
   }));
   const hidden: HiddenWord[] = list(f.hidden, 'hidden').map(reading);
   const out: ImportData = { words, pairs, hidden };
   if (f.apps !== undefined) out.apps = list(f.apps, 'apps').map((a) => modeRow(a, '应用'));
   if (f.sites !== undefined) out.sites = list(f.sites, 'sites').map((a) => modeRow(a, '网站'));
   if (f.config !== undefined) {
-    if (typeof f.config !== 'object' || f.config === null || Array.isArray(f.config))
-      throw wrong(' config ', '一个对象');
+    if (typeof f.config !== 'object' || f.config === null || Array.isArray(f.config)) throw wrong(' config ', '一个对象');
     out.config = f.config as Record<string, unknown>;
   }
   return out;

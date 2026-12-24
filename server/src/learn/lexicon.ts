@@ -8,13 +8,9 @@
 //
 // 用户数据为空时，lookup 原样返回系统词库的结果，所以评测结果和没有用户词库时一样。
 
-import type { PairTable } from '../engine/shuangpin.ts';
-import type { Completion, Entry, Lexicon, SysDict } from '../engine/sysdict.ts';
-
+import { entryWeight, readingsOf, type Completion, type Entry, type Lexicon, type SysDict } from '../engine/sysdict.ts';
+import { encodeSyllable, type PairTable } from '../engine/shuangpin.ts';
 import type { UserStore, UserWord } from './store.ts';
-
-import { encodeSyllable } from '../engine/shuangpin.ts';
-import { entryWeight, readingsOf } from '../engine/sysdict.ts';
 
 // 打分参数（设计选择，docs/architecture.md 第 5 节）：写成有名字的常量，以后放进配置文件，不在设置页公开。
 
@@ -174,8 +170,7 @@ export class UserLexicon implements Lexicon {
       const rest = w.pinyin.split(' ').slice(pairs.length).map(encodeSyllable);
       if (!rest.every((p) => p !== null) || !rest[0]!.startsWith(nextKey)) continue;
       // 学到过的系统词可能排在取回来的之外，单独查它的系统分数；被隐藏或词库里没有就不出
-      const sys = this.store.isHidden(w.pinyin, w.text)
-        ? undefined
+      const sys = this.store.isHidden(w.pinyin, w.text) ? undefined
         : this.sys.readingsOfWord([...pairs, ...rest], w.text).find((r) => r.pinyin === w.pinyin)?.weight;
       const base = Math.max(sys ?? -Infinity, w.made ? entryWeight(MADE_WORD_FREQ) : -Infinity);
       if (base === -Infinity) continue;

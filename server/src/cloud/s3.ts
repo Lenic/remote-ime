@@ -48,49 +48,21 @@ const MAX_BYTES = 64 * 1024 * 1024;
 const sha256 = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex');
 const hmac = (key: string | Uint8Array, data: string) => createHmac('sha256', key).update(data).digest();
 /** 签名要求的转义：除了字母、数字和 - . _ ~ 全转。 */
-const escape = (s: string) =>
-  encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+const escape = (s: string) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 
 /** 给一个请求算签名，返回要带的头（包括传进来的）。Host 头由 fetch 自己加，这里只算进签名。 */
-export function signRequest(
-  target: S3Target,
-  method: string,
-  url: URL,
-  body: Uint8Array | string,
-  now: Date,
-  extra: Record<string, string> = {},
-  region = REGION,
-): Record<string, string> {
+export function signRequest(target: S3Target, method: string, url: URL, body: Uint8Array | string, now: Date, extra: Record<string, string> = {}, region = REGION): Record<string, string> {
   const time = now.toISOString().replace(/[-:]|\.\d{3}/g, ''); // 20261223T093000Z
   const date = time.slice(0, 8);
   const headers: Record<string, string> = { ...extra, 'x-amz-content-sha256': sha256(body), 'x-amz-date': time };
-  const all = Object.entries({ ...headers, host: url.host })
-    .map(([k, v]) => [k.toLowerCase(), v.trim()] as const)
-    .sort(([a], [b]) => (a < b ? -1 : 1));
+  const all = Object.entries({ ...headers, host: url.host }).map(([k, v]) => [k.toLowerCase(), v.trim()] as const).sort(([a], [b]) => (a < b ? -1 : 1));
   const signed = all.map(([k]) => k).join(';');
-  const query = [...url.searchParams]
-    .map(([k, v]) => `${escape(k)}=${escape(v)}`)
-    .sort()
-    .join('&');
-  const canonical = [
-    method,
-    url.pathname,
-    query,
-    ...all.map(([k, v]) => `${k}:${v}`),
-    '',
-    signed,
-    headers['x-amz-content-sha256'],
-  ].join('\n');
+  const query = [...url.searchParams].map(([k, v]) => `${escape(k)}=${escape(v)}`).sort().join('&');
+  const canonical = [method, url.pathname, query, ...all.map(([k, v]) => `${k}:${v}`), '', signed, headers['x-amz-content-sha256']].join('\n');
   const scope = `${date}/${region}/s3/aws4_request`;
-  const key = [date, region, 's3', 'aws4_request'].reduce<string | Uint8Array>(
-    (k, part) => hmac(k, part),
-    `AWS4${target.secretAccessKey}`,
-  );
+  const key = [date, region, 's3', 'aws4_request'].reduce<string | Uint8Array>((k, part) => hmac(k, part), `AWS4${target.secretAccessKey}`);
   const signature = hmac(key, ['AWS4-HMAC-SHA256', time, scope, sha256(canonical)].join('\n')).toString('hex');
-  return {
-    ...headers,
-    authorization: `AWS4-HMAC-SHA256 Credential=${target.accessKeyId}/${scope}, SignedHeaders=${signed}, Signature=${signature}`,
-  };
+  return { ...headers, authorization: `AWS4-HMAC-SHA256 Credential=${target.accessKeyId}/${scope}, SignedHeaders=${signed}, Signature=${signature}` };
 }
 
 /** 读完回复；超过 max 就不读了。 */
@@ -106,12 +78,8 @@ async function readBody(res: Response, max: number): Promise<Buffer> {
 
 /** 取 XML 里某个标签的内容。R2 的回复很简单，用不着完整的解析器。 */
 function tag(xml: string, name: string): string | undefined {
-  return new RegExp(`<${name}>([^<]*)</${name}>`)
-    .exec(xml)?.[1]
-    ?.replace(
-      /&(quot|apos|lt|gt|#34|#39|amp);/g,
-      (_, e: string) => ({ quot: '"', '#34': '"', apos: "'", '#39': "'", lt: '<', gt: '>', amp: '&' })[e]!,
-    );
+  return new RegExp(`<${name}>([^<]*)</${name}>`).exec(xml)?.[1]
+    ?.replace(/&(quot|apos|lt|gt|#34|#39|amp);/g, (_, e: string) => ({ quot: '"', '#34': '"', apos: "'", '#39': "'", lt: '<', gt: '>', amp: '&' })[e]!);
 }
 
 const unquote = (etag: string) => etag.replace(/^W\//, '').replace(/^"|"$/g, '');
@@ -132,9 +100,7 @@ function explain(status: number, code: string): string {
     case 'RequestTimeTooSkewed':
       return '这台电脑的时间不准，R2 拒绝了请求：先把系统时间调准';
     default:
-      return status === 401 || status === 403
-        ? `R2 拒绝了请求（${code}）：看看密钥和它的权限`
-        : `R2 出错（${status} ${code}）`;
+      return status === 401 || status === 403 ? `R2 拒绝了请求（${code}）：看看密钥和它的权限` : `R2 出错（${status} ${code}）`;
   }
 }
 
@@ -156,12 +122,8 @@ export class S3 {
    * 不是就不存，抛 status 为 412 的错。
    */
   async put(key: string, body: Uint8Array, expect?: string | null): Promise<string> {
-    const when: Record<string, string> =
-      expect === undefined ? {} : expect === null ? { 'if-none-match': '*' } : { 'if-match': `"${expect}"` };
-    const { headers } = await this.request('PUT', key, {}, body, {
-      'content-type': 'application/octet-stream',
-      ...when,
-    });
+    const when: Record<string, string> = expect === undefined ? {} : expect === null ? { 'if-none-match': '*' } : { 'if-match': `"${expect}"` };
+    const { headers } = await this.request('PUT', key, {}, body, { 'content-type': 'application/octet-stream', ...when });
     return unquote(headers.get('etag') ?? '');
   }
 
@@ -181,19 +143,10 @@ export class S3 {
     const out: S3Object[] = [];
     let token: string | undefined;
     do {
-      const { body } = await this.request('GET', '', {
-        'list-type': '2',
-        prefix,
-        ...(token ? { 'continuation-token': token } : {}),
-      });
+      const { body } = await this.request('GET', '', { 'list-type': '2', prefix, ...(token ? { 'continuation-token': token } : {}) });
       const xml = body.toString('utf8');
       for (const [, item] of xml.matchAll(/<Contents>(.*?)<\/Contents>/gs)) {
-        out.push({
-          key: tag(item!, 'Key') ?? '',
-          size: Number(tag(item!, 'Size')),
-          etag: unquote(tag(item!, 'ETag') ?? ''),
-          at: Date.parse(tag(item!, 'LastModified') ?? ''),
-        });
+        out.push({ key: tag(item!, 'Key') ?? '', size: Number(tag(item!, 'Size')), etag: unquote(tag(item!, 'ETag') ?? ''), at: Date.parse(tag(item!, 'LastModified') ?? '') });
       }
       token = tag(xml, 'IsTruncated') === 'true' ? tag(xml, 'NextContinuationToken') : undefined;
     } while (token);
@@ -204,43 +157,22 @@ export class S3 {
     await this.request('DELETE', key);
   }
 
-  private async request(
-    method: string,
-    key: string,
-    query: Record<string, string> = {},
-    body?: Uint8Array,
-    extra: Record<string, string> = {},
-    max = MAX_BYTES,
-  ): Promise<{ headers: Headers; body: Buffer }> {
+  private async request(method: string, key: string, query: Record<string, string> = {}, body?: Uint8Array, extra: Record<string, string> = {}, max = MAX_BYTES): Promise<{ headers: Headers; body: Buffer }> {
     const { endpoint, bucket } = this.target;
     const url = new URL(`${endpoint}/${[bucket, ...key.split('/')].filter(Boolean).map(escape).join('/')}`);
     // 签名里的转义和 URLSearchParams 的不一样（空格是 %20 不是 +），自己拼
-    url.search = Object.entries(query)
-      .map(([k, v]) => `${escape(k)}=${escape(v)}`)
-      .join('&');
+    url.search = Object.entries(query).map(([k, v]) => `${escape(k)}=${escape(v)}`).join('&');
     const headers = signRequest(this.target, method, url, body ?? '', new Date(this.now()), extra);
     let res: Response;
     let got: Buffer;
     try {
-      res = await this.fetch(url, {
-        method,
-        headers,
-        body: (body ?? null) as RequestInit['body'],
-        redirect: 'error',
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
+      res = await this.fetch(url, { method, headers, body: (body ?? null) as RequestInit['body'], redirect: 'error', signal: AbortSignal.timeout(this.timeoutMs) });
       got = await readBody(res, max);
     } catch (err) {
       if (err instanceof S3Error) throw err;
       const late = err instanceof Error && err.name === 'TimeoutError';
-      const cause =
-        err instanceof Error ? ((err.cause as { code?: string } | undefined)?.code ?? err.message) : String(err);
-      throw new S3Error(
-        late ? 'R2 太久没有回应' : `连不上 R2（${cause}）：看看网络，和填的地址`,
-        0,
-        late ? 'Timeout' : 'Network',
-        { cause: err },
-      );
+      const cause = err instanceof Error ? (err.cause as { code?: string } | undefined)?.code ?? err.message : String(err);
+      throw new S3Error(late ? 'R2 太久没有回应' : `连不上 R2（${cause}）：看看网络，和填的地址`, 0, late ? 'Timeout' : 'Network', { cause: err });
     }
     if (!res.ok) {
       const code = tag(got.toString('utf8'), 'Code') ?? (res.statusText || '没有说明');

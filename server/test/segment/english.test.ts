@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { Segment } from '../../src/segment/index.ts';
-
 import { cands, make, type, view } from './fixtures.ts';
 
 const en = (text = '', opts = {}) => {
@@ -35,10 +34,7 @@ describe('中文候选和英文候选之间切换', () => {
     const seg = between();
     seg.op({ op: 'pageNext' });
     const b = toEnglish(seg);
-    assert.deepEqual(
-      b.items.map((i) => i.text),
-      ['GitLab'],
-    );
+    assert.deepEqual(b.items.map((i) => i.text), ['GitLab']);
     assert.equal(b.page, 0);
   });
 
@@ -150,11 +146,7 @@ describe('英文候选的高亮、空格和回车', () => {
     assert.deepEqual(cands(seg), ['there']);
     type(seg, ' ');
     assert.equal(view(seg), 'the |');
-    assert.deepEqual(seg.key(' '), {
-      type: 'committed',
-      text: 'the',
-      units: 'the'.split('').map((text) => ({ kind: 'en', text })),
-    });
+    assert.deepEqual(seg.key(' '), { type: 'committed', text: 'the', units: 'the'.split('').map((text) => ({ kind: 'en', text })) });
   });
 
   it('C-f 从第一个开始高亮，空格选中，不加空格，候选收起；再按空格是空格', () => {
@@ -301,13 +293,7 @@ describe('英文候选和数字', () => {
     type(h.seg, 'gi');
     const s = h.seg.state();
     assert.equal(s.typingEn, true);
-    const back = (typingEn: boolean) =>
-      Segment.resume(h.deps, {
-        lang: s.lang,
-        cursor: s.cursor,
-        units: s.units,
-        ...(typingEn ? { typingEn: true as const } : {}),
-      });
+    const back = (typingEn: boolean) => Segment.resume(h.deps, { lang: s.lang, cursor: s.cursor, units: s.units, ...(typingEn ? { typingEn: true as const } : {}) });
     const seg = back(true);
     assert.equal(bar(seg), null);
     seg.key('t');
@@ -327,8 +313,7 @@ describe('英文词的学习', () => {
     if (r.type !== 'committed') throw new Error(r.type);
     return h.learner.learn(r.units, true, english);
   };
-  const words = (h: ReturnType<typeof make>) =>
-    h.store.snapshot().words.map((w) => `${w.text}×${w.count}${w.made ? '造' : ''}`);
+  const words = (h: ReturnType<typeof make>) => h.store.snapshot().words.map((w) => `${w.text}×${w.count}${w.made ? '造' : ''}`);
 
   it('裸域名、文件名、版本号、哈希不记；Node.js 这样的名字照记', () => {
     const h = make();
@@ -432,10 +417,7 @@ describe('英文词的学习', () => {
     assert.equal(h.deleted.length, 0);
     seg.op({ op: 'right' });
     seg.op({ op: 'deleteWord' });
-    assert.deepEqual(
-      h.deleted.map((d) => d.text),
-      ['喜欢'],
-    );
+    assert.deepEqual(h.deleted.map((d) => d.text), ['喜欢']);
   });
 });
 

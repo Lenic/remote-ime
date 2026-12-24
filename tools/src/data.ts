@@ -15,16 +15,7 @@ import { parseArgs } from 'node:util';
 import { buildSysDict } from './build.ts';
 import { defaultDataDir } from './data-dir.ts';
 import { checkFiles, fetchFiles } from './fetch.ts';
-import {
-  EMOJI_FILE,
-  EN_TABLE,
-  GRAM_FILE,
-  LICENSE_FILE,
-  WANXIANG_COMMIT,
-  WANXIANG_DIR,
-  WANXIANG_FILES,
-  ZH_TABLES,
-} from './wanxiang.ts';
+import { EMOJI_FILE, EN_TABLE, GRAM_FILE, LICENSE_FILE, WANXIANG_COMMIT, WANXIANG_DIR, WANXIANG_FILES, ZH_TABLES } from './wanxiang.ts';
 
 export const SYSDICT_FILE = 'sysdict.db';
 
@@ -71,9 +62,7 @@ async function main(): Promise<void> {
       console.error(err instanceof Error ? err.message : String(err));
       console.error('已经下好的文件留着，再跑一次 pnpm data 只下剩下的。');
       if ((process.env.HTTPS_PROXY || process.env.https_proxy) && !process.env.NODE_USE_ENV_PROXY) {
-        console.error(
-          '提示：设置了 HTTPS_PROXY，但 Node 自带的 fetch 默认不走代理；加上 NODE_USE_ENV_PROXY=1 再跑一次。',
-        );
+        console.error('提示：设置了 HTTPS_PROXY，但 Node 自带的 fetch 默认不走代理；加上 NODE_USE_ENV_PROXY=1 再跑一次。');
       }
       process.exitCode = 1;
       return;

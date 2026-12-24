@@ -11,22 +11,16 @@
 //
 // 这里只搬各台自己的那份。让别的电脑也换掉的只有你自己点的导入和恢复，不靠猜。
 
-import type { PeerFile } from '../learn/merge.ts';
-import type { UserStore } from '../learn/store.ts';
-
-import type { Sealer } from './crypt.ts';
-import type { DeviceStore } from './device.ts';
-import type { S3 } from './s3.ts';
-
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { gunzip, gzip } from 'node:zlib';
 
-import { parseFile, toFile } from '../learn/merge.ts';
-
-import { SealError } from './crypt.ts';
+import { parseFile, toFile, type PeerFile } from '../learn/merge.ts';
+import type { UserStore } from '../learn/store.ts';
+import { SealError, type Sealer } from './crypt.ts';
+import type { DeviceStore } from './device.ts';
 import { learnKey, parseKey, PREFIX } from './keys.ts';
-import { S3Error } from './s3.ts';
+import { S3Error, type S3 } from './s3.ts';
 
 const zip = promisify(gzip);
 const unzip = promisify(gunzip);
@@ -40,15 +34,9 @@ class BrokenError extends Error {}
 
 const tooLarge = () => new BrokenError('那份大得不对，多半写坏了');
 
-async function fetchLearn(
-  s3: S3,
-  sealer: Sealer,
-  { key, size }: { key: string; size: number },
-): Promise<{ etag: string; data: Buffer; json: unknown } | null> {
+async function fetchLearn(s3: S3, sealer: Sealer, { key, size }: { key: string; size: number }): Promise<{ etag: string; data: Buffer; json: unknown } | null> {
   if (size > MAX_BYTES) throw tooLarge();
-  const file = await s3.get(key, MAX_BYTES).catch((err: unknown) => {
-    throw err instanceof S3Error && err.code === 'TooLarge' ? tooLarge() : err;
-  });
+  const file = await s3.get(key, MAX_BYTES).catch((err: unknown) => { throw err instanceof S3Error && err.code === 'TooLarge' ? tooLarge() : err; });
   if (!file) return null;
   const data = await sealer.open(key, file.body);
   try {
@@ -83,16 +71,7 @@ export interface SyncDeps {
 }
 
 /** 做一次同步。有哪台电脑的那份读不了时，别的照做，最后抛错说明。 */
-export async function syncOnce({
-  store,
-  devices,
-  s3,
-  sealer,
-  save,
-  log,
-  beforeReplace,
-  ...deps
-}: SyncDeps): Promise<void> {
+export async function syncOnce({ store, devices, s3, sealer, save, log, beforeReplace, ...deps }: SyncDeps): Promise<void> {
   let state = { ...deps.state };
   const keep = (next: LearnState) => save((state = next));
 
@@ -106,10 +85,7 @@ export async function syncOnce({
     const stamp = await fetchLearn(s3, sealer, mine).then(
       (file) => (file ? parseFile(file.json).stamp : undefined),
       // 换过口令、写坏了：盖掉就是，内容都在这台上
-      (err: unknown) => {
-        if (err instanceof SealError || err instanceof BrokenError) return undefined;
-        throw err;
-      },
+      (err: unknown) => { if (err instanceof SealError || err instanceof BrokenError) return undefined; throw err; },
     );
     if (stamp && ![state.stamp, state.pending, store.stamp].includes(stamp)) {
       log('有另一个服务端在用这台电脑的标识，这台换一个新的'); // 各学各的那些词，下面取那份时留在这台
@@ -134,9 +110,7 @@ export async function syncOnce({
       files.push({ id: o.id, etag: file.etag, data: file.data, name, record });
     } catch (err) {
       if (!(err instanceof SealError || err instanceof TypeError || err instanceof BrokenError)) throw err;
-      problems.push(
-        `“${have.get(o.id)?.name || '另一台电脑'}”学到的词读不了（${err instanceof SealError ? '口令和这台不同' : (err as Error).message}）`,
-      );
+      problems.push(`“${have.get(o.id)?.name || '另一台电脑'}”学到的词读不了（${err instanceof SealError ? '口令和这台不同' : (err as Error).message}）`);
     }
   }
   // 一次给齐：第一次加入时要看到全部，才知道哪些导入是在加入以前的

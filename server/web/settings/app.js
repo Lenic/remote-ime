@@ -1,7 +1,6 @@
 // 设置页的入口：没登录显示登录框，登录了显示配置。
 
 import { html, render, useEffect, useState } from '../vendor/preact-htm.js';
-
 import * as api from './api.js';
 import { arrange } from './apps.js';
 import { ConfigPage } from './config.js';
@@ -25,11 +24,7 @@ function App() {
 
   async function load() {
     try {
-      const [config, { apps, terminals }, { sites }] = await Promise.all([
-        api.loadConfig(),
-        api.loadApps(),
-        api.loadSites(),
-      ]);
+      const [config, { apps, terminals }, { sites }] = await Promise.all([api.loadConfig(), api.loadApps(), api.loadSites()]);
       setData({ ...config, terminals, apps: arrange(apps), sites, stamp: Date.now() });
       setNeedLogin(false);
       setError('');

@@ -1,12 +1,10 @@
 // 命令行模拟客户端连真的服务端（小词库）：打一段、选候选、提交；连按两次 C-g 取消；M-j；
 // 上屏后退格撤回学习；断线时 Enter 按副本上屏；服务端重启后 seg.resume 接着编辑。
 
-import type { ImeServer } from '../../../server/src/net/index.ts';
-
 import assert from 'node:assert/strict';
 import { after, describe, test } from 'node:test';
 
-import { startServer } from '../../../server/src/net/index.ts';
+import { startServer, type ImeServer } from '../../../server/src/net/index.ts';
 import { openTestCore, PASSWORD, until } from '../../../server/test/net/fixtures.ts';
 import { BAR_GRACE_MS, ImeClient } from '../../src/cli/client.ts';
 import { segmentText } from '../../src/cli/render.ts';
@@ -19,7 +17,7 @@ after(async () => {
   tc.close();
 });
 
-async function connected(opts: { noContext?: boolean; apps?: string[] } = {}): Promise<ImeClient> {
+async function connected(opts: { noContext?: boolean; apps?: string[]; readClipboard?: () => string } = {}): Promise<ImeClient> {
   const c = new ImeClient({ url: url(), password: PASSWORD, reconnect: { minMs: 50, maxMs: 200 }, ...opts });
   c.connect();
   await until(() => c.link === 'online');
@@ -183,6 +181,98 @@ describe('命令行模拟客户端', () => {
     }
   });
 
+  test('粘贴：C-v、C-y 读剪贴板，在终端里直接粘贴也行；上屏的是全文，日志里只有几个字', async () => {
+    let clip = 'hunter2。\nsecret';
+    const c = await connected({ readClipboard: () => clip });
+    try {
+      const sent = spy(c);
+      await press(c, 'n', 'i', 'C-v');
+      assert.equal(sent.at(-1)!.type, 'seg.paste');
+      assert.equal(view(c), '你hunter2。⏎secret（共 15 字）|');
+      await press(c, 'M-b', 'C-d', 'C-y');
+      assert.equal(view(c), '你hunter2。⏎secret（共 15 字）|');
+      c.paste('direct');
+      await until(() => c.idle);
+      c.query('seg');
+      c.query('segs');
+      await until(() => c.idle);
+      await press(c, 'RET');
+      assert.equal(c.doc, '你 hunter2。\nsecretdirect');
+      // 文档里有了粘贴的内容：下一段的上下文也不写进日志
+      await press(c, 'w', 'o');
+      c.query('ctx');
+      // 没有段时直接粘贴的进文档；断线时在段里不起作用
+      await press(c, 'RET');
+      c.paste('secret again');
+      await until(() => c.idle);
+      assert.ok(c.doc.endsWith('我secret again'));
+      const log = c.logs.join('\n');
+      for (const word of ['hunter2', 'secret', 'direct']) assert.ok(!log.includes(word), log);
+      assert.match(log, /C-v 〔粘贴 15 字〕 → 你〔粘贴 15 字〕\|/);
+      assert.match(log, /上屏「你 〔粘贴 15 字〕〔粘贴 6 字〕」/);
+      // 空的、太长的：段不动
+      await press(c, 'n', 'i');
+      const n = sent.length;
+      clip = '';
+      await press(c, 'C-v');
+      clip = 'x'.repeat(10_001);
+      await press(c, 'C-v');
+      assert.equal(sent.length, n);
+      assert.match(c.notice, /最多粘贴 10000/);
+      assert.equal(view(c), '你|');
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('粘贴过的段断线重连后接着编辑，全文还在；断线时按回车上屏全文', async () => {
+    const c = await connected();
+    try {
+      await press(c, 'n', 'i', 'C-v'); // 读不了剪贴板：说一声，段不动
+      assert.match(c.notice, /直接粘贴/);
+      const text = `开头\n${'长'.repeat(500)}\n结尾`;
+      c.paste(text);
+      await until(() => c.idle);
+      (c as unknown as { ws: WebSocket }).ws.close();
+      await until(() => c.link === 'offline');
+      await until(() => c.link === 'online' && c.idle);
+      await press(c, 'h', 'k');
+      assert.equal(c.seg!.state.text, `你${text}好`);
+      await press(c, 'RET');
+      assert.equal(c.doc, `你${text}好`);
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('Tab 选高亮的下一个：没有高亮选第一个，左移后选第二个；没显示时不起作用，也不重新等停顿', async () => {
+    const c = await connected();
+    try {
+      const sent = spy(c);
+      await press(c, ...keys('ni'));
+      const t0 = performance.now();
+      await new Promise((r) => setTimeout(r, 250));
+      await press(c, 'TAB');
+      assert.equal(sent.at(-1)!.op, 'pickNext');
+      assert.equal(sent.at(-1)!.unseen, true);
+      assert.equal(view(c), '你|');
+      await until(() => c.candidates !== null);
+      assert.ok(performance.now() - t0 < 700, '从打字算起停够了就显示，不从 Tab 算');
+      await press(c, 'TAB'); // 刚冒出来，来不及看
+      assert.equal(view(c), '你|');
+      assert.ok(c.candidates, '候选条还在，不闪');
+      await pause(c);
+      await press(c, 'TAB');
+      assert.equal(view(c), '[你][好]|');
+      await press(c, ...keys('xi'), '<left>');
+      const second = c.candidates!.items[1]!.text;
+      await press(c, 'TAB');
+      assert.ok(view(c)!.endsWith(`[${second}]|`), view(c)!);
+    } finally {
+      c.stop();
+    }
+  });
+
   test('停顿设成 0：和以前一样一直显示，数字直接选', async () => {
     const c = await connected();
     try {
@@ -198,7 +288,7 @@ describe('命令行模拟客户端', () => {
     }
   });
 
-  test('段里的键按服务端下发的键位表发：C-a、C-f、M-n、C-d、退格、Tab 不起作用', async () => {
+  test('段里的键按服务端下发的键位表发：C-a、C-f、M-n、C-d、退格、别的快捷键不起作用', async () => {
     const c = await connected();
     try {
       await press(c, ...keys('nihkwo'));
@@ -207,7 +297,7 @@ describe('命令行模拟客户端', () => {
       assert.equal(view(c), '|你好·我');
       await press(c, 'C-f');
       assert.equal(c.seg!.state.candidates!.highlight, 1);
-      await press(c, 'TAB', 'C-d');
+      await press(c, 'C-t', 'C-d');
       assert.equal(view(c), '|好·我');
       await press(c, 'C-e', 'DEL');
       assert.equal(view(c), '好|');
@@ -245,7 +335,7 @@ describe('命令行模拟客户端', () => {
     const twice = async (gap: number, delay: number) => {
       await press(c, ...keys('wo'));
       const priv = c as unknown as { pending: unknown; drain(): void };
-      const slow = (priv.pending = { seq: -1, at: now, key: true, label: '慢' });
+      const slow = priv.pending = { seq: -1, at: now, key: true, label: '慢' };
       c.key('C-g');
       now += gap;
       c.key('C-g');
@@ -511,10 +601,7 @@ describe('命令行模拟客户端', () => {
     const c = await connected();
     try {
       await press(c, '`', ...keys('git'));
-      assert.deepEqual(
-        c.seg!.state.candidates!.items.map((i) => i.text),
-        ['GitHub', 'GitLab', 'GitHub Actions'],
-      );
+      assert.deepEqual(c.seg!.state.candidates!.items.map((i) => i.text), ['GitHub', 'GitLab', 'GitHub Actions']);
       c.query('cand');
       assert.match(c.logs.at(-1)!, /没有高亮/);
       await press(c, ' ', ...keys('git'));
@@ -560,11 +647,7 @@ describe('命令行模拟客户端', () => {
     try {
       await press(c, ...keys('tmqi'));
       // 模拟按键超时：在等回复时又按了回车，然后判定断开
-      const priv = c as unknown as {
-        queue: { name: string; at: number }[];
-        pending: unknown;
-        goOffline(why: string): void;
-      };
+      const priv = c as unknown as { queue: { name: string; at: number }[]; pending: unknown; goOffline(why: string): void };
       priv.pending = { seq: 999, at: 0, key: true, label: 'x' };
       priv.queue.push({ name: 'RET', at: 0 });
       priv.goOffline('测试');
@@ -631,14 +714,8 @@ describe('命令行模拟客户端', () => {
       await logged(c, new RegExp(`前台应用 ${a.replace(/\./g, '\\.')} → 进入时中文`));
       const web = `http://127.0.0.1:${server.port}`;
       const post = (method: string, path: string, body: object, headers = {}) =>
-        fetch(web + path, {
-          method,
-          headers: { origin: web, 'content-type': 'application/json', ...headers },
-          body: JSON.stringify(body),
-        });
-      const cookie = (await post('POST', '/api/session', { password: PASSWORD })).headers
-        .getSetCookie()[0]!
-        .split(';')[0]!;
+        fetch(web + path, { method, headers: { origin: web, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+      const cookie = (await post('POST', '/api/session', { password: PASSWORD })).headers.getSetCookie()[0]!.split(';')[0]!;
       assert.equal((await post('PATCH', '/api/apps', { id: a, mode: 'en' }, { cookie })).status, 200);
       await until(() => c.mode === 'en'); // 设置页改了前台应用的设置：马上跟着变
       await logged(c, /设置页改了 .* → 现在英文/);
@@ -688,8 +765,8 @@ describe('命令行模拟客户端', () => {
       assert.match(lines.at(-1)!, /^RET → 上屏「张三\S」/);
       await press(c, ...keys('ni'), 'C-g', 'C-g');
       assert.match(c.logs.at(-1)!, /^C-g（连按两次） → 取消整段/);
-      await press(c, ...keys('ni'), 'TAB');
-      assert.equal(c.logs.at(-1), 'TAB → 段里不起作用');
+      await press(c, ...keys('ni'), 'C-t');
+      assert.equal(c.logs.at(-1), 'C-t → 段里不起作用');
       await press(c, 'C-g', 'C-g');
     } finally {
       c.stop();
@@ -712,10 +789,7 @@ describe('命令行模拟客户端', () => {
       c.query('nope');
       await until(() => c.idle);
       const out = c.logs.slice(from).join('\n');
-      assert.match(
-        out,
-        /\? seg\n {2}s\d+ 中文 光标在第 2 个单元前 {2}显示「你好我」\n {2}你\(ni,锁1首\) 好\(hk,锁1\) ·我\(wo\)/,
-      );
+      assert.match(out, /\? seg\n {2}s\d+ 中文 光标在第 2 个单元前 {2}显示「你好我」\n {2}你\(ni,锁1首\) 好\(hk,锁1\) ·我\(wo\)/);
       assert.match(out, /\? locks\n {2}锁1「你好」/);
       assert.match(out, /\? cand\n {2}候选 1\/\d+: \*1\.我/);
       assert.match(out, /\? ctx\n {2}光标前没有字/);
@@ -727,10 +801,7 @@ describe('命令行模拟客户端', () => {
       await press(c, 'RET');
       c.query('learned');
       await until(() => c.idle);
-      assert.match(
-        c.logs.slice(-6).join('\n'),
-        /\? learned\n {2}segId: s\d+\n {2}length: 3\n {2}deleted: 0\n {2}changes: \{kind=word/,
-      );
+      assert.match(c.logs.slice(-6).join('\n'), /\? learned\n {2}segId: s\d+\n {2}length: 3\n {2}deleted: 0\n {2}changes: \{kind=word/);
     } finally {
       c.stop();
     }

@@ -105,9 +105,7 @@ export function buildSysDict(input: BuildInput): BuildStats {
   const emoji = parseEmoji(input.emojiFile ? readFileSync(join(input.sourceDir, input.emojiFile), 'utf8') : '');
 
   // 按读音、词频从高到低插入，查询时顺着索引读
-  zh.words.sort((a, b) =>
-    a.pinyin < b.pinyin ? -1 : a.pinyin > b.pinyin ? 1 : b.freq - a.freq || (a.text < b.text ? -1 : 1),
-  );
+  zh.words.sort((a, b) => (a.pinyin < b.pinyin ? -1 : a.pinyin > b.pinyin ? 1 : b.freq - a.freq || (a.text < b.text ? -1 : 1)));
   en.words.sort((a, b) => (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
 
   const part = input.outFile + '.part';

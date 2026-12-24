@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 
 import { openEngine, paginate, splitKeys } from '../../src/engine/index.ts';
-
 import { tempDir, writeGram, writeSysDict } from './fixtures.ts';
 
 const { dir, cleanup } = tempDir();

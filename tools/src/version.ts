@@ -29,7 +29,7 @@ interface Spot {
 }
 
 const same = (version: string) => version;
-const SOURCE: Spot = { file: 'package.json', pattern: /(^ {2}"version": ")([^"]*)(")/m, value: same };
+const SOURCE: Spot = { file: 'package.json', pattern: /(^  "version": ")([^"]*)(")/m, value: same };
 const PLIST = 'clients/macos/Info.plist';
 const EMACS = 'clients/emacs/ime.el';
 export const SPOTS: readonly Spot[] = [
@@ -64,13 +64,7 @@ export function setVersion(version: string, root = ROOT): void {
   for (const spot of SPOTS) find(root, spot); // 先都找一遍，免得改到一半才发现有一处找不到
   for (const spot of SPOTS) {
     const path = join(root, spot.file);
-    writeFileSync(
-      path,
-      readFileSync(path, 'utf8').replace(
-        spot.pattern,
-        (_, before, __, after) => `${before}${spot.value(version)}${after}`,
-      ),
-    );
+    writeFileSync(path, readFileSync(path, 'utf8').replace(spot.pattern, (_, before, __, after) => `${before}${spot.value(version)}${after}`));
   }
 }
 

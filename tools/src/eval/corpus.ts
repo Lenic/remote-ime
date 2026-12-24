@@ -33,8 +33,7 @@ export function splitLine(s: string): string[] {
     if (seg) parts.push(seg);
     start = at + 1;
   };
-  const isDecimalDot = (k: number) =>
-    s[k] === '.' && k > 0 && k + 1 < n && /\d/.test(s[k - 1]!) && /\d/.test(s[k + 1]!);
+  const isDecimalDot = (k: number) => s[k] === '.' && k > 0 && k + 1 < n && /\d/.test(s[k - 1]!) && /\d/.test(s[k + 1]!);
   while (i < n) {
     const c = s[i]!;
     if (depth === 0 && '：:'.includes(c) && i + 1 < n && s[i + 1] === OPEN_CQ) {

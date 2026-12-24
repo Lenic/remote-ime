@@ -82,13 +82,7 @@ class FdUnits implements UnitSource {
     const base = slot * this.pageUnits;
     if (this.tags[slot] !== page) {
       // 文件末尾那页可能读不满；没读到的部分清零，当成不匹配
-      const n = readSync(
-        this.fd,
-        this.bytes,
-        base * 4,
-        this.pageUnits * 4,
-        this.arrayOffset + page * this.pageUnits * 4,
-      );
+      const n = readSync(this.fd, this.bytes, base * 4, this.pageUnits * 4, this.arrayOffset + page * this.pageUnits * 4);
       if (n < this.pageUnits * 4) this.bytes.fill(0, base * 4 + Math.max(0, n), (base + this.pageUnits) * 4);
       this.tags[slot] = page;
     }
@@ -183,10 +177,9 @@ export class Octagram implements Grammar {
     try {
       const { units, arrayOffset } = readHeader(this.fd);
       this.byteLength = arrayOffset + units * 4;
-      this.src =
-        opts.load === 'buffer'
-          ? new BufferUnits(this.fd, units, arrayOffset)
-          : new FdUnits(this.fd, arrayOffset, opts.pageBytes ?? 4096, opts.cacheBytes ?? DEFAULT_GRAM_CACHE_BYTES);
+      this.src = opts.load === 'buffer'
+        ? new BufferUnits(this.fd, units, arrayOffset)
+        : new FdUnits(this.fd, arrayOffset, opts.pageBytes ?? 4096, opts.cacheBytes ?? DEFAULT_GRAM_CACHE_BYTES);
     } catch (err) {
       closeSync(this.fd);
       throw err;
@@ -243,8 +236,7 @@ export class Octagram implements Grammar {
         for (let acc = 0; acc < m.length; matchLen++) acc += wqLens[matchLen]!;
         const collocationLen = contextLen + matchLen;
         const whole = start === 0 && m.length === wordQuery.length;
-        const penalty =
-          collocationLen >= p.collocationMinLength || whole ? p.collocationPenalty : p.weakCollocationPenalty;
+        const penalty = collocationLen >= p.collocationMinLength || whole ? p.collocationPenalty : p.weakCollocationPenalty;
         const v = m.value / VALUE_SCALE + penalty;
         if (v > result) result = v;
       }

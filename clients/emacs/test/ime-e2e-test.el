@@ -160,6 +160,21 @@
     (ime-e2e--press "RET")
     (should (equal (buffer-string) "我喜换"))))
 
+(ert-deftest ime-e2e-tab-picks-next ()
+  "Tab：边打边出的选第一个，左移后选第二个（高亮的下一个）；没显示时不起作用，也不插制表符。"
+  (ime-e2e--with
+    (ime-e2e--press "n i TAB")
+    (should (equal (ime-e2e--shown) "你"))
+    (ime-e2e--pause)
+    (ime-e2e--press "TAB")
+    (should (equal (ime-e2e--shown) "你好"))
+    (ime-e2e--press "x i <left>")
+    (let ((items (alist-get 'items (alist-get 'candidates (plist-get ime--seg :state)))))
+      (ime-e2e--press "<tab>")
+      (should (equal (ime-e2e--shown) (concat "你好" (alist-get 'text (elt items 1))))))
+    (ime-e2e--press "RET")
+    (should-not (string-search "\t" (buffer-string)))))
+
 (ert-deftest ime-e2e-auto-chinese-and-m-j ()
   (ime-e2e--with
     (let ((ime-chinese-context-function #'ime-chinese-context-p)
@@ -256,6 +271,20 @@
     (should (equal (ime-e2e--shown) "git GitLab gi3 git1"))
     (ime-e2e--press "RET")
     (should (equal (buffer-string) "git GitLab gi3 git1"))))
+
+(ert-deftest ime-e2e-paste ()
+  "段里 C-y：有句号也不提交，太长的缩着画，M-b 一次跳过、退格一次删掉，上屏的是全文。"
+  (ime-e2e--with
+    (let ((kill-ring (list (concat "开头。\n" (make-string 200 ?中) "\n结尾。"))) (interprogram-paste-function nil))
+      (setq kill-ring-yank-pointer kill-ring)
+      (ime-e2e--press "n i C-y h k")
+      (should (equal (ime-e2e--shown) (concat "你" (car kill-ring) "好")))
+      (should (equal (alist-get 'shown (elt (alist-get 'units (plist-get ime--seg :state)) 1))
+                     "开头。⏎中中中中中中中中…（共 208 字）…中中中中中中中中⏎结尾。"))
+      (ime-e2e--press "M-b M-b C-d")
+      (should (equal (ime-e2e--shown) "你好"))
+      (ime-e2e--press "C-y RET")
+      (should (equal (buffer-string) (concat "你" (car kill-ring) "好"))))))
 
 (provide 'ime-e2e-test)
 ;;; ime-e2e-test.el ends here

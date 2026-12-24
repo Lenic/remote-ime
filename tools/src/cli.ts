@@ -14,15 +14,15 @@
 // 密码也可以用环境变量 REMOTE_IME_PASSWORD 给。按 C-c 退出，退出时把打好的文字打印出来。
 // 日志在画面里显示，同时写进日志文件（logfile.ts）。按键见画面最下面的说明；逻辑在 cli/client.ts，画面在 cli/render.ts。
 
+import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { stdin, stdout } from 'node:process';
 import { parseArgs } from 'node:util';
 
 import { DEFAULT_HOST, DEFAULT_PORT } from '../../server/src/net/index.ts';
 import { promptHidden } from '../../server/src/prompt.ts';
-
 import { ImeClient, QUERY_HELP } from './cli/client.ts';
-import { expandKeys, parseKeys, printable } from './cli/keys.ts';
+import { expandKeys, InputSplitter, PASTE_OFF, PASTE_ON, printable } from './cli/keys.ts';
 import { defaultLogFile, LogFile } from './cli/logfile.ts';
 import { HELP, renderScreen } from './cli/render.ts';
 
@@ -51,7 +51,7 @@ export function helpText(): string {
     '--keys 的写法：按键名用空格分开，连着的字符逐个按（vhsjfg 是 6 个键）。',
     '  SPC RET DEL TAB  C-a C-\\  M-f M-S-d  <left> <right> <up> <down> <prior> <next> <delete> <escape> S-<delete>',
     '  <sleep:600> 停 600 毫秒（隔开两次 C-g）  <app> 切换到下一个模拟的应用',
-    '  边打边出的候选停下打字才显示，没显示时数字就是数字：选它先 C-f，或者停 <sleep:800>',
+    '  边打边出的候选停下打字才显示，没显示时数字就是数字、TAB 不起作用：选它先 C-f，或者停 <sleep:800>',
     '  例：pnpm cli --keys "vhsjfg M-b 2 RET" --query "word vhsjfg" --query learned',
     '',
     '按键（画面里最下面也有）：',
@@ -77,6 +77,16 @@ interface Values {
   help: boolean;
 }
 
+/** 读系统剪贴板。只有 macOS 上有自带的命令；最多等 2 秒，免得系统弹窗问的时候整个客户端停住。 */
+function readClipboard(): string {
+  if (process.platform !== 'darwin') throw new Error('只有 macOS 上能按键读剪贴板，在终端里直接粘贴');
+  try {
+    return execFileSync('/usr/bin/pbpaste', { encoding: 'utf8', timeout: 2000, env: { ...process.env, LC_CTYPE: 'UTF-8' }, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    throw new Error('没读到剪贴板，在终端里直接粘贴试试');
+  }
+}
+
 /** 按参数开日志文件，并写一行这次从哪里开始；--no-log-file 时没有。 */
 function openLogFile(values: Values, url: string, onError: (m: string) => void): LogFile | null {
   if (values['no-log-file']) return null;
@@ -87,9 +97,7 @@ function openLogFile(values: Values, url: string, onError: (m: string) => void):
     onError(`日志文件开不了，不写：${err instanceof Error ? err.message : String(err)}`);
     return null;
   }
-  file.write(
-    `==== pnpm cli 开始（进程 ${process.pid}）${url}${values.keys !== undefined ? ` --keys ${JSON.stringify(values.keys)}` : ''}`,
-  );
+  file.write(`==== pnpm cli 开始（进程 ${process.pid}）${url}${values.keys !== undefined ? ` --keys ${JSON.stringify(values.keys)}` : ''}`);
   return file;
 }
 
@@ -128,7 +136,7 @@ function interactive(url: string, password: string, values: Values): void {
     if (restored) return;
     restored = true;
     stdin.setRawMode(false);
-    stdout.write('\x1b[?1049l'); // 回到原来的屏幕
+    stdout.write(`${PASTE_OFF}\x1b[?1049l`); // 回到原来的屏幕
   };
 
   /** 查询框：null 是没打开；打开时是已经输入的文字 */
@@ -157,6 +165,7 @@ function interactive(url: string, password: string, values: Values): void {
     password,
     noContext: values['no-context'],
     apps: values.app,
+    readClipboard,
     onLog: (line) => file?.write(line),
     onChange: draw,
     onFatal: (message) => {
@@ -195,11 +204,11 @@ function interactive(url: string, password: string, values: Values): void {
   ready = true;
   client.log(file ? `日志另写到 ${file.path}` : '不写日志文件');
   if (fileError) client.log(fileError);
-  stdout.write('\x1b[?1049h'); // 换到备用屏幕，退出时恢复
+  stdout.write(`\x1b[?1049h${PASTE_ON}`); // 换到备用屏幕，退出时恢复
   stdin.setRawMode(true);
   stdin.setEncoding('utf8');
-  stdin.on('data', (s: string) => {
-    for (const name of parseKeys(s)) {
+  const onKeys = (names: string[]) => {
+    for (const name of names) {
       if (name === 'C-c') return quit();
       if (prompt !== null) {
         promptKey(name);
@@ -220,6 +229,17 @@ function interactive(url: string, password: string, values: Values): void {
       }
       client.key(name);
     }
+  };
+  const splitter = new InputSplitter();
+  stdin.on('data', (s: string) => {
+    for (const part of splitter.feed(s)) {
+      if ('keys' in part) onKeys(part.keys);
+      else if (prompt === null) client.paste(part.paste);
+      else {
+        prompt += part.paste.split(/[\r\n]/)[0]!; // 查询框只有一行
+        draw();
+      }
+    }
   });
   stdout.on('resize', draw);
   process.on('SIGTERM', quit);
@@ -237,6 +257,7 @@ async function runBatch(url: string, password: string, values: Values): Promise<
     password,
     noContext: values['no-context'],
     apps: values.app,
+    readClipboard,
     onLog: (line) => {
       console.log(line);
       file?.write(line);
@@ -267,7 +288,7 @@ async function runBatch(url: string, password: string, values: Values): Promise<
       await wait(() => client.idle, `查完 ${q}`);
     }
     console.log(`文档：${JSON.stringify(client.doc)}`);
-    file?.write(`文档：${JSON.stringify(client.doc)}`);
+    file?.write(client.app.pasted ? '文档：里面有粘贴的内容，不写出来' : `文档：${JSON.stringify(client.doc)}`);
   } finally {
     client.stop();
   }

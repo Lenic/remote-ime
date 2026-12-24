@@ -17,25 +17,12 @@
 // flush() 在一个事务里写回。什么时候 flush 由 persist.ts 用 RxJS 安排（批量写库），关闭时也会写。
 // 全部是普通的同步函数。
 
-import type { LearnRecord, Merged, PeerFile } from './merge.ts';
-
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
-import {
-  addPair,
-  addWord,
-  beyond,
-  key2,
-  laterMark,
-  mergeRecords,
-  parseFile,
-  split2,
-  toFile,
-  unpairedAt,
-} from './merge.ts';
+import { addPair, addWord, beyond, key2, laterMark, mergeRecords, parseFile, split2, toFile, unpairedAt, type LearnRecord, type Merged, type PeerFile } from './merge.ts';
 
 /** 只让自己读写：里面有学到的词和密码的哈希。文件不存在、文件系统不支持权限时算了，不影响使用。 */
 function ownerOnly(path: string, mode: number): void {
@@ -180,16 +167,11 @@ export class UserStore {
         CREATE TABLE IF NOT EXISTS peer (id TEXT PRIMARY KEY, etag TEXT NOT NULL, data BLOB NOT NULL) WITHOUT ROWID;
       `);
       // name 是 2026-12-23 加的一列。旧版服务端读写时不管它，所以不用改版本号，退回旧版也打得开
-      const has = (table: string, column: string) =>
-        (this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
+      const has = (table: string, column: string) => (this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
       if (!has('app', 'name')) this.db.exec('ALTER TABLE app ADD COLUMN name TEXT');
       if (!has('hidden', 'at')) this.db.exec(`ALTER TABLE hidden ADD COLUMN at INTEGER NOT NULL DEFAULT ${LONG_AGO}`);
-      const v = this.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as
-        { value: string } | undefined;
-      if (!v)
-        this.db
-          .prepare("INSERT INTO meta (key, value) VALUES ('schema_version', ?)")
-          .run(String(USERDB_SCHEMA_VERSION));
+      const v = this.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string } | undefined;
+      if (!v) this.db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', ?)").run(String(USERDB_SCHEMA_VERSION));
       else if (v.value === '1') {
         // 第 5 个 PR 建的库：只多了 setting 和 app 两张表，上面已经建好
         this.db.prepare("UPDATE meta SET value = ? WHERE key = 'schema_version'").run(String(USERDB_SCHEMA_VERSION));
@@ -206,27 +188,13 @@ export class UserStore {
   private load(): void {
     const all = <T>(sql: string) => this.db.prepare(sql).all() as unknown as T[];
     this.own = mergeRecords([], 0);
-    for (const r of all<Omit<UserWord, 'made'> & { made: number }>(
-      'SELECT pinyin, text, count, last, made FROM word',
-    )) {
-      this.own.words.set(key2(r.pinyin, r.text), {
-        pinyin: r.pinyin,
-        text: r.text,
-        count: Number(r.count),
-        last: Number(r.last),
-        made: !!r.made,
-      });
+    for (const r of all<Omit<UserWord, 'made'> & { made: number }>('SELECT pinyin, text, count, last, made FROM word')) {
+      this.own.words.set(key2(r.pinyin, r.text), { pinyin: r.pinyin, text: r.text, count: Number(r.count), last: Number(r.last), made: !!r.made });
     }
     for (const r of all<UserPair>('SELECT prev, next, count, last FROM pair')) {
-      this.own.pairs.set(key2(r.prev, r.next), {
-        prev: r.prev,
-        next: r.next,
-        count: Number(r.count),
-        last: Number(r.last),
-      });
+      this.own.pairs.set(key2(r.prev, r.next), { prev: r.prev, next: r.next, count: Number(r.count), last: Number(r.last) });
     }
-    for (const r of all<HiddenWord & { at: number }>('SELECT pinyin, text, at FROM hidden'))
-      this.own.hidden.set(key2(r.pinyin, r.text), { hidden: true, at: Number(r.at) });
+    for (const r of all<HiddenWord & { at: number }>('SELECT pinyin, text, at FROM hidden')) this.own.hidden.set(key2(r.pinyin, r.text), { hidden: true, at: Number(r.at) });
     for (const r of all<{ kind: string; a: string; b: string; at: number }>('SELECT kind, a, b, at FROM mark')) {
       if (r.kind === 'word') this.own.deleted.set(key2(r.a, r.b), Number(r.at));
       else if (r.kind === 'pair') this.own.unpaired.set(r.a, Number(r.at));
@@ -239,9 +207,7 @@ export class UserStore {
         this.peerMap.set(r.id, { id: r.id, etag: r.etag, name, record });
       } catch (err) {
         // 不能因此起不来；不在 peers 里，下次同步会重新取
-        console.error(
-          `[remote-ime] 另一台电脑的学习记录读不出来，先不算：${err instanceof Error ? err.message : String(err)}`,
-        );
+        console.error(`[remote-ime] 另一台电脑的学习记录读不出来，先不算：${err instanceof Error ? err.message : String(err)}`);
       }
     }
     this.combine();
@@ -310,7 +276,7 @@ export class UserStore {
   private showWord(k: string): void {
     const own = this.own.words.get(k);
     const other = this.others.words.get(k);
-    const w = own && other ? addWord(own, other) : (own ?? other);
+    const w = own && other ? addWord(own, other) : own ?? other;
     if (w) {
       let m = this.words.get(w.pinyin);
       if (!m) this.words.set(w.pinyin, (m = new Map()));
@@ -326,7 +292,7 @@ export class UserStore {
   private showPair(k: string): void {
     const own = this.own.pairs.get(k);
     const other = this.others.pairs.get(k);
-    const p = own && other ? addPair(own, other) : (own ?? other);
+    const p = own && other ? addPair(own, other) : own ?? other;
     if (p) this.pairMap.set(k, p);
     else this.pairMap.delete(k);
   }
@@ -334,7 +300,7 @@ export class UserStore {
   private hiddenMark(k: string): { hidden: boolean; at: number } | undefined {
     const own = this.own.hidden.get(k);
     const other = this.others.hidden.get(k);
-    return own && other ? laterMark(own, other) : (own ?? other);
+    return own && other ? laterMark(own, other) : own ?? other;
   }
 
   private showHidden(k: string): void {
@@ -360,14 +326,7 @@ export class UserStore {
 
   /** 有没有还没写进 user.db 的改动。 */
   get dirty(): boolean {
-    return (
-      this.dirtyWords.size +
-        this.dirtyPairs.size +
-        this.dirtyHidden.size +
-        this.dirtyDeleted.size +
-        this.dirtyUnpaired.size >
-      0
-    );
+    return this.dirtyWords.size + this.dirtyPairs.size + this.dirtyHidden.size + this.dirtyDeleted.size + this.dirtyUnpaired.size > 0;
   }
 
   /** 每次改动后调用 fn；返回取消订阅的函数。 */
@@ -427,7 +386,7 @@ export class UserStore {
 
   private deletedAt(k: string): number | undefined {
     const [a, b] = [this.own.deleted.get(k), this.others.deleted.get(k)];
-    return a !== undefined && b !== undefined ? Math.max(a, b) : (a ?? b);
+    return a !== undefined && b !== undefined ? Math.max(a, b) : a ?? b;
   }
 
   /** 删掉一个词，别的电脑学的也一起删。 */
@@ -593,12 +552,7 @@ export class UserStore {
     const everywhere = this.merging && this.epoch !== null;
     const epoch = everywhere ? Math.max(this.now(), (this.epoch ?? 0) + 1) : null;
     this.transaction(() => {
-      this.writeOwn({
-        ...EMPTY,
-        words: data.words,
-        pairs: data.pairs,
-        hidden: data.hidden.map((h) => ({ ...h, hidden: true, at: epoch ?? LONG_AGO })),
-      });
+      this.writeOwn({ ...EMPTY, words: data.words, pairs: data.pairs, hidden: data.hidden.map((h) => ({ ...h, hidden: true, at: epoch ?? LONG_AGO })) });
       if (!everywhere) this.db.exec('DELETE FROM peer');
       this.setMeta('epoch', epoch === null ? undefined : String(epoch));
       if (data.apps) {
@@ -609,8 +563,7 @@ export class UserStore {
         this.db.exec('DELETE FROM site');
         for (const s of data.sites) this.putSite(s);
       }
-      if (data.config)
-        this.setSetting(CONFIG_SETTING, Object.keys(data.config).length ? JSON.stringify(data.config) : undefined);
+      if (data.config) this.setSetting(CONFIG_SETTING, Object.keys(data.config).length ? JSON.stringify(data.config) : undefined);
     });
     this.reload();
   }
@@ -696,10 +649,7 @@ export class UserStore {
   putPeers(files: readonly PeerFile[], beforeReplace?: (name: string) => void): void {
     if (this.epoch !== null) {
       const since = Math.max(this.epoch, this.joinedAt);
-      const newest = files.reduce<PeerFile | undefined>(
-        (a, f) => (f.record.epoch > (a?.record.epoch ?? since) ? f : a),
-        undefined,
-      );
+      const newest = files.reduce<PeerFile | undefined>((a, f) => (f.record.epoch > (a?.record.epoch ?? since) ? f : a), undefined);
       if (newest) beforeReplace?.(newest.name);
     }
     // 拷来的那份要换成它自己传的了：它没有的部分留在这台自己的里面，不能跟着没了
@@ -737,12 +687,9 @@ export class UserStore {
     };
     for (const w of r.words) add(own.words, this.dirtyWords, key2(w.pinyin, w.text), w.last, (old) => addWord(old, w));
     for (const p of r.pairs) add(own.pairs, this.dirtyPairs, key2(p.prev, p.next), p.last, (old) => addPair(old, p));
-    for (const { pinyin, text, hidden, at } of r.hidden)
-      add(own.hidden, this.dirtyHidden, key2(pinyin, text), at, (old) => laterMark(old, { hidden, at }));
-    for (const { pinyin, text, at } of r.deleted)
-      add(own.deleted, this.dirtyDeleted, key2(pinyin, text), at, (old = 0) => Math.max(old, at));
-    for (const { text, at } of r.unpaired)
-      add(own.unpaired, this.dirtyUnpaired, text, at, (old = 0) => Math.max(old, at));
+    for (const { pinyin, text, hidden, at } of r.hidden) add(own.hidden, this.dirtyHidden, key2(pinyin, text), at, (old) => laterMark(old, { hidden, at }));
+    for (const { pinyin, text, at } of r.deleted) add(own.deleted, this.dirtyDeleted, key2(pinyin, text), at, (old = 0) => Math.max(old, at));
+    for (const { text, at } of r.unpaired) add(own.unpaired, this.dirtyUnpaired, text, at, (old = 0) => Math.max(old, at));
     this.ownChanged++;
   }
 
@@ -793,16 +740,10 @@ export class UserStore {
   }
 
   private modeRow(table: 'app' | 'site', id: string): AppRow | undefined {
-    const r = this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as
-      { id: string; mode: string; last: string | null; name?: string | null } | undefined;
+    const r = this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as { id: string; mode: string; last: string | null; name?: string | null } | undefined;
     if (!r) return undefined;
     const mode: AppMode = r.mode === 'zh' || r.mode === 'en' ? r.mode : 'last';
-    return {
-      id: r.id,
-      mode,
-      last: r.last === 'zh' || r.last === 'en' ? r.last : null,
-      ...(r.name ? { name: r.name } : {}),
-    };
+    return { id: r.id, mode, last: r.last === 'zh' || r.last === 'en' ? r.last : null, ...(r.name ? { name: r.name } : {}) };
   }
 
   /** 记过的全部应用，按标识排（设置页用）。 */
@@ -841,9 +782,7 @@ export class UserStore {
   }
 
   putApp(row: AppRow): void {
-    this.db
-      .prepare('INSERT OR REPLACE INTO app (id, mode, last, name) VALUES (?, ?, ?, ?)')
-      .run(row.id, row.mode, row.last, row.name ?? null);
+    this.db.prepare('INSERT OR REPLACE INTO app (id, mode, last, name) VALUES (?, ?, ?, ?)').run(row.id, row.mode, row.last, row.name ?? null);
   }
 
   /** 忘掉一个应用；下次用到它时重新从英文开始记。 */
@@ -878,8 +817,7 @@ export class UserStore {
     }
     const upM = this.db.prepare('INSERT OR REPLACE INTO mark (kind, a, b, at) VALUES (?, ?, ?, ?)');
     const delM = this.db.prepare('DELETE FROM mark WHERE kind = ? AND a = ? AND b = ?');
-    const mark = (kind: string, [a, b]: [string, string], at: number | undefined) =>
-      at === undefined ? delM.run(kind, a, b) : upM.run(kind, a, b, at);
+    const mark = (kind: string, [a, b]: [string, string], at: number | undefined) => (at === undefined ? delM.run(kind, a, b) : upM.run(kind, a, b, at));
     const upH = this.db.prepare('INSERT OR REPLACE INTO hidden (pinyin, text, at) VALUES (?, ?, ?)');
     const delH = this.db.prepare('DELETE FROM hidden WHERE pinyin = ? AND text = ?');
     for (const k of this.dirtyHidden) {
@@ -893,8 +831,7 @@ export class UserStore {
   }
 
   private clearDirty(): void {
-    for (const d of [this.dirtyWords, this.dirtyPairs, this.dirtyHidden, this.dirtyDeleted, this.dirtyUnpaired])
-      d.clear();
+    for (const d of [this.dirtyWords, this.dirtyPairs, this.dirtyHidden, this.dirtyDeleted, this.dirtyUnpaired]) d.clear();
   }
 
   /**

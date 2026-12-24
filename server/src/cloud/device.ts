@@ -19,17 +19,13 @@ export interface Device {
   readonly name: string;
 }
 
-export const isUuid = (v: unknown): v is string =>
-  typeof v === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v);
+export const isUuid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v);
 
 /** 操作系统给这台机器的编号，重装应用、改名、换网络都不变；拿不到是 null。 */
 export function machineId(): string | null {
   try {
     if (process.platform === 'darwin') {
-      const out = spawnSync('/usr/sbin/ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], {
-        encoding: 'utf8',
-        timeout: 3000,
-      }).stdout;
+      const out = spawnSync('/usr/sbin/ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], { encoding: 'utf8', timeout: 3000 }).stdout;
       return /"IOPlatformUUID" = "([^"]+)"/.exec(out)?.[1] ?? null;
     }
     return readFileSync('/etc/machine-id', 'utf8').trim() || null;
@@ -41,15 +37,11 @@ export function machineId(): string | null {
 /** 名字：去掉两头的空白；空的、太长的、有控制字符的不收。 */
 export function checkDeviceName(v: unknown): string {
   const name = typeof v === 'string' ? v.trim() : '';
-  if (!name || Array.from(name).length > MAX_DEVICE_NAME || /\p{C}/u.test(name))
-    throw new RangeError(`名字要 1 到 ${MAX_DEVICE_NAME} 个字`);
+  if (!name || Array.from(name).length > MAX_DEVICE_NAME || /\p{C}/u.test(name)) throw new RangeError(`名字要 1 到 ${MAX_DEVICE_NAME} 个字`);
   return name;
 }
 
-const defaultName = () =>
-  Array.from(hostname().replace(/\.(local|lan)$/, ''))
-    .slice(0, MAX_DEVICE_NAME)
-    .join('') || '这台电脑';
+const defaultName = () => Array.from(hostname().replace(/\.(local|lan)$/, '')).slice(0, MAX_DEVICE_NAME).join('') || '这台电脑';
 
 export class DeviceStore {
   private readonly file: string;
@@ -80,8 +72,7 @@ export class DeviceStore {
       this.copiedFrom = { id: old!.id as string, name: typeof old!.name === 'string' ? old!.name : '' };
       opts.log?.('数据目录是从另一台电脑拷来的，这台电脑换一个新标识');
     }
-    if (old && !copied)
-      this.device = { id: old.id as string, name: typeof old.name === 'string' && old.name ? old.name : defaultName() };
+    if (old && !copied) this.device = { id: old.id as string, name: typeof old.name === 'string' && old.name ? old.name : defaultName() };
     else this.device = { id: randomUUID(), name: defaultName() };
     if (!old || copied || recorded !== this.machine) this.save();
   }

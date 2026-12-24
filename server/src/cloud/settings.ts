@@ -1,14 +1,13 @@
 // R2 的连接设置（docs/architecture.md 8.2）：存在数据目录的 cloud.json 里，只给自己读写。
 // 里面有 R2 的密钥和加密口令，所以不放进 user.db，不进备份和导出，设置页的接口也不发回去。
 
-import type { S3Target } from './s3.ts';
-
 import { randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { SALT_BYTES } from './crypt.ts';
 import { readPrivate, writePrivate } from './files.ts';
+import type { S3Target } from './s3.ts';
 
 export const CLOUD_FILE = 'cloud.json';
 
@@ -29,9 +28,7 @@ export interface CloudSettings extends S3Target {
 }
 
 /** 设置页填的；密钥和口令空着就沿用已经存着的。 */
-export type CloudInput = Partial<
-  Record<'endpoint' | 'bucket' | 'accessKeyId' | 'secretAccessKey' | 'passphrase', unknown>
->;
+export type CloudInput = Partial<Record<'endpoint' | 'bucket' | 'accessKeyId' | 'secretAccessKey' | 'passphrase', unknown>>;
 
 const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 
@@ -40,8 +37,7 @@ const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
  * 只收 https；http 只许本机（测试用的假服务器）。
  */
 export function parseEndpoint(input: string, bucket: string): { endpoint: string; bucket: string } {
-  if (/^[0-9a-f]{32}$/i.test(input))
-    return { endpoint: `https://${input.toLowerCase()}.r2.cloudflarestorage.com`, bucket };
+  if (/^[0-9a-f]{32}$/i.test(input)) return { endpoint: `https://${input.toLowerCase()}.r2.cloudflarestorage.com`, bucket };
   let url: URL;
   try {
     url = new URL(input.includes('://') ? input : `https://${input}`);
@@ -59,8 +55,7 @@ export function parseEndpoint(input: string, bucket: string): { endpoint: string
 
 export function checkKeep(v: unknown): number {
   const [min, max] = CLOUD_KEEP_LIMITS;
-  if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max)
-    throw new RangeError(`份数应是 ${min} 到 ${max} 的整数`);
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) throw new RangeError(`份数应是 ${min} 到 ${max} 的整数`);
   return v;
 }
 
@@ -68,27 +63,17 @@ export function checkKeep(v: unknown): number {
 export function mergeSettings(input: CloudInput, old: CloudSettings | null): CloudSettings {
   const { endpoint, bucket: given } = parseEndpoint(text(input.endpoint) || old?.endpoint || '', text(input.bucket));
   const bucket = given || old?.bucket || '';
-  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket))
-    throw new RangeError('存储桶的名字是 3 到 63 个小写字母、数字和 -');
+  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket)) throw new RangeError('存储桶的名字是 3 到 63 个小写字母、数字和 -');
   const accessKeyId = text(input.accessKeyId) || old?.accessKeyId || '';
   const secretAccessKey = text(input.secretAccessKey) || old?.secretAccessKey || '';
-  for (const [name, v] of [
-    ['Access Key ID', accessKeyId],
-    ['Secret Access Key', secretAccessKey],
-  ] as const) {
-    if (!/^[!-~]{1,256}$/.test(v))
-      throw new RangeError(v ? `${name} 里有不该有的字符，重新复制一次` : `还没有填 ${name}`);
+  for (const [name, v] of [['Access Key ID', accessKeyId], ['Secret Access Key', secretAccessKey]] as const) {
+    if (!/^[!-~]{1,256}$/.test(v)) throw new RangeError(v ? `${name} 里有不该有的字符，重新复制一次` : `还没有填 ${name}`);
   }
   // 同一个口令在两台电脑上可能用不同的方式打出来（比如 é），统一成一种写法，不然解不开
   const passphrase = text(input.passphrase).normalize('NFC') || old?.passphrase || '';
-  if (Array.from(passphrase).length < MIN_PASSPHRASE_LENGTH)
-    throw new RangeError(`加密口令至少 ${MIN_PASSPHRASE_LENGTH} 个字符`);
+  if (Array.from(passphrase).length < MIN_PASSPHRASE_LENGTH) throw new RangeError(`加密口令至少 ${MIN_PASSPHRASE_LENGTH} 个字符`);
   return {
-    endpoint,
-    bucket,
-    accessKeyId,
-    secretAccessKey,
-    passphrase,
+    endpoint, bucket, accessKeyId, secretAccessKey, passphrase,
     salt: old?.salt ?? randomBytes(SALT_BYTES).toString('base64'),
     keep: old?.keep ?? DEFAULT_CLOUD_KEEP,
     merge: old?.merge ?? true,
@@ -102,8 +87,7 @@ export function readSettings(dataDir: string): CloudSettings | null {
   for (const k of ['endpoint', 'bucket', 'accessKeyId', 'secretAccessKey', 'passphrase', 'salt']) {
     if (typeof v[k] !== 'string' || !v[k]) throw new TypeError(`${CLOUD_FILE} 里没有 ${k}`);
   }
-  if (Buffer.from(v.salt as string, 'base64').length !== SALT_BYTES)
-    throw new TypeError(`${CLOUD_FILE} 里的 salt 不对`);
+  if (Buffer.from(v.salt as string, 'base64').length !== SALT_BYTES) throw new TypeError(`${CLOUD_FILE} 里的 salt 不对`);
   return { ...(v as unknown as CloudSettings), keep: checkKeep(v.keep), merge: v.merge !== false };
 }
 

@@ -7,19 +7,16 @@
 //   lastCommits 每个应用上次提交的那段文字和时间，只在内存里、过 lastCommitTtlMs 就不用（读不到光标前文字时当上下文）
 //   lastLearn   最近一次提交的学习回执，给上屏后退格撤回学习用
 //
-// 不记上屏文字：上面两样只在内存里，连接断开就没了，也不写日志。
+// 不记上屏文字：上面两样只在内存里，连接断开就没了，也不写日志。粘贴进段里的内容连内存里也不留，上屏后只剩占位。
 
 import type { Core } from '../core.ts';
 import type { LearnReceipt } from '../learn/learner.ts';
-import type { Lang, SegmentResult } from '../segment/index.ts';
-
-import type { Config } from './config.ts';
-import type { ClientMessage, SegStartMsg, ServerMessage } from './protocol.ts';
-
-import { Segment, SegmentClosedError } from '../segment/index.ts';
-
-import { segmentOptions } from './config.ts';
-import { MAX_SEGMENTS, ProtocolError, resumeOf } from './protocol.ts';
+import { committedContext, Segment, SegmentClosedError, type Lang, type SegmentResult } from '../segment/index.ts';
+import { segmentOptions, type Config } from './config.ts';
+import {
+  MAX_SEGMENTS, ProtocolError, resumeOf,
+  type ClientMessage, type SegStartMsg, type ServerMessage,
+} from './protocol.ts';
 import { runQuery } from './query.ts';
 
 export interface SessionDeps {
@@ -107,12 +104,11 @@ export class Session {
         return this.result(msg.seq, msg.segId, this.seg(msg.seq, msg.segId).key(msg.key, msg.unseen));
       case 'seg.op': {
         const seg = this.seg(msg.seq, msg.segId);
-        const r =
-          msg.op === 'pick'
-            ? seg.op({ op: 'pick', index: msg.index! })
-            : seg.op({ op: msg.op } as Exclude<Parameters<Segment['op']>[0], { op: 'pick' }>, msg.unseen);
+        const r = msg.op === 'pick' ? seg.op({ op: 'pick', index: msg.index! }) : seg.op({ op: msg.op } as Exclude<Parameters<Segment['op']>[0], { op: 'pick' }>, msg.unseen);
         return this.result(msg.seq, msg.segId, r);
       }
+      case 'seg.paste':
+        return this.result(msg.seq, msg.segId, this.seg(msg.seq, msg.segId).paste(msg.text));
       case 'commit.undo': {
         // 只管这个连接最近一次提交的那段；segId 对不上（已经又提交了别的段）就不动
         if (this.lastLearn?.segId === msg.segId) core.undoLearn(this.lastLearn.receipt, msg.deleted);
@@ -138,12 +134,7 @@ export class Session {
       }
       case 'query': {
         const ctx = { core, lastLearn: this.lastLearn, segs: this.segs, app: this.app };
-        return {
-          type: 'query.result',
-          seq: msg.seq,
-          what: msg.what,
-          result: runQuery(ctx, msg.what, msg.arg ?? '', msg.seq),
-        };
+        return { type: 'query.result', seq: msg.seq, what: msg.what, result: runQuery(ctx, msg.what, msg.arg ?? '', msg.seq) };
       }
     }
   }
@@ -162,8 +153,7 @@ export class Session {
   private remember(app: string, name: string | undefined): void {
     const { store } = this.deps.core;
     const row = store.app(app);
-    if (!row || (name && name !== row.name))
-      store.putApp({ id: app, mode: 'last', last: null, ...row, ...(name ? { name } : {}) });
+    if (!row || (name && name !== row.name)) store.putApp({ id: app, mode: 'last', last: null, ...row, ...(name ? { name } : {}) });
   }
 
   /** 进入一个应用时的中英状态：按这个应用的设置；记住上次状态而又没记过时是英文（需求、架构 6.1）。 */
@@ -178,22 +168,18 @@ export class Session {
   private siteLang(site: string): Lang {
     const row = this.deps.core.store.site(site);
     if (!row) return 'en';
-    return row.mode === 'last' ? (row.last ?? 'en') : row.mode;
+    return row.mode === 'last' ? row.last ?? 'en' : row.mode;
   }
 
   private start(msg: SegStartMsg): ServerMessage {
     this.checkRoom(msg.segId, msg.seq);
     const config = this.deps.config();
-    const seg = new Segment(
-      this.deps.core.segmentDeps,
-      {
-        ...(msg.lang ? { lang: msg.lang } : {}),
-        context: this.contextFor(msg, config),
-        ...(msg.keys ? { keys: msg.keys } : {}),
-        ...(msg.text ? { text: msg.text } : {}),
-      },
-      segmentOptions(config),
-    );
+    const seg = new Segment(this.deps.core.segmentDeps, {
+      ...(msg.lang ? { lang: msg.lang } : {}),
+      context: this.contextFor(msg, config),
+      ...(msg.keys ? { keys: msg.keys } : {}),
+      ...(msg.text ? { text: msg.text } : {}),
+    }, segmentOptions(config));
     this.segs.set(msg.segId, seg);
     return { type: 'seg.state', seq: msg.seq, segId: msg.segId, state: seg.state() };
   }
@@ -238,7 +224,7 @@ export class Session {
         } catch (err) {
           console.error('[remote-ime] 学习出错，这一段照常上屏：', err instanceof Error ? err.stack : err);
         }
-        this.lastCommits.set(this.app, { text: r.text, at: this.now() });
+        this.lastCommits.set(this.app, { text: committedContext(r.units, autoSpace), at: this.now() });
         return { type: 'seg.committed', seq, segId, text: r.text };
       }
     }

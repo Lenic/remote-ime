@@ -1,14 +1,9 @@
 // 应用的设置：每个应用、每个网站进入时是中文还是英文，和哪些应用算终端。
 
 import { html, useState } from '../vendor/preact-htm.js';
-
 import { Choice, ListRow } from './fields.js';
 
-const MODES = [
-  ['last', '记住上次'],
-  ['zh', '中文'],
-  ['en', '英文'],
-];
+const MODES = [['last', '记住上次'], ['zh', '中文'], ['en', '英文']];
 
 /** 服务端给的列表整理成好显示的：按名字排，没设置过也没切换过的（进去就是英文）标成 untouched，收进折叠栏。 */
 export function arrange(apps) {
@@ -19,15 +14,11 @@ export function arrange(apps) {
 
 /** 名字下面的小字：bundle id 和上次的状态。 */
 function about({ id, name, mode, last }) {
-  return [name && id, mode === 'last' && last && `上次是${last === 'zh' ? '中文' : '英文'}`]
-    .filter(Boolean)
-    .join(' · ');
+  return [name && id, mode === 'last' && last && `上次是${last === 'zh' ? '中文' : '英文'}`].filter(Boolean).join(' · ');
 }
 
 /** 一个应用、一个网站的一行：三选一，和“删除”。 */
-const modeRow =
-  ({ saveMode, forget }) =>
-  (item) => html`
+const modeRow = ({ saveMode, forget }) => (item) => html`
   <${Choice}
     key=${item.id}
     label=${item.name ?? item.id}
@@ -54,15 +45,12 @@ export function AppsSection({ apps, ...actions }) {
       </p>
       ${!apps.length && html`<p>还没有记下应用。用 macOS 客户端切到一个应用，它就会出现在这里。</p>`}
       ${main.map(row)}
-      ${
-        rest.length > 0 &&
-        html`
+      ${rest.length > 0 && html`
         <details>
           <summary>没切换过的 ${rest.length} 个应用</summary>
           ${rest.map(row)}
         </details>
-      `
-      }
+      `}
     </section>
   `;
 }
@@ -79,24 +67,16 @@ export function SitesSection({ sites, forgetAll, ...actions }) {
       </p>
       ${!sites.length && html`<p>还没有记下网站。在浏览器里切换一次中英文，那个网站就会出现在这里。</p>`}
       ${sites.map(modeRow(actions))}
-      ${
-        sites.length > 1 &&
-        html`
+      ${sites.length > 1 && html`
         <p class="actions">
-          ${
-            asking
-              ? html`
-              <button onClick=${() => {
-                setAsking(false);
-                forgetAll();
-              }}>删掉全部 ${sites.length} 个</button>
+          ${asking
+            ? html`
+              <button onClick=${() => { setAsking(false); forgetAll(); }}>删掉全部 ${sites.length} 个</button>
               <button class="plain" onClick=${() => setAsking(false)}>不删了</button>
             `
-              : html`<button class="plain" onClick=${() => setAsking(true)}>全部删除…</button>`
-          }
+            : html`<button class="plain" onClick=${() => setAsking(true)}>全部删除…</button>`}
         </p>
-      `
-      }
+      `}
     </section>
   `;
 }
@@ -120,13 +100,11 @@ export function TerminalsSection({ apps, names, value, initial, onSave }) {
         在这些应用里，没上屏的字显示在输入法自己的悬浮条里，免得按键漏进命令行。加进来的应用整个都这样，
         比如加了 VS Code，写代码的地方也会用悬浮条。
       </p>
-      ${value.map(
-        (id) => html`
+      ${value.map((id) => html`
         <${ListRow} key=${id} label=${label(id)} hint=${nameOf(id) && id} value=${value} initial=${value} onSave=${onSave}>
           ${(save) => html`<button class="plain" onClick=${() => save(value.filter((v) => v !== id))}>移除</button>`}
         <//>
-      `,
-      )}
+      `)}
       <${ListRow}
         label="加一个终端"
         hint="从用过的应用里选。新终端先在里面切到 remote-ime 一次，再回到这里就有了"
