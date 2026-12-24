@@ -1,18 +1,15 @@
 // 学习测试用的小数据：一个小系统词库、内存里的 user.db、固定的时钟，和接好学习的段状态机。
 // 真数据的评测见 tools 的 `pnpm eval`。
 
-import type { LearnReceipt } from '../../src/learn/learner.ts';
-import type { SegmentDeps, SegmentResult, SegmentStart } from '../../src/segment/index.ts';
-
 import { join } from 'node:path';
 import { after } from 'node:test';
 
 import { SentenceDecoder } from '../../src/engine/decoder.ts';
 import { SysDict } from '../../src/engine/sysdict.ts';
-import { Learner } from '../../src/learn/learner.ts';
+import { Learner, type LearnReceipt } from '../../src/learn/learner.ts';
 import { UserLexicon } from '../../src/learn/lexicon.ts';
 import { UserStore } from '../../src/learn/store.ts';
-import { Segment } from '../../src/segment/index.ts';
+import { Segment, type SegmentDeps, type SegmentResult, type SegmentStart } from '../../src/segment/index.ts';
 import { TableGrammar, tempDir, writeSysDict } from '../engine/fixtures.ts';
 import { stateOf, type } from '../segment/fixtures.ts';
 
@@ -22,31 +19,14 @@ import { stateOf, type } from '../segment/fixtures.ts';
  */
 export const WORDS: [string, string, number][] = [
   ['wo', '我', 1000],
-  ['xi', '喜', 500],
-  ['xi', '西', 400],
-  ['xi', '系', 300],
-  ['huan', '欢', 300],
-  ['huan', '换', 200],
-  ['xi huan', '喜欢', 5000],
-  ['xi huan', '西环', 10],
-  ['xi huan', '喜换', 1],
-  ['ni', '你', 1000],
-  ['hao', '好', 1000],
-  ['ni hao', '你好', 3000],
-  ['zhang', '张', 100],
-  ['zhang', '章', 50],
-  ['san', '三', 100],
-  ['feng', '风', 500],
-  ['feng', '丰', 10],
-  ['zhang san', '张三', 1000],
-  ['zhang san feng', '张三风', 5000],
-  ['san feng', '三峰', 100],
-  ['tian', '天', 100],
-  ['qi', '气', 100],
-  ['qi', '起', 90],
-  ['tian qi', '天气', 2000],
-  ['luo', '罗', 100],
-  ['lo', '咯', 50],
+  ['xi', '喜', 500], ['xi', '西', 400], ['xi', '系', 300],
+  ['huan', '欢', 300], ['huan', '换', 200],
+  ['xi huan', '喜欢', 5000], ['xi huan', '西环', 10], ['xi huan', '喜换', 1],
+  ['ni', '你', 1000], ['hao', '好', 1000], ['ni hao', '你好', 3000],
+  ['zhang', '张', 100], ['zhang', '章', 50], ['san', '三', 100], ['feng', '风', 500], ['feng', '丰', 10],
+  ['zhang san', '张三', 1000], ['zhang san feng', '张三风', 5000], ['san feng', '三峰', 100],
+  ['tian', '天', 100], ['qi', '气', 100], ['qi', '起', 90], ['tian qi', '天气', 2000],
+  ['luo', '罗', 100], ['lo', '咯', 50],
   ['a', '啊', 100],
 ];
 
@@ -94,12 +74,7 @@ export function make(store = new UserStore(':memory:'), table: Record<string, nu
     deleteWord: (w) => learner.deleteWord(w),
   };
   const h: Harness = {
-    store,
-    lexicon,
-    learner,
-    clock,
-    deps,
-    grammar,
+    store, lexicon, learner, clock, deps, grammar,
     seg: (start = {}) => new Segment(deps, start),
     commit(keys, edit) {
       const seg = h.seg();

@@ -8,22 +8,16 @@
 //
 // 顺带确认整句准确率和 pnpm eval 一样：服务端的整条路径没有改变解码结果。
 
-import type { ServerMessage } from '../../server/src/net/index.ts';
-
-import type { Item } from './eval/annotate.ts';
-import type { Stats } from './eval/score.ts';
-
 import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { openCore } from '../../server/src/core.ts';
-import { ConfigStore, setPassword, startServer } from '../../server/src/net/index.ts';
-
+import { ConfigStore, setPassword, startServer, type ServerMessage } from '../../server/src/net/index.ts';
 import { defaultDataDir } from './data-dir.ts';
-import { loadEvalSet } from './eval/annotate.ts';
+import { loadEvalSet, type Item } from './eval/annotate.ts';
 import { CORPUS_FILE, EVAL_DIR } from './eval/corpus.ts';
-import { normalize, round, stats } from './eval/score.ts';
+import { normalize, round, stats, type Stats } from './eval/score.ts';
 import { fetchFiles } from './fetch.ts';
 
 const USAGE = '用法：pnpm bench [--data-dir <目录>] [--json <文件>]';
@@ -90,14 +84,7 @@ async function run(c: Client, items: readonly Item[]) {
     pick.push((await c.request({ type: 'seg.op', segId, op: 'pick', index: 1 })).ms);
     await c.request({ type: 'seg.op', segId, op: 'cancel' });
   }
-  return {
-    exact,
-    sentenceAccuracy: round((100 * exact) / items.length),
-    firstKeyMs: stats(firstKey),
-    secondKeyMs: stats(secondKey),
-    toStartMs: stats(toStart),
-    pickMs: stats(pick),
-  };
+  return { exact, sentenceAccuracy: round((100 * exact) / items.length), firstKeyMs: stats(firstKey), secondKeyMs: stats(secondKey), toStartMs: stats(toStart), pickMs: stats(pick) };
 }
 
 async function main(): Promise<void> {
@@ -131,23 +118,14 @@ async function main(): Promise<void> {
     const r = await run(c, items);
     const totalMs = performance.now() - t;
     const ms = (s: Stats) => `中位 ${s.median}，95% 分位 ${s.p95}，最大 ${s.max}`;
-    console.log(
-      `经过 WebSocket 打完 ${items.length} 句（第二遍），整句准确率 ${r.sentenceAccuracy}%（${r.exact} 句全对）`,
-    );
+    console.log(`经过 WebSocket 打完 ${items.length} 句（第二遍），整句准确率 ${r.sentenceAccuracy}%（${r.exact} 句全对）`);
     console.log(`每个音节第一个键，往返（毫秒）：${ms(r.firstKeyMs)}`);
     console.log(`每个音节第二个键，往返（毫秒）：${ms(r.secondKeyMs)}`);
     console.log(`光标到段首、出候选条，往返（毫秒）：${ms(r.toStartMs)}`);
     console.log(`选候选、锁定后重算，往返（毫秒）：${ms(r.pickMs)}`);
     console.log(`共 ${Math.round(totalMs)} 毫秒；Node ${process.version}`);
     if (values.json) {
-      await writeFile(
-        values.json,
-        JSON.stringify(
-          { node: process.version, sentences: items.length, ...r, totalMs: Math.round(totalMs) },
-          null,
-          1,
-        ) + '\n',
-      );
+      await writeFile(values.json, JSON.stringify({ node: process.version, sentences: items.length, ...r, totalMs: Math.round(totalMs) }, null, 1) + '\n');
       console.log(`完整结果：${values.json}`);
     }
   } finally {

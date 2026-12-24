@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { headerColumns, parseDictYaml, parseWeight } from '../src/dict-yaml.ts';
-import { isSyllable, normalizePinyin, stripTone } from '../src/pinyin.ts';
+import { entryPinyin, isSyllable, stripTone } from '../src/pinyin.ts';
 import { WANXIANG_FILES, ZH_TABLES, dictFile } from '../src/wanxiang.ts';
 
 test('去声调、ü 记 v、j/q/x/y 后的 ü 记 u', () => {
@@ -17,19 +17,27 @@ test('去声调、ü 记 v、j/q/x/y 后的 ü 记 u', () => {
 test('合法音节：有声母看韵母表，零声母只认固定的几个', () => {
   for (const s of ['a', 'ai', 'er', 'o', 'ou', 'zhuang', 'lv', 'lve', 'nve', 'jiong', 'lo', 'you', 'shi', 'ri'])
     assert.ok(isSyllable(s), s);
-  for (const s of ['', 'ng', 'n', 'm', 'hm', 'i', 'u', 'v', 'ia', 'k', 'zh', 'xyz', 'OK']) assert.ok(!isSyllable(s), s);
+  for (const s of ['', 'ng', 'n', 'm', 'hm', 'i', 'u', 'v', 'ia', 'k', 'zh', 'xyz', 'OK'])
+    assert.ok(!isSyllable(s), s);
 });
 
-test('拼音串转成无调音节列表，有不合法音节返回 null', () => {
-  assert.deepEqual(normalizePinyin('zhāng sān  fēng'), ['zhang', 'san', 'feng']);
-  assert.equal(normalizePinyin('kǎ lā o k'), null);
-  assert.equal(normalizePinyin(''), null);
+test('词条的拼音转成无调音节列表，有不合法音节或和字数对不上返回 null', () => {
+  assert.deepEqual(entryPinyin('张三丰', 'zhāng sān  fēng'), ['zhang', 'san', 'feng']);
+  assert.equal(entryPinyin('卡拉OK', 'kǎ lā o k'), null);
+  assert.equal(entryPinyin('张三丰', 'zhāng sān'), null);
+  assert.equal(entryPinyin('张', ''), null);
+});
+
+test('汉字读 n、ng 时记成 en，字母和别的叹词照旧跳过', () => {
+  for (const code of ['ǹ', 'ń', 'ň', 'n', 'ǹg', 'ńg', 'ňg', 'ng']) assert.deepEqual(entryPinyin('嗯', code), ['en'], code);
+  assert.deepEqual(entryPinyin('嗯嗯啊啊', 'ń ng ā a'), ['en', 'en', 'a', 'a']);
+  assert.equal(entryPinyin('N次', 'n cì'), null);
+  assert.equal(entryPinyin('呣', 'ḿ'), null);
+  assert.equal(entryPinyin('噷', 'hm'), null);
 });
 
 test('读 RIME 词表：跳过头、空行、注释，没写词频是 undefined', () => {
-  const rows = [
-    ...parseDictYaml('# c\n---\nname: x\n...\n\n# note\n张三\tzhāng sān\t12\n分三\tfēn sān\n人\trén\t3\t备注\r\n'),
-  ];
+  const rows = [...parseDictYaml('# c\n---\nname: x\n...\n\n# note\n张三\tzhāng sān\t12\n分三\tfēn sān\n人\trén\t3\t备注\r\n')];
   assert.deepEqual(rows, [
     { text: '张三', code: 'zhāng sān', weight: '12' },
     { text: '分三', code: 'fēn sān', weight: undefined },

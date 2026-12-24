@@ -6,12 +6,10 @@
 //
 // 关闭时先取消订阅，再 store.close()，close 会把最后一批改动写进库。
 
-import type { Retention } from './backup.ts';
-import type { UserStore } from './store.ts';
-
 import { auditTime, Observable, Subscription, timer } from 'rxjs';
 
-import { dailyBackup } from './backup.ts';
+import { dailyBackup, type Retention } from './backup.ts';
+import type { UserStore } from './store.ts';
 
 export interface PersistOptions {
   /** 备份目录，默认在数据目录下的 backups/ */
@@ -38,9 +36,7 @@ export function storeChanges(store: UserStore): Observable<void> {
 /** 开始自动写库和每日备份；返回的 Subscription 取消订阅即停止。 */
 export function startPersistence(store: UserStore, opts: PersistOptions): Subscription {
   const now = opts.now ?? (() => new Date());
-  const onError =
-    opts.onError ??
-    ((err, what) => console.error(`[remote-ime] ${what === 'flush' ? '写用户数据' : '备份用户数据'}出错：`, err));
+  const onError = opts.onError ?? ((err, what) => console.error(`[remote-ime] ${what === 'flush' ? '写用户数据' : '备份用户数据'}出错：`, err));
   const run = (what: 'flush' | 'backup', fn: () => void) => {
     try {
       fn();

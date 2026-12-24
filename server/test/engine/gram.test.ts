@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 
 import { encodeChars, Octagram, WANXIANG_GRAMMAR } from '../../src/engine/gram.ts';
-
 import { tempDir, writeGram } from './fixtures.ts';
 
 const { dir, cleanup } = tempDir();

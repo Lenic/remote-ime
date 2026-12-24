@@ -1,15 +1,11 @@
 // 一个连接鉴权之后的会话（server/src/net/session.ts）：seg.* 转成段状态机的调用、提交时学习、
 // 上屏后退格撤回学习、光标前上下文、每个应用的中英状态。不经过网络。
 
-import type { ClientMessage, ServerMessage } from '../../src/net/index.ts';
-import type { SegmentState } from '../../src/segment/index.ts';
-
 import assert from 'node:assert/strict';
 import { after, describe, test } from 'node:test';
 
-import { lastChars, Session } from '../../src/net/index.ts';
-import { MAX_PASTE_CHARS } from '../../src/segment/index.ts';
-
+import { lastChars, Session, type ClientMessage, type ServerMessage } from '../../src/net/index.ts';
+import { MAX_PASTE_CHARS, type SegmentState } from '../../src/segment/index.ts';
 import { openTestCore } from './fixtures.ts';
 
 const tc = openTestCore();
@@ -40,12 +36,7 @@ describe('会话', () => {
   test('开段、打字、移光标出候选、选候选、提交：每条请求回一条消息，seq 原样带回', () => {
     const send = driver(make());
     let r = send({ type: 'seg.start', segId: 'a', context: '' });
-    assert.deepEqual(r, {
-      type: 'seg.state',
-      seq: 1,
-      segId: 'a',
-      state: { units: [], cursor: 0, lang: 'zh', candidates: null, text: '' },
-    });
+    assert.deepEqual(r, { type: 'seg.state', seq: 1, segId: 'a', state: { units: [], cursor: 0, lang: 'zh', candidates: null, text: '' } });
     r = typeKeys(send, 'a', 'woxihr');
     assert.equal(stateOf(r).text, '我喜欢');
     assert.equal(r.type === 'seg.state' && r.seq, 7);
@@ -88,15 +79,10 @@ describe('会话', () => {
     const send = driver(make());
     const learned = () => {
       const r = send({ type: 'query', what: 'learned' });
-      return r.type === 'query.result'
-        ? (r.result as { changes: { text: string }[] }).changes.map((c) => c.text)
-        : null;
+      return r.type === 'query.result' ? (r.result as { changes: { text: string }[] }).changes.map((c) => c.text) : null;
     };
     send({ type: 'seg.start', segId: 'on', lang: 'en' });
-    assert.deepEqual(
-      stateOf(typeKeys(send, 'on', 'git')).candidates?.items.map((i) => i.text),
-      ['GitHub', 'GitLab', 'GitHub Actions'],
-    );
+    assert.deepEqual(stateOf(typeKeys(send, 'on', 'git')).candidates?.items.map((i) => i.text), ['GitHub', 'GitLab', 'GitHub Actions']);
     send({ type: 'seg.op', segId: 'on', op: 'commit' });
     assert.deepEqual(learned(), ['git']);
     tc.config.set({ englishCandidates: false });
@@ -205,22 +191,12 @@ describe('会话', () => {
 
   test('学习出错时照常上屏，不丢这一段', (t) => {
     const errors = t.mock.method(console, 'error', () => {});
-    const core = {
-      ...tc.core,
-      learn: () => {
-        throw new Error('坏了');
-      },
-    };
+    const core = { ...tc.core, learn: () => { throw new Error('坏了'); } };
     const s = new Session({ core, config: () => tc.config.get() });
     const send = driver(s);
     send({ type: 'seg.start', segId: 'a' });
     typeKeys(send, 'a', 'nihk');
-    assert.deepEqual(send({ type: 'seg.op', segId: 'a', op: 'commit' }), {
-      type: 'seg.committed',
-      seq: 6,
-      segId: 'a',
-      text: '你好',
-    });
+    assert.deepEqual(send({ type: 'seg.op', segId: 'a', op: 'commit' }), { type: 'seg.committed', seq: 6, segId: 'a', text: '你好' });
     assert.equal(send({ type: 'commit.undo', segId: 'a', deleted: 1 }).type, 'ack');
     assert.equal(errors.mock.callCount(), 1);
     assert.ok(!String(errors.mock.calls[0]!.arguments).includes('你好'), '日志里没有上屏文字');
@@ -234,10 +210,7 @@ describe('会话', () => {
     try {
       const send = driver(make());
       // 上下文只影响打分，这里看不出取了几个字；直接确认能开段、不报错
-      assert.equal(
-        stateOf(send({ type: 'seg.start', segId: 'c', context: '很长的一段光标前文字', keys: 'wo' })).text,
-        '我',
-      );
+      assert.equal(stateOf(send({ type: 'seg.start', segId: 'c', context: '很长的一段光标前文字', keys: 'wo' })).text, '我');
     } finally {
       tc.config.reset();
     }
@@ -250,8 +223,7 @@ describe('会话', () => {
     send({ type: 'seg.start', segId: 'p', context: '' });
     typeKeys(send, 'p', 'nihk');
     send({ type: 'seg.op', segId: 'p', op: 'commit' });
-    const ctx = (lastCommit?: number) =>
-      (s as unknown as { contextFor(m: unknown, c: unknown): string }).contextFor({ lastCommit }, tc.config.get());
+    const ctx = (lastCommit?: number) => (s as unknown as { contextFor(m: unknown, c: unknown): string }).contextFor({ lastCommit }, tc.config.get());
     assert.equal(ctx(2), '你好');
     assert.equal(ctx(1), '你');
     assert.equal(ctx(undefined), '');
@@ -266,18 +238,9 @@ describe('会话', () => {
 
   test('进入应用时的中英状态：第一次是英文，之后记住上次；设成默认中文或英文时照设置', () => {
     const send = driver(make());
-    assert.deepEqual(send({ type: 'app.focus', app: 'com.example.Chat' }), {
-      type: 'app.lang',
-      seq: 1,
-      app: 'com.example.Chat',
-      lang: 'en',
-    });
+    assert.deepEqual(send({ type: 'app.focus', app: 'com.example.Chat' }), { type: 'app.lang', seq: 1, app: 'com.example.Chat', lang: 'en' });
     assert.deepEqual(send({ type: 'app.lang', app: 'com.example.Chat', lang: 'zh' }), { type: 'ack', seq: 2 });
-    assert.equal(
-      send({ type: 'app.focus', app: 'com.example.Chat' }).type === 'app.lang' &&
-        (send({ type: 'app.focus', app: 'com.example.Chat' }) as { lang: string }).lang,
-      'zh',
-    );
+    assert.equal(send({ type: 'app.focus', app: 'com.example.Chat' }).type === 'app.lang' && (send({ type: 'app.focus', app: 'com.example.Chat' }) as { lang: string }).lang, 'zh');
     tc.core.store.putApp({ id: 'com.example.Term', mode: 'en', last: 'zh' });
     assert.equal((send({ type: 'app.focus', app: 'com.example.Term' }) as { lang: string }).lang, 'en');
     tc.core.store.putApp({ id: 'com.example.Term', mode: 'zh', last: 'en' });
@@ -304,13 +267,7 @@ describe('会话', () => {
     const { store } = tc.core;
     store.putApp({ id: 'b1', mode: 'last', last: 'zh' }); // 以前按应用记的
     const enter = (app: string, site: string) => (send({ type: 'app.focus', app, site }) as { lang: string }).lang;
-    assert.deepEqual(send({ type: 'app.focus', app: 'b1', site: 'zhihu.com' }), {
-      type: 'app.lang',
-      seq: 1,
-      app: 'b1',
-      site: 'zhihu.com',
-      lang: 'en',
-    });
+    assert.deepEqual(send({ type: 'app.focus', app: 'b1', site: 'zhihu.com' }), { type: 'app.lang', seq: 1, app: 'b1', site: 'zhihu.com', lang: 'en' });
     assert.deepEqual(store.sites(), [], '只是去过，不记');
     assert.equal(send({ type: 'app.lang', app: 'b1', site: 'zhihu.com', lang: 'zh' }).type, 'ack');
     assert.equal(enter('b1', 'zhihu.com'), 'zh');
@@ -334,32 +291,15 @@ describe('会话', () => {
 
     const send2 = driver(make()); // 像是重连后的新连接
     assert.equal(send2({ type: 'seg.key', segId: 'r', key: 'w' }).type === 'error', true);
-    const r = stateOf(
-      send2({ type: 'seg.resume', segId: 'r', lang: locked.lang, cursor: locked.cursor, units: locked.units }),
-    );
-    assert.deepEqual(
-      r.units.map((u) => [u.text, u.lockId]),
-      locked.units.map((u) => [u.text, u.lockId]),
-    );
+    const r = stateOf(send2({ type: 'seg.resume', segId: 'r', lang: locked.lang, cursor: locked.cursor, units: locked.units }));
+    assert.deepEqual(r.units.map((u) => [u.text, u.lockId]), locked.units.map((u) => [u.text, u.lockId]));
     assert.equal(r.cursor, locked.cursor);
     // 接着编辑：C-g 解除锁定
     assert.equal(stateOf(send2({ type: 'seg.op', segId: 'r', op: 'undoLock' })).units[0]?.lockId, undefined);
 
-    const bad = send2({
-      type: 'seg.resume',
-      segId: 'x',
-      lang: 'zh',
-      cursor: 9,
-      units: [{ kind: 'hanzi', text: '我', keys: 'wo' }],
-    });
+    const bad = send2({ type: 'seg.resume', segId: 'x', lang: 'zh', cursor: 9, units: [{ kind: 'hanzi', text: '我', keys: 'wo' }] });
     assert.equal(bad.type === 'error' && bad.code, 'bad_resume');
-    const bad2 = send2({
-      type: 'seg.resume',
-      segId: 'x',
-      lang: 'zh',
-      cursor: 0,
-      units: [{ kind: 'hanzi', text: '我' }],
-    });
+    const bad2 = send2({ type: 'seg.resume', segId: 'x', lang: 'zh', cursor: 0, units: [{ kind: 'hanzi', text: '我' }] });
     assert.equal(bad2.type === 'error' && bad2.code, 'bad_resume');
   });
 
@@ -412,8 +352,7 @@ describe('会话', () => {
     assert.ok(JSON.stringify(segs).includes('〔粘贴 7 字〕'));
     const r = send({ type: 'seg.op', segId: 'p', op: 'commit' });
     assert.equal(r.type === 'seg.committed' && r.text, '你 hunter2 好');
-    const ctx = (lastCommit: number) =>
-      (s as unknown as { contextFor(m: unknown, c: unknown): string }).contextFor({ lastCommit }, tc.config.get());
+    const ctx = (lastCommit: number) => (s as unknown as { contextFor(m: unknown, c: unknown): string }).contextFor({ lastCommit }, tc.config.get());
     assert.equal(ctx(11), `你 ${'\ufffc'.repeat(7)} 好`);
     assert.equal(ctx(9), `你 ${'\ufffc'.repeat(7)}`);
     const { lastLearn } = s as unknown as { lastLearn: unknown };
@@ -433,10 +372,7 @@ describe('会话', () => {
     send({ type: 'seg.start', segId: 'a', context: '' });
     typeKeys(send, 'a', 'nihkwo');
     const segs = q('segs') as unknown as { segId: string; state: SegmentState }[];
-    assert.deepEqual(
-      segs.map((x) => [x.segId, x.state.text]),
-      [['a', '你好我']],
-    );
+    assert.deepEqual(segs.map((x) => [x.segId, x.state.text]), [['a', '你好我']]);
     send({ type: 'seg.op', segId: 'a', op: 'commit' });
     // 双拼编码：读音、最后的候选（叠了用户词库）、系统词库、学到的词
     const w = q('word', 'nihk');
@@ -454,10 +390,7 @@ describe('会话', () => {
     assert.ok((after.version as number) > (before.version as number));
     // 应用
     send({ type: 'app.focus', app: 'com.example.q' });
-    assert.deepEqual(q('app', 'com.example.q'), {
-      current: 'com.example.q',
-      row: { id: 'com.example.q', mode: 'last', last: null },
-    });
+    assert.deepEqual(q('app', 'com.example.q'), { current: 'com.example.q', row: { id: 'com.example.q', mode: 'last', last: null } });
     assert.ok((q('app').rows as { id: string }[]).some((r) => r.id === 'com.example.q'));
     // 没给参数的 word 是 bad_message
     const bad = send({ type: 'query', what: 'word' });

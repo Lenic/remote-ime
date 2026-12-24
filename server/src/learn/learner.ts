@@ -15,14 +15,10 @@
 // 全部是普通的同步函数。
 
 import type { SysDict } from '../engine/sysdict.ts';
-import type { DeletedWord, Unit } from '../segment/index.ts';
-
-import type { UserStore } from './store.ts';
-
-import { committedText } from '../segment/index.ts';
-
+import { committedText, type DeletedWord, type Unit } from '../segment/index.ts';
 import { EN_PINYIN, EnglishLexicon, englishWordIn } from './english.ts';
 import { unixNow } from './lexicon.ts';
+import type { UserStore } from './store.ts';
 
 /** 新词的字数范围（已定，architecture 第 5 节）。 */
 export const MIN_NEW_WORD_CHARS = 2;
@@ -117,7 +113,7 @@ export function analyze(units: readonly Unit[]): Analysis {
     const n = b - a;
     if (n >= MIN_NEW_WORD_CHARS && n <= MAX_NEW_WORD_CHARS && hasEdit(a, b)) newWords.push(wordOf(units, a, b));
   };
-  for (let i = 0; i < units.length;) {
+  for (let i = 0; i < units.length; ) {
     if (!isHanzi(units[i]!)) {
       i++;
       continue;
@@ -126,7 +122,7 @@ export function analyze(units: readonly Unit[]): Analysis {
     while (j < units.length && isHanzi(units[j]!)) j++;
     // 这一串里的词：以分隔符为界
     const words: LearnWord[] = [];
-    for (let a = i; a < j;) {
+    for (let a = i; a < j; ) {
       let b = a + 1;
       while (b < j && !units[b]!.sep) b++;
       words.push(wordOf(units, a, b));
@@ -135,7 +131,7 @@ export function analyze(units: readonly Unit[]): Analysis {
     runs.push(words);
     // 这一串里的锁定词
     const groups: [number, number][] = [];
-    for (let a = i; a < j;) {
+    for (let a = i; a < j; ) {
       const id = units[a]!.lockId;
       if (id === undefined) {
         a++;
@@ -146,7 +142,7 @@ export function analyze(units: readonly Unit[]): Analysis {
       groups.push([a, b]);
       a = b;
     }
-    for (let g = 0; g < groups.length;) {
+    for (let g = 0; g < groups.length; ) {
       const [a, b] = groups[g]!;
       if (b - a >= 2) {
         consider(a, b);
@@ -185,15 +181,7 @@ export class Learner {
     const { text, ends } = committedText(units, autoSpace);
     // 回执要留到下一次提交：粘贴的内容不学，也不留着
     const kept = units.map((u): Unit => (u.kind === 'paste' ? { kind: 'paste', text: '' } : { ...u }));
-    const receipt: LearnReceipt = {
-      units: kept,
-      ends,
-      length: Array.from(text).length,
-      english,
-      changes: [],
-      deleted: 0,
-      generation: this.store.generation,
-    };
+    const receipt: LearnReceipt = { units: kept, ends, length: Array.from(text).length, english, changes: [], deleted: 0, generation: this.store.generation };
     receipt.changes = this.apply(receipt.units, english);
     return receipt;
   }

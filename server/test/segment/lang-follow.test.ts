@@ -1,13 +1,10 @@
 // 段里的中英文跟着光标走（docs/requirements.md 第 8 节、docs/architecture.md 2.3，2026-12-22）：
 // 移动光标或删除后按光标左边的字重新判断；看得见候选时数字和空格就是选候选，看不见就是打字。
 
-import type { Lang, SegmentOp, SegmentResult, SegmentState } from '../../src/segment/index.ts';
-
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { Segment } from '../../src/segment/index.ts';
-
+import { Segment, type Lang, type SegmentOp, type SegmentResult, type SegmentState } from '../../src/segment/index.ts';
 import { cands, make, stateOf, type, view } from './fixtures.ts';
 
 const lang = (seg: Segment): Lang => seg.state().lang;
@@ -74,14 +71,7 @@ describe('移动或删除以后看光标左边', () => {
   });
 
   test('数字跳过去看前面；3.14、10:30 里的点和冒号算数字的一部分', () => {
-    for (const [s, want] of [
-      ['wo3', 'zh'],
-      ['wo3.14', 'zh'],
-      ['wo10:30', 'zh'],
-      ['wo ok3', 'en'],
-      ['wo 24', 'en'],
-      ['wo^v2.', 'en'],
-    ] as const) {
+    for (const [s, want] of [['wo3', 'zh'], ['wo3.14', 'zh'], ['wo10:30', 'zh'], ['wo ok3', 'en'], ['wo 24', 'en'], ['wo^v2.', 'en']] as const) {
       const g = seg(s);
       op(g, 'left', 'end');
       assert.equal(lang(g), want, s);
@@ -94,16 +84,7 @@ describe('移动或删除以后看光标左边', () => {
   });
 
   test('中文里也用半角的符号和数字一样跳过：5%、3-5 后面还是中文，c++ 后面还是英文', () => {
-    for (const [s, want] of [
-      ['wo5%', 'zh'],
-      ['wo3-5', 'zh'],
-      ['wo-', 'zh'],
-      ['wo^c++', 'en'],
-      ['wo ok-', 'en'],
-      ['wo -', 'en'],
-      ['wo^a/b/', 'en'],
-      ['wo^x_', 'en'],
-    ] as const) {
+    for (const [s, want] of [['wo5%', 'zh'], ['wo3-5', 'zh'], ['wo-', 'zh'], ['wo^c++', 'en'], ['wo ok-', 'en'], ['wo -', 'en'], ['wo^a/b/', 'en'], ['wo^x_', 'en']] as const) {
       const g = seg(s);
       op(g, 'left', 'end');
       assert.equal(lang(g), want, s);
@@ -311,10 +292,7 @@ test('随机按键：规则处处成立', () => {
         const bar = before.candidates;
         if (bar?.highlight === -1 && /[1-3]/.test(ch) && Number(ch) <= bar.items.length) {
           // 段尾边打边出的：选了往后猜的词，段会变长
-          assert.ok(
-            !r.state.units.some((u) => u.text === ch && !before.units.some((b) => b.text === ch)),
-            '数字没有打进段里',
-          );
+          assert.ok(!r.state.units.some((u) => u.text === ch && !before.units.some((b) => b.text === ch)), '数字没有打进段里');
           assert.equal(r.state.cursor, r.state.units.length);
           assert.equal(r.state.lang, 'zh');
           picked++;

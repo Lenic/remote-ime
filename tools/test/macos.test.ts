@@ -22,11 +22,7 @@ const hasSwift = isMac && !spawnSync('swift', ['--version']).error;
 if (required && !hasSwift) throw new Error('找不到 swift（要在 macOS 上装 Xcode 或命令行工具）');
 
 /** 异步跑一个命令（服务端在这个进程里，不能用 spawnSync 卡住它），返回退出码和全部输出。 */
-function run(
-  cmd: string,
-  args: string[],
-  env: Record<string, string> = {},
-): Promise<{ code: number | null; output: string }> {
+function run(cmd: string, args: string[], env: Record<string, string> = {}): Promise<{ code: number | null; output: string }> {
   return new Promise((resolve) => {
     const p = spawn(cmd, args, { cwd: pkgDir, env: { ...process.env, ...env } });
     let output = '';
@@ -63,27 +59,19 @@ describe('macOS 客户端', { skip: hasSwift ? false : isMac ? '找不到 swift'
   });
 
   // 只在 CI 上：要先跑过 build.sh，跑的时候屏幕上会闪候选条
-  test(
-    '--bar-test：每种样子都量得出数字',
-    { skip: process.env.CI === 'true' ? false : '只在 CI 上跑', timeout: 3 * 60_000 },
-    async () => {
-      const tc = openTestCore();
-      const server = await startServer({ core: tc.core, config: tc.config, port: 0, log: () => {} });
-      try {
-        // 命令行里的 -serverURL 只管这一次，不写进偏好设置
-        const { code, output } = await run(join(pkgDir, 'build/RemoteIme.app/Contents/MacOS/RemoteIme'), [
-          '-serverURL',
-          `ws://127.0.0.1:${server.port}`,
-          '--bar-test',
-        ]);
-        console.log(output);
-        assert.equal(code, 0, output);
-        assert.match(output, /^macOS \| \d+ \| \d+ \| [\d.]+% \| [\d.]+% \| /m);
-        assert.match(output, /^液态玻璃 \| (\d+ \| |这里用不了玻璃)/m);
-      } finally {
-        await server.close();
-        tc.close();
-      }
-    },
-  );
+  test('--bar-test：每种样子都量得出数字', { skip: process.env.CI === 'true' ? false : '只在 CI 上跑', timeout: 3 * 60_000 }, async () => {
+    const tc = openTestCore();
+    const server = await startServer({ core: tc.core, config: tc.config, port: 0, log: () => {} });
+    try {
+      // 命令行里的 -serverURL 只管这一次，不写进偏好设置
+      const { code, output } = await run(join(pkgDir, 'build/RemoteIme.app/Contents/MacOS/RemoteIme'), ['-serverURL', `ws://127.0.0.1:${server.port}`, '--bar-test']);
+      console.log(output);
+      assert.equal(code, 0, output);
+      assert.match(output, /^macOS \| \d+ \| \d+ \| [\d.]+% \| [\d.]+% \| /m);
+      assert.match(output, /^液态玻璃 \| (\d+ \| |这里用不了玻璃)/m);
+    } finally {
+      await server.close();
+      tc.close();
+    }
+  });
 });

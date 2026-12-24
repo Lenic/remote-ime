@@ -2,7 +2,6 @@
 // 词可能有几万个，搜索、排序、分页都由服务端做，这里一次只拿一页。
 
 import { html, useEffect, useState } from '../vendor/preact-htm.js';
-
 import * as api from './api.js';
 
 const PAGE_SIZE = 20;
@@ -79,9 +78,7 @@ export function WordsSection({ stamp, checkExpired }) {
       },
       (err) => stale || fail(err),
     );
-    return () => {
-      stale = true;
-    };
+    return () => { stale = true; };
   }, [view, changes, stamp]);
 
   const kind = KINDS[view.kind];
@@ -116,11 +113,9 @@ export function WordsSection({ stamp, checkExpired }) {
       <h2>用户词库</h2>
       <div class="bar">
         <div class="choice">
-          ${Object.entries(KINDS).map(
-            ([k, { label }]) => html`
+          ${Object.entries(KINDS).map(([k, { label }]) => html`
             <button key=${k} aria-pressed=${k === view.kind} onClick=${() => go({ kind: k })}>${label} ${data?.counts[k]}</button>
-          `,
-          )}
+          `)}
         </div>
         <input
           type="search"
@@ -136,9 +131,7 @@ export function WordsSection({ stamp, checkExpired }) {
       <p class="hint">${kind.about}${view.kind !== 'hidden' && '含这个词的搭配也一起忘掉。'}</p>
       ${error && html`<p class="error" role="alert">${error}</p>`}
       ${data && !total && html`<p>${view.q ? '没有搜到。' : '这里还没有词。'}</p>`}
-      ${
-        total > 0 &&
-        html`
+      ${total > 0 && html`
         <div class="bar">
           <label class="check">
             <input
@@ -148,19 +141,15 @@ export function WordsSection({ stamp, checkExpired }) {
             />
             选中这一页
           </label>
-          ${
-            view.kind !== 'hidden' &&
-            html`
+          ${view.kind !== 'hidden' && html`
             <select aria-label="排序" value=${view.sort} onChange=${(e) => go({ sort: e.currentTarget.value })}>
               <option value="last">最近用的在前</option>
               <option value="count">次数多的在前</option>
             </select>
-          `
-          }
+          `}
         </div>
         <ul class="words">
-          ${words.map(
-            (w) => html`
+          ${words.map((w) => html`
             <li key=${keyOf(w)}>
               <label class="check">
                 <input type="checkbox" checked=${picked.has(keyOf(w))} onChange=${() => flip(w)} />
@@ -169,32 +158,24 @@ export function WordsSection({ stamp, checkExpired }) {
                 ${w.count !== undefined && html`<span class="hint when">${w.count} 次 · ${dateOf(w.last)}</span>`}
               </label>
             </li>
-          `,
-          )}
+          `)}
         </ul>
-      `
-      }
-      ${
-        (total > 0 || note) &&
-        html`
+      `}
+      ${(total > 0 || note) && html`
         <div class="bar">
           <span>
             <button disabled=${!chosen.length || busy} onClick=${removeChosen}>${kind.act}选中的 ${chosen.length} 个</button>
             ${' '}<span class="saved" role="status">${note}</span>
           </span>
-          ${
-            pages > 1 &&
-            html`
+          ${pages > 1 && html`
             <span class="pages">
               <button class="plain" disabled=${view.page === 0} onClick=${() => go({ page: view.page - 1 })}>上一页</button>
               ${' '}${view.page + 1} / ${pages}${' '}
               <button class="plain" disabled=${view.page + 1 >= pages} onClick=${() => go({ page: view.page + 1 })}>下一页</button>
             </span>
-          `
-          }
+          `}
         </div>
-      `
-      }
+      `}
     </section>
   `;
 }

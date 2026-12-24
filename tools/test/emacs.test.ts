@@ -25,15 +25,14 @@ const EMACS = process.env.EMACS ?? 'emacs';
 const required = process.env.REMOTE_IME_EMACS_E2E === '1';
 const clientDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'clients', 'emacs');
 // -Q 不读 Debian/Ubuntu 的 site-start，系统包装的 elpa-* 不在 package-directory-list 里，自己加上
-const INIT =
-  '(progn (require (quote package))' +
-  ' (dolist (d (list "/usr/share/emacs/site-lisp/elpa" "/usr/share/emacs/site-lisp/elpa-src"))' +
-  ' (when (file-directory-p d) (add-to-list (quote package-directory-list) d)))' +
-  ' (package-initialize))';
+const INIT = '(progn (require (quote package))'
+  + ' (dolist (d (list "/usr/share/emacs/site-lisp/elpa" "/usr/share/emacs/site-lisp/elpa-src"))'
+  + ' (when (file-directory-p d) (add-to-list (quote package-directory-list) d)))'
+  + ' (package-initialize))';
 
 const hasEmacs = !spawnSync(EMACS, ['--version']).error;
-const hasWebsocket =
-  hasEmacs && spawnSync(EMACS, ['-Q', '--batch', '--eval', `(progn ${INIT} (require (quote websocket)))`]).status === 0;
+const hasWebsocket = hasEmacs
+  && spawnSync(EMACS, ['-Q', '--batch', '--eval', `(progn ${INIT} (require (quote websocket)))`]).status === 0;
 if (required && !hasEmacs) throw new Error(`找不到 ${EMACS}`);
 if (required && !hasWebsocket) throw new Error('Emacs 找不到 websocket 包');
 
@@ -55,13 +54,7 @@ describe('Emacs 客户端', { skip: hasEmacs ? false : `找不到 ${EMACS}` }, (
     try {
       cpSync(join(clientDir, 'ime.el'), join(dir, 'ime.el'));
       const { code, output } = await runEmacs([
-        '--eval',
-        INIT,
-        '--eval',
-        '(setq byte-compile-error-on-warn t)',
-        '-f',
-        'batch-byte-compile',
-        join(dir, 'ime.el'),
+        '--eval', INIT, '--eval', '(setq byte-compile-error-on-warn t)', '-f', 'batch-byte-compile', join(dir, 'ime.el'),
       ]);
       assert.equal(code, 0, output);
     } finally {
@@ -71,99 +64,57 @@ describe('Emacs 客户端', { skip: hasEmacs ? false : `找不到 ${EMACS}` }, (
 
   test('ERT 单元测试（假连接）', async () => {
     const { code, output } = await runEmacs([
-      '-L',
-      clientDir,
-      '-l',
-      join(clientDir, 'test', 'ime-test.el'),
-      '-f',
-      'ert-run-tests-batch-and-exit',
+      '-L', clientDir, '-l', join(clientDir, 'test', 'ime-test.el'), '-f', 'ert-run-tests-batch-and-exit',
     ]);
     assert.equal(code, 0, output);
     assert.match(output, /Ran \d+ tests, \d+ results as expected, 0 unexpected/, output);
   });
 
-  test(
-    '连真的服务端：打字上屏、连着打两段、候选、中英文和 M-j、英文候选、连按两次 C-g、断线重连接着编辑、断线时回车上屏',
-    { skip: hasWebsocket ? false : '找不到 websocket 包' },
-    async () => {
-      const tc = openTestCore();
-      const server = await startServer({ core: tc.core, config: tc.config, port: 0, log: () => {} });
-      try {
-        const { code, output } = await runEmacs(
-          [
-            '--eval',
-            INIT,
-            '-L',
-            clientDir,
-            '-l',
-            join(clientDir, 'test', 'ime-e2e-test.el'),
-            '-f',
-            'ert-run-tests-batch-and-exit',
-          ],
-          { REMOTE_IME_TEST_URL: `ws://127.0.0.1:${server.port}`, REMOTE_IME_TEST_PASSWORD: PASSWORD },
-        );
-        assert.equal(code, 0, output);
-        assert.match(output, /Ran 12 tests, 12 results as expected, 0 unexpected/, output);
-      } finally {
-        await server.close();
-        tc.close();
-      }
-    },
-  );
+  test('连真的服务端：打字上屏、连着打两段、候选、中英文和 M-j、英文候选、连按两次 C-g、断线重连接着编辑、断线时回车上屏', { skip: hasWebsocket ? false : '找不到 websocket 包' }, async () => {
+    const tc = openTestCore();
+    const server = await startServer({ core: tc.core, config: tc.config, port: 0, log: () => {} });
+    try {
+      const { code, output } = await runEmacs(
+        ['--eval', INIT, '-L', clientDir, '-l', join(clientDir, 'test', 'ime-e2e-test.el'), '-f', 'ert-run-tests-batch-and-exit'],
+        { REMOTE_IME_TEST_URL: `ws://127.0.0.1:${server.port}`, REMOTE_IME_TEST_PASSWORD: PASSWORD },
+      );
+      assert.equal(code, 0, output);
+      assert.match(output, /Ran 12 tests, 12 results as expected, 0 unexpected/, output);
+    } finally {
+      await server.close();
+      tc.close();
+    }
+  });
 
   const ttySkip = !hasWebsocket ? '找不到 websocket 包' : process.platform !== 'linux' ? '只在 Linux 上跑' : false;
-  test(
-    '终端里（emacs -nw 加 xterm-mouse-mode）：有段时点鼠标先上屏再移光标，拖选，滚轮照常滚；在 swiper 的搜索框里打中文',
-    { skip: ttySkip },
-    async () => {
-      const tc = openTestCore();
-      const server = await startServer({ core: tc.core, config: tc.config, port: 0, log: () => {} });
-      const dir = mkdtempSync(join(tmpdir(), 'remote-ime-tty-'));
-      const out = join(dir, 'result.txt');
-      try {
-        const args = [
-          EMACS,
-          '-Q',
-          '-nw',
-          '--eval',
-          INIT,
-          '-L',
-          clientDir,
-          '-L',
-          join(clientDir, 'test'),
-          '-l',
-          'ime-tty-test',
-          '--eval',
-          '(run-with-timer 0.2 nil (function ime-tty-run))',
-        ];
-        const quoted = args.map((a) => `'${a.replaceAll("'", `'\\''`)}'`).join(' ');
-        const p = spawn('script', ['-qec', `stty rows 24 cols 80; exec ${quoted}`, '/dev/null'], {
-          env: {
-            ...process.env,
-            TERM: 'linux',
-            LC_ALL: 'C.UTF-8',
-            SHELL: '/bin/sh',
-            REMOTE_IME_TEST_URL: `ws://127.0.0.1:${server.port}`,
-            REMOTE_IME_TEST_PASSWORD: PASSWORD,
-            REMOTE_IME_TEST_OUT: out,
-          },
-          stdio: ['pipe', 'pipe', 'inherit'],
-        });
-        let screen = '';
-        p.stdout.on('data', (d) => (screen += d));
-        const timer = setTimeout(() => p.kill('SIGKILL'), 40_000);
-        const code = await new Promise((resolve) => p.on('close', resolve));
-        clearTimeout(timer);
-        const result = existsSync(out)
-          ? readFileSync(out, 'utf8')
-          : `没有结果，屏幕最后的内容：${JSON.stringify(screen.slice(-3000))}`;
-        assert.match(result, /Ran 5 tests, 0 unexpected/, result);
-        assert.equal(code, 0, result);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-        await server.close();
-        tc.close();
-      }
-    },
-  );
+  test('终端里（emacs -nw 加 xterm-mouse-mode）：有段时点鼠标先上屏再移光标，拖选，滚轮照常滚；在 swiper 的搜索框里打中文', { skip: ttySkip }, async () => {
+    const tc = openTestCore();
+    const server = await startServer({ core: tc.core, config: tc.config, port: 0, log: () => {} });
+    const dir = mkdtempSync(join(tmpdir(), 'remote-ime-tty-'));
+    const out = join(dir, 'result.txt');
+    try {
+      const args = [EMACS, '-Q', '-nw', '--eval', INIT, '-L', clientDir, '-L', join(clientDir, 'test'),
+        '-l', 'ime-tty-test', '--eval', '(run-with-timer 0.2 nil (function ime-tty-run))'];
+      const quoted = args.map((a) => `'${a.replaceAll("'", `'\\''`)}'`).join(' ');
+      const p = spawn('script', ['-qec', `stty rows 24 cols 80; exec ${quoted}`, '/dev/null'], {
+        env: {
+          ...process.env, TERM: 'linux', LC_ALL: 'C.UTF-8', SHELL: '/bin/sh',
+          REMOTE_IME_TEST_URL: `ws://127.0.0.1:${server.port}`, REMOTE_IME_TEST_PASSWORD: PASSWORD, REMOTE_IME_TEST_OUT: out,
+        },
+        stdio: ['pipe', 'pipe', 'inherit'],
+      });
+      let screen = '';
+      p.stdout.on('data', (d) => (screen += d));
+      const timer = setTimeout(() => p.kill('SIGKILL'), 40_000);
+      const code = await new Promise((resolve) => p.on('close', resolve));
+      clearTimeout(timer);
+      const result = existsSync(out) ? readFileSync(out, 'utf8') : `没有结果，屏幕最后的内容：${JSON.stringify(screen.slice(-3000))}`;
+      assert.match(result, /Ran 5 tests, 0 unexpected/, result);
+      assert.equal(code, 0, result);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await server.close();
+      tc.close();
+    }
+  });
 });

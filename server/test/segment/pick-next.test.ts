@@ -1,10 +1,9 @@
 // Tab 选高亮的下一个候选（docs/requirements.md 5.3）：三种候选条都一样，翻页的边界，还没显示时不起作用。
 
-import type { Segment, SegmentOpName } from '../../src/segment/index.ts';
-
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
+import type { Segment, SegmentOpName } from '../../src/segment/index.ts';
 import { cands, make, stateOf, type, view } from './fixtures.ts';
 
 type Start = Parameters<typeof make>[0];

@@ -10,22 +10,16 @@
 //
 // 评测语料第一次跑时下载到数据目录的 eval/ 下并校验 SHA-256。
 
-import type { Candidate, Engine, SentenceDecoder } from '../../server/src/engine/index.ts';
-
-import type { Item } from './eval/annotate.ts';
-import type { Stats } from './eval/score.ts';
-
-import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 
-import { openEngine, paginate } from '../../server/src/engine/index.ts';
+import { openEngine, paginate, type Candidate, type Engine, type SentenceDecoder } from '../../server/src/engine/index.ts';
 import { UserLexicon, UserStore } from '../../server/src/learn/index.ts';
-
 import { defaultDataDir } from './data-dir.ts';
-import { loadEvalSet } from './eval/annotate.ts';
+import { loadEvalSet, type Item } from './eval/annotate.ts';
 import { CORPUS_FILE, EVAL_DIR } from './eval/corpus.ts';
-import { levenshtein, normalize, pct, round, stats } from './eval/score.ts';
+import { levenshtein, normalize, pct, round, stats, type Stats } from './eval/score.ts';
 import { fetchFiles } from './fetch.ts';
 
 const USAGE = `用法：pnpm eval [--data-dir <目录>] [--gram fd|buffer] [--cache-bytes <字节>] [--beam <n>]
@@ -209,13 +203,7 @@ async function main(): Promise<void> {
   engine.close();
   userStore.close();
 
-  const config = {
-    gram: values.gram,
-    cacheBytes: values['cache-bytes'] ?? null,
-    beam: values.beam ?? null,
-    wholeWord: values['whole-word'],
-    context: values.context,
-  };
+  const config = { gram: values.gram, cacheBytes: values['cache-bytes'] ?? null, beam: values.beam ?? null, wholeWord: values['whole-word'], context: values.context };
   const result = {
     node: process.version,
     config,
@@ -229,27 +217,19 @@ async function main(): Promise<void> {
     rssMB: { beforeLoad: rssBefore, afterLoad: rssLoaded, afterTyping: rssAfterTyping, afterEdit: rssAfterEdit },
   };
 
-  console.log(
-    `评测句 ${sentences} 句，注音失败 ${unencodable} 句，评测 ${items.length} 句（${JSON.stringify(config)}）`,
-  );
+  console.log(`评测句 ${sentences} 句，注音失败 ${unencodable} 句，评测 ${items.length} 句（${JSON.stringify(config)}）`);
   console.log(`整句准确率 ${acc.sentenceAccuracy}%（${acc.exact} 句全对），逐字 ${acc.charAccuracy}%`);
   const ms = (s: Stats) => `中位 ${s.median}，95% 分位 ${s.p95}，最大 ${s.max}`;
   console.log(`段尾打字，每个音节第二个键（毫秒）：${ms(acc.perPairKeyMs)}`);
   if (edit) {
-    console.log(
-      `光标左移出候选条（毫秒）：${ms(edit.candidatesOnCursorMoveMs)}；最坏 ${edit.worstCandidateCase.syllables} 个音节、光标在第 ${edit.worstCandidateCase.cursor} 个前`,
-    );
+    console.log(`光标左移出候选条（毫秒）：${ms(edit.candidatesOnCursorMoveMs)}；最坏 ${edit.worstCandidateCase.syllables} 个音节、光标在第 ${edit.worstCandidateCase.cursor} 个前`);
     console.log(`段中间锁定后重算（毫秒）：${ms(edit.redecodeAfterLockMs)}`);
     console.log(`段中间删字后重算（毫秒）：${ms(edit.redecodeAfterDeleteMs)}`);
     console.log(`段中间插键后重算（毫秒）：${ms(edit.redecodeAfterInsertMs)}`);
     const f = edit.fixWithFirstPage;
-    console.log(
-      `转错的句子里，靠第一页候选能改对 ${f.fixable} 句（选 ${f.locksMedian} 次，最多 ${f.locksMax} 次），改不对 ${f.notFixable} 句`,
-    );
+    console.log(`转错的句子里，靠第一页候选能改对 ${f.fixable} 句（选 ${f.locksMedian} 次，最多 ${f.locksMax} 次），改不对 ${f.notFixable} 句`);
   }
-  console.log(
-    `加载 ${result.loadMs} 毫秒；常驻内存 ${rssLoaded} MB（打完 ${rssAfterTyping} MB，量完编辑 ${rssAfterEdit} MB）`,
-  );
+  console.log(`加载 ${result.loadMs} 毫秒；常驻内存 ${rssLoaded} MB（打完 ${rssAfterTyping} MB，量完编辑 ${rssAfterEdit} MB）`);
   if (values.json) {
     await writeFile(values.json, JSON.stringify(result, null, 1) + '\n');
     console.log(`完整结果：${values.json}`);

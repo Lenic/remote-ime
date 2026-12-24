@@ -1,9 +1,7 @@
 // 命令行模拟客户端的日志和查询结果的排版：每个操作一行，只写最关心的（段、光标、锁定、候选、上屏、延迟），
 // 查询结果几行。日志在画面里显示，也写进日志文件（logfile.ts），所以粘贴的内容里可能有的密码不能写进来：只写有几个字。
 
-import type { CandidateBar, SegmentState, Unit } from '../../../server/src/segment/index.ts';
-
-import { pasteLabel } from '../../../server/src/segment/index.ts';
+import { pasteLabel, type CandidateBar, type SegmentState, type Unit } from '../../../server/src/segment/index.ts';
 
 /** 光标前文字在日志里最多显示几个字（再多就只留最后这么多）。 */
 const CONTEXT_SHOWN = 10;
@@ -67,12 +65,8 @@ export function contextNote(context: string | undefined, lastCommit: number | un
 
 /** 一个单元的详细写法（查询 seg 用）：文字、键、锁定、改过。 */
 export function unitDetail(u: Unit): string {
-  const tags = [
-    u.kind !== 'hanzi' ? u.kind : '',
-    u.keys ?? '',
-    u.lockId !== undefined ? `锁${u.lockId}${u.lockStart ? '首' : ''}` : '',
-    u.edited ? '改过' : '',
-  ].filter(Boolean);
+  const tags = [u.kind !== 'hanzi' ? u.kind : '', u.keys ?? '', u.lockId !== undefined ? `锁${u.lockId}${u.lockStart ? '首' : ''}` : '', u.edited ? '改过' : '']
+    .filter(Boolean);
   return `${u.sep ? '·' : ''}${shownInLog(u)}${tags.length ? `(${tags.join(',')})` : ''}`;
 }
 
@@ -105,9 +99,7 @@ export function compact(v: unknown): string {
   if (v === null || v === undefined) return '无';
   if (Array.isArray(v)) return `[${v.map(compact).join(', ')}]`;
   if (typeof v === 'object') {
-    return `{${Object.entries(v as Record<string, unknown>)
-      .map(([k, x]) => `${k}=${compact(x)}`)
-      .join(' ')}}`;
+    return `{${Object.entries(v as Record<string, unknown>).map(([k, x]) => `${k}=${compact(x)}`).join(' ')}}`;
   }
   return String(v);
 }

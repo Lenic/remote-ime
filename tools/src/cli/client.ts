@@ -22,29 +22,11 @@
 
 import type { ClientMessage, Config, QueryKind, ServerMessage } from '../../../server/src/net/index.ts';
 import type { CandidateBar, Lang, SegmentOpName, SegmentState } from '../../../server/src/segment/index.ts';
-
-import {
-  DEFAULT_CONFIG,
-  MAX_START_TEXT,
-  PROTOCOL_VERSION,
-  QUERY_KINDS,
-  SERVER_VERSION,
-} from '../../../server/src/net/index.ts';
 import { cleanPaste, MAX_PASTE_CHARS, pasteLabel } from '../../../server/src/segment/index.ts';
+import { DEFAULT_CONFIG, MAX_START_TEXT, PROTOCOL_VERSION, QUERY_KINDS, SERVER_VERSION } from '../../../server/src/net/index.ts';
 import { convertSymbol } from '../../../server/src/segment/punct.ts';
-
 import { printable } from './keys.ts';
-import {
-  candLine,
-  compact,
-  contextNote,
-  formatResult,
-  lockGroups,
-  redactText,
-  segLine,
-  stateLine,
-  unitDetail,
-} from './log.ts';
+import { candLine, compact, contextNote, formatResult, lockGroups, redactText, segLine, stateLine, unitDetail } from './log.ts';
 
 /** 切换中英文的键：终端里没法单按 Shift，用 Emacs 的 C-\ 代替。 */
 export const TOGGLE_KEY = 'C-\\';
@@ -146,14 +128,7 @@ export class ImeClient {
    * 开着的段：id、最近一次收到的状态（副本）、开段时的上下文、是否已经用副本重建过；
    * M-j 从文档里收进段的原文（整段取消时放回去）、是否已经发了取消整段
    */
-  seg: {
-    id: string;
-    state: SegmentState;
-    context?: string;
-    resumed?: boolean;
-    original?: string;
-    cancel?: boolean;
-  } | null = null;
+  seg: { id: string; state: SegmentState; context?: string; resumed?: boolean; original?: string; cancel?: boolean } | null = null;
   config: Config = structuredClone(DEFAULT_CONFIG) as Config;
   /** 最近一条提示（出错、断线等） */
   notice = '';
@@ -292,12 +267,7 @@ export class ImeClient {
     const ws = new WebSocket(this.opts.url);
     this.ws = ws;
     ws.onopen = () => {
-      this.sendRaw({
-        type: 'hello',
-        version: PROTOCOL_VERSION,
-        client: { name: 'cli', version: SERVER_VERSION },
-        password: this.opts.password,
-      });
+      this.sendRaw({ type: 'hello', version: PROTOCOL_VERSION, client: { name: 'cli', version: SERVER_VERSION }, password: this.opts.password });
     };
     ws.onmessage = (e) => {
       if (ws !== this.ws) return;
@@ -363,27 +333,20 @@ export class ImeClient {
     const { heartbeatMs, keyTimeoutMs } = this.config;
     this.timerConfig = `${heartbeatMs}/${keyTimeoutMs}`;
     // 心跳
-    this.timers.push(
-      setInterval(() => {
-        if (this.pingOutstanding) {
-          this.missed++;
-          if (this.missed >= this.config.heartbeatMisses) return this.goOffline(`连续 ${this.missed} 次心跳没有回复`);
-        }
-        this.pingOutstanding = true;
-        this.sendRaw({ type: 'ping' });
-      }, heartbeatMs),
-    );
+    this.timers.push(setInterval(() => {
+      if (this.pingOutstanding) {
+        this.missed++;
+        if (this.missed >= this.config.heartbeatMisses) return this.goOffline(`连续 ${this.missed} 次心跳没有回复`);
+      }
+      this.pingOutstanding = true;
+      this.sendRaw({ type: 'ping' });
+    }, heartbeatMs));
     // 按键超时
-    this.timers.push(
-      setInterval(
-        () => {
-          if (this.pending?.key && this.now() - this.pending.at > this.config.keyTimeoutMs) {
-            this.goOffline(`按键 ${this.config.keyTimeoutMs} 毫秒没有回复`);
-          }
-        },
-        Math.max(50, Math.floor(keyTimeoutMs / 4)),
-      ),
-    );
+    this.timers.push(setInterval(() => {
+      if (this.pending?.key && this.now() - this.pending.at > this.config.keyTimeoutMs) {
+        this.goOffline(`按键 ${this.config.keyTimeoutMs} 毫秒没有回复`);
+      }
+    }, Math.max(50, Math.floor(keyTimeoutMs / 4))));
   }
 
   /** 现在的心跳间隔和按键超时（测试用）。 */
@@ -414,25 +377,12 @@ export class ImeClient {
     const seg = this.seg!;
     const s = seg.state;
     this.resuming = true;
-    this.request(
-      {
-        type: 'seg.resume',
-        segId: seg.id,
-        lang: s.lang,
-        cursor: s.cursor,
-        ...(seg.context !== undefined ? { context: seg.context } : {}),
-        units: s.units.map((u) => ({
-          kind: u.kind,
-          text: u.text,
-          ...(u.keys ? { keys: u.keys } : {}),
-          ...(u.lockId !== undefined ? { lockId: u.lockId } : {}),
-          ...(u.edited ? { edited: true as const } : {}),
-        })),
-        ...(s.typingEn ? { typingEn: true as const } : {}),
-      },
-      true,
-      label,
-    );
+    this.request({
+      type: 'seg.resume', segId: seg.id, lang: s.lang, cursor: s.cursor,
+      ...(seg.context !== undefined ? { context: seg.context } : {}),
+      units: s.units.map((u) => ({ kind: u.kind, text: u.text, ...(u.keys ? { keys: u.keys } : {}), ...(u.lockId !== undefined ? { lockId: u.lockId } : {}), ...(u.edited ? { edited: true as const } : {}) })),
+      ...(s.typingEn ? { typingEn: true as const } : {}),
+    }, true, label);
   }
 
   private receive(m: ServerMessage): void {
@@ -472,8 +422,7 @@ export class ImeClient {
         this.config = m.config;
         this.notice = '配置已更新';
         // 心跳、按键超时的间隔变了就按新的重开计时器
-        if (this.link === 'online' && this.timerConfig !== `${m.config.heartbeatMs}/${m.config.keyTimeoutMs}`)
-          this.startTimers();
+        if (this.link === 'online' && this.timerConfig !== `${m.config.heartbeatMs}/${m.config.keyTimeoutMs}`) this.startTimers();
         this.changed();
         return;
       }
@@ -689,10 +638,7 @@ export class ImeClient {
         ];
       case 'cand':
         if (!seg?.state.candidates) return ['没有候选条'];
-        return [
-          candLine(seg.state.candidates),
-          `  ${this.candidates ? '' : '等停顿，还没显示，'}${seg.state.candidates.highlight < 0 ? '没有高亮' : `高亮第 ${seg.state.candidates.highlight + 1} 个`}，每页 ${this.config.perPage} 个`,
-        ];
+        return [candLine(seg.state.candidates), `  ${this.candidates ? '' : '等停顿，还没显示，'}${seg.state.candidates.highlight < 0 ? '没有高亮' : `高亮第 ${seg.state.candidates.highlight + 1} 个`}，每页 ${this.config.perPage} 个`];
       case 'locks': {
         if (!seg) return ['没有段'];
         const groups = lockGroups(seg.state);
@@ -700,12 +646,7 @@ export class ImeClient {
       }
       case 'ctx': {
         const a = this.app;
-        if (this.opts.noContext)
-          return [
-            a.last
-              ? `lastCommit=${a.last.keep}（上次提交的那段还剩 ${a.last.len} 个字）`
-              : '不发 lastCommit（没有可用的上次提交）',
-          ];
+        if (this.opts.noContext) return [a.last ? `lastCommit=${a.last.keep}（上次提交的那段还剩 ${a.last.len} 个字）` : '不发 lastCommit（没有可用的上次提交）'];
         const context = a.chars.slice(Math.max(0, a.cursor - this.config.contextChars), a.cursor).join('');
         return [contextNote(context, undefined, a.pasted)];
       }
@@ -716,12 +657,8 @@ export class ImeClient {
         }
         const { keymap, ...rest } = this.config;
         return [
-          Object.entries(rest)
-            .map(([k, v]) => `${k}=${compact(v)}`)
-            .join(' '),
-          `keymap: ${Object.entries(keymap)
-            .map(([op, keys]) => `${op}=${keys.join('/')}`)
-            .join(' ')}`,
+          Object.entries(rest).map(([k, v]) => `${k}=${compact(v)}`).join(' '),
+          `keymap: ${Object.entries(keymap).map(([op, keys]) => `${op}=${keys.join('/')}`).join(' ')}`,
         ];
       }
       case 'link':
@@ -731,10 +668,7 @@ export class ImeClient {
         ];
       case 'apps':
         if (!this.appsOn) return ['没有模拟应用（用 --app 给几个 bundle id）'];
-        return this.apps.map(
-          (a, i) =>
-            `${i === this.appIndex ? '▸' : ' '} ${a.id} ${a.mode === 'zh' ? '中' : '英'} 文档 ${a.chars.length} 字`,
-        );
+        return this.apps.map((a, i) => `${i === this.appIndex ? '▸' : ' '} ${a.id} ${a.mode === 'zh' ? '中' : '英'} 文档 ${a.chars.length} 字`);
       default:
         return QUERY_HELP;
     }
@@ -765,8 +699,7 @@ export class ImeClient {
   private handleKey(name: string): void {
     const online = this.online;
     if (name === FOCUS) {
-      if (online && this.appsOn)
-        this.request({ type: 'app.focus', ...appAndSite(this.app.id) }, false, `前台应用 ${this.app.id}`);
+      if (online && this.appsOn) this.request({ type: 'app.focus', ...appAndSite(this.app.id) }, false, `前台应用 ${this.app.id}`);
       return;
     }
     if (name === SWITCH_APP) return this.doSwitchApp();
@@ -777,11 +710,7 @@ export class ImeClient {
         return;
       }
       const [what = '', ...rest] = text.split(/\s+/);
-      return this.request(
-        { type: 'query', what: what as QueryKind, ...(rest.length ? { arg: rest.join(' ') } : {}) },
-        false,
-        `? ${text}`,
-      );
+      return this.request({ type: 'query', what: what as QueryKind, ...(rest.length ? { arg: rest.join(' ') } : {}) }, false, `? ${text}`);
     }
     if (name !== 'DEL') this.undo = null;
     if (this.seg) return online ? this.segKey(name) : this.offlineSegKey(name);
@@ -795,12 +724,7 @@ export class ImeClient {
       }
       this.mode = this.mode === 'zh' ? 'en' : 'zh';
       const to = this.mode === 'zh' ? '中文' : '英文';
-      if (this.appsOn)
-        this.request(
-          { type: 'app.lang', ...appAndSite(this.app.id), lang: this.mode },
-          false,
-          `${name} → ${to}（告诉服务端 ${this.app.id} 现在是${to}）`,
-        );
+      if (this.appsOn) this.request({ type: 'app.lang', ...appAndSite(this.app.id), lang: this.mode }, false, `${name} → ${to}（告诉服务端 ${this.app.id} 现在是${to}）`);
       else this.log(`${name} → ${to}`);
       return;
     }
@@ -871,23 +795,14 @@ export class ImeClient {
       id,
       // 打的第一个字母、收进来的原文先放在副本里：回复回来之前断线也不会丢
       state: {
-        units: Array.from(first, (ch) => ({ kind: start.keys ? ('pending' as const) : ('en' as const), text: ch })),
-        cursor: first.length,
-        lang: start.lang ?? 'zh',
-        candidates: null,
-        text: first,
+        units: Array.from(first, (ch) => ({ kind: start.keys ? 'pending' as const : 'en' as const, text: ch })),
+        cursor: first.length, lang: start.lang ?? 'zh', candidates: null, text: first,
       },
       ...(context !== undefined ? { context } : {}),
     };
     this.lastUndoLockAt = -Infinity;
     this.request(
-      {
-        type: 'seg.start',
-        segId: id,
-        ...start,
-        ...(context !== undefined ? { context } : {}),
-        ...(lastCommit ? { lastCommit } : {}),
-      },
+      { type: 'seg.start', segId: id, ...start, ...(context !== undefined ? { context } : {}), ...(lastCommit ? { lastCommit } : {}) },
       true,
       `${key} 开段 ${id}${start.lang === 'en' ? '（英文）' : ''}，${contextNote(context, lastCommit, a.pasted)}`,
     );
@@ -896,8 +811,7 @@ export class ImeClient {
   private segKey(name: string): void {
     const segId = this.seg!.id;
     const unseen = this.pressedUnseen ? { unseen: true } : {};
-    const op = (o: SegmentOpName, label = name) =>
-      this.request({ type: 'seg.op', segId, op: o, ...unseen }, true, label);
+    const op = (o: SegmentOpName, label = name) => this.request({ type: 'seg.op', segId, op: o, ...unseen }, true, label);
     if (name === TOGGLE_KEY) return op('toggleLang');
     const bound = this.opOf(name);
     if (bound === 'undoLock') {
@@ -1037,18 +951,13 @@ export class ImeClient {
     a.chars.splice(a.cursor - 1, 1);
     a.cursor--;
     // 光标正好在上次提交那段的末尾时，这段跟着缩短；删在这段中间就不再用
-    if (a.last)
-      a.last = a.last.keep === a.last.len && a.last.keep > 1 ? { keep: a.last.keep - 1, len: a.last.len - 1 } : null;
+    if (a.last) a.last = a.last.keep === a.last.len && a.last.keep > 1 ? { keep: a.last.keep - 1, len: a.last.len - 1 } : null;
     const u = this.undo;
     const t = this.now();
     if (u && this.link === 'online' && t - u.at <= this.config.undoWindowMs && u.deleted < u.length) {
       u.deleted++;
       u.at = t;
-      this.request(
-        { type: 'commit.undo', segId: u.segId, deleted: u.deleted },
-        false,
-        `DEL → 撤回学习：${u.segId} 从末尾删了 ${u.deleted} 个字`,
-      );
+      this.request({ type: 'commit.undo', segId: u.segId, deleted: u.deleted }, false, `DEL → 撤回学习：${u.segId} 从末尾删了 ${u.deleted} 个字`);
     } else {
       this.undo = null;
     }

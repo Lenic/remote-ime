@@ -6,7 +6,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 
 import { encodeSyllable, SYSDICT_FILE } from '../../../server/src/engine/index.ts';
-
 import { CORPUS_FILE, EVAL_DIR, evalSentences } from './corpus.ts';
 import { annotate, bestReadings } from './score.ts';
 
@@ -30,13 +29,7 @@ export function buildEvalSet(dataDir: string): EvalSet {
   const db = new DatabaseSync(join(dataDir, SYSDICT_FILE), { readOnly: true });
   let readings;
   try {
-    readings = bestReadings(
-      db.prepare('SELECT text, pinyin, freq FROM word ORDER BY rowid').iterate() as Iterable<{
-        text: string;
-        pinyin: string;
-        freq: number;
-      }>,
-    );
+    readings = bestReadings(db.prepare('SELECT text, pinyin, freq FROM word ORDER BY rowid').iterate() as Iterable<{ text: string; pinyin: string; freq: number }>);
   } finally {
     db.close();
   }

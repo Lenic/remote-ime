@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 
 import { entryWeight, SysDict } from '../../src/engine/sysdict.ts';
-
 import { tempDir, writeSysDict } from './fixtures.ts';
 
 const { dir, cleanup } = tempDir();
@@ -15,10 +14,7 @@ writeSysDict(path, { maxSyllables: 3 });
 test('按双拼两键查词，分数从高到低', () => {
   const d = new SysDict(path);
   try {
-    assert.deepEqual(
-      d.lookup(['xi', 'hr'], 8).map((e) => e.text),
-      ['喜欢', '西环'],
-    );
+    assert.deepEqual(d.lookup(['xi', 'hr'], 8).map((e) => e.text), ['喜欢', '西环']);
     assert.equal(d.lookup(['xi', 'hr'], 1).length, 1);
     assert.equal(d.lookup(['xi'], 8)[0]!.weight, entryWeight(500));
     assert.equal(d.maxSyllables, 3);
@@ -31,10 +27,7 @@ test('lo 对两个读音，两个都查，同一个词取分数高的', () => {
   const d = new SysDict(path);
   try {
     const got = d.lookup(['lo'], 8);
-    assert.deepEqual(
-      got.map((e) => e.text),
-      ['罗', '咯'],
-    );
+    assert.deepEqual(got.map((e) => e.text), ['罗', '咯']);
     assert.equal(got[1]!.weight, entryWeight(50));
   } finally {
     d.close();
@@ -81,16 +74,10 @@ test('往后猜：以打出来的音节开头、比它们长的词，词频高�
       { text: '张三', weight: entryWeight(1000), pinyin: 'zhang san', rest: ['sj'] },
       { text: '张三丰', weight: entryWeight(900), pinyin: 'zhang san feng', rest: ['sj', 'fg'] },
     ]);
-    assert.deepEqual(
-      d.complete(['vh', 'sj'], 8).map((c) => c.text),
-      ['张三丰'],
-    );
+    assert.deepEqual(d.complete(['vh', 'sj'], 8).map((c) => c.text), ['张三丰']);
     assert.equal(d.complete(['vh'], 1).length, 1);
     // 下一个音节的第一个键；san 的键是 sj，shan 这类首键是 u 的不混进来
-    assert.deepEqual(
-      d.complete(['vh'], 8, 's').map((c) => c.text),
-      ['张三', '张三丰'],
-    );
+    assert.deepEqual(d.complete(['vh'], 8, 's').map((c) => c.text), ['张三', '张三丰']);
     assert.deepEqual(d.complete(['vh'], 8, 'u'), []);
     assert.deepEqual(d.complete(['zz'], 8), []);
     assert.deepEqual(d.complete([], 8), []);

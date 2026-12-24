@@ -9,6 +9,7 @@
 //
 // 不改原始数据，只做去声调、去重和过滤：音节数和字数对不上、或有不合法音节的条目跳过
 // （比如“卡拉OK”读 kǎ lā o k）。和第 0 步原型一致，“A股”读 a gǔ 这种字数对得上的照收。
+// 汉字的读音是 n、ng 时记成 en，不然“嗯”打不出来（pinyin.ts）。
 
 import { readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,7 +17,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { parseDictYaml, parseWeight } from './dict-yaml.ts';
 import { parseEmoji } from './emoji.ts';
-import { normalizePinyin } from './pinyin.ts';
+import { entryPinyin, isHanChar } from './pinyin.ts';
 import { dictFile } from './wanxiang.ts';
 
 /** 表结构的版本；改表结构时加一，服务端据此拒绝旧库。 */
@@ -40,6 +41,8 @@ export interface BuildInput {
 export interface BuildStats {
   zhLines: number;
   zhSkipped: number;
+  /** 词表里有、但每个读音都被跳过的单字，用户打不出来 */
+  lostChars: string[];
   words: number;
   syllables: number;
   /** 最长的词有几个音节，引擎据此定词格里一条边最长多少 */
@@ -59,6 +62,8 @@ interface Word {
 export function readZhTables(sourceDir: string, tables: readonly string[]) {
   const words = new Map<string, Word>(); // pinyin \t text
   const syllables = new Set<string>();
+  const chars = new Set<string>(); // 收进来的单字
+  const skippedChars = new Set<string>(); // 有读音被跳过的单字
   let lines = 0;
   let skipped = 0;
   let maxSyllables = 0;
@@ -66,12 +71,13 @@ export function readZhTables(sourceDir: string, tables: readonly string[]) {
     const content = readFileSync(join(sourceDir, dictFile(t)), 'utf8');
     for (const row of parseDictYaml(content)) {
       lines++;
-      const sylls = normalizePinyin(row.code);
-      // 一个字一个音节
-      if (!sylls || Array.from(row.text).length !== sylls.length) {
+      const sylls = entryPinyin(row.text, row.code);
+      if (!sylls) {
         skipped++;
+        if (isHanChar(row.text)) skippedChars.add(row.text);
         continue;
       }
+      if (sylls.length === 1) chars.add(row.text);
       for (const s of sylls) syllables.add(s);
       if (sylls.length > maxSyllables) maxSyllables = sylls.length;
       const pinyin = sylls.join(' ');
@@ -81,7 +87,14 @@ export function readZhTables(sourceDir: string, tables: readonly string[]) {
       if (!prev || prev.freq < freq) words.set(key, { pinyin, text: row.text, freq });
     }
   }
-  return { words: [...words.values()], syllables: [...syllables].sort(), maxSyllables, lines, skipped };
+  return {
+    words: [...words.values()],
+    syllables: [...syllables].sort(),
+    maxSyllables,
+    lines,
+    skipped,
+    lostChars: [...skippedChars].filter((c) => !chars.has(c)),
+  };
 }
 
 export function readEnTable(sourceDir: string, table: string) {
@@ -105,9 +118,7 @@ export function buildSysDict(input: BuildInput): BuildStats {
   const emoji = parseEmoji(input.emojiFile ? readFileSync(join(input.sourceDir, input.emojiFile), 'utf8') : '');
 
   // 按读音、词频从高到低插入，查询时顺着索引读
-  zh.words.sort((a, b) =>
-    a.pinyin < b.pinyin ? -1 : a.pinyin > b.pinyin ? 1 : b.freq - a.freq || (a.text < b.text ? -1 : 1),
-  );
+  zh.words.sort((a, b) => (a.pinyin < b.pinyin ? -1 : a.pinyin > b.pinyin ? 1 : b.freq - a.freq || (a.text < b.text ? -1 : 1)));
   en.words.sort((a, b) => (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
 
   const part = input.outFile + '.part';
@@ -136,6 +147,7 @@ export function buildSysDict(input: BuildInput): BuildStats {
     const stats: BuildStats = {
       zhLines: zh.lines,
       zhSkipped: zh.skipped,
+      lostChars: zh.lostChars,
       words: zh.words.length,
       syllables: zh.syllables.length,
       maxSyllables: zh.maxSyllables,

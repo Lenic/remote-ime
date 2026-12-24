@@ -1,20 +1,12 @@
 // 粘贴进段里（docs/requirements.md 5.7）：整块保留、不提交、不学，中英文和候选照旧，太长时缩着显示。
 
-import type { SegmentResult, SegmentStart, SegmentState } from '../../src/segment/index.ts';
-
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import {
-  cleanPaste,
-  committedContext,
-  committedText,
-  MAX_PASTE_CHARS,
-  redactState,
-  Segment,
-  shownPaste,
+  cleanPaste, committedContext, committedText, MAX_PASTE_CHARS, redactState, Segment, shownPaste,
+  type SegmentResult, type SegmentStart, type SegmentState,
 } from '../../src/segment/index.ts';
-
 import { cands, make, stateOf, type, view } from './fixtures.ts';
 
 const seg = (keys = '', start: SegmentStart = {}): Segment => {
@@ -31,13 +23,7 @@ describe('粘贴', () => {
   test('插在光标处，是一个单元；里面有结束标点也不提交，标点原样', () => {
     const s = seg('ni');
     const st = stateOf(s.paste('对吗?好。真的！'));
-    assert.deepEqual(
-      st.units.map((u) => [u.kind, u.text]),
-      [
-        ['hanzi', '你'],
-        ['paste', '对吗?好。真的！'],
-      ],
-    );
+    assert.deepEqual(st.units.map((u) => [u.kind, u.text]), [['hanzi', '你'], ['paste', '对吗?好。真的！']]);
     assert.equal(st.cursor, 2);
     assert.equal(st.text, '你对吗?好。真的！');
     type(s, 'hk');
@@ -121,20 +107,14 @@ describe('粘贴', () => {
     s.op({ op: 'left' });
     s.paste('X');
     assert.equal(s.state().text, '我西 X 环');
-    assert.deepEqual(
-      s.state().units.map((u) => u.lockId !== undefined),
-      [false, true, false, true],
-    );
+    assert.deepEqual(s.state().units.map((u) => u.lockId !== undefined), [false, true, false, true]);
   });
 
   test('没打完的键留在它左边；右边重新起一个音节', () => {
     const s = seg('nih');
     s.paste('X');
     type(s, 'hk');
-    assert.deepEqual(
-      s.state().units.map((u) => u.text),
-      ['你', 'h', 'X', '好'],
-    );
+    assert.deepEqual(s.state().units.map((u) => u.text), ['你', 'h', 'X', '好']);
   });
 
   test('候选：刚粘完没有，接着打字就有；光标在它左边的字上照常出，空格选高亮的', () => {
@@ -169,12 +149,7 @@ describe('粘贴', () => {
     type(s, 'hk');
     const st = stateOf(s.op({ op: 'toggleLang' }));
     assert.equal(st.units.map((u) => u.text).join(''), 'nihk好');
-    assert.equal(
-      stateOf(s.op({ op: 'toggleLang' }))
-        .units.map((u) => u.text)
-        .join(''),
-      'nihkhk',
-    );
+    assert.equal(stateOf(s.op({ op: 'toggleLang' })).units.map((u) => u.text).join(''), 'nihkhk');
   });
 
   test('选英文候选、撤销锁定都不碰它', () => {
@@ -211,17 +186,8 @@ describe('粘贴', () => {
     const r = s.op({ op: 'commit' }) as Extract<SegmentResult, { type: 'committed' }>;
     const receipt = learner.learn(r.units);
     const words = [...store.allWords()].map((w) => [w.text, w.count]);
-    assert.deepEqual(
-      words.sort(),
-      [
-        ['我', 2],
-        ['喜欢', 1],
-      ].sort(),
-    );
-    assert.deepEqual(
-      store.snapshot().pairs.map((p) => p.prev + p.next),
-      ['我喜欢'],
-    );
+    assert.deepEqual(words.sort(), [['我', 2], ['喜欢', 1]].sort());
+    assert.deepEqual(store.snapshot().pairs.map((p) => p.prev + p.next), ['我喜欢']);
     assert.ok(!JSON.stringify(receipt).includes('zebra'), '回执里也不留');
     // 退格撤回仍按上屏的字数算：删掉最后的“我”，再连这一块一起删掉
     const count = (text: string) => [...store.allWords()].find((w) => w.text === text)?.count;
@@ -274,11 +240,7 @@ describe('自动加空格', () => {
 
 describe('重连', () => {
   const resume = (st: SegmentState) =>
-    Segment.resume(make().deps, {
-      lang: st.lang,
-      cursor: st.cursor,
-      units: st.units.map(({ kind, text, keys }) => ({ kind, text, ...(keys ? { keys } : {}) })),
-    });
+    Segment.resume(make().deps, { lang: st.lang, cursor: st.cursor, units: st.units.map(({ kind, text, keys }) => ({ kind, text, ...(keys ? { keys } : {}) })) });
 
   test('用副本重建：全文还在，缩着显示的也一样', () => {
     const s = seg('ni');
@@ -290,10 +252,7 @@ describe('重连', () => {
   });
 
   test('空的一块不合法', () => {
-    assert.throws(
-      () => resume({ units: [{ kind: 'paste', text: '' }], cursor: 0, lang: 'zh', candidates: null, text: '' }),
-      RangeError,
-    );
+    assert.throws(() => resume({ units: [{ kind: 'paste', text: '' }], cursor: 0, lang: 'zh', candidates: null, text: '' }), RangeError);
   });
 });
 
@@ -319,10 +278,7 @@ describe('显示、整理、日志', () => {
     assert.equal(shownPaste('a\nb'), 'a⏎b（共 3 字）');
     assert.equal(shownPaste('ls -la\n'), 'ls -la⏎（共 7 字）');
     assert.equal(shownPaste('a\tb'), 'a b（共 3 字）');
-    assert.equal(
-      shownPaste(`function a() {\n${'  x();\n'.repeat(20)}  return 1;\n}`),
-      'function a()…（共 168 字）… return 1;⏎}',
-    );
+    assert.equal(shownPaste(`function a() {\n${'  x();\n'.repeat(20)}  return 1;\n}`), 'function a()…（共 168 字）… return 1;⏎}');
     assert.ok(!/[\n\t]/.test(shownPaste('\n\t'.repeat(100))!));
   });
 

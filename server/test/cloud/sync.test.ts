@@ -6,21 +6,18 @@ import { join } from 'node:path';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
-import { Sealer } from '../../src/cloud/crypt.ts';
 import { Cloud } from '../../src/cloud/index.ts';
+import { Sealer } from '../../src/cloud/crypt.ts';
 import { importUserData } from '../../src/learn/backup.ts';
 import { UserStore } from '../../src/learn/store.ts';
 import { tempDir } from '../engine/fixtures.ts';
-
 import { FakeR2, FAST, PASSPHRASE } from './fake-r2.ts';
 
 const DAY = 86_400_000;
 const T0 = new Date(2026, 11, 23, 9, 30).getTime();
 
 let r2: FakeR2;
-before(async () => {
-  r2 = await FakeR2.start();
-});
+before(async () => { r2 = await FakeR2.start(); });
 after(() => r2.stop());
 beforeEach(() => {
   r2.objects.clear();
@@ -48,15 +45,7 @@ class Computer {
   /** 启动服务端。 */
   start(): this {
     this.store = new UserStore(join(this.dir, 'user.db'), { now: () => Math.floor(this.clock.now / 1000) });
-    this.cloud = new Cloud({
-      ...FAST,
-      dataDir: this.dir,
-      backupDir: join(this.dir, 'backups'),
-      store: this.store,
-      machine: () => this.machine,
-      now: () => this.clock.now,
-      log: (l) => this.logs.push(l),
-    });
+    this.cloud = new Cloud({ ...FAST, dataDir: this.dir, backupDir: join(this.dir, 'backups'), store: this.store, machine: () => this.machine, now: () => this.clock.now, log: (l) => this.logs.push(l) });
     return this;
   }
 
@@ -67,13 +56,7 @@ class Computer {
 
   learn(...texts: string[]): void {
     for (const text of texts) {
-      this.store.putWord({
-        pinyin: 'a b',
-        text,
-        count: this.count(text) + 1,
-        last: Math.floor(this.clock.now / 1000),
-        made: true,
-      });
+      this.store.putWord({ pinyin: 'a b', text, count: this.count(text) + 1, last: Math.floor(this.clock.now / 1000), made: true });
     }
   }
 
@@ -91,13 +74,7 @@ const input = () => ({ ...r2.target, passphrase: PASSPHRASE });
 const learnFiles = () => r2.keys.filter((k) => k.endsWith('/learn'));
 
 /** 两台连好了的电脑。 */
-async function two(): Promise<{
-  a: Computer;
-  b: Computer;
-  clock: { now: number };
-  sync: () => Promise<void>;
-  done: () => void;
-}> {
+async function two(): Promise<{ a: Computer; b: Computer; clock: { now: number }; sync: () => Promise<void>; done: () => void }> {
   const clock = { now: T0 };
   const a = new Computer('m1', clock).start();
   const b = new Computer('m2', clock).start();
@@ -105,9 +82,7 @@ async function two(): Promise<{
   await b.cloud.rename('家里 Mac');
   for (const c of [a, b]) await c.cloud.configure(input());
   return {
-    a,
-    b,
-    clock,
+    a, b, clock,
     async sync() {
       for (const c of [a, b, a]) await c.cloud.sync();
     },
@@ -129,8 +104,7 @@ describe('8.3 经过 R2 合并', () => {
     assert.deepEqual(b.store.snapshot(), a.store.snapshot());
     assert.deepEqual(a.cloud.view.merge, { on: true, at: T0, error: null, peers: ['家里 Mac'], replaced: [] });
     assert.equal(b.store.site('zhihu.com'), undefined);
-    for (const { body } of r2.objects.values())
-      assert.ok(!body.includes(Buffer.from('张三')) && !body.includes(Buffer.from('Mac')));
+    for (const { body } of r2.objects.values()) assert.ok(!body.includes(Buffer.from('张三')) && !body.includes(Buffer.from('Mac')));
     assert.ok(!/张三|Mac/.test(a.logs.join() + b.logs.join()));
 
     r2.requests.length = 0;
@@ -262,8 +236,7 @@ describe('8.3 经过 R2 合并', () => {
     await a.cloud.sync();
     await c.cloud.sync();
     await a.cloud.sync();
-    for (const x of [a, c])
-      assert.deepEqual([x.count('张三'), x.count('李四'), x.count('没传的'), x.count('王五')], [3, 1, 1, 0]);
+    for (const x of [a, c]) assert.deepEqual([x.count('张三'), x.count('李四'), x.count('没传的'), x.count('王五')], [3, 1, 1, 0]);
     await c.cloud.sync();
     assert.deepEqual(c.store.snapshot(), a.store.snapshot());
     c.stop().start();
@@ -311,8 +284,7 @@ describe('8.3 经过 R2 合并', () => {
     const { id } = a.cloud.device;
     await sync();
     assert.equal(a.cloud.device.id, id);
-    for (const c of [a, b])
-      assert.deepEqual([c.count('张三'), c.count('学错了'), c.count('李四'), c.count('没传的')], [1, 0, 2, 1]);
+    for (const c of [a, b]) assert.deepEqual([c.count('张三'), c.count('学错了'), c.count('李四'), c.count('没传的')], [1, 0, 2, 1]);
     done();
   });
 
@@ -407,11 +379,7 @@ describe('8.3 经过 R2 合并', () => {
 
     // 关掉合并、只在本机导入，再打开：也算第一次加入
     await c.cloud.setMerge(false);
-    c.store.replaceAll({
-      words: [{ pinyin: 'a b', text: '你好', count: 80, last: 5, made: true }],
-      pairs: [],
-      hidden: [],
-    });
+    c.store.replaceAll({ words: [{ pinyin: 'a b', text: '你好', count: 80, last: 5, made: true }], pairs: [], hidden: [] });
     await c.cloud.setMerge(true);
     await c.cloud.sync();
     await sync();

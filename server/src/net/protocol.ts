@@ -8,7 +8,6 @@
 // 本文件只有类型和消息的检查，全是普通的同步函数，客户端（命令行模拟客户端、以后的外壳）也照它来。
 
 import type { Lang, SegmentOpName, SegmentResume, SegmentState } from '../segment/index.ts';
-
 import type { Config } from './config.ts';
 
 /** 协议主版本：和 v1 不兼容，记为 2。 */
@@ -158,17 +157,7 @@ export interface QueryMsg {
 }
 
 export type ClientMessage =
-  | HelloMsg
-  | SegStartMsg
-  | SegKeyMsg
-  | SegOpMsg
-  | SegPasteMsg
-  | SegResumeMsg
-  | CommitUndoMsg
-  | AppFocusMsg
-  | AppLangInMsg
-  | PingMsg
-  | QueryMsg;
+  | HelloMsg | SegStartMsg | SegKeyMsg | SegOpMsg | SegPasteMsg | SegResumeMsg | CommitUndoMsg | AppFocusMsg | AppLangInMsg | PingMsg | QueryMsg;
 
 export type ClientMessageType = ClientMessage['type'];
 
@@ -273,40 +262,13 @@ export interface QueryResultMsg {
 }
 
 export type ServerMessage =
-  | HelloOkMsg
-  | HelloErrMsg
-  | SegStateMsg
-  | SegCommittedMsg
-  | SegCancelledMsg
-  | AppLangOutMsg
-  | ConfigMsg
-  | PongMsg
-  | AckMsg
-  | QueryResultMsg
-  | ErrorMsg;
+  | HelloOkMsg | HelloErrMsg | SegStateMsg | SegCommittedMsg | SegCancelledMsg | AppLangOutMsg | ConfigMsg | PongMsg | AckMsg | QueryResultMsg | ErrorMsg;
 
 // ---------- 检查收到的消息 ----------
 
 export const SEGMENT_OPS: ReadonlySet<SegmentOpName> = new Set<SegmentOpName>([
-  'right',
-  'left',
-  'wordLeft',
-  'start',
-  'end',
-  'candNext',
-  'candPrev',
-  'pageNext',
-  'pagePrev',
-  'space',
-  'pick',
-  'pickNext',
-  'deleteLeft',
-  'deleteRight',
-  'deleteWord',
-  'undoLock',
-  'cancel',
-  'commit',
-  'toggleLang',
+  'right', 'left', 'wordLeft', 'start', 'end', 'candNext', 'candPrev', 'pageNext', 'pagePrev', 'space', 'pick', 'pickNext',
+  'deleteLeft', 'deleteRight', 'deleteWord', 'undoLock', 'cancel', 'commit', 'toggleLang',
 ]);
 
 const UNIT_KINDS = new Set(['hanzi', 'raw', 'pending', 'en', 'punct', 'emoji', 'paste']);
@@ -376,10 +338,7 @@ export function parseClientMessage(raw: string): ClientMessage {
       if (v.context !== undefined && typeof v.context !== 'string') bad('context 应是字符串');
       if (v.lastCommit !== undefined && !isNat(v.lastCommit)) bad('lastCommit 应是非负整数');
       if (v.keys !== undefined && (typeof v.keys !== 'string' || !/^[a-z;]*$/.test(v.keys))) bad('keys 应是小写字母');
-      if (
-        v.text !== undefined &&
-        (typeof v.text !== 'string' || v.text.length > MAX_START_TEXT || !/^[ -~]*$/.test(v.text))
-      ) {
+      if (v.text !== undefined && (typeof v.text !== 'string' || v.text.length > MAX_START_TEXT || !/^[ -~]*$/.test(v.text))) {
         bad(`text 应是 ${MAX_START_TEXT} 个以内的半角字符`);
       }
       break;
@@ -390,8 +349,7 @@ export function parseClientMessage(raw: string): ClientMessage {
       break;
     case 'seg.op':
       needSegId();
-      if (typeof v.op !== 'string' || !SEGMENT_OPS.has(v.op as SegmentOpName))
-        bad(`不认识的操作 ${JSON.stringify(v.op)}`);
+      if (typeof v.op !== 'string' || !SEGMENT_OPS.has(v.op as SegmentOpName)) bad(`不认识的操作 ${JSON.stringify(v.op)}`);
       if (v.op === 'pick' && !(isNat(v.index) && v.index >= 1)) bad('pick 的 index 应是从 1 开始的整数');
       checkUnseen();
       break;
@@ -404,12 +362,7 @@ export function parseClientMessage(raw: string): ClientMessage {
       if (!isLang(v.lang)) bad("lang 应是 'zh' 或 'en'");
       if (!isNat(v.cursor)) bad('cursor 应是非负整数');
       if (v.context !== undefined && typeof v.context !== 'string') bad('context 应是字符串');
-      if (
-        !Array.isArray(v.units) ||
-        !v.units.every(
-          (u) => isObj(u) && typeof u.kind === 'string' && UNIT_KINDS.has(u.kind) && typeof u.text === 'string',
-        )
-      ) {
+      if (!Array.isArray(v.units) || !v.units.every((u) => isObj(u) && typeof u.kind === 'string' && UNIT_KINDS.has(u.kind) && typeof u.text === 'string')) {
         bad('units 应是单元列表');
       }
       if (v.typingEn !== undefined && typeof v.typingEn !== 'boolean') bad('typingEn 应是布尔值');
@@ -425,17 +378,14 @@ export function parseClientMessage(raw: string): ClientMessage {
       if (v.site !== undefined && !(v.site === '' && v.type === 'app.focus') && !isSite(v.site)) {
         bad('site 应是域名');
       }
-      if (v.type === 'app.focus' && v.name !== undefined && (typeof v.name !== 'string' || v.name.length > 256))
-        bad('name 应是 256 个字符以内的字符串');
+      if (v.type === 'app.focus' && v.name !== undefined && (typeof v.name !== 'string' || v.name.length > 256)) bad('name 应是 256 个字符以内的字符串');
       if (v.type === 'app.lang' && !isLang(v.lang)) bad("lang 应是 'zh' 或 'en'");
       break;
     case 'ping':
       break;
     case 'query':
-      if (typeof v.what !== 'string' || !(QUERY_KINDS as readonly string[]).includes(v.what))
-        bad(`不认识的查询 ${JSON.stringify(v.what)}`);
-      if (v.arg !== undefined && (typeof v.arg !== 'string' || v.arg.length > 256))
-        bad('arg 应是 256 个字符以内的字符串');
+      if (typeof v.what !== 'string' || !(QUERY_KINDS as readonly string[]).includes(v.what)) bad(`不认识的查询 ${JSON.stringify(v.what)}`);
+      if (v.arg !== undefined && (typeof v.arg !== 'string' || v.arg.length > 256)) bad('arg 应是 256 个字符以内的字符串');
       break;
     default:
       throw new ProtocolError('unknown_type', `不认识的消息类型 ${JSON.stringify(v.type)}`, seq, segId);

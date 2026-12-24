@@ -1,7 +1,6 @@
 // 登录框：密码就是 pnpm server 第一次启动时设的那个。
 
 import { html, useState } from '../vendor/preact-htm.js';
-
 import { login } from './api.js';
 
 export function LoginForm({ onDone }) {

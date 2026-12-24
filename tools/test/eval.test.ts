@@ -5,12 +5,7 @@ import { evalSentences, splitLine } from '../src/eval/corpus.ts';
 import { annotate, bestReadings, levenshtein, normalize, pct, stats } from '../src/eval/score.ts';
 
 test('切句：逗号、句号、英文句点处断开，小数点不断', () => {
-  assert.deepEqual(splitLine('今天天气好，我们出去玩。版本 1.5 发布了.好'), [
-    '今天天气好',
-    '我们出去玩',
-    '版本 1.5 发布了',
-    '好',
-  ]);
+  assert.deepEqual(splitLine('今天天气好，我们出去玩。版本 1.5 发布了.好'), ['今天天气好', '我们出去玩', '版本 1.5 发布了', '好']);
 });
 
 test('切句：引号里的话单独成句，冒号加引号也断开', () => {
@@ -19,8 +14,7 @@ test('切句：引号里的话单独成句，冒号加引号也断开', () => {
 });
 
 test('过滤：只留 5 个字以上的纯汉字句，去掉含顿号和书名号的', () => {
-  const text =
-    '这是一个很长的句子，短句，含有English的句子也不要，苹果、香蕉都很好吃，读了《三体》这本书\n第二行还有一句话';
+  const text = '这是一个很长的句子，短句，含有English的句子也不要，苹果、香蕉都很好吃，读了《三体》这本书\n第二行还有一句话';
   assert.deepEqual(evalSentences(text), ['这是一个很长的句子', '第二行还有一句话']);
 });
 

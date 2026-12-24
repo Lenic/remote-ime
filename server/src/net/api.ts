@@ -31,31 +31,15 @@
 // 502 R2 那边没成功（code 是 passphrase 时是口令和桶里已有的对不上）。
 // 日志只记登录、改了哪几项、导入导出，不记密码、值和词。
 
+import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
-import type { Cloud } from '../cloud/index.ts';
-import type { ImportData } from '../learn/backup.ts';
-import type { AppMode, HiddenWord, UserStore } from '../learn/store.ts';
-
-import type { Lockout } from './auth.ts';
-import type { ConfigPatch, ConfigStore } from './config.ts';
-
-import { randomBytes } from 'node:crypto';
-
-import {
-  CLOUD_KEEP_LIMITS,
-  CloudError,
-  DEFAULT_CLOUD_KEEP,
-  MIN_PASSPHRASE_LENGTH,
-  S3Error,
-  SealError,
-} from '../cloud/index.ts';
-import { exportUserData, importUserData, parseExport } from '../learn/backup.ts';
-import { APP_MODES } from '../learn/store.ts';
+import { type Cloud, CLOUD_KEEP_LIMITS, CloudError, DEFAULT_CLOUD_KEEP, MIN_PASSPHRASE_LENGTH, S3Error, SealError } from '../cloud/index.ts';
+import { exportUserData, importUserData, parseExport, type ImportData } from '../learn/backup.ts';
+import { APP_MODES, type AppMode, type HiddenWord, type UserStore } from '../learn/store.ts';
 import { forgetWords, listWords, restoreWords, WORD_KINDS, WORD_SORTS } from '../learn/words.ts';
-
-import { checkPassword } from './auth.ts';
-import { BUILTIN_TERMINALS, CONFIG_LIMITS, DEFAULT_CONFIG, KeyConflictError } from './config.ts';
+import { checkPassword, type Lockout } from './auth.ts';
+import { BUILTIN_TERMINALS, CONFIG_LIMITS, DEFAULT_CONFIG, KeyConflictError, type ConfigPatch, type ConfigStore } from './config.ts';
 import { checkSameOrigin } from './origin.ts';
 import { isSite } from './protocol.ts';
 
@@ -137,10 +121,7 @@ const cookieName = (req: IncomingMessage) => `remote_ime_${req.socket.localPort}
 
 function sessionId(req: IncomingMessage): string | undefined {
   const name = `${cookieName(req)}=`;
-  return req.headers.cookie
-    ?.split(/;\s*/)
-    .find((c) => c.startsWith(name))
-    ?.slice(name.length);
+  return req.headers.cookie?.split(/;\s*/).find((c) => c.startsWith(name))?.slice(name.length);
 }
 
 /** HttpOnly：页面里的脚本读不到；SameSite=Strict：别的网站发来的请求不带。现在只有本机的 http，加了 TLS 后再加 Secure。 */
@@ -148,10 +129,7 @@ function setCookie(req: IncomingMessage, value: string, maxAgeSec: number): stri
   return `${cookieName(req)}=${value}; Path=${API_PREFIX}; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}`;
 }
 
-async function readJson(
-  req: IncomingMessage,
-  { max = MAX_BODY_BYTES, what = '正文' } = {},
-): Promise<Record<string, unknown>> {
+async function readJson(req: IncomingMessage, { max = MAX_BODY_BYTES, what = '正文' } = {}): Promise<Record<string, unknown>> {
   if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, `${what}应是 JSON`);
   const chunks: Buffer[] = [];
   let size = 0;
@@ -202,13 +180,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse, deps:
   return true;
 }
 
-async function route(
-  what: string,
-  params: URLSearchParams,
-  req: IncomingMessage,
-  res: ServerResponse,
-  deps: ApiDeps,
-): Promise<void> {
+async function route(what: string, params: URLSearchParams, req: IncomingMessage, res: ServerResponse, deps: ApiDeps): Promise<void> {
   const { config, sessions, store, log } = deps;
 
   if (what === 'POST /api/session') {
@@ -225,12 +197,7 @@ async function route(
       log('设置页退出登录');
       return send(res, 200, {}, { 'set-cookie': setCookie(req, '', 0) });
     case 'GET /api/config':
-      return send(res, 200, {
-        config: config.get(),
-        defaults: DEFAULT_CONFIG,
-        limits: CONFIG_LIMITS,
-        server: deps.server,
-      });
+      return send(res, 200, { config: config.get(), defaults: DEFAULT_CONFIG, limits: CONFIG_LIMITS, server: deps.server });
     case 'PATCH /api/config': {
       const patch = (await readJson(req)) as ConfigPatch;
       const next = config.set(patch);
@@ -279,17 +246,13 @@ async function route(
       return send(res, 200, {});
     }
     case 'GET /api/words':
-      return send(
-        res,
-        200,
-        listWords(store, {
-          kind: oneOf(WORD_KINDS, params.get('kind') ?? 'made', 'kind'),
-          q: params.get('q') ?? '',
-          sort: oneOf(WORD_SORTS, params.get('sort') ?? 'last', 'sort'),
-          offset: natural(params.get('offset') ?? '0', 'offset', Number.MAX_SAFE_INTEGER),
-          limit: natural(params.get('limit') ?? '20', 'limit', MAX_WORDS),
-        }),
-      );
+      return send(res, 200, listWords(store, {
+        kind: oneOf(WORD_KINDS, params.get('kind') ?? 'made', 'kind'),
+        q: params.get('q') ?? '',
+        sort: oneOf(WORD_SORTS, params.get('sort') ?? 'last', 'sort'),
+        offset: natural(params.get('offset') ?? '0', 'offset', Number.MAX_SAFE_INTEGER),
+        limit: natural(params.get('limit') ?? '20', 'limit', MAX_WORDS),
+      }));
     case 'DELETE /api/words': {
       const count = forgetWords(store, checkWords((await readJson(req)).words));
       log(`设置页删了 ${count} 个用户词`);
@@ -303,11 +266,7 @@ async function route(
     case 'GET /api/export': {
       const sites = params.get('sites') === '1';
       log(`设置页导出了用户数据${sites ? '，带着网站' : ''}`);
-      return send(
-        res,
-        200,
-        exportUserData(store, new Date(deps.now?.() ?? Date.now()), { config: config.stored(), sites }),
-      );
+      return send(res, 200, exportUserData(store, new Date(deps.now?.() ?? Date.now()), { config: config.stored(), sites }));
     }
     case 'POST /api/import/check':
       return send(res, 200, compare(await readImport(req), deps));
@@ -341,9 +300,7 @@ async function route(
     case 'POST /api/cloud/restore/check':
     case 'POST /api/cloud/restore': {
       const { device, date, undo } = await readJson(req);
-      const got = await fileErrors(() =>
-        undo !== undefined ? deps.cloud().beforeReplaced(undo) : deps.cloud().download(device, date),
-      );
+      const got = await fileErrors(() => (undo !== undefined ? deps.cloud().beforeReplaced(undo) : deps.cloud().download(device, date)));
       return send(res, 200, what.endsWith('/check') ? compare(got, deps) : replaceAll(got.data, deps));
     }
     default:
@@ -352,11 +309,7 @@ async function route(
 }
 
 const sendCloud = (res: ServerResponse, { cloud }: ApiDeps) =>
-  send(res, 200, {
-    ...cloud().view,
-    limits: { keep: CLOUD_KEEP_LIMITS, passphrase: MIN_PASSPHRASE_LENGTH },
-    defaults: { keep: DEFAULT_CLOUD_KEEP },
-  });
+  send(res, 200, { ...cloud().view, limits: { keep: CLOUD_KEEP_LIMITS, passphrase: MIN_PASSPHRASE_LENGTH }, defaults: { keep: DEFAULT_CLOUD_KEEP } });
 
 interface Imported {
   data: ImportData;
@@ -366,10 +319,7 @@ interface Imported {
 /** 读导入文件，检查格式；文件里没有的那几类，结果里也没有。 */
 async function readImport(req: IncomingMessage): Promise<Imported> {
   const json = await readJson(req, { max: MAX_IMPORT_BYTES, what: '文件' });
-  return fileErrors(() => ({
-    data: parseExport(json),
-    exportedAt: typeof json.exportedAt === 'string' ? json.exportedAt : null,
-  }));
+  return fileErrors(() => ({ data: parseExport(json), exportedAt: typeof json.exportedAt === 'string' ? json.exportedAt : null }));
 }
 
 /** 文件格式不对是 400，说明哪里不对。 */
@@ -389,10 +339,7 @@ function compare({ data, exportedAt }: Imported, { store, config }: ApiDeps) {
 }
 
 /** 先备份，再整份替换；配置马上推给所有客户端。 */
-function replaceAll(
-  data: ImportData,
-  { store, config, cloud, backupDir, log, now }: ApiDeps,
-): { backup: string; ignored: string[] } {
+function replaceAll(data: ImportData, { store, config, cloud, backupDir, log, now }: ApiDeps): { backup: string; ignored: string[] } {
   let backup: string;
   try {
     backup = importUserData(store, data, backupDir, new Date(now?.() ?? Date.now()));
@@ -406,17 +353,10 @@ function replaceAll(
 }
 
 /** 每一类各有多少，给导入前的确认看；没有的那几类是 null。 */
-function tally(
-  d: ImportData,
-): Record<'words' | 'made' | 'pairs' | 'hidden', number> & Record<'apps' | 'sites' | 'config', number | null> {
+function tally(d: ImportData): Record<'words' | 'made' | 'pairs' | 'hidden', number> & Record<'apps' | 'sites' | 'config', number | null> {
   return {
-    words: d.words.length,
-    made: d.words.filter((w) => w.made).length,
-    pairs: d.pairs.length,
-    hidden: d.hidden.length,
-    apps: d.apps?.length ?? null,
-    sites: d.sites?.length ?? null,
-    config: d.config ? Object.keys(d.config).length : null,
+    words: d.words.length, made: d.words.filter((w) => w.made).length, pairs: d.pairs.length, hidden: d.hidden.length,
+    apps: d.apps?.length ?? null, sites: d.sites?.length ?? null, config: d.config ? Object.keys(d.config).length : null,
   };
 }
 
@@ -432,17 +372,14 @@ function natural(v: string, what: string, max: number): number {
 }
 
 function checkWords(v: unknown): HiddenWord[] {
-  const ok =
-    Array.isArray(v) &&
-    v.length <= MAX_WORDS &&
-    v.every((w) => typeof w === 'object' && w !== null && typeof w.pinyin === 'string' && typeof w.text === 'string');
+  const ok = Array.isArray(v) && v.length <= MAX_WORDS
+    && v.every((w) => typeof w === 'object' && w !== null && typeof w.pinyin === 'string' && typeof w.text === 'string');
   if (!ok) throw new HttpError(400, `words 应是 { pinyin, text } 的列表，一次最多 ${MAX_WORDS} 个`);
   return v as HiddenWord[];
 }
 
 function checkMode(mode: unknown): AppMode {
-  if (!(APP_MODES as readonly unknown[]).includes(mode))
-    throw new HttpError(400, `mode 应是 ${APP_MODES.join('、')} 之一`);
+  if (!(APP_MODES as readonly unknown[]).includes(mode)) throw new HttpError(400, `mode 应是 ${APP_MODES.join('、')} 之一`);
   return mode as AppMode;
 }
 

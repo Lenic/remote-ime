@@ -11,11 +11,9 @@
 //   引擎只管“哪些位置固定成什么字”，锁定词的分组、锁定顺序和撤销由段状态机管。
 // - 不合法的两键（比如 fq）找不到任何字：这个音节原样显示两个字母，不参与语法打分，也不当上下文。
 
-import type { Grammar } from './gram.ts';
-import type { Entry, Lexicon } from './sysdict.ts';
-
 import { hanziContext } from './context.ts';
-import { UNKNOWN_WORD_WEIGHT } from './sysdict.ts';
+import type { Grammar } from './gram.ts';
+import { UNKNOWN_WORD_WEIGHT, type Entry, type Lexicon } from './sysdict.ts';
 
 export interface DecoderOptions {
   /** 每条边最多取几个同音词，默认 8 */
@@ -212,8 +210,7 @@ export class SentenceDecoder {
     this.checkPos(start, this.codes.length - 1);
     this.checkPos(end, this.codes.length);
     if (end <= start) throw new RangeError(`锁定范围为空：${start}..${end}`);
-    if (charCount(text) !== end - start)
-      throw new RangeError(`锁定的“${text}”有 ${charCount(text)} 个字，范围是 ${end - start} 个音节`);
+    if (charCount(text) !== end - start) throw new RangeError(`锁定的“${text}”有 ${charCount(text)} 个字，范围是 ${end - start} 个音节`);
     const from = this.dropLock((s) => s.end > start && s.start < end, start);
     this.spans.push({ start, end, text });
     this.spans.sort((a, b) => a.start - b.start);
@@ -304,15 +301,7 @@ export class SentenceDecoder {
    * tops(i) 给出位置 i 的前 beam 条；skipFrom 是不用的起点（整句时去掉“一个词盖住整串”），
    * 但用户自造词例外：整段正好是一个自造词时直接用它（设计选择，比如只打一个人名）。
    */
-  private stateAt(
-    j: number,
-    from: number,
-    tops: Tops,
-    preceding: string,
-    rear: boolean,
-    spans: readonly Lock[],
-    skipFrom = -1,
-  ): State {
+  private stateAt(j: number, from: number, tops: Tops, preceding: string, rear: boolean, spans: readonly Lock[], skipFrom = -1): State {
     const st: State = new Map();
     const lo = Math.max(from, j - this.lexicon.maxSyllables);
     for (let i = j - 1; i >= lo; i--) {
@@ -324,8 +313,7 @@ export class SentenceDecoder {
           const weight = line.weight + RAW_PAIR_WEIGHT;
           const key = '\u0000' + this.codes[i]!;
           const cur = st.get(key);
-          if (!cur || cur.weight < weight)
-            st.set(key, { prev: line, word: this.codes[i]!, start: i, end: j, weight, raw: true });
+          if (!cur || cur.weight < weight) st.set(key, { prev: line, word: this.codes[i]!, start: i, end: j, weight, raw: true });
         }
         continue;
       }
@@ -338,8 +326,7 @@ export class SentenceDecoder {
           const q = this.query(ctx, e.text);
           const weight = line.weight + e.weight + (rear ? q[1] : q[0]) + this.bonus(line, e.text);
           const cur = st.get(e.text);
-          if (!cur || cur.weight < weight)
-            st.set(e.text, { prev: line, word: e.text, start: i, end: j, weight, raw: false });
+          if (!cur || cur.weight < weight) st.set(e.text, { prev: line, word: e.text, start: i, end: j, weight, raw: false });
         }
       }
     }
@@ -359,9 +346,7 @@ export class SentenceDecoder {
   private static toDecoded(line: Line | null): Decoded {
     const words: Word[] = [];
     for (let l = line; l && l.word; l = l.prev) {
-      words.unshift(
-        l.raw ? { text: l.word, start: l.start, end: l.end, raw: true } : { text: l.word, start: l.start, end: l.end },
-      );
+      words.unshift(l.raw ? { text: l.word, start: l.start, end: l.end, raw: true } : { text: l.word, start: l.start, end: l.end });
     }
     const units: string[] = [];
     for (const w of words) {
@@ -404,14 +389,7 @@ export class SentenceDecoder {
   }
 
   /** 从 from 到 to 的最好接续分数，开头的上下文是 ctx，前一个词是 tail（搭配加分用）。 */
-  private suffixBest(
-    from: number,
-    to: number,
-    ctx: string,
-    tail: string,
-    rearAtEnd: boolean,
-    spans: readonly Lock[],
-  ): number {
+  private suffixBest(from: number, to: number, ctx: string, tail: string, rearAtEnd: boolean, spans: readonly Lock[]): number {
     if (from >= to) return 0;
     const local: (readonly Line[] | null)[] = [];
     local[from] = [{ ...START, start: from, end: from, tail }];
@@ -454,10 +432,7 @@ export class SentenceDecoder {
       // 先只看左边
       let own = entries.map((e): Candidate => {
         const q = this.query(left, e.text);
-        const score =
-          e.weight +
-          (isEnd && rearAtEnd ? q[1] : q[0]) +
-          (this.lexicon.pairBonus ? this.lexicon.pairBonus(prevText, e.text) : 0);
+        const score = e.weight + (isEnd && rearAtEnd ? q[1] : q[0]) + (this.lexicon.pairBonus ? this.lexicon.pairBonus(prevText, e.text) : 0);
         return { text: e.text, start: cursor, end: cursor + len, score, kind: len === 1 ? 'char' : 'word' };
       });
       if (len === 1 && !isEnd && own.length > FULL_SCORE_CHARS) {
@@ -465,8 +440,7 @@ export class SentenceDecoder {
         restChars = own.slice(FULL_SCORE_CHARS);
         own = own.slice(0, FULL_SCORE_CHARS);
       }
-      for (const c of own)
-        scored.push({ ...c, score: c.score + this.suffixBest(c.end, end, left + c.text, c.text, rearAtEnd, spans) });
+      for (const c of own) scored.push({ ...c, score: c.score + this.suffixBest(c.end, end, left + c.text, c.text, rearAtEnd, spans) });
     }
     if (!longestLen) return [];
     let longest: Candidate | undefined;
@@ -494,30 +468,22 @@ export class SentenceDecoder {
     const guesses: Candidate[] = [];
     const rear = (q: readonly [number, number]) => q[1];
     const score = (i: number, text: string, weight: number, grammar = rear, lines = this.tops[i]!) =>
-      Math.max(
-        ...lines.map(
-          (l) => l.weight + weight + grammar(this.query(this.contextOf(l, this.preceding), text)) + this.bonus(l, text),
-        ),
-      );
+      Math.max(...lines.map((l) => l.weight + weight + grammar(this.query(this.contextOf(l, this.preceding), text)) + this.bonus(l, text)));
     /** 从段尾往左 max 个音节以内、能接在前面的起点；碰到不合法的两键就停 */
     const starts = (max: number) => {
       const out: number[] = [];
-      for (let i = n - 1; i >= Math.max(from, n - max) && this.lexicon.pairs.has(this.codes[i]!); i--)
-        if (this.tops[i]?.length) out.push(i);
+      for (let i = n - 1; i >= Math.max(from, n - max) && this.lexicon.pairs.has(this.codes[i]!); i--) if (this.tops[i]?.length) out.push(i);
       return out;
     };
     for (const i of starts(this.lexicon.maxSyllables)) {
       const shown = cur.units.slice(i).join('');
       const entries = this.lexiconLookup(i, n, ALL_ENTRIES).filter((e) => e.text !== shown);
       if (i < n - 1) {
-        for (const e of entries)
-          words.push({ text: e.text, start: i, end: n, score: score(i, e.text, e.weight), kind: 'word' });
+        for (const e of entries) words.push({ text: e.text, start: i, end: n, score: score(i, e.text, e.weight), kind: 'word' });
         continue;
       }
       const best = this.tops[i]!.slice(0, 1);
-      const rough = entries
-        .map((e) => ({ e, score: score(i, e.text, e.weight, rear, best) }))
-        .sort((a, b) => b.score - a.score);
+      const rough = entries.map((e) => ({ e, score: score(i, e.text, e.weight, rear, best) })).sort((a, b) => b.score - a.score);
       const all = rough.map((r): Candidate => ({ text: r.e.text, start: i, end: n, score: r.score, kind: 'char' }));
       chars = all.slice(0, FULL_SCORE_CHARS).map((c, k) => ({ ...c, score: score(i, c.text, rough[k]!.e.weight) }));
       restChars = all.slice(FULL_SCORE_CHARS);
@@ -526,21 +492,12 @@ export class SentenceDecoder {
       for (const i of starts(GUESS_TYPED_SYLLABLES)) {
         for (const e of this.lexicon.complete(this.codes.slice(i), GUESS_WORDS, pending)) {
           guesses.push({
-            text: e.text,
-            start: i,
-            end: n + e.rest.length,
-            rest: e.rest,
-            kind: 'guess',
+            text: e.text, start: i, end: n + e.rest.length, rest: e.rest, kind: 'guess',
             score: score(i, e.text, e.weight, (q) => GUESS_GRAMMAR_WEIGHT * q[0]),
           });
         }
       }
     }
-    return [
-      ...words.sort(byScore),
-      ...guesses.sort(byScore).slice(0, Math.max(0, slots - words.length)),
-      ...chars.sort(byScore),
-      ...restChars,
-    ];
+    return [...words.sort(byScore), ...guesses.sort(byScore).slice(0, Math.max(0, slots - words.length)), ...chars.sort(byScore), ...restChars];
   }
 }

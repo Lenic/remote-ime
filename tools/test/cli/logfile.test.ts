@@ -23,10 +23,7 @@ test('每行加时间，换行写成 ⏎；没有的目录自己建，文件只�
   const f = new LogFile(path, { now: () => at });
   f.write('RET → 上屏「你好」');
   f.write('第一行\n第二行');
-  assert.equal(
-    readFileSync(path, 'utf8'),
-    '2026-12-21 19:05:03.007 RET → 上屏「你好」\n2026-12-21 19:05:03.007 第一行⏎第二行\n',
-  );
+  assert.equal(readFileSync(path, 'utf8'), '2026-12-21 19:05:03.007 RET → 上屏「你好」\n2026-12-21 19:05:03.007 第一行⏎第二行\n');
   if (process.platform !== 'win32') {
     assert.equal(statSync(path).mode & 0o777, 0o600);
     assert.equal(statSync(join(dir, 'a', 'b')).mode & 0o777, 0o700);

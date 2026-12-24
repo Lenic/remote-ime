@@ -86,10 +86,5 @@ export function pct(xs: readonly number[], p: number): number {
 export const round = (x: number) => Number(x.toFixed(3));
 
 export function stats(xs: readonly number[]): Stats {
-  return {
-    n: xs.length,
-    median: round(pct(xs, 50)),
-    p95: round(pct(xs, 95)),
-    max: round(xs.length ? Math.max(...xs) : 0),
-  };
+  return { n: xs.length, median: round(pct(xs, 50)), p95: round(pct(xs, 95)), max: round(xs.length ? Math.max(...xs) : 0) };
 }

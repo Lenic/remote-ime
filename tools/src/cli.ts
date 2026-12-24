@@ -21,7 +21,6 @@ import { parseArgs } from 'node:util';
 
 import { DEFAULT_HOST, DEFAULT_PORT } from '../../server/src/net/index.ts';
 import { promptHidden } from '../../server/src/prompt.ts';
-
 import { ImeClient, QUERY_HELP } from './cli/client.ts';
 import { expandKeys, InputSplitter, PASTE_OFF, PASTE_ON, printable } from './cli/keys.ts';
 import { defaultLogFile, LogFile } from './cli/logfile.ts';
@@ -82,12 +81,7 @@ interface Values {
 function readClipboard(): string {
   if (process.platform !== 'darwin') throw new Error('只有 macOS 上能按键读剪贴板，在终端里直接粘贴');
   try {
-    return execFileSync('/usr/bin/pbpaste', {
-      encoding: 'utf8',
-      timeout: 2000,
-      env: { ...process.env, LC_CTYPE: 'UTF-8' },
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
+    return execFileSync('/usr/bin/pbpaste', { encoding: 'utf8', timeout: 2000, env: { ...process.env, LC_CTYPE: 'UTF-8' }, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
     throw new Error('没读到剪贴板，在终端里直接粘贴试试');
   }
@@ -103,9 +97,7 @@ function openLogFile(values: Values, url: string, onError: (m: string) => void):
     onError(`日志文件开不了，不写：${err instanceof Error ? err.message : String(err)}`);
     return null;
   }
-  file.write(
-    `==== pnpm cli 开始（进程 ${process.pid}）${url}${values.keys !== undefined ? ` --keys ${JSON.stringify(values.keys)}` : ''}`,
-  );
+  file.write(`==== pnpm cli 开始（进程 ${process.pid}）${url}${values.keys !== undefined ? ` --keys ${JSON.stringify(values.keys)}` : ''}`);
   return file;
 }
 

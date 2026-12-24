@@ -1,9 +1,9 @@
 // 密码（docs/architecture.md 第 7 节）：单用户一个密码，服务端第一次启动时设定，user.db 只存 scrypt 哈希，
 // 比较时用定长比较（沿用 v1 的 server.js）。连续输错会暂时拒绝这个来源的连接（设计选择）。
 
-import type { UserStore } from '../learn/store.ts';
-
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+
+import type { UserStore } from '../learn/store.ts';
 
 const SETTING_KEY = 'password_hash';
 const KEY_LEN = 32;

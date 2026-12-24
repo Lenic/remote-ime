@@ -35,11 +35,7 @@ test('CHANGELOG.md：最上面是“未发布”，接着是现在这一版，�
     assert.match(s, /^\*\*更新时要做：\*\*/m, s.split('\n')[0]);
     return buildNumber(s.split('（')[0]!);
   });
-  assert.deepEqual(
-    numbers,
-    numbers.toSorted((a, b) => b - a),
-    '新的在上面',
-  );
+  assert.deepEqual(numbers, numbers.toSorted((a, b) => b - a), '新的在上面');
 });
 
 test('升版本：几处一起变，构建号变大', (t) => {
@@ -47,10 +43,7 @@ test('升版本：几处一起变，构建号变大', (t) => {
   setVersion('98.7.12', dir);
   assert.equal(currentVersion(dir), '98.7.12');
   assert.deepEqual(mismatches(dir), []);
-  assert.match(
-    readFileSync(join(dir, 'clients/macos/Info.plist'), 'utf8'),
-    /<string>98\.7\.12<\/string>\s*<key>CFBundleVersion<\/key>\s*<string>980712<\/string>/,
-  );
+  assert.match(readFileSync(join(dir, 'clients/macos/Info.plist'), 'utf8'), /<string>98\.7\.12<\/string>\s*<key>CFBundleVersion<\/key>\s*<string>980712<\/string>/);
   const el = readFileSync(join(dir, 'clients/emacs/ime.el'), 'utf8');
   assert.match(el, /^;; Version: 98\.7\.12$/m);
   assert.match(el, /^\(defconst ime-version "98\.7\.12"\)$/m);
@@ -70,8 +63,7 @@ test('写错的版本号、往回退、找不到要改的地方：报错，一�
   const dir = copy(t);
   const all = () => SPOTS.map(({ file }) => readFileSync(join(dir, file), 'utf8'));
   const before = all();
-  for (const bad of ['v99.0.0', '99.0', '99.0.100', '99.01.0', '99.0.0-beta', ''])
-    assert.throws(() => setVersion(bad, dir), /版本号要写成/, bad);
+  for (const bad of ['v99.0.0', '99.0', '99.0.100', '99.01.0', '99.0.0-beta', '']) assert.throws(() => setVersion(bad, dir), /版本号要写成/, bad);
   assert.throws(() => setVersion('0.0.1', dir), /不能退回/);
   assert.deepEqual(all(), before);
   const el = join(dir, 'clients/emacs/ime.el');
