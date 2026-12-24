@@ -12,17 +12,15 @@ public final class PasteboardReader {
     private let queue = DispatchQueue(label: "remote-ime.pasteboard", qos: .userInitiated)
     private var reading = false
     private var lastAccess: ClipboardAccess?
-    /// 读成过，系统却还是“没问过”：这个版本的系统不问，菜单里就不用提了
-    private var neverAsks = false
 
     public init(_ board: NSPasteboard = .general) {
         self.board = board
     }
 
-    /// 现在的权限；旧系统没有这回事、或者看出来系统不会问，是 nil。在主线程调。
+    /// 现在的权限；旧系统没有这回事，是 nil。在主线程调。
     public var access: ClipboardAccess? {
         if !reading { lastAccess = PasteboardReader.access(of: board) }
-        return neverAsks && lastAccess == .notAsked ? nil : lastAccess
+        return lastAccess
     }
 
     private static func access(of board: NSPasteboard) -> ClipboardAccess? {
@@ -49,7 +47,6 @@ public final class PasteboardReader {
             let content = PasteboardReader.content(of: board)
             DispatchQueue.main.async {
                 self.reading = false
-                if case .text = content, PasteboardReader.access(of: board) == .notAsked { self.neverAsks = true }
                 done(content)
             }
         }
