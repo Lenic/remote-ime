@@ -19,7 +19,7 @@
 
 ## 未发布
 
-**更新时要做：** 重启服务端、重装 macOS 客户端、重新加载 `ime.el`。不用重跑 `pnpm data`。
+**更新时要做：** `git pull` 后先跑一次 `pnpm install`（开发用的工具换了），再重启服务端、重装 macOS 客户端、重新加载 `ime.el`。不用重跑 `pnpm data`。
 
 - 切换中英文的键能在设置页里改，macOS 和 Emacs 各设各的，默认还是单按 Shift 和 `M-j`。macOS 能选只认左或右 Shift、右 ⌘、右 ⌥；Emacs 能填一个带 `C-` 或 `M-` 的键。
 - macOS 上按着 Shift 点鼠标选文字，不会再顺带切换中英。
