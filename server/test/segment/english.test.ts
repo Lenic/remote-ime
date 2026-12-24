@@ -260,14 +260,14 @@ describe('英文候选和数字', () => {
     const { seg } = make();
     type(seg, 'nihk');
     seg.op({ op: 'left' });
-    seg.key('1'); // 锁定“好”
+    seg.key('1'); // 锁定“好”：整段是一个词“你好”，词的边界不变，整个词锁住
     seg.op({ op: 'toggleLang' });
     type(seg, 'git1');
-    assert.equal(view(seg), '你·[好]GitHub|');
+    assert.equal(view(seg), '[你好]GitHub|');
     seg.op({ op: 'undoLock' });
-    assert.equal(view(seg), '你·[好]git|');
+    assert.equal(view(seg), '[你好]git|');
     seg.op({ op: 'undoLock' });
-    assert.equal(view(seg), '你·|好git');
+    assert.equal(view(seg), '你|好git');
 
     const edited = en('git1').seg;
     edited.op({ op: 'deleteLeft' });
@@ -430,7 +430,7 @@ describe('从应用里收进来的英文（seg.start 的 text，Emacs 没有段�
 
   it('字母和一个英文标点一起转，再按一次还原，留在中文', () => {
     const seg = convert(',nihk');
-    assert.equal(view(seg), '，你·好|');
+    assert.equal(view(seg), '，你好|');
     assert.equal(seg.state().lang, 'zh');
     seg.op({ op: 'toggleLang' });
     assert.equal(view(seg), ',nihk|');

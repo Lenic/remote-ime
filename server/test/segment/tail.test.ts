@@ -224,7 +224,7 @@ describe('往后猜的词', () => {
   });
 
   test('以光标结尾的词排在猜的词前面，够三个就不猜', () => {
-    const s = seg('woxi');
+    const s = seg('woxi', {}, { '我|喜': 10 });
     assert.equal(view(s), '我·喜|');
     assert.deepEqual(cands(s), ['我系', '喜欢', '西环', '西', '系']);
     assert.deepEqual(s.state().candidates!.items.map((i) => i.kind), ['word', 'guess', 'guess', 'char', 'char']);

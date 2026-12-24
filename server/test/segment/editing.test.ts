@@ -146,10 +146,10 @@ describe('5.2 段内按键：删字', () => {
     const { seg } = make();
     type(seg, 'woxihr');
     seg.op({ op: 'deleteLeft' });
-    assert.equal(view(seg), '我·喜|');
+    assert.equal(view(seg), '我系|');
     seg.op({ op: 'start' });
     seg.op({ op: 'deleteLeft' });
-    assert.equal(view(seg), '|我·喜');
+    assert.equal(view(seg), '|我系');
   });
 
   test('Backspace 删掉只敲了一个键的字母', () => {

@@ -18,7 +18,7 @@ export interface Entry {
   text: string;
   /** 词库分数：ln(词频) - ln(1e8) */
   weight: number;
-  /** 用户自造词（server/src/learn/）：整段正好是这个词时，整句也直接用它 */
+  /** 用户自造词（server/src/learn/）：整段正好是它时，压过同音的系统词 */
   made?: true;
 }
 

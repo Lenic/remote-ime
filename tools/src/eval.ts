@@ -3,7 +3,7 @@
 //   pnpm eval                          评测（数据目录默认 ~/.config/remote-ime/，先跑过 pnpm data）
 //   pnpm eval --data-dir <目录>        换数据目录
 //   pnpm eval --gram buffer            语法模型整份读入（默认 fd：按需读、32 MB 页缓存）
-//   pnpm eval --beam 3 --whole-word    改解码参数做对照实验
+//   pnpm eval --beam 3                 改解码参数做对照实验
 //   pnpm eval --context                每句用上一句当光标前文字（模拟连续输入）
 //   pnpm eval --skip-edit              只量准确率和段尾打字，不量段中间编辑
 //   pnpm eval --json <文件>            把完整结果（含转错的句子）写成 JSON
@@ -23,7 +23,7 @@ import { levenshtein, normalize, pct, round, stats, type Stats } from './eval/sc
 import { fetchFiles } from './fetch.ts';
 
 const USAGE = `用法：pnpm eval [--data-dir <目录>] [--gram fd|buffer] [--cache-bytes <字节>] [--beam <n>]
-                 [--whole-word] [--context] [--skip-edit] [--json <文件>]`;
+                 [--context] [--skip-edit] [--json <文件>]`;
 
 const rssMB = () => Math.round(process.memoryUsage().rss / 1048576);
 
@@ -162,7 +162,6 @@ async function main(): Promise<void> {
       gram: { type: 'string', default: 'fd' },
       'cache-bytes': { type: 'string' },
       beam: { type: 'string' },
-      'whole-word': { type: 'boolean', default: false },
       context: { type: 'boolean', default: false },
       'skip-edit': { type: 'boolean', default: false },
       json: { type: 'string' },
@@ -188,7 +187,7 @@ async function main(): Promise<void> {
   const userStore = new UserStore(':memory:');
   const engine = openEngine(dataDir, {
     gram: { load: values.gram, ...(values['cache-bytes'] ? { cacheBytes: Number(values['cache-bytes']) } : {}) },
-    decoder: { wholeWordEdge: values['whole-word'], ...(values.beam ? { beam: Number(values.beam) } : {}) },
+    decoder: values.beam ? { beam: Number(values.beam) } : {},
     lexicon: (dict) => new UserLexicon(dict, userStore),
   });
   const loadMs = performance.now() - t;
@@ -203,7 +202,7 @@ async function main(): Promise<void> {
   engine.close();
   userStore.close();
 
-  const config = { gram: values.gram, cacheBytes: values['cache-bytes'] ?? null, beam: values.beam ?? null, wholeWord: values['whole-word'], context: values.context };
+  const config = { gram: values.gram, cacheBytes: values['cache-bytes'] ?? null, beam: values.beam ?? null, context: values.context };
   const result = {
     node: process.version,
     config,

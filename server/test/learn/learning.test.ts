@@ -78,15 +78,14 @@ describe('需求第 10 节 词间搭配', () => {
 
   test('标点、英文把段切开，跨过它们的两个词不算搭配', () => {
     const h = make();
-    h.commit('wo,xihr', (s) => {
+    h.commit('ni,woxihr', (s) => {
       s.op({ op: 'toggleLang' });
       type(s, 'ok '); // 英文后面先打空格再切回中文，英文不会被转换
       s.op({ op: 'toggleLang' });
       type(s, 'tmqi');
     });
-    // 只有同一串里的才算：“我”和“喜”之间隔着逗号，“欢”和“天”之间隔着英文
-    // （整串正好是一个词时照 librime 拆成单字，所以这里学到的是“喜”“欢”）
-    assert.deepEqual(pairs(h.store), [['喜', '欢', 1], ['天', '气', 1]]);
+    // 只有同一串里的才算：“你”和“我”之间隔着逗号，“喜欢”和“天气”之间隔着英文
+    assert.deepEqual(pairs(h.store), [['我', '喜欢', 1]]);
   });
 
   test('解码时把搭配加分叠在语法分数上：整句和候选都会变', () => {
@@ -135,8 +134,10 @@ describe('需求第 10 节 造新词', () => {
     assert.equal(h.decode('wovhsjfg'), '我张三丰');
   });
 
-  test('整段正好就是一个自造词时，整句也直接出它（只打一个人名）', () => {
+  test('整段正好就是一个自造词时直接出它（只打一个人名），同音的系统词再常用也不换', () => {
     const h = make();
+    // 常用得多的同音词：系统词库里的“张三风”学到很多次
+    h.store.putWord({ pinyin: 'zhang san feng', text: '张三风', count: 1000, last: h.clock.now(), made: false });
     h.commit('wovhsjfg', (s) => pickText(s, 3, '丰'));
     const words = (keys: string) => {
       const d = new SentenceDecoder(h.lexicon, h.grammar);
@@ -144,8 +145,21 @@ describe('需求第 10 节 造新词', () => {
       return d.decode().words.map((w) => w.text);
     };
     assert.deepEqual(words('vhsjfg'), ['张三丰']);
-    // 系统词照 librime 仍不用“一个词盖住整段”
-    assert.deepEqual(words('xihr'), ['喜', '欢']);
+    assert.equal(h.lexicon.lookup(splitKeys('vhsjfg').pairs, 8)[0]!.text, '张三风', '只比分数是比不过的');
+    // 没有自造词的编码，直接用系统词
+    assert.deepEqual(words('xihr'), ['喜欢']);
+  });
+
+  test('整段正好是一个词时，选过的同音词压得过系统里更常用的', () => {
+    const h = make();
+    assert.equal(h.decode('xihr'), '喜欢');
+    let n = 0;
+    while (h.decode('xihr') !== '西环' && n < 100) {
+      h.commit('xihr', (s) => pickText(s, 0, '西环'));
+      n++;
+    }
+    // “喜欢”的词频是“西环”的 500 倍：1.5 × ln(1 + 次数) 要超过 ln 500，约 62 次
+    assert.ok(n > 1 && n < 100, `选了 ${n} 次`);
   });
 
   test('连续几次只锁一个字的选择拼成新词：逐字选出“章”“三”“丰”', () => {
