@@ -88,6 +88,8 @@ export type SegmentOp =
   | { op: 'space' }
   /** 选当前页第 index 个候选，从 1 开始（数字键） */
   | { op: 'pick'; index: number }
+  /** 选高亮的下一个候选，没有高亮时选第一个（Tab） */
+  | { op: 'pickNext' }
   | { op: 'deleteLeft' } | { op: 'deleteRight' } | { op: 'deleteWord' }
   | { op: 'undoLock' } | { op: 'cancel' } | { op: 'commit' } | { op: 'toggleLang' };
 
@@ -447,7 +449,7 @@ export class Segment {
     return this.result();
   }
 
-  /** unseen 同 key()：C-g 不用先收起候选，直接撤销锁定；M-n / M-p 只是把候选条叫出来，不翻页。 */
+  /** unseen 同 key()：C-g 不用先收起候选，直接撤销锁定；M-n / M-p 只是把候选条叫出来，不翻页；Tab 不起作用。 */
   op(o: SegmentOp, unseen = false): SegmentResult {
     this.checkOpen();
     if (o.op !== 'toggleLang') this.converted = null;
@@ -474,6 +476,8 @@ export class Segment {
         return this.space();
       case 'pick':
         return this.pick(o.index);
+      case 'pickNext':
+        return this.pickNext(unseen);
       case 'deleteLeft':
         // 段里什么都没有（只有引导符）：删掉引导符，段结束
         if (this.items.length === 0) return this.finishEmpty();
@@ -1129,6 +1133,20 @@ export class Segment {
     this.records.push(rec);
     this.changed();
     return this.result();
+  }
+
+  /**
+   * Tab：选高亮的下一个，没有高亮时选第一个（需求 5.3），效果和按它的数字一样。
+   * 高亮的是这一页最后一个时选下一页的第一个，和 C-f 走到页边一样；后面没有了，或者候选条还没显示（unseen），不起作用。
+   */
+  private pickNext(unseen: boolean): SegmentResult {
+    const bar = this.bar();
+    if (!bar || this.waiting(bar, unseen)) return this.result();
+    const next = this.highlightOf(bar) + 1;
+    if (next < bar.pages[this.page]!.length) return this.pick(next + 1);
+    if (this.page + 1 >= bar.pages.length) return this.result();
+    this.page++;
+    return this.pick(1);
   }
 
   // ---------- 撤销锁定（需求 5.4） ----------

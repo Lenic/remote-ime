@@ -50,7 +50,7 @@ export function helpText(): string {
     '--keys 的写法：按键名用空格分开，连着的字符逐个按（vhsjfg 是 6 个键）。',
     '  SPC RET DEL TAB  C-a C-\\  M-f M-S-d  <left> <right> <up> <down> <prior> <next> <delete> <escape> S-<delete>',
     '  <sleep:600> 停 600 毫秒（隔开两次 C-g）  <app> 切换到下一个模拟的应用',
-    '  边打边出的候选停下打字才显示，没显示时数字就是数字：选它先 C-f，或者停 <sleep:800>',
+    '  边打边出的候选停下打字才显示，没显示时数字就是数字、TAB 不起作用：选它先 C-f，或者停 <sleep:800>',
     '  例：pnpm cli --keys "vhsjfg M-b 2 RET" --query "word vhsjfg" --query learned',
     '',
     '按键（画面里最下面也有）：',

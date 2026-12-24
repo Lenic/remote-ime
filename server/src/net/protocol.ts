@@ -255,7 +255,7 @@ export type ServerMessage =
 // ---------- 检查收到的消息 ----------
 
 export const SEGMENT_OPS: ReadonlySet<SegmentOpName> = new Set<SegmentOpName>([
-  'right', 'left', 'wordLeft', 'start', 'end', 'candNext', 'candPrev', 'pageNext', 'pagePrev', 'space', 'pick',
+  'right', 'left', 'wordLeft', 'start', 'end', 'candNext', 'candPrev', 'pageNext', 'pagePrev', 'space', 'pick', 'pickNext',
   'deleteLeft', 'deleteRight', 'deleteWord', 'undoLock', 'cancel', 'commit', 'toggleLang',
 ]);
 

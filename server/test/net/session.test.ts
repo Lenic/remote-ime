@@ -145,6 +145,11 @@ describe('会话', () => {
     send({ type: 'seg.start', segId: 'old' });
     typeKeys(send, 'old', 'ni');
     assert.equal(stateOf(send({ type: 'seg.key', segId: 'old', key: '1' })).text, '你好');
+    // Tab（pickNext）没看见时不起作用，看见了选第一个
+    send({ type: 'seg.start', segId: 'tab' });
+    typeKeys(send, 'tab', 'ni');
+    assert.equal(stateOf(send({ type: 'seg.op', segId: 'tab', op: 'pickNext', unseen: true })).text, '你');
+    assert.equal(stateOf(send({ type: 'seg.op', segId: 'tab', op: 'pickNext' })).text, '你好');
   });
 
   test('反引号开的英文段带引导符（配置 englishKey），重建后还在；段尾空格提交时上屏文字和学习都不含它', () => {

@@ -21,7 +21,7 @@ import { MAX_CONTEXT_CHARS } from './protocol.ts';
  * 服务端在出候选条时当选择；连按两次 undoLock 的键在 doubleCancelMs 内就发 cancel。
  */
 export type Keymap = Partial<Record<'right' | 'left' | 'wordLeft' | 'start' | 'end' | 'candNext' | 'candPrev' | 'pageNext' | 'pagePrev'
-  | 'space' | 'deleteLeft' | 'deleteRight' | 'deleteWord' | 'undoLock' | 'commit' | 'toggleLang', string[]>>;
+  | 'space' | 'pickNext' | 'deleteLeft' | 'deleteRight' | 'deleteWord' | 'undoLock' | 'commit' | 'toggleLang', string[]>>;
 
 /** 默认键位表，按需求 5.2；不带修饰键的 ← → ↑ ↓ PageUp PageDown 是备用键（架构第 2 节）。 */
 export const DEFAULT_KEYMAP: Readonly<Required<Keymap>> = {
@@ -35,6 +35,7 @@ export const DEFAULT_KEYMAP: Readonly<Required<Keymap>> = {
   pageNext: ['M-n', '<next>'],
   pagePrev: ['M-p', '<prior>'],
   space: ['SPC'],
+  pickNext: ['TAB'],
   deleteLeft: ['DEL'],
   deleteRight: ['C-d'],
   deleteWord: ['M-S-d'],
@@ -282,6 +283,20 @@ function checkKeymap(base: Keymap, patch: Keymap): void {
  */
 const EMACS_NEEDS = new Set(['C-x', 'C-c', 'C-h', 'C-g', 'M-x', 'C-i', 'C-m', 'C-[', 'M-[', 'M-S-o']);
 
+/**
+ * 存着的键位表里，有个键现在成了另一个操作的默认键（后来的版本加了操作，比如 pickNext 的 TAB）：
+ * 归你原来给的操作，新操作先不占这个键。不让的话两边撞键，整张表都会被当成不合法丢掉。
+ */
+function yieldNewDefaults(km: Keymap): Keymap {
+  const yours = new Set(Object.values(km).flat().map(canonicalKey));
+  const out: Keymap = { ...km };
+  for (const [op, keys] of Object.entries(DEFAULT_KEYMAP) as [keyof Keymap, string[]][]) {
+    const left = keys.filter((k) => !yours.has(canonicalKey(k)));
+    if (!(op in km) && left.length < keys.length) out[op] = left;
+  }
+  return out;
+}
+
 /** 检查 Emacs 的切换键：写法、是不是 Emacs 离不开的、段里有没有别的用处；有问题抛 RangeError。 */
 function checkEmacsToggleKey(key: string, keymap: Required<Keymap>): void {
   const c = canonicalKey(key);
@@ -359,10 +374,10 @@ export class ConfigStore {
       const p = JSON.parse(raw) as ConfigPatch;
       // 存着的配置里有不合法或不认识的项（比如以后去掉的配置）时只丢掉那一项
       for (const [k, stored] of Object.entries(p)) {
-        const v: unknown = k === 'panelApps' && isPanelAppsChange(stored) ? applyPanelApps(stored) : stored;
+        let v: unknown = k === 'panelApps' && isPanelAppsChange(stored) ? applyPanelApps(stored) : stored;
         try {
           checkConfig({ [k]: v });
-          if (k === 'keymap') checkKeymap({}, v as Keymap);
+          if (k === 'keymap') checkKeymap({}, (v = yieldNewDefaults(v as Keymap)) as Keymap);
           (patch as Record<string, unknown>)[k] = v;
         } catch {
           ignored.push(k);

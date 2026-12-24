@@ -146,6 +146,19 @@ final class E2ETests: XCTestCase {
         press("C-g C-g")
         XCTAssertFalse(client.hasSegment)
 
+        // Tab 选高亮的下一个：没显示时不起作用；边打边出的选第一个，左移后选第二个
+        press("n i TAB")
+        XCTAssertEqual(owner.shown, "你")
+        pause()
+        press("TAB")
+        XCTAssertEqual(owner.shown, "你好")
+        press("x i M-b")
+        let second = client.visibleCandidates?.items[1].text ?? ""
+        press("TAB")
+        XCTAssertEqual(owner.shown, "你好" + second)
+        press("C-g C-g")
+        XCTAssertFalse(client.hasSegment)
+
         // emoji 候选在这一页最后：按数字换成 emoji，C-g 换回去
         press("n i h k t m q i")
         let items = client.segmentState?.candidates?.items ?? []

@@ -189,7 +189,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
     (keymap . ((right "M-f" "<right>") (left "<left>") (wordLeft "M-b") (start "C-a") (end "C-e")
                (candNext "C-f" "<down>") (candPrev "C-b" "<up>")
                (pageNext "M-n" "<next>") (pagePrev "M-p" "<prior>")
-               (space "SPC") (deleteLeft "DEL") (deleteRight "C-d") (deleteWord "M-S-d")
+               (space "SPC") (pickNext "TAB") (deleteLeft "DEL") (deleteRight "C-d") (deleteWord "M-S-d")
                (undoLock "C-g" "<escape>") (commit "RET") (toggleLang "M-j"))))
   "还没收到服务端配置时用的默认值，和 server/src/net/config.ts 一致。
 只有 candidateDelayMs 是 0（候选一直显示）：旧服务端没有这一项，也不认 unseen。")
@@ -978,7 +978,8 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
      ;; 断线时（重连后正在重建段时不算，键先排着）
      ((not (eq ime--link 'online)) (ime--offline-seg-input op))
      ((equal op "undoLock") (ime--enqueue `(undo ,(ime--now) ,@unseen)))
-     (op (ime--touch-bar op)
+     ;; 没看见候选时选下一个（Tab）不起作用，接着等停顿
+     (op (unless (and unseen (equal op "pickNext")) (ime--touch-bar op))
          (ime--enqueue `(op ,op ,@unseen)))
      ((ime--printable ev)
       (ime--touch-bar nil)
@@ -1113,7 +1114,7 @@ M-S-d 在图形界面里实际发来的是 M-D；C-SPC 在终端里是 C-@。"
       (dolist (k (cdr entry))
         (dolist (v (ime--key-vectors k))
           (define-key map v #'ime-seg-key))))
-    (dolist (k '([backspace] [return] [kp-enter] [escape]))
+    (dolist (k '([backspace] [return] [kp-enter] [escape] [tab]))
       (define-key map k #'ime-seg-key))
     ;; `ime-switch' 的键（用户可能换过；默认的 M-j 上面已经绑了）
     (dolist (k (ime--switch-keys))

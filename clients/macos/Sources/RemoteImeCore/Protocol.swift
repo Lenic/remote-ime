@@ -122,6 +122,7 @@ public struct Config: Decodable, Equatable, Sendable {
     /// 段内操作 → 按键（Emacs 的 kbd 写法）
     public var keymap: [String: [String]] = Config.defaultKeymap
 
+    /// 服务端没给的操作用这里的键。后来加的操作（pickNext）不写：旧服务端不认，键位表里没有时 Tab 就还是不起作用
     public static let defaultKeymap: [String: [String]] = [
         "right": ["M-f", "<right>"],
         "left": ["<left>"],

@@ -145,6 +145,9 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
 
     await page.fill(field('提交整段'), 'RET  C-j');
     assert.deepEqual((await pushed()).keymap.commit, ['RET', 'C-j']);
+    assert.equal(await page.eval(`document.querySelector(${JSON.stringify(field('选高亮的下一个候选'))}).value`), 'TAB');
+    await page.fill(field('选高亮的下一个候选'), 'TAB C-o');
+    assert.deepEqual((await pushed()).keymap.pickNext, ['TAB', 'C-o']);
     s.close();
   });
 

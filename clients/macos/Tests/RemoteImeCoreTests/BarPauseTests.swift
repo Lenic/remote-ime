@@ -26,7 +26,7 @@ final class BarPauseTests: XCTestCase {
         client.reconnect()
         t.open()
         t.reply(["type": "hello.ok", "seq": t.lastSeq, "version": 2, "server": ["name": "remote-ime", "version": "0.2.0"],
-                 "config": ["candidateDelayMs": delay]])
+                 "config": ["candidateDelayMs": delay, "keymap": ["pickNext": ["TAB"]]] as [String: Any]])
     }
 
     func press(_ name: String) { XCTAssertTrue(client.handle(key(name), owner: owner)) }
@@ -84,6 +84,38 @@ final class BarPauseTests: XCTestCase {
         clock.advance(0.75)
         press("1")
         XCTAssertFalse(unseen, "看清楚了再按就是选")
+    }
+
+    /// Tab 没看见候选时不起作用：正等着的接着等，刚冒出来的不收；看清楚了再按就是选。
+    func testTabBeforeSeenDoesNotDisturb() {
+        typeNi()
+        clock.advance(0.4)
+        press("TAB")
+        XCTAssertEqual(t.last["op"] as? String, "pickNext")
+        XCTAssertTrue(unseen)
+        reply(ni, tail: ["你好", "尼"])
+        clock.advance(0.11)
+        XCTAssertEqual(owner.bar, ["你好", "尼"], "停顿从打字算起，不从 Tab 算")
+        clock.advance(0.05)
+        press("TAB")
+        XCTAssertTrue(unseen)
+        XCTAssertEqual(owner.bar, ["你好", "尼"], "不闪")
+        reply(ni, tail: ["你好", "尼"])
+        clock.advance(0.3)
+        press("TAB")
+        XCTAssertEqual(t.last["op"] as? String, "pickNext")
+        XCTAssertFalse(unseen)
+        XCTAssertNil(owner.bar, "和数字一样，选了就收起")
+    }
+
+    /// 光标左移以后的候选不用等，Tab 马上选第二个。
+    func testTabAfterMovingLeft() {
+        typeNi()
+        press("M-b")
+        reply(ni, cursor: 0, candidates: ["你", "尼"])
+        press("TAB")
+        XCTAssertEqual(t.last["op"] as? String, "pickNext")
+        XCTAssertFalse(unseen)
     }
 
     /// 看没看见按按下那一刻算，排着队也不变。

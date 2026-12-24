@@ -36,7 +36,7 @@
     (keymap . ((right . ["M-f" "<right>"]) (left . ["<left>"]) (wordLeft . ["M-b"]) (start . ["C-a"]) (end . ["C-e"])
                (candNext . ["C-f" "<down>"]) (candPrev . ["C-b" "<up>"])
                (pageNext . ["M-n" "<next>"]) (pagePrev . ["M-p" "<prior>"])
-               (space . ["SPC"]) (deleteLeft . ["DEL"]) (deleteRight . ["C-d"]) (deleteWord . ["M-S-d"])
+               (space . ["SPC"]) (pickNext . ["TAB"]) (deleteLeft . ["DEL"]) (deleteRight . ["C-d"]) (deleteWord . ["M-S-d"])
                (undoLock . ["C-g" "<escape>"]) (commit . ["RET"]) (toggleLang . ["M-j"]))))
   "服务端下发的配置（hello.ok 里的样子；contextChars 故意设小）。")
 
@@ -307,7 +307,9 @@
                     ("<prior>" . "pagePrev") ("SPC" . "space") ("DEL" . "deleteLeft")
                     ("<backspace>" . "deleteLeft") ("C-d" . "deleteRight") ("M-S-d" . "deleteWord")
                     ("M-D" . "deleteWord") ("<return>" . "commit") ("RET" . "commit")
-                    ("M-j" . "toggleLang")))
+                    ("M-j" . "toggleLang")
+                    ;; 图形界面里是 <tab>，终端里就是 C-i
+                    ("TAB" . "pickNext") ("<tab>" . "pickNext") ("C-i" . "pickNext")))
       (ime-test--key (car case))
       (should (equal (alist-get 'op (ime-test--last)) (cdr case)))
       (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1)))
@@ -327,7 +329,7 @@
     (should (equal (alist-get 'key (ime-test--last)) ","))
     (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
     (let ((n (length ime-test--sent)))
-      (ime-test--key "TAB")
+      (ime-test--key "<backtab>")
       (ime-test--key "C-x")
       (ime-test--key "M-x")
       (should (= (length ime-test--sent) n)))))
@@ -527,7 +529,7 @@
     (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
     (dolist (case '(("M-f" . "right") ("<backspace>" . "deleteLeft") ("M-D" . "deleteWord")
                     ("C-g" . "undoLock") ("<return>" . "commit") ("C-x" . nil) ("M-x" . nil)
-                    ("TAB" . nil) ("<f5>" . nil)))
+                    ("TAB" . "pickNext") ("<tab>" . "pickNext") ("<backtab>" . nil) ("<f5>" . nil)))
       (let ((n (length ime-test--sent)))
         (setq ime-test--time (+ ime-test--time 10))
         (execute-kbd-macro (kbd (car case)))
@@ -690,6 +692,42 @@
     (setq ime-test--time (+ ime-test--time 0.3))
     (ime-test--key "1")
     (should-not (ime-test--unseen))))
+
+;; Tab 没看见候选时不起作用：正等着的接着等，刚冒出来的不收
+(ert-deftest ime-test-tab-before-candidates-seen ()
+  (ime-test--with-pause
+    (let ((timer ime--bar-timer))
+      (ime-test--key "TAB")
+      (should (equal (alist-get 'op (ime-test--last)) "pickNext"))
+      (should (ime-test--unseen))
+      (should (eq ime--bar-timer timer)))
+    (ime-test--state-with-bar 3 ime-test--tail-bar)
+    (ime--bar-pause-over)
+    (setq ime-test--time (+ ime-test--time 0.1))
+    (ime-test--key "TAB")
+    (should (ime-test--unseen))
+    (ime-test--state-with-bar 3 ime-test--tail-bar)
+    (should (string-search "1.西环 2.换" ime--shown-candidates))
+    ;; 看清楚了：和数字一样，选了就收起
+    (setq ime-test--time (+ ime-test--time 0.3))
+    (ime-test--key "TAB")
+    (should (equal (alist-get 'op (ime-test--last)) "pickNext"))
+    (should-not (ime-test--unseen))
+    (should-not ime--shown-candidates)))
+
+(ert-deftest ime-test-old-server-keeps-tab-blocked ()
+  "旧服务端的键位表里没有 pickNext：Tab 照旧不起作用。"
+  (let ((ime-test--config (copy-tree ime-test--config)))
+    (setf (alist-get 'keymap ime-test--config)
+          (assq-delete-all 'pickNext (alist-get 'keymap ime-test--config)))
+    (ime-test--with
+      (ime-test--login)
+      (ime-test--type ?w)
+      (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
+      (let ((n (length ime-test--sent)))
+        (ime-test--key "TAB")
+        (ime-test--key "<tab>")
+        (should (= (length ime-test--sent) n))))))
 
 (ert-deftest ime-test-browse-keys-call-candidates-out ()
   (ime-test--with-pause

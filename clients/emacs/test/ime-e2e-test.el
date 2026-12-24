@@ -160,6 +160,21 @@
     (ime-e2e--press "RET")
     (should (equal (buffer-string) "我喜换"))))
 
+(ert-deftest ime-e2e-tab-picks-next ()
+  "Tab：边打边出的选第一个，左移后选第二个（高亮的下一个）；没显示时不起作用，也不插制表符。"
+  (ime-e2e--with
+    (ime-e2e--press "n i TAB")
+    (should (equal (ime-e2e--shown) "你"))
+    (ime-e2e--pause)
+    (ime-e2e--press "TAB")
+    (should (equal (ime-e2e--shown) "你好"))
+    (ime-e2e--press "x i <left>")
+    (let ((items (alist-get 'items (alist-get 'candidates (plist-get ime--seg :state)))))
+      (ime-e2e--press "<tab>")
+      (should (equal (ime-e2e--shown) (concat "你好" (alist-get 'text (elt items 1))))))
+    (ime-e2e--press "RET")
+    (should-not (string-search "\t" (buffer-string)))))
+
 (ert-deftest ime-e2e-auto-chinese-and-m-j ()
   (ime-e2e--with
     (let ((ime-chinese-context-function #'ime-chinese-context-p)

@@ -19,6 +19,7 @@ const OPS = [
   ['pageNext', '下一页候选'],
   ['pagePrev', '上一页候选'],
   ['space', '选中高亮的候选，没有就是空格'],
+  ['pickNext', '选高亮的下一个候选，没有高亮就选第一个'],
   ['deleteLeft', '删光标前一个字'],
   ['deleteRight', '删光标后一个字'],
   ['deleteWord', '把光标所在的词从词库删掉；打英文时只删高亮的候选'],
@@ -56,6 +57,9 @@ export function ConfigPage({ config, defaults, limits, server, apps, terminals, 
     initial: defaults.keymap[op],
     onSave: (value) => saveKey({ keymap: { [op]: value } }),
   });
+
+  // 更新了代码、服务端还没重启时，它还不认识新加的操作：先不列出来，免得整页出不来
+  const ops = OPS.filter(([op]) => defaults.keymap[op]);
 
   const [left, right] = config.lockMarks;
 
@@ -146,7 +150,7 @@ export function ConfigPage({ config, defaults, limits, server, apps, terminals, 
         <h2>段里的按键</h2>
         <p class="hint">
           用 Emacs 的写法，几个键之间空一格。<code>C-</code> 是 Control，<code>M-</code> 是 Meta，<code>S-</code> 是 Shift；
-          <code>SPC</code> 空格，<code>RET</code> 回车，<code>DEL</code> 退格，还有
+          <code>SPC</code> 空格，<code>RET</code> 回车，<code>DEL</code> 退格，<code>TAB</code> 是 Tab，还有
           ${' '}<code>${'<left>'}</code> <code>${'<right>'}</code> <code>${'<up>'}</code> <code>${'<down>'}</code>${' '}
           <code>${'<prior>'}</code>（上翻页）<code>${'<next>'}</code>（下翻页）<code>${'<escape>'}</code>。数字键固定用来选候选。
         </p>
@@ -156,7 +160,7 @@ export function ConfigPage({ config, defaults, limits, server, apps, terminals, 
           options=${[['command', '⌘ Command'], ['option', '⌥ Option']]}
           ...${item('macosMeta')}
         />
-        ${OPS.map(([op, label]) => html`
+        ${ops.map(([op, label]) => html`
           <${TextField}
             key=${op}
             label=${label}

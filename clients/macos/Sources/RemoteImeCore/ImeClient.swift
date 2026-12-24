@@ -551,7 +551,11 @@ public final class ImeClient {
         if let cur = seg {
             var press = press
             press.unseen = pause.unseen(cur.state.candidates)
-            touchBar(op: opOf(press), typed: press.printable != nil && press.mods.isSubset(of: ["S"]))
+            let op = opOf(press)
+            // 没看见候选时选下一个（Tab）不起作用，接着等停顿
+            if op != "pickNext" || !press.unseen {
+                touchBar(op: op, typed: press.printable != nil && press.mods.isSubset(of: ["S"]))
+            }
             queue.append(.key(press, segId: cur.id, at: now, owner: owner))
             drain()
             holdInApp()
@@ -992,7 +996,7 @@ public final class ImeClient {
         } else if let ch = press.printable, press.mods.isSubset(of: ["S"]) {
             request(.segKey(segId: segId, key: ch, unseen: press.unseen), key: true)
         }
-        // 其他键（Tab、别的快捷键）在段里不起作用
+        // 其他键（别的快捷键）在段里不起作用
     }
 
     /// 断线时有段：回车按副本原样上屏，单按一次 C-g（或 Esc）丢掉，其他键不起作用（需求 5.6）。

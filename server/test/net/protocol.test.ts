@@ -155,6 +155,7 @@ describe('配置', () => {
     assert.deepEqual(c.keymap.left, ['<left>']);
     assert.deepEqual(c.keymap.undoLock, ['C-g', '<escape>']);
     assert.deepEqual(c.keymap.toggleLang, ['M-j']); // 段里切换中英
+    assert.deepEqual(c.keymap.pickNext, ['TAB']); // 选高亮的下一个候选
     // 没有段时的切换键，两个客户端各一个
     assert.equal(c.macosToggleKey, 'shift');
     assert.equal(c.emacsToggleKey, 'M-j');
@@ -258,6 +259,30 @@ describe('配置', () => {
     }
     for (const key of MACOS_TOGGLE_KEYS) assert.equal(cs.set({ macosToggleKey: key }).macosToggleKey, key);
     assert.throws(() => cs.set({ macosToggleKey: 'control' as never }), /macosToggleKey/);
+    store.close();
+  });
+
+  test('后来加的操作不抢你用着的键：键位表照旧，新操作先没有键', () => {
+    const store = new UserStore(':memory:');
+    // Tab 还没有用处的时候，把它给了“下一个候选”
+    store.setSetting('config', JSON.stringify({ keymap: { candNext: ['C-f', 'TAB'], commit: ['RET', 'C-j'] } }));
+    const cs = new ConfigStore(store);
+    assert.deepEqual(cs.get().keymap.candNext, ['C-f', 'TAB']);
+    assert.deepEqual(cs.get().keymap.commit, ['RET', 'C-j']);
+    assert.deepEqual(cs.get().keymap.pickNext, []);
+    // 把 Tab 腾出来就能给它
+    const km = cs.set({ keymap: { candNext: DEFAULT_KEYMAP.candNext as string[], pickNext: ['TAB'] } }).keymap;
+    assert.deepEqual(km.pickNext, ['TAB']);
+    assert.deepEqual(JSON.parse(store.setting('config')!), { keymap: { commit: ['RET', 'C-j'] } });
+    // 自己写的两个操作撞了键，照旧整张不收
+    store.setSetting('config', JSON.stringify({ keymap: { left: ['C-t'], right: ['C-t'] } }));
+    const orig = console.error;
+    console.error = () => {};
+    try {
+      assert.deepEqual(new ConfigStore(store).get().keymap, DEFAULT_KEYMAP);
+    } finally {
+      console.error = orig;
+    }
     store.close();
   });
 

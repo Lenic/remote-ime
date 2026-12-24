@@ -229,9 +229,10 @@ export class ImeClient {
   }
 
   /** 按下一个键：接着打字就收起边打边出的候选条，重新等停顿；翻看候选的键马上叫出来。 */
-  private touchBar(name: string): void {
+  private touchBar(name: string, unseen: boolean): void {
     const op = name === TOGGLE_KEY ? 'toggleLang' : this.opOf(name);
     if (op && STAY_OPS.has(op)) return;
+    if (op === 'pickNext' && unseen) return; // 没看见候选时不起作用，接着等停顿
     const browse = op !== null && BROWSE_OPS.has(op);
     if (!browse && !op && !printable(name)) return; // 不起作用的键
     if (this.barTimer) clearTimeout(this.barTimer);
@@ -517,8 +518,9 @@ export class ImeClient {
   /** 按了一个键（按键名见 keys.ts）。 */
   key(name: string): void {
     const at = this.now();
-    this.queue.push({ name, at, unseen: this.barUnseen(at) });
-    if (!name.startsWith('<<')) this.touchBar(name);
+    const unseen = this.barUnseen(at);
+    this.queue.push({ name, at, unseen });
+    if (!name.startsWith('<<')) this.touchBar(name, unseen);
     this.drain();
   }
 
@@ -761,7 +763,7 @@ export class ImeClient {
     if (bound) return op(bound);
     const ch = printable(name);
     if (ch) return this.request({ type: 'seg.key', segId, key: ch, ...unseen }, true, name);
-    // 其他键（Tab、别的快捷键）在段里不起作用
+    // 其他键（别的快捷键）在段里不起作用
     this.log(`${name} → 段里不起作用`);
   }
 

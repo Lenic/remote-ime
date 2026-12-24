@@ -181,6 +181,34 @@ describe('命令行模拟客户端', () => {
     }
   });
 
+  test('Tab 选高亮的下一个：没有高亮选第一个，左移后选第二个；没显示时不起作用，也不重新等停顿', async () => {
+    const c = await connected();
+    try {
+      const sent = spy(c);
+      await press(c, ...keys('ni'));
+      const t0 = performance.now();
+      await new Promise((r) => setTimeout(r, 250));
+      await press(c, 'TAB');
+      assert.equal(sent.at(-1)!.op, 'pickNext');
+      assert.equal(sent.at(-1)!.unseen, true);
+      assert.equal(view(c), '你|');
+      await until(() => c.candidates !== null);
+      assert.ok(performance.now() - t0 < 700, '从打字算起停够了就显示，不从 Tab 算');
+      await press(c, 'TAB'); // 刚冒出来，来不及看
+      assert.equal(view(c), '你|');
+      assert.ok(c.candidates, '候选条还在，不闪');
+      await pause(c);
+      await press(c, 'TAB');
+      assert.equal(view(c), '[你][好]|');
+      await press(c, ...keys('xi'), '<left>');
+      const second = c.candidates!.items[1]!.text;
+      await press(c, 'TAB');
+      assert.ok(view(c)!.endsWith(`[${second}]|`), view(c)!);
+    } finally {
+      c.stop();
+    }
+  });
+
   test('停顿设成 0：和以前一样一直显示，数字直接选', async () => {
     const c = await connected();
     try {
@@ -196,7 +224,7 @@ describe('命令行模拟客户端', () => {
     }
   });
 
-  test('段里的键按服务端下发的键位表发：C-a、C-f、M-n、C-d、退格、Tab 不起作用', async () => {
+  test('段里的键按服务端下发的键位表发：C-a、C-f、M-n、C-d、退格、别的快捷键不起作用', async () => {
     const c = await connected();
     try {
       await press(c, ...keys('nihkwo'));
@@ -205,7 +233,7 @@ describe('命令行模拟客户端', () => {
       assert.equal(view(c), '|你好·我');
       await press(c, 'C-f');
       assert.equal(c.seg!.state.candidates!.highlight, 1);
-      await press(c, 'TAB', 'C-d');
+      await press(c, 'C-t', 'C-d');
       assert.equal(view(c), '|好·我');
       await press(c, 'C-e', 'DEL');
       assert.equal(view(c), '好|');
@@ -673,8 +701,8 @@ describe('命令行模拟客户端', () => {
       assert.match(lines.at(-1)!, /^RET → 上屏「张三\S」/);
       await press(c, ...keys('ni'), 'C-g', 'C-g');
       assert.match(c.logs.at(-1)!, /^C-g（连按两次） → 取消整段/);
-      await press(c, ...keys('ni'), 'TAB');
-      assert.equal(c.logs.at(-1), 'TAB → 段里不起作用');
+      await press(c, ...keys('ni'), 'C-t');
+      assert.equal(c.logs.at(-1), 'C-t → 段里不起作用');
       await press(c, 'C-g', 'C-g');
     } finally {
       c.stop();
