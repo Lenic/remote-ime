@@ -1,6 +1,6 @@
 // 设置页在真的浏览器里（server/web/settings.html）：登录、改配置、出错提示，以及别的网页打不进来。
 //
-// 页面没有编译这一步，模板里写错了不会有人提醒，所以要真的打开点一遍。
+// 用的是构建出来的页面和服务端原样的安全策略：类型检查看不出来的，真的打开点一遍才知道。
 // 本机没有 Chrome 时跳过；CI 设 REMOTE_IME_BROWSER_E2E=1，这时缺了算失败。
 // 设 REMOTE_IME_SCREENSHOT_DIR 时把浅色、深色的页面截图存到那个目录。
 
@@ -9,11 +9,13 @@ import type { AddressInfo } from 'node:net';
 import type { TestServer } from '../net/fixtures.ts';
 
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { Cloud } from '../../src/cloud/index.ts';
 import { UserStore } from '../../src/learn/store.ts';
@@ -541,6 +543,53 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     assert.equal(await page.eval(`!!document.querySelector(${JSON.stringify(`${row('每页候选数')} .error`)})`), false);
   });
 
+  test('输入框：打字时不存，按回车或离开才存一次；只是切到别的窗口不算离开，没改也不存', async () => {
+    const input = `document.querySelector(${JSON.stringify(field('参考光标前多少个字'))})`;
+    const saves = () => ts.logs.filter((l) => l.startsWith('设置页改了配置'));
+    const type = async (text: string) => {
+      await page.eval(`(() => { ${input}.focus(); ${input}.select(); })()`);
+      for (const c of text) await page.send('Input.insertText', { text: c });
+    };
+    ts.logs.length = 0;
+    await type('120');
+    assert.equal(await page.eval(`${input}.value`), '120');
+    // 切到别的窗口：失去焦点的事件有，但焦点还在这个框里
+    await page.eval(`${input}.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))`);
+    assert.deepEqual(saves(), []);
+    await page.eval(`${input}.blur()`);
+    await saved('参考光标前多少个字');
+    assert.equal(ts.config.get().contextChars, 120);
+    await page.eval(`(() => { ${input}.focus(); ${input}.blur(); })()`);
+    assert.equal(saves().length, 1);
+    // 不对的留在框里，改回原来的，提示就没了，也不用再存
+    await page.fill(field('参考光标前多少个字'), '999');
+    await page.waitFor(`!!document.querySelector(${JSON.stringify(`${row('参考光标前多少个字')} .error`)})`);
+    assert.equal(await page.eval(`${input}.value`), '999');
+    await page.fill(field('参考光标前多少个字'), '120');
+    await page.waitFor(`!document.querySelector(${JSON.stringify(`${row('参考光标前多少个字')} .error`)})`);
+    assert.equal(saves().length, 1);
+  });
+
+  test('没存成：开关、下拉框回到原来的，旁边写原因', async () => {
+    const before = ts.config.get();
+    await page.eval(
+      `(() => { window.realFetch = window.fetch; window.fetch = (p, o) => o?.method === 'PATCH' ? Promise.reject(new TypeError('断了')) : window.realFetch(p, o); })()`,
+    );
+    await click(field('中英文之间自动加空格'));
+    await page.waitFor(`${textOf(`${row('中英文之间自动加空格')} .error`)} === '连不上服务端，它在运行吗？'`);
+    assert.equal(
+      await page.eval(`document.querySelector(${JSON.stringify(field('中英文之间自动加空格'))}).checked`),
+      before.autoSpace,
+    );
+    const select = `document.querySelector('${row('macOS')} select')`;
+    await page.eval(
+      `(() => { const e = ${select}; e.value = 'left-shift'; e.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    );
+    await page.waitFor(`!!document.querySelector('${row('macOS')} .error')`);
+    assert.equal(await page.eval(`${select}.value`), before.macosToggleKey);
+    await page.eval('window.fetch = window.realFetch');
+  });
+
   test('宽窗口、窄窗口里都不横向溢出，说明和控件不重叠，出错提示也不顶歪', async () => {
     await page.fill(field('每页候选数'), '99'); // 带着一条出错提示一起量
     await page.waitFor(`!!document.querySelector(${JSON.stringify(`${row('每页候选数')} .error`)})`);
@@ -576,14 +625,14 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.waitFor(`document.querySelector(${JSON.stringify(field('词与词之间的分隔符'))}).value === '/'`);
   });
 
-  test('更新了代码、服务端还没重启：写明要重启，不是一片空白', async () => {
+  test('脚本没取到，或者服务端是旧的：写明要重启，不是一片空白', async () => {
     const reload = async () => {
       await page.goto('about:blank');
       await page.goto(`${base}${SETTINGS_PATH}`);
     };
     const block = (urls: string[]) => page.send('Network.setBlockedURLs', { urls });
     await page.send('Network.enable');
-    await block(['*/settings/apps.js']); // 旧服务端的名单里没有新文件
+    await block(['*/settings/*.js']); // 脚本没取到
     await reload();
     await page.waitFor(`getComputedStyle(document.querySelector('.stuck')).visibility === 'visible'`);
     await block([]);
@@ -637,5 +686,40 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await click('header button', '退出登录');
     await page.waitFor(`!!document.querySelector('input[type=password]')`);
     assert.deepEqual(page.errors, []);
+  });
+
+  test('改页面用的开发服务器（pnpm dev）：只在本机，接得上真的服务端，别的网页照样打不进来', async () => {
+    const web = fileURLToPath(new URL('../../web/', import.meta.url));
+    const vite = join(web, 'node_modules/vite/bin/vite.js');
+    // 不用平时的 17322，也不理会 Vite 的“只许开一个”：你可能正开着
+    const free = createServer();
+    await new Promise<void>((ok) => free.listen(0, '127.0.0.1', ok));
+    const { port } = free.address() as AddressInfo;
+    await new Promise((ok) => free.close(ok));
+    const dev = spawn(process.execPath, [vite, '--port', String(port), '--bypass-lock'], {
+      cwd: web,
+      env: { ...process.env, REMOTE_IME_PORT: String(ts.server.port) },
+      stdio: 'ignore',
+    });
+    try {
+      const at = `http://127.0.0.1:${port}`;
+      for (let i = 0; i < 200 && !(await fetch(`${at}${SETTINGS_PATH}`).catch(() => null)); i++)
+        await new Promise((r) => setTimeout(r, 50));
+      await page.goto(`${at}${SETTINGS_PATH}`);
+      await page.waitFor(`!!document.querySelector('input[type=password]')`, 30_000);
+      await page.fill('input[type=password]', PASSWORD);
+      await page.waitFor(`!!document.querySelector('main')`);
+      await page.fill(field('每页候选数'), '8');
+      await saved('每页候选数');
+      assert.equal(ts.config.get().perPage, 8);
+      // 别的网页：接口由服务端拒绝，源码也不给跨域读
+      const other = { origin: 'http://127.0.0.1:1' };
+      assert.equal((await fetch(`${at}/api/config`, { headers: other })).status, 403);
+      const source = await fetch(`${at}/web/settings/main.tsx`, { headers: other });
+      assert.equal(source.headers.get('access-control-allow-origin'), null);
+      assert.deepEqual(page.errors, []);
+    } finally {
+      dev.kill();
+    }
   });
 });

@@ -6,7 +6,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'coverage/**', '*.tsbuildinfo'] },
+  { ignores: ['**/dist/**', 'coverage/**', '*.tsbuildinfo'] },
 
   js.configs.recommended,
   tseslint.configs.recommended,
@@ -72,6 +72,17 @@ export default tseslint.config(
             'unknown',
           ],
         },
+      ],
+    },
+  },
+
+  // 设置页跑在浏览器里：服务端的代码只能拿类型，拿了值就会把 node 的东西打包进网页。
+  {
+    files: ['server/web/settings/**'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        { patterns: [{ group: ['**/src/**', 'node:*'], allowTypeImports: true, message: '设置页里只能 import type' }] },
       ],
     },
   },

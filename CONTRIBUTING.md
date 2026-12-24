@@ -108,7 +108,7 @@
 
 - Node 版本由 fnm 管理，固化在仓库根目录 `.node-version`；进入仓库先 `fnm use`。
 - pnpm 由 corepack 管理，版本固化在根目录 `package.json` 的 `packageManager` 字段；首次 `corepack enable` 后直接用 `pnpm`。
-- 依赖用 pnpm workspace 管理（根目录 + `server/` + `tools/`，以后的 TypeScript 包也加进 `pnpm-workspace.yaml`），锁文件 `pnpm-lock.yaml` 进仓库；不要用 npm/yarn，不要提交 `package-lock.json`。
+- 依赖用 pnpm workspace 管理（根目录 + `server/` + `server/web/` + `tools/`，以后的 TypeScript 包也加进 `pnpm-workspace.yaml`），锁文件 `pnpm-lock.yaml` 进仓库；不要用 npm/yarn，不要提交 `package-lock.json`。
 - 升级 Node/pnpm 时同步改 `.node-version`、`packageManager` 与 `engines`，并重新 `pnpm install` 更新锁文件。
 - TypeScript 停在 6.0（`package.json` 里写 `~6.0.3`）：`typescript-eslint` 现在只支持到 6.0。它支持 7 以后再一起升。
 

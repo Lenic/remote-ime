@@ -128,7 +128,7 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
     if (bad) return text(res, 403, bad);
     // /api/ 是设置页的接口，/web/ 下是网页（候选条、设置页），别的路径只回一行字
     handleApi(req, res, api)
-      .then((done) => done || serveWeb(req, res))
+      .then((done) => done || serveWeb(req, res, log))
       .then((done) => {
         if (!done) text(res, 200, `${SERVER_NAME} ${SERVER_VERSION}：WebSocket 协议版本 ${PROTOCOL_VERSION}`);
       })

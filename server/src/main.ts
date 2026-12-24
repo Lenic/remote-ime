@@ -23,6 +23,7 @@ import {
   MIN_PASSWORD_LENGTH,
   setPassword,
   SETTINGS_PATH,
+  settingsPage,
   startServer,
 } from './net/index.ts';
 import { promptHidden } from './prompt.ts';
@@ -86,6 +87,9 @@ async function main(): Promise<void> {
     console.error(`[remote-ime] 设置页：http://${at}${SETTINGS_PATH}`);
     if (!core.engine.dict.hasEmoji)
       console.error('[remote-ime] 词库是旧的，没有 emoji 候选：重跑一次 pnpm data，再重启服务端');
+
+    // 已经在监听了才准备设置页：要构建时不耽误打字，构建不成也照样能打字（原因记在日志里，打开设置页也看得到）
+    settingsPage((line) => console.error(`[remote-ime] ${line}`)).catch(() => {});
 
     let stopping = false;
     const stop = async () => {
