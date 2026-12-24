@@ -7,11 +7,11 @@
 //   lastCommits 每个应用上次提交的那段文字和时间，只在内存里、过 lastCommitTtlMs 就不用（读不到光标前文字时当上下文）
 //   lastLearn   最近一次提交的学习回执，给上屏后退格撤回学习用
 //
-// 不记上屏文字：上面两样只在内存里，连接断开就没了，也不写日志。
+// 不记上屏文字：上面两样只在内存里，连接断开就没了，也不写日志。粘贴进段里的内容连内存里也不留，上屏后只剩占位。
 
 import type { Core } from '../core.ts';
 import type { LearnReceipt } from '../learn/learner.ts';
-import { Segment, SegmentClosedError, type Lang, type SegmentResult } from '../segment/index.ts';
+import { committedContext, Segment, SegmentClosedError, type Lang, type SegmentResult } from '../segment/index.ts';
 import { segmentOptions, type Config } from './config.ts';
 import {
   MAX_SEGMENTS, ProtocolError, resumeOf,
@@ -107,6 +107,8 @@ export class Session {
         const r = msg.op === 'pick' ? seg.op({ op: 'pick', index: msg.index! }) : seg.op({ op: msg.op } as Exclude<Parameters<Segment['op']>[0], { op: 'pick' }>, msg.unseen);
         return this.result(msg.seq, msg.segId, r);
       }
+      case 'seg.paste':
+        return this.result(msg.seq, msg.segId, this.seg(msg.seq, msg.segId).paste(msg.text));
       case 'commit.undo': {
         // 只管这个连接最近一次提交的那段；segId 对不上（已经又提交了别的段）就不动
         if (this.lastLearn?.segId === msg.segId) core.undoLearn(this.lastLearn.receipt, msg.deleted);
@@ -222,7 +224,7 @@ export class Session {
         } catch (err) {
           console.error('[remote-ime] 学习出错，这一段照常上屏：', err instanceof Error ? err.stack : err);
         }
-        this.lastCommits.set(this.app, { text: r.text, at: this.now() });
+        this.lastCommits.set(this.app, { text: committedContext(r.units, autoSpace), at: this.now() });
         return { type: 'seg.committed', seq, segId, text: r.text };
       }
     }

@@ -85,6 +85,18 @@ export interface SegOpMsg {
   unseen?: boolean;
 }
 
+/**
+ * 把一块文字粘贴进段里（光标处）。客户端自己读剪贴板；里面是图片、文件、空的就不发。
+ * 一段里加起来不能超过 MAX_PASTE_CHARS 个字，客户端先查好再发：超过时服务端回 bad_message，段不变；
+ * 超过一条消息的上限就断线了。
+ */
+export interface SegPasteMsg {
+  type: 'seg.paste';
+  seq: number;
+  segId: string;
+  text: string;
+}
+
 /** 重连后把客户端副本发回，服务端重建这一段（锁定词靠 lockId 恢复）。 */
 export interface SegResumeMsg extends SegmentResume {
   type: 'seg.resume';
@@ -145,7 +157,7 @@ export interface QueryMsg {
 }
 
 export type ClientMessage =
-  | HelloMsg | SegStartMsg | SegKeyMsg | SegOpMsg | SegResumeMsg | CommitUndoMsg | AppFocusMsg | AppLangInMsg | PingMsg | QueryMsg;
+  | HelloMsg | SegStartMsg | SegKeyMsg | SegOpMsg | SegPasteMsg | SegResumeMsg | CommitUndoMsg | AppFocusMsg | AppLangInMsg | PingMsg | QueryMsg;
 
 export type ClientMessageType = ClientMessage['type'];
 
@@ -259,7 +271,7 @@ export const SEGMENT_OPS: ReadonlySet<SegmentOpName> = new Set<SegmentOpName>([
   'deleteLeft', 'deleteRight', 'deleteWord', 'undoLock', 'cancel', 'commit', 'toggleLang',
 ]);
 
-const UNIT_KINDS = new Set(['hanzi', 'raw', 'pending', 'en', 'punct', 'emoji']);
+const UNIT_KINDS = new Set(['hanzi', 'raw', 'pending', 'en', 'punct', 'emoji', 'paste']);
 
 export class ProtocolError extends Error {
   readonly code: ErrorCode;
@@ -340,6 +352,10 @@ export function parseClientMessage(raw: string): ClientMessage {
       if (typeof v.op !== 'string' || !SEGMENT_OPS.has(v.op as SegmentOpName)) bad(`不认识的操作 ${JSON.stringify(v.op)}`);
       if (v.op === 'pick' && !(isNat(v.index) && v.index >= 1)) bad('pick 的 index 应是从 1 开始的整数');
       checkUnseen();
+      break;
+    case 'seg.paste':
+      needSegId();
+      if (typeof v.text !== 'string') bad('text 应是字符串');
       break;
     case 'seg.resume':
       needSegId();

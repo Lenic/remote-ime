@@ -179,7 +179,9 @@ export class Learner {
    */
   learn(units: readonly Unit[], autoSpace = true, english = true): LearnReceipt {
     const { text, ends } = committedText(units, autoSpace);
-    const receipt: LearnReceipt = { units: units.map((u) => ({ ...u })), ends, length: Array.from(text).length, english, changes: [], deleted: 0, generation: this.store.generation };
+    // 回执要留到下一次提交：粘贴的内容不学，也不留着
+    const kept = units.map((u): Unit => (u.kind === 'paste' ? { kind: 'paste', text: '' } : { ...u }));
+    const receipt: LearnReceipt = { units: kept, ends, length: Array.from(text).length, english, changes: [], deleted: 0, generation: this.store.generation };
     receipt.changes = this.apply(receipt.units, english);
     return receipt;
   }

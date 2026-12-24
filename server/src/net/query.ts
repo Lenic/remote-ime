@@ -5,14 +5,14 @@
 //   learned          这个连接最近一次提交学了什么（撤回过几个字）
 //   stats            用户词库的条数、改动版本、是否有没写盘的改动
 //   app [bundle id]  应用的中英设置；不给 id 时列出全部
-//   segs             服务端这个连接上开着的段（和客户端副本对照）
+//   segs             服务端这个连接上开着的段（和客户端副本对照）；粘贴的内容只写有几个字，客户端会把结果写进日志
 //
 // 结果是一个普通的 JSON 对象，客户端自己排版。不在服务端打日志（里面可能有上屏文字）。
 
 import type { Core } from '../core.ts';
 import type { LearnReceipt } from '../learn/learner.ts';
 import { readingsOf, splitKeys } from '../engine/index.ts';
-import type { Segment } from '../segment/index.ts';
+import { redactState, type Segment } from '../segment/index.ts';
 import { ProtocolError, type QueryKind } from './protocol.ts';
 
 /** 查询要用到的会话里的东西。 */
@@ -77,6 +77,6 @@ export function runQuery(ctx: QueryContext, what: QueryKind, arg: string, seq: n
       return { current: ctx.app, rows: store.apps(), sites: store.sites() };
     }
     case 'segs':
-      return [...ctx.segs].map(([segId, s]) => ({ segId, state: s.state() }));
+      return [...ctx.segs].map(([segId, s]) => ({ segId, state: redactState(s.state()) }));
   }
 }
