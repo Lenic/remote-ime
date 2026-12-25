@@ -208,9 +208,9 @@ final class PasteTests: XCTestCase {
         content = .text("第一行\n最后")
         press("C-v")
         var u = paste("第一行\n最后")
-        u["shown"] = "第一行⏎最后（共 6 字）"
+        u["shown"] = "[第一行⏎最后]"
         t.reply(stateMsg(t.lastSeq, "s1", [hz("你", "ni"), u]))
-        XCTAssertEqual(owner.marked, "你第一行⏎最后（共 6 字）")
+        XCTAssertEqual(owner.marked, "你[第一行⏎最后]")
         XCTAssertEqual(Display.barPayload(client.segmentState!, config: client.config, withSegment: true)!.contains("⏎"), true)
         t.drop()
         XCTAssertTrue(press("C-v"), "断线时不起作用，也不漏给应用")

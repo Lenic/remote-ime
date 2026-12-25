@@ -26,10 +26,10 @@ final class E2ETests: XCTestCase {
         wait("处理完 \(keys)") { client.idle }
     }
 
-    /// 停下来，等边打边出的候选条显示出来、看清楚。
+    /// 停一下再按数字：是看着候选按的，不是接着打字。
     func pause() {
-        wait("候选条显示") { client.visibleCandidates != nil }
-        RunLoop.main.run(until: Date().addingTimeInterval(BarPause.grace + 0.05))
+        XCTAssertNotNil(owner.bar)
+        RunLoop.main.run(until: Date().addingTimeInterval(FastDigit.limit + 0.05))
     }
 
     /// 段里粘贴：全文留着，太长的缩着画，断线重连后还在，上屏的是全文
@@ -51,8 +51,7 @@ final class E2ETests: XCTestCase {
         wait("连上") { client.link == .online }
         press("n i C-v")
         XCTAssertEqual(client.segmentState?.units.map(\.kind), ["hanzi", "paste"], "有句号也没提交")
-        XCTAssertTrue(owner.marked!.hasPrefix("你开头。⏎中中"), owner.marked!)
-        XCTAssertTrue(owner.marked!.hasSuffix("中中⏎结尾。"), owner.marked!)
+        XCTAssertEqual(owner.marked, "你[开头。⏎中...中⏎结尾。]")
         transport?.dropForTesting()
         wait("断开") { client.link == .offline }
         wait("重连", 5) { client.link == .online && client.idle }
@@ -165,9 +164,8 @@ final class E2ETests: XCTestCase {
         press("n i")
         XCTAssertEqual(client.segmentState?.candidates?.highlight, -1)
         XCTAssertEqual(client.segmentState?.candidates?.items.first?.text, "你好")
-        XCTAssertNil(client.visibleCandidates, "还在等停顿")
-        pause()
         XCTAssertEqual(owner.bar?.first, "你好")
+        pause()
         press("1")
         XCTAssertEqual(owner.shown, "你好")
         XCTAssertNil(client.segmentState?.candidates)
@@ -176,14 +174,11 @@ final class E2ETests: XCTestCase {
         press("C-g C-g")
         XCTAssertFalse(client.hasSegment)
 
-        // Tab 选高亮的下一个：没显示时不起作用；边打边出的选第一个，左移后选第二个
+        // Tab 选高亮的下一个：边打边出的选第一个，左移后选第二个
         press("n i TAB")
-        XCTAssertEqual(owner.shown, "你")
-        pause()
-        press("TAB")
         XCTAssertEqual(owner.shown, "你好")
         press("x i M-b")
-        let second = client.visibleCandidates?.items[1].text ?? ""
+        let second = client.segmentState?.candidates?.items[1].text ?? ""
         press("TAB")
         XCTAssertEqual(owner.shown, "你好" + second)
         press("C-g C-g")
@@ -213,9 +208,19 @@ final class E2ETests: XCTestCase {
         pause()
         press("C-g 3")
         XCTAssertEqual(owner.shown, "git GitLab gi3")
-        // 连着打：没显示出来，数字就是数字
+        // 连着打：数字就是数字
         press("SPC g i t 1")
         XCTAssertEqual(owner.shown, "git GitLab gi3 git1")
+        press("C-g C-g")
+        XCTAssertFalse(client.hasSegment)
+
+        // 段中间：移过去是选词，打字是输入，空格就是空格
+        press("n i h k C-a")
+        XCTAssertEqual(client.segmentState?.candidates?.highlight, 0)
+        press("x i")
+        XCTAssertEqual(client.segmentState?.candidates?.highlight, -1)
+        press("SPC")
+        XCTAssertEqual(client.segmentState?.units.map(\.text), ["喜", " ", "你", "好"])
         press("C-g C-g")
         XCTAssertFalse(client.hasSegment)
         client.stop()

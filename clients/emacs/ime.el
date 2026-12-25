@@ -136,13 +136,10 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 
 (defvar ime--undo-watch)
 
-(defvar ime--bar-timer nil "等停下打字的计时器：candidateDelayMs 里没再打字就显示候选（需求第 6 节“停下来才显示”）。")
-(defvar ime--bar-due nil "非 nil 表示停够了，边打边出的候选可以显示；接着打字就清掉。")
-(defvar ime--bar-called nil "非 nil 表示候选是按 C-f、M-n 这类键叫出来的，不用等；接着打字就清掉。")
-(defvar ime--bar-shown-at nil "候选从什么时候开始显示着；没在显示是 nil。")
+(defconst ime--fast-digit 0.3
+  "离上一个键不到这么久（秒）的数字算接着打字，不选候选：人来不及看清刚变的候选（需求 5.3）。三个客户端一样。")
 
-(defconst ime--bar-grace 0.2
-  "候选冒出来以后这么久（秒）之内按的键不算看见了它：人来不及反应，多半是正好接着打字。")
+(defvar ime--last-key nil "段里上一个键的时间；翻看候选的键（C-f、M-n 这类）不算，记成 nil。")
 
 (defvar ime--last-undo-lock nil "上一次 C-g（undoLock）的时间，判断连按两次取消整段。")
 
@@ -185,7 +182,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 ;;;; 配置的读法
 
 (defconst ime--default-config
-  '((doubleCancelMs . 500) (candidateDelayMs . 0) (contextChars . 50) (separator . "ˌ")
+  '((doubleCancelMs . 500) (contextChars . 50) (separator . "ˌ") (pasteMarks "[" "]")
     (heartbeatMs . 5000) (heartbeatMisses . 2) (keyTimeoutMs . 1000)
     (englishKey . "`") (emacsToggleKey . "M-j") (barOrientation . "horizontal") (undoWindowMs . 2000)
     (keymap . ((right "M-f" "<right>") (left "<left>") (wordLeft "M-b") (start "C-a") (end "C-e")
@@ -194,8 +191,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
                (space "SPC") (pickNext "TAB") (deleteLeft "DEL") (deleteRight "C-d") (deleteWord "M-S-d")
                (undoLock "C-g" "<escape>") (commit "RET") (toggleLang "M-j")
                (paste "C-v" "C-y" "M-v"))))
-  "还没收到服务端配置时用的默认值，和 server/src/net/config.ts 一致。
-只有 candidateDelayMs 是 0（候选一直显示）：旧服务端没有这一项，也不认 unseen。")
+  "还没收到服务端配置时用的默认值，和 server/src/net/config.ts 一致。")
 
 (defun ime--conf (key)
   "配置项 KEY（符号）的值：先看服务端下发的，没有就用默认值。"
@@ -434,7 +430,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
     (ime--request (append `((type . "seg.resume") (segId . ,(plist-get ime--seg :id))
                             (lang . ,(or (alist-get 'lang state) "zh"))
                             (cursor . ,(or (alist-get 'cursor state) 0)))
-                          (when (alist-get 'typingEn state) '((typingEn . t)))
+                          (when (alist-get 'picking state) '((picking . t)))
                           (when context `((context . ,context)))
                           `((units . ,(vconcat units)))))))
 
@@ -487,7 +483,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 (defun ime--enqueue (input)
   "INPUT 是 (op NAME)、(key CHAR-STRING)、(paste TEXT) 或 (undo TIME)。
 TIME 是按 C-g / Esc 的时刻。
-按下时没看见边打边出的候选（`ime--bar-unseen-p'），后面再跟一个 unseen。"
+紧接着上一个键按的数字（`ime--fast-digit-p'），后面再跟一个 unseen。"
   (setq ime--queue (append ime--queue (list input)))
   (ime--drain))
 
@@ -495,29 +491,27 @@ TIME 是按 C-g / Esc 的时刻。
   (when ime--seg
     (let ((id (plist-get ime--seg :id)))
       (pcase input
-        (`(op ,name . ,unseen) (ime--seg-op id name unseen))
+        (`(op ,name) (ime--seg-op id name))
         (`(key ,ch . ,unseen)
          (setq ime--last-undo-lock nil)
          (ime--request `((type . "seg.key") (segId . ,id) (key . ,ch) ,@(when unseen '((unseen . t))))))
         (`(paste ,text) (ime--handle-paste id text))
-        (`(undo ,at . ,unseen) (ime--handle-undo id at unseen))))))
+        (`(undo ,at) (ime--handle-undo id at))))))
 
-(defun ime--seg-op (id name &optional unseen)
+(defun ime--seg-op (id name)
   (setq ime--last-undo-lock nil)
-  (ime--request `((type . "seg.op") (segId . ,id) (op . ,name) ,@(when unseen '((unseen . t))))))
+  (ime--request `((type . "seg.op") (segId . ,id) (op . ,name))))
 
-(defun ime--handle-undo (id at unseen)
+(defun ime--handle-undo (id at)
   "AT 时按了 C-g / Esc：doubleCancelMs 内连按两次就取消整段（计时在客户端，架构第 2 节）。
-只是取消候选的高亮、收起英文候选的那一下（state 的 dismiss）不算，免得手快把整段丢掉；
-按下时候选还没显示（UNSEEN）就没有这一下，照算。
+只是取消候选的高亮、收起英文候选的那一下（state 的 dismiss）不算，免得手快把整段丢掉。
 轮到这个键时才判断：前面的键都有回复了，副本是准的。"
   (let ((last ime--last-undo-lock)
-        (dismiss (and (not unseen)
-                      (alist-get 'dismiss (alist-get 'candidates (plist-get ime--seg :state))))))
+        (dismiss (alist-get 'dismiss (alist-get 'candidates (plist-get ime--seg :state)))))
     (if (and last (not dismiss) (<= (- at last) (/ (ime--conf 'doubleCancelMs) 1000.0)))
         (progn (setq ime--seg (plist-put ime--seg :cancel t))
                (ime--seg-op id "cancel"))
-      (ime--seg-op id "undoLock" unseen)
+      (ime--seg-op id "undoLock")
       (unless dismiss (setq ime--last-undo-lock at)))))
 
 ;;;; 粘贴进段里（需求 5.7，架构 2.5）
@@ -548,7 +542,6 @@ TIME 是按 C-g / Esc 的时刻。
   (let ((text (ime--clean-paste (or (ime--clipboard) ""))))
     (if (string-empty-p text)
         (message "ime: 剪贴板里没有文字")
-      (ime--touch-bar nil)
       (ime--enqueue `(paste ,text)))))
 
 (defun ime--handle-paste (id text)
@@ -653,10 +646,9 @@ swiper、ivy、vertico、icomplete 都在命令之后（`post-command-hook'）�
                                   (cursor . ,(length text))
                                   (lang . ,(or (alist-get 'lang start) "zh"))
                                   (text . ,(or text "")))))
-    (setq ime--seg-here t ime--last-undo-lock nil ime--zh-here nil)
+    (setq ime--seg-here t ime--last-undo-lock nil ime--zh-here nil ime--last-key (ime--now))
     (when (minibufferp)
       (add-hook 'pre-redisplay-functions #'ime--settle-seg nil t))
-    (ime--touch-bar nil)
     ;; 段里切中英的键跟着 ime-mode-map 里 `ime-switch' 的键走，用户改过键位也能马上生效
     (ime--rebuild-seg-map)
     (ime--request (append `((type . "seg.start") (segId . ,id))
@@ -729,13 +721,12 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
         (ime--allow-lines 0)
         (remove-hook 'pre-redisplay-functions #'ime--settle-seg t))))
   (setq ime--seg nil ime--queue nil ime--last-undo-lock nil)
-  (ime--cancel-bar-timer)
   (ime--refresh))
 
 ;;;; 显示：段画在光标处（overlay 的 before-string），不改 buffer
 
 (defun ime--unit-shown (u)
-  "单元 U 画出来的文字：粘贴的内容太长或有换行时是缩略（开头、总字数、结尾），其余是原文。"
+  "单元 U 画出来的文字：粘贴的内容是一对符号括起来的开头和结尾，其余是原文。"
   (or (alist-get 'shown u) (alist-get 'text u)))
 
 (defun ime--segment-string (state)
@@ -783,8 +774,8 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
 ;;;; minibuffer 里的候选（需求第 8 节“Emacs 里的中英文状态”最后一条，架构 1.1）
 ;;
 ;; 格式沿用 v1：[编码]  1.候选 2.候选 …  页码。编码按单元列出，汉字是它的两个双拼键，
-;; 光标处画 |；高亮的候选反色。有没有候选由服务端决定（state 里 candidates 不是 null）；
-;; 在段尾边打边出的，停下打字 candidateDelayMs 才显示，接着打就收起；光标左移后的马上显示（需求第 6 节）。
+;; 光标处画 |，整个方括号最多占 20 列，长了只画光标附近；高亮的候选反色。
+;; 有没有候选由服务端决定（state 里 candidates 不是 null）。
 
 (defface ime-candidate-highlight-face
   '((t (:inverse-video t)))
@@ -797,25 +788,60 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
 (defvar ime--shown-candidates nil
   "最近一次显示在 echo area 里的候选字符串；用来判断该不该清掉，免得清掉别人的消息。")
 
+(defconst ime--code-width 20
+  "候选前面的编码最多占几列，连两头的方括号在内（2026-12-25 Lenic 定，不做成设置）。")
+
 (defun ime--code-string (state)
-  "段的编码：汉字（和不合法的两键）写它的双拼键，没完成的键、英文、标点写原样，
-单元之间空一格（连续的英文字符连在一起），光标处画 |。"
-  (let ((units (alist-get 'units state))
-        (cursor (or (alist-get 'cursor state) 0))
-        (tokens nil)
+  "段的编码：汉字（和不合法的两键）写它的双拼键，没完成的键、英文、标点写原样，粘贴的内容只写个占位，
+单元之间空一格（连续的英文字符连在一起），光标处画 |。太长时只留光标附近的，见 `ime--code-window'。"
+  (let ((cursor (or (alist-get 'cursor state) 0))
+        (before nil) (after nil)        ; 光标两边的编码，后画的在前
+        (last-en nil)                   ; 前一个单元是英文，而且和现在这个在光标的同一边
         (i 0))
-    (dolist (u units)
-      (when (= i cursor) (push "|" tokens))
-      (let ((tok (or (alist-get 'keys u) (ime--unit-shown u))))
-        (if (and (equal (alist-get 'kind u) "en")
-                 tokens
-                 (not (equal (car tokens) "|"))
-                 (get-text-property 0 'ime-en (car tokens)))
-            (setcar tokens (propertize (concat (car tokens) tok) 'ime-en t))
-          (push (if (equal (alist-get 'kind u) "en") (propertize tok 'ime-en t) tok) tokens)))
-      (setq i (1+ i)))
-    (when (>= cursor (length units)) (push "|" tokens))
-    (substring-no-properties (string-join (nreverse tokens) " "))))
+    (dolist (u (alist-get 'units state))
+      (when (= i cursor) (setq last-en nil))
+      (let* ((kind (alist-get 'kind u))
+             (en (equal kind "en"))
+             (tok (cond ((equal kind "paste") (string-join (ime--conf 'pasteMarks) "..."))
+                        ((alist-get 'keys u))
+                        (t (alist-get 'text u))))
+             (tok (if (and en last-en) (concat (car (if (< i cursor) before after)) tok) tok)))
+        (when (and en last-en) (if (< i cursor) (pop before) (pop after)))
+        (if (< i cursor) (push tok before) (push tok after))
+        (setq last-en en i (1+ i))))
+    (ime--code-window before (nreverse after) (- ime--code-width 2))))
+
+(defun ime--code-window (before after width)
+  "光标左边的编码 BEFORE、右边的 AFTER（都是离光标近的在前）画成一行，光标是 |，最多占 WIDTH 列。
+放不下时从光标往两边轮流加，藏起来的那一边画 …；离光标最近的一个就放不下时（很长的英文），画它靠光标的一截。"
+  (let* ((left nil) (right nil)         ; 画出来的，按从左到右的顺序
+         (draw (lambda (l r more-l more-r)
+                 (string-join (append (and more-l '("…")) l '("|") r (and more-r '("…"))) " ")))
+         (fits (lambda (&rest args) (<= (string-width (apply draw args)) width)))
+         (more t))
+    (while more
+      (setq more nil)
+      (when (and before (funcall fits (cons (car before) left) right (cdr before) after))
+        (push (pop before) left)
+        (setq more t))
+      (when (and after (funcall fits left (append right (list (car after))) before (cdr after)))
+        (setq right (append right (list (pop after)))
+              more t)))
+    ;; 一个都没放下的那一边：接着 … 画一截，两边都是这样就各占一半
+    (let* ((room (- width (string-width (funcall draw left right before after))))
+           (cut-l (and before (null left)))
+           (cut-r (and after (null right)))
+           (room-l (cond ((not cut-l) 0) (cut-r (/ room 2)) (t room))))
+      (when cut-l
+        (let ((tok (car before)))
+          (setq left (list (concat "…" (cl-loop for i from 1 to (length tok)
+                                                for part = (substring tok i)
+                                                when (<= (string-width part) room-l) return part)))
+                before nil)))
+      (when cut-r
+        (setq right (list (concat (truncate-string-to-width (car after) (- room room-l)) "…"))
+              after nil)))
+    (funcall draw left right before after)))
 
 (defun ime--candidate-parts (state)
   "候选条的各部分：(编码 候选 … 页码)；候选条不显示时为 nil。"
@@ -903,55 +929,24 @@ ivy 把高度限死在它的列表那么高，不放宽的话 Emacs 会把最上
     (ime--allow-lines (if bar (cl-count ?\n bar) 0))
     bar))
 
-(defun ime--visible-bar ()
-  "现在该显示的候选条（state 的 candidates）；没有候选，或者边打边出的还在等停顿时是 nil。"
-  (let ((bar (and ime--seg (alist-get 'candidates (plist-get ime--seg :state)))))
-    (when (and bar
-               (or (>= (or (alist-get 'highlight bar) 0) 0)
-                   (<= (ime--conf 'candidateDelayMs) 0)
-                   ime--bar-due ime--bar-called))
-      bar)))
-
-(defun ime--bar-unseen-p ()
-  "现在按键的人是不是没看见边打边出的候选：还没显示，或者刚冒出来。"
-  (and (> (ime--conf 'candidateDelayMs) 0)
-       (not ime--bar-called)
-       (let ((bar (ime--visible-bar)))
-         (or (null bar)
-             (null ime--bar-shown-at)
-             (and (< (or (alist-get 'highlight bar) 0) 0)
-                  (< (- (ime--now) ime--bar-shown-at) ime--bar-grace))))))
-
-(defun ime--cancel-bar-timer ()
-  (when (timerp ime--bar-timer) (cancel-timer ime--bar-timer))
-  (setq ime--bar-timer nil))
-
-(defun ime--touch-bar (op)
-  "按了一个键（OP 是它对应的操作，能打出字的是 nil）：接着打字就收起边打边出的候选、重新等停顿，
-翻看候选的键马上叫出来（等回复回来再画，那时才有高亮），撤销锁定和删词的键不动它。"
-  (unless (member op '("undoLock" "deleteWord"))
-    (ime--cancel-bar-timer)
-    (setq ime--bar-due nil
-          ime--bar-called (and (member op '("candNext" "candPrev" "pageNext" "pagePrev")) t))
-    (let ((delay (ime--conf 'candidateDelayMs)))
-      (when (and (not ime--bar-called) (> delay 0))
-        (ime--show-candidates)
-        (setq ime--bar-timer (run-at-time (/ delay 1000.0) nil #'ime--bar-pause-over))))))
-
-(defun ime--bar-pause-over ()
-  "停够了：有候选就显示。"
-  (setq ime--bar-timer nil ime--bar-due t)
-  (ime--show-candidates))
+(defun ime--fast-digit-p (ev op)
+  "段里按了 EV（OP 是它对应的操作）：是不是紧接着上一个键按的数字；顺便记下这个键。"
+  (let* ((now (ime--now))
+         (ch (and (not op) (ime--printable ev)))
+         (fast (and ch (string-match-p "\\`[0-9]\\'" ch)
+                    ime--last-key (< (- now ime--last-key) ime--fast-digit))))
+    (cond ((member op '("candNext" "candPrev" "pageNext" "pagePrev")) (setq ime--last-key nil))
+          ((or op ch) (setq ime--last-key now)))
+    fast))
 
 (defun ime--show-candidates ()
   "按副本显示或清掉候选：段在 minibuffer 里时画在输入那一行后面，其余在 echo area。"
   (let* ((inside (and (overlayp ime--overlay) (ime--seg-in-minibuffer-p)))
-         (parts (and (ime--visible-bar) (ime--candidate-parts (plist-get ime--seg :state))))
+         (parts (and ime--seg (ime--candidate-parts (plist-get ime--seg :state))))
          (s (and parts (not inside) (ime--candidates-string (plist-get ime--seg :state)))))
     (when inside
       (with-current-buffer (plist-get ime--seg :buffer)
         (setq s (ime--draw-in-minibuffer parts))))
-    (setq ime--bar-shown-at (and s (or ime--bar-shown-at (ime--now))))
     (cond
      (inside (setq ime--shown-candidates s))
      (s
@@ -1034,18 +1029,15 @@ Backspace、Return 这类功能键先换成它们在 Emacs 里的字符（DEL、
 切换中英：键位表里 toggleLang 的键（默认 M-j）和 `ime-switch' 的键（换过键位时）都发 toggleLang，
 同一个键两边都有也只发一次。"
   (ime--back-to-seg)
-  (let ((op (or (ime--op-of ev) (and (ime--switch-key-p ev) "toggleLang")))
-        (unseen (and (ime--bar-unseen-p) '(unseen))))
+  (let* ((op (or (ime--op-of ev) (and (ime--switch-key-p ev) "toggleLang")))
+         (unseen (and (ime--fast-digit-p ev op) '(unseen))))
     (cond
      ;; 断线时（重连后正在重建段时不算，键先排着）
      ((not (eq ime--link 'online)) (ime--offline-seg-input op))
-     ((equal op "undoLock") (ime--enqueue `(undo ,(ime--now) ,@unseen)))
+     ((equal op "undoLock") (ime--enqueue `(undo ,(ime--now))))
      ((equal op "paste") (ime--paste))
-     ;; 没看见候选时选下一个（Tab）不起作用，接着等停顿
-     (op (unless (and unseen (equal op "pickNext")) (ime--touch-bar op))
-         (ime--enqueue `(op ,op ,@unseen)))
+     (op (ime--enqueue `(op ,op)))
      ((ime--printable ev)
-      (ime--touch-bar nil)
       (ime--enqueue `(key ,(ime--printable ev) ,@unseen))))))
 
 (defun ime--back-to-seg ()

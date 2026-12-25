@@ -32,11 +32,11 @@ export const DEFAULT_DECODER_OPTIONS: Readonly<DecoderOptions> = { maxHomophones
 const ALL_ENTRIES = 1_000_000;
 /**
  * 一个音有几百个字，每个都打全分太慢：先粗打一遍分（词频加上左侧上下文），最好的这么多个再打全分，
- * 其余的按粗打的分排在后面。光标左移时，全分多算右边的编码；段尾时，全分多看前面的几条部分句子，粗分只看最好的一条。
+ * 其余的按粗打的分排在后面。光标左移时，全分多算右边的编码；打字时，全分多看前面的几条部分句子，粗分只看最好的一条。
  */
 export const FULL_SCORE_CHARS = 16;
 
-/** 段尾往后猜的词：最多从光标左边几个音节猜起，每个起点取几个词来打分。 */
+/** 打字时往后猜的词：最多从光标左边几个音节猜起，每个起点取几个词来打分。 */
 export const GUESS_TYPED_SYLLABLES = 4;
 export const GUESS_WORDS = 30;
 /**
@@ -74,7 +74,7 @@ export interface Decoded {
   weight: number;
 }
 
-/** guess：段尾往后猜的词，比打出来的音节长 */
+/** guess：打字时往后猜的词，比打出来的音节长 */
 export type CandidateKind = 'longest' | 'word' | 'char' | 'guess';
 
 export interface Candidate {
@@ -85,7 +85,7 @@ export interface Candidate {
   /** 以它开头、把候选范围剩下的编码整段解码的最好分数（含左侧上下文） */
   score: number;
   kind: CandidateKind;
-  /** guess：还没打的那几个音节的两键，选中后接在段尾；end 算上它们，会超出段尾 */
+  /** guess：还没打的那几个音节的两键，选中后接在光标处；end 算上它们 */
   rest?: readonly string[];
 }
 
@@ -473,28 +473,31 @@ export class SentenceDecoder {
   }
 
   /**
-   * 光标在段尾时的候选（需求第 6 节），词在前、单字在后，各按分数排：
+   * 打字时光标左边的候选（需求第 6 节），光标在第 at 个音节后面；词在前、单字在后，各按分数排：
    * - 以光标结尾、不越过上一个锁定段的词和单字。分数 = 前面最好的一句接上它的整句分数，
    *   词格里每个位置的前几条部分句子已经算好，只多算最后这一步。和现在显示的一样的不出，它已经在段里了。
    * - 这样的词不够 slots 个时，用往后猜的词补：以光标左边几个音节开头、比它们长的词。
-   *   pending 是已经打了的下一个音节的第一个键，猜的词要和它对得上。
+   * 光标右边还有音节时不看它们，只是最后这一步不加句尾分数。
    */
-  tailCandidates(slots: number, pending = ''): Candidate[] {
+  typedCandidates(at: number, slots: number): Candidate[] {
+    this.checkPos(at, this.codes.length);
     const cur = this.decode();
-    const n = this.codes.length;
-    const from = Math.max(0, ...this.spans.map((s) => s.end));
+    const n = at;
+    const atEnd = at === this.codes.length;
+    // 光标在一个锁定段中间时，它左边那半也算锁定的
+    const from = Math.max(0, ...this.spans.filter((s) => s.start < at).map((s) => Math.min(s.end, at)));
     const words: Candidate[] = [];
     let chars: Candidate[] = [];
     let restChars: Candidate[] = [];
     const guesses: Candidate[] = [];
-    const rear = (q: readonly [number, number]) => q[1];
-    const score = (i: number, text: string, weight: number, grammar = rear, lines = this.tops[i]!) =>
+    const last = (q: readonly [number, number]) => (atEnd ? q[1] : q[0]);
+    const score = (i: number, text: string, weight: number, grammar = last, lines = this.tops[i]!) =>
       Math.max(
         ...lines.map(
           (l) => l.weight + weight + grammar(this.query(this.contextOf(l, this.preceding), text)) + this.bonus(l, text),
         ),
       );
-    /** 从段尾往左 max 个音节以内、能接在前面的起点；碰到不合法的两键就停 */
+    /** 从光标往左 max 个音节以内、能接在前面的起点；碰到不合法的两键就停 */
     const starts = (max: number) => {
       const out: number[] = [];
       for (let i = n - 1; i >= Math.max(from, n - max) && this.lexicon.pairs.has(this.codes[i]!); i--)
@@ -502,7 +505,7 @@ export class SentenceDecoder {
       return out;
     };
     for (const i of starts(this.lexicon.maxSyllables)) {
-      const shown = cur.units.slice(i).join('');
+      const shown = cur.units.slice(i, n).join('');
       const entries = this.lexiconLookup(i, n, ALL_ENTRIES).filter((e) => e.text !== shown);
       if (i < n - 1) {
         for (const e of entries)
@@ -511,7 +514,7 @@ export class SentenceDecoder {
       }
       const best = this.tops[i]!.slice(0, 1);
       const rough = entries
-        .map((e) => ({ e, score: score(i, e.text, e.weight, rear, best) }))
+        .map((e) => ({ e, score: score(i, e.text, e.weight, last, best) }))
         .sort((a, b) => b.score - a.score);
       const all = rough.map((r): Candidate => ({ text: r.e.text, start: i, end: n, score: r.score, kind: 'char' }));
       chars = all.slice(0, FULL_SCORE_CHARS).map((c, k) => ({ ...c, score: score(i, c.text, rough[k]!.e.weight) }));
@@ -519,7 +522,7 @@ export class SentenceDecoder {
     }
     if (words.length < slots && this.lexicon.complete) {
       for (const i of starts(GUESS_TYPED_SYLLABLES)) {
-        for (const e of this.lexicon.complete(this.codes.slice(i), GUESS_WORDS, pending)) {
+        for (const e of this.lexicon.complete(this.codes.slice(i, n), GUESS_WORDS)) {
           guesses.push({
             text: e.text,
             start: i,

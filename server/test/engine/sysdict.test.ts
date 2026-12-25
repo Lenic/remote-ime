@@ -86,12 +86,6 @@ test('往后猜：以打出来的音节开头、比它们长的词，词频高�
       ['张三丰'],
     );
     assert.equal(d.complete(['vh'], 1).length, 1);
-    // 下一个音节的第一个键；san 的键是 sj，shan 这类首键是 u 的不混进来
-    assert.deepEqual(
-      d.complete(['vh'], 8, 's').map((c) => c.text),
-      ['张三', '张三丰'],
-    );
-    assert.deepEqual(d.complete(['vh'], 8, 'u'), []);
     assert.deepEqual(d.complete(['zz'], 8), []);
     assert.deepEqual(d.complete([], 8), []);
   } finally {

@@ -276,8 +276,14 @@ describe('5.4 锁定与撤销', () => {
     seg.op({ op: 'end' });
     seg.op({ op: 'undoLock' });
     assert.equal(view(seg), '|我·[西]·欢·你');
+    // 又回到选词：候选显示着，先收起它，再按才撤下一个
+    assert.equal(cands(seg)![0], '我');
+    seg.op({ op: 'undoLock' });
+    assert.equal(cands(seg), null);
+    assert.equal(view(seg), '|我·[西]·欢·你');
     seg.op({ op: 'undoLock' });
     assert.equal(view(seg), '我·|喜欢·你');
+    seg.op({ op: 'undoLock' });
     seg.op({ op: 'undoLock' }); // 没有锁定了：不起作用
     assert.equal(view(seg), '我·|喜欢·你');
   });
@@ -293,6 +299,7 @@ describe('5.4 锁定与撤销', () => {
     seg.op({ op: 'start' });
     seg.op({ op: 'right' });
     seg.key('2'); // 张三，风解锁
+    seg.op({ op: 'undoLock' }); // 收起“风”的候选
     seg.op({ op: 'undoLock' });
     assert.equal(view(seg), '我·|[张三风]');
   });

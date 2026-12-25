@@ -110,7 +110,7 @@ export class Session {
         const r =
           msg.op === 'pick'
             ? seg.op({ op: 'pick', index: msg.index! })
-            : seg.op({ op: msg.op } as Exclude<Parameters<Segment['op']>[0], { op: 'pick' }>, msg.unseen);
+            : seg.op({ op: msg.op } as Exclude<Parameters<Segment['op']>[0], { op: 'pick' }>);
         return this.result(msg.seq, msg.segId, r);
       }
       case 'seg.paste':

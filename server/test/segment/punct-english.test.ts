@@ -211,12 +211,17 @@ describe('第 8 节 中英文混输', () => {
     assert.deepEqual(seg.state().units.at(-1), { kind: 'en', text: '`' });
   });
 
-  test('中文状态下光标右边是标点时按 Space：跳过它', () => {
-    const { seg } = make();
-    type(seg, 'wo,');
-    seg.op({ op: 'left' });
-    assert.equal(seg.key(' ').type, 'state');
-    assert.equal(view(seg), '我，|');
+  test('光标右边是标点、英文时没有候选，按 Space 就是输入空格', () => {
+    for (const [keys, want] of [
+      ['wo,', '我 |，'],
+      ['woA', '我 |A'],
+    ] as const) {
+      const { seg } = make();
+      type(seg, keys);
+      seg.op({ op: 'left' });
+      assert.equal(seg.key(' ').type, 'state');
+      assert.equal(view(seg), want);
+    }
   });
 
   test('数字和汉字挨着时也自动加空格', () => {

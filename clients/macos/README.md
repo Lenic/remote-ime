@@ -306,7 +306,7 @@ node tools/src/macos-icon.ts   # 重新生成上面两个文件，一起提交
 
 | 模块 | 内容 |
 | --- | --- |
-| `Sources/RemoteImeCore` | 只用 Foundation，不碰 AppKit：协议（`Protocol.swift`）、按键名和键位表比较（`KeyName.swift`）、段怎么画（`Display.swift`）、客户端状态机（`ImeClient.swift`，照命令行模拟客户端的分工）、边打边出的候选什么时候显示（`BarPause.swift`）、WebSocket 连接和计时器（`Runtime.swift`）、密码怎么存（`PasswordDefaults.swift`）、键盘拦截收不收得到键（`TapHealth.swift`）、浏览器里现在在哪个网站上（`PageFinder.swift`、`PageTracker.swift`） |
+| `Sources/RemoteImeCore` | 只用 Foundation，不碰 AppKit：协议（`Protocol.swift`）、按键名和键位表比较（`KeyName.swift`）、段怎么画（`Display.swift`）、客户端状态机（`ImeClient.swift`，照命令行模拟客户端的分工）、紧接着打字按的数字（`FastDigit.swift`）、WebSocket 连接和计时器（`Runtime.swift`）、密码怎么存（`PasswordDefaults.swift`）、键盘拦截收不收得到键（`TapHealth.swift`）、浏览器里现在在哪个网站上（`PageFinder.swift`、`PageTracker.swift`） |
 | `Sources/RemoteImeUI` | 浮在应用上面的窗口：候选条面板（`CandidatePanel.swift`，页面是服务端的 `server/web/bar.html`）、垫在它底下的液态玻璃（`BarGlass.swift`）、光标旁的中英提示（`HintPanel.swift`）、应用报的位置能不能用（`LineRect.swift`）、“设置服务端…”的窗口（`SettingsPanel.swift`） |
 | `Sources/RemoteImeAX` | 用系统的辅助功能接口读浏览器（`BrowserPages.swift`） |
 | `Sources/RemoteIme` | 输入法本身：IMK 输入控制器（`Controller.swift`）、键盘拦截（`KeyTap.swift`）、共用的连接（`Ime.swift`）、偏好设置（`Settings.swift`）、量候选条的开销（`BarTest.swift`）、启动和命令行参数（`main.swift`） |

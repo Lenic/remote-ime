@@ -28,9 +28,9 @@
   (should (ime-e2e--wait #'ime-e2e--idle-p)))
 
 (defun ime-e2e--pause ()
-  "停下来，等边打边出的候选显示出来、看清楚。"
-  (should (ime-e2e--wait (lambda () ime--shown-candidates)))
-  (let ((seen (+ (float-time) ime--bar-grace 0.05)))
+  "停一下再按数字：是看着候选按的，不是接着打字。"
+  (should ime--shown-candidates)
+  (let ((seen (+ (float-time) ime--fast-digit 0.05)))
     (ime-e2e--wait (lambda () (> (float-time) seen)))))
 
 (defun ime-e2e--shown ()
@@ -129,10 +129,12 @@
 
 (ert-deftest ime-e2e-candidates ()
   (ime-e2e--with
-    ;; 在段尾边打边出，停下来才显示，默认不高亮；数字直接选，选完收起，C-g 撤回
+    ;; 在段尾边打边出，默认不高亮；紧接着打的数字是数字，停一下再按是选，选完收起，C-g 撤回
     (ime-e2e--press "w o x i h r")
     (should (alist-get 'candidates (plist-get ime--seg :state)))
-    (should-not ime--shown-candidates)
+    (ime-e2e--press "2")
+    (should (string-suffix-p "2" (ime-e2e--shown)))
+    (ime-e2e--press "DEL")
     (ime-e2e--pause)
     (should (string-prefix-p "[wo xi hr |]" (substring-no-properties ime--shown-candidates)))
     (should (equal (alist-get 'highlight (alist-get 'candidates (plist-get ime--seg :state))) -1))
@@ -161,12 +163,9 @@
     (should (equal (buffer-string) "我喜换"))))
 
 (ert-deftest ime-e2e-tab-picks-next ()
-  "Tab：边打边出的选第一个，左移后选第二个（高亮的下一个）；没显示时不起作用，也不插制表符。"
+  "Tab：边打边出的选第一个，左移后选第二个（高亮的下一个）；不插制表符。"
   (ime-e2e--with
     (ime-e2e--press "n i TAB")
-    (should (equal (ime-e2e--shown) "你"))
-    (ime-e2e--pause)
-    (ime-e2e--press "TAB")
     (should (equal (ime-e2e--shown) "你好"))
     (ime-e2e--press "x i <left>")
     (let ((items (alist-get 'items (alist-get 'candidates (plist-get ime--seg :state)))))
@@ -266,7 +265,7 @@
     (should (equal (ime-e2e--shown) "git GitLab"))
     (ime-e2e--press "SPC g i C-f C-g C-g 3")
     (should (equal (ime-e2e--shown) "git GitLab gi3"))
-    ;; 连着打，候选没显示出来：数字就是数字
+    ;; 连着打：数字就是数字
     (ime-e2e--press "SPC g i t 1")
     (should (equal (ime-e2e--shown) "git GitLab gi3 git1"))
     (ime-e2e--press "RET")
@@ -280,7 +279,7 @@
       (ime-e2e--press "n i C-y h k")
       (should (equal (ime-e2e--shown) (concat "你" (car kill-ring) "好")))
       (should (equal (alist-get 'shown (elt (alist-get 'units (plist-get ime--seg :state)) 1))
-                     "开头。⏎中中中中中中中中…（共 208 字）…中中中中中中中中⏎结尾。"))
+                     "[开头。⏎中...中⏎结尾。]"))
       (ime-e2e--press "M-b M-b C-d")
       (should (equal (ime-e2e--shown) "你好"))
       (ime-e2e--press "C-y RET")

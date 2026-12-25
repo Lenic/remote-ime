@@ -149,21 +149,14 @@ describe('会话', () => {
     }
   });
 
-  test('候选条还没显示时按的键带 unseen：数字照打；不带的照旧选（旧客户端）', () => {
+  test('紧接着打字按的数字带 unseen：照打；不带的选候选', () => {
     const send = driver(make());
     send({ type: 'seg.start', segId: 'u' });
     typeKeys(send, 'u', 'ni');
     assert.equal(stateOf(send({ type: 'seg.key', segId: 'u', key: '1', unseen: true })).text, '你 1');
-    typeKeys(send, 'u', 'xi');
-    assert.equal(stateOf(send({ type: 'seg.op', segId: 'u', op: 'undoLock', unseen: true })).candidates, null);
-    send({ type: 'seg.start', segId: 'old' });
-    typeKeys(send, 'old', 'ni');
-    assert.equal(stateOf(send({ type: 'seg.key', segId: 'old', key: '1' })).text, '你好');
-    // Tab（pickNext）没看见时不起作用，看见了选第一个
-    send({ type: 'seg.start', segId: 'tab' });
-    typeKeys(send, 'tab', 'ni');
-    assert.equal(stateOf(send({ type: 'seg.op', segId: 'tab', op: 'pickNext', unseen: true })).text, '你');
-    assert.equal(stateOf(send({ type: 'seg.op', segId: 'tab', op: 'pickNext' })).text, '你好');
+    send({ type: 'seg.start', segId: 'v' });
+    typeKeys(send, 'v', 'ni');
+    assert.equal(stateOf(send({ type: 'seg.key', segId: 'v', key: '1' })).text, '你好');
   });
 
   test('反引号开的英文段带引导符（配置 englishKey），重建后还在；段尾空格提交时上屏文字和学习都不含它', () => {
@@ -392,7 +385,7 @@ describe('会话', () => {
     send({ type: 'seg.start', segId: 'p', context: '' });
     typeKeys(send, 'p', 'ni');
     const st = stateOf(send({ type: 'seg.paste', segId: 'p', text: '完了。' }));
-    assert.deepEqual(st.units.at(-1), { kind: 'paste', text: '完了。' });
+    assert.deepEqual(st.units.at(-1), { kind: 'paste', text: '完了。', shown: '[完了。]' });
     const over = send({ type: 'seg.paste', segId: 'p', text: 'x'.repeat(MAX_PASTE_CHARS) });
     assert.equal(over.type === 'error' && over.code, 'bad_message');
     assert.equal(stateOf(send({ type: 'seg.key', segId: 'p', key: 'h' })).text, '你完了。h');

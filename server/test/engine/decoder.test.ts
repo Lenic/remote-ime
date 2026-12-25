@@ -303,13 +303,14 @@ describe('候选', () => {
   });
 });
 
-describe('段尾候选', () => {
-  const texts = (d: SentenceDecoder, slots = 3, pending = '') => d.tailCandidates(slots, pending).map((c) => c.text);
+describe('打字时光标左边的候选', () => {
+  const typed = (d: SentenceDecoder, slots = 3, at = d.pairs.length) => d.typedCandidates(at, slots);
+  const texts = (...args: Parameters<typeof typed>) => typed(...args).map((c) => c.text);
 
   test('以光标结尾的词按整句分数排，去掉和显示一样的，单字在后', () => {
     const d = decoder('woxihr');
     assert.equal(d.decode().text, '我喜欢');
-    const c = d.tailCandidates(3);
+    const c = typed(d);
     assert.deepEqual(
       c.map((x) => [x.text, x.kind, x.start, x.end]),
       [
@@ -330,7 +331,7 @@ describe('段尾候选', () => {
   });
 
   test('词不够时往后猜，够了就不猜；猜的词带着没打的音节', () => {
-    const c = decoder('ni').tailCandidates(3);
+    const c = typed(decoder('ni'));
     assert.deepEqual(c, [{ text: '你好', start: 0, end: 2, rest: ['hk'], kind: 'guess', score: c[0]!.score }]);
     assert.deepEqual(texts(decoder('xi')), ['喜欢', '西环', '西']);
     assert.deepEqual(texts(decoder('xi'), 1), ['喜欢', '西']);
@@ -338,16 +339,21 @@ describe('段尾候选', () => {
     assert.deepEqual(texts(decoder('vhsj')), ['张三丰', '三分']);
   });
 
-  test('下一个音节打了一个键：猜的词要对得上', () => {
-    assert.deepEqual(texts(decoder('vh')), ['张三', '张三丰']);
-    assert.deepEqual(texts(decoder('vh'), 3, 's'), ['张三', '张三丰']);
-    assert.deepEqual(texts(decoder('vh'), 3, 'f'), []);
+  test('光标在中间：只看左边的音节，右边的不算；锁定的词从光标那里切开', () => {
+    const d = decoder('woxihrni');
+    assert.deepEqual(texts(d, 3, 3), ['西环', '换']);
+    assert.ok(typed(d, 3, 3).every((c) => c.end === 3));
+    assert.deepEqual(texts(d, 3, 1), texts(decoder('wo')));
+    assert.deepEqual(texts(d, 3, 0), []);
+    d.lock({ start: 1, end: 3, text: '西环' });
+    assert.deepEqual(texts(d, 3, 2), []);
+    assert.deepEqual(texts(d, 3, 1), texts(decoder('wo')));
   });
 
   test('不越过锁定段，刚锁定的后面什么都没有；不合法的两键后面也没有', () => {
     const d = decoder('nihkxi');
     d.lock({ start: 1, end: 2, text: '好' });
-    assert.ok(d.tailCandidates(3).every((c) => c.start === 2));
+    assert.ok(typed(d).every((c) => c.start === 2));
     d.lock({ start: 2, end: 3, text: '西' });
     assert.deepEqual(texts(d), []);
     assert.deepEqual(texts(decoder('nizz')), []);
@@ -392,15 +398,15 @@ describe('同音字、同音词很多时', () => {
     );
   });
 
-  test('段尾：除了显示着的那个，都翻得到', () => {
+  test('打字时：除了显示着的那个，都翻得到', () => {
     const d = typed('ui');
-    const list = d.tailCandidates(3);
+    const list = d.typedCandidates(d.pairs.length, 3);
     assert.equal(d.decode().text, chars[0]);
     assert.deepEqual(of(list, 'char'), chars.slice(1));
     const two = typed('uiui');
     assert.equal(two.decode().text, words[0]);
-    assert.deepEqual(of(two.tailCandidates(3), 'word'), words.slice(1));
-    assert.equal(of(two.tailCandidates(3), 'char').length, chars.length); // 显示着的“事”不在这些字里
+    assert.deepEqual(of(two.typedCandidates(two.pairs.length, 3), 'word'), words.slice(1));
+    assert.equal(of(two.typedCandidates(two.pairs.length, 3), 'char').length, chars.length); // 显示着的“事”不在这些字里
   });
 
   test('词频靠后的字，和左边搭得上就排到前面', () => {
@@ -409,7 +415,7 @@ describe('同音字、同音词很多时', () => {
     assert.equal(of(d.candidates(1), 'longest', 'char')[0], rare);
     const tail = typed('kkui', { [`考|${rare}`]: 20 });
     assert.equal(tail.decode().text, `考${chars[0]}`, '整句每条边仍只看 8 个同音字');
-    assert.equal(of(tail.tailCandidates(3), 'char')[0], rare);
+    assert.equal(of(tail.typedCandidates(tail.pairs.length, 3), 'char')[0], rare);
   });
 
   test('排在前面的才算右边的编码：其余的字不增加整段解码的次数', () => {

@@ -1,4 +1,4 @@
-// Tab 选高亮的下一个候选（docs/requirements.md 5.3）：三种候选条都一样，翻页的边界，还没显示时不起作用。
+// Tab 选高亮的下一个候选（docs/requirements.md 5.3）：三种候选条都一样，翻页的边界，没有候选时不起作用。
 
 import type { Segment, SegmentOpName } from '../../src/segment/index.ts';
 
@@ -18,7 +18,7 @@ const seg = (keys: string, steps: Step[] = [], start: Start = {}): Segment => {
   return s;
 };
 const bar = (s: Segment) => s.state().candidates!;
-const tab = (s: Segment, unseen = false) => stateOf(s.op({ op: 'pickNext' }, unseen));
+const tab = (s: Segment) => stateOf(s.op({ op: 'pickNext' }));
 
 /** 按 Tab 和按数字 n 的结果完全一样。 */
 const sameAsDigit = (n: number, ...args: Parameters<typeof seg>): Segment => {
@@ -97,29 +97,10 @@ describe('Tab：到了页边', () => {
   });
 });
 
-describe('Tab：什么时候不起作用', () => {
-  test('边打边出的候选还没显示（unseen）', () => {
-    for (const s of [seg('woxihr'), seg('wi', [], { lang: 'en' })]) {
-      const before = s.state();
-      assert.deepEqual(tab(s, true), before);
-    }
-  });
-
-  test('光标左移后的、高亮过的不用等，照看得见算', () => {
-    assert.equal(view(seg('woxihr')), '我·喜欢|');
-    const mid = seg('woxihr', ['wordLeft']);
-    tab(mid, true);
-    assert.equal(view(mid), '我·[西环]|');
-    const tail = seg('woxihr', ['candNext']);
-    tab(tail, true);
-    assert.equal(view(tail), '我·[喜换]|');
-  });
-
-  test('没有候选：什么都不插', () => {
-    for (const s of [seg('w'), seg('wo,'), seg('woxihr', ['undoLock']), seg('the ', [], { lang: 'en' })]) {
-      const before = s.state();
-      assert.equal(before.candidates, null);
-      assert.deepEqual(tab(s), before);
-    }
-  });
+test('Tab：没有候选时什么都不插', () => {
+  for (const s of [seg('w'), seg('wo,'), seg('woxihr', ['undoLock']), seg('the ', [], { lang: 'en' })]) {
+    const before = s.state();
+    assert.equal(before.candidates, null);
+    assert.deepEqual(tab(s), before);
+  }
 });
