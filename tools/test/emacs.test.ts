@@ -114,17 +114,21 @@ describe('Emacs 客户端', { skip: hasEmacs ? false : `找不到 ${EMACS}` }, (
   );
 
   test('标点表和服务端的一致', async () => {
+    // 打印字符的编号，不打印字符：Emacs 按什么编码输出要看机器的 locale
     const { code, output } = await runEmacs([
       '-L',
       clientDir,
       '-l',
       'ime',
       '--eval',
-      '(progn (set-binary-mode (quote stdout) t) (princ (json-serialize (vconcat (mapcar' +
-        ' (lambda (e) (vector (string (car e)) (if (consp (cdr e)) (vconcat (cdr e)) (vector (cdr e))))) ime--punct)))))',
+      '(princ (json-serialize (vconcat (mapcar (lambda (e) (vconcat (list (vector (car e)))' +
+        ' (mapcar (function vconcat) (if (consp (cdr e)) (cdr e) (list (cdr e)))))) ime--punct))))',
     ]);
     assert.equal(code, 0, output);
-    const client = JSON.parse(output) as [string, string[]][];
+    const client = (JSON.parse(output) as number[][][]).map((row) => {
+      const [ch, ...full] = row.map((codes) => String.fromCodePoint(...codes));
+      return [ch!, full] as const;
+    });
     const server = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).flatMap((ch) => {
       const open = fullWidth(ch, []);
       if (open === null) return [];
