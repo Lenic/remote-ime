@@ -44,6 +44,7 @@ server/web/
 │   ├── app.tsx        没登录显示登录框，登录了显示设置；取数据、存数据
 │   ├── tabs.tsx       有哪几个 Tab、每个 Tab 里放哪几块
 │   ├── config.tsx     各项配置：显示、输入、按键、连接，怎么说明
+│   ├── shuangpin.tsx  双拼方案：选内置的，或者写自己的布局
 │   ├── apps.tsx       应用和网站的中英状态、终端名单
 │   ├── words.tsx      用户词库：查、删、恢复
 │   ├── cloud.tsx      备份到 R2、和别的电脑合并词库

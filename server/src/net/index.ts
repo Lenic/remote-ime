@@ -24,6 +24,7 @@ export {
   KeyConflictError,
   MACOS_TOGGLE_KEYS,
   mergeConfig,
+  schemeOf,
   segmentOptions,
   type Config,
   type ConfigPatch,

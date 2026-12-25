@@ -12,7 +12,7 @@
 import type { Subscription } from 'rxjs';
 
 import type { CloudOptions } from './cloud/index.ts';
-import type { Engine, EngineOptions } from './engine/index.ts';
+import type { Engine, EngineOptions, Scheme, SysDict } from './engine/index.ts';
 import type { LearnReceipt } from './learn/learner.ts';
 import type { PersistOptions } from './learn/persist.ts';
 import type { SegmentDeps, Unit } from './segment/index.ts';
@@ -20,7 +20,7 @@ import type { SegmentDeps, Unit } from './segment/index.ts';
 import { join } from 'node:path';
 
 import { Cloud } from './cloud/index.ts';
-import { openEngine } from './engine/index.ts';
+import { MSPY, openEngine } from './engine/index.ts';
 import { LOCAL_KEEP_WITH_CLOUD } from './learn/backup.ts';
 import { Learner } from './learn/learner.ts';
 import { UserLexicon, unixNow } from './learn/lexicon.ts';
@@ -44,6 +44,15 @@ export interface CoreOptions {
   now?: () => number;
 }
 
+/** 按一个双拼方案打字要用的几样。词库、语法模型和 user.db 是同一份，学到的词哪个方案都能用。 */
+export interface Typing {
+  readonly dict: SysDict;
+  readonly lexicon: UserLexicon;
+  readonly learner: Learner;
+  /** 开段用：解码器查叠了用户词库的词库，M-S-d 删进用户词库 */
+  readonly segmentDeps: SegmentDeps;
+}
+
 export interface Core {
   readonly engine: Engine;
   readonly store: UserStore;
@@ -53,8 +62,10 @@ export interface Core {
   readonly backupDir: string;
   /** R2 上的备份；第一次用到时才生成这台电脑的标识 */
   readonly cloud: Cloud;
-  /** 开段用：解码器查叠了用户词库的词库，M-S-d 删进用户词库 */
+  /** 微软双拼的，测试和工具用 */
   readonly segmentDeps: SegmentDeps;
+  /** 换一个双拼方案；上面的 lexicon、learner、segmentDeps 都是微软双拼的 */
+  typing(scheme: Scheme): Typing;
   /** 学一段提交；回执只留在内存里，给上屏后退格撤回学习用 */
   learn(units: readonly Unit[], autoSpace?: boolean, english?: boolean): LearnReceipt;
   /** 上屏后退格删掉了这段末尾的 deleted 个字 */
@@ -77,6 +88,26 @@ export function openCore(opts: CoreOptions): Core {
     throw err;
   }
   const learner = new Learner(engine.dict, store, { now });
+  const segmentDepsOf = (scheme: Scheme, lex: UserLexicon, l: Learner): SegmentDeps => ({
+    scheme,
+    createDecoder: () => engine.decoderFor(lex),
+    deleteWord: (w) => l.deleteWord(w),
+    english: learner.english,
+    emoji: (word) => engine.dict.emoji(word),
+  });
+  const segmentDeps = segmentDepsOf(MSPY, lexicon, learner);
+  // 每个方案第一次用到时建一份；自己写的布局改一次就是一个新方案，旧的没有段在用时随它回收
+  const typings = new WeakMap<Scheme, Typing>([[MSPY, { dict: engine.dict, lexicon, learner, segmentDeps }]]);
+  const typing = (scheme: Scheme): Typing => {
+    let t = typings.get(scheme);
+    if (!t) {
+      const dict = engine.dict.withScheme(scheme);
+      const lex = new UserLexicon(dict, store, { now });
+      const l = new Learner(dict, store, { now });
+      typings.set(scheme, (t = { dict, lexicon: lex, learner: l, segmentDeps: segmentDepsOf(scheme, lex, l) }));
+    }
+    return t;
+  };
   const backupDir = join(opts.dataDir, BACKUP_DIR);
   let cloud: Cloud | null = null;
   const openCloud = () => (cloud ??= new Cloud({ ...opts.cloud, dataDir: opts.dataDir, store, backupDir }));
@@ -97,12 +128,8 @@ export function openCore(opts: CoreOptions): Core {
     get cloud() {
       return openCloud();
     },
-    segmentDeps: {
-      createDecoder: () => engine.createDecoder(),
-      deleteWord: (w) => learner.deleteWord(w),
-      english: learner.english,
-      emoji: (word) => engine.dict.emoji(word),
-    },
+    segmentDeps,
+    typing,
     learn: (units, autoSpace = true, english = true) => learner.learn(units, autoSpace, english),
     undoLearn: (receipt, deleted) => learner.undo(receipt, deleted),
     close() {

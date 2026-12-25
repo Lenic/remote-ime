@@ -17,6 +17,7 @@ import {
   CONFIG_LIMITS,
   DEFAULT_CONFIG,
   Lockout,
+  schemeOf,
   setPassword,
   SESSION_TTL_MS,
   WebSessions,
@@ -181,6 +182,44 @@ describe('设置页的接口', () => {
       assert.equal(typeof r.body.error, 'string');
     }
     assert.deepEqual(ts.config.get(), DEFAULT_CONFIG);
+  });
+
+  test('双拼方案：换内置的，存自己写的；写错了说是哪一行，现在的方案照用', async () => {
+    const patch = (body: object) => call(port, 'PATCH', '/api/config', body, { cookie });
+    const list = (await call(port, 'GET', '/api/shuangpin', undefined, { cookie })).body;
+    assert.deepEqual(
+      list.builtin.map((b: { id: string; name: string }) => `${b.id} ${b.name}`),
+      ['mspy 微软', 'flypy 小鹤', 'ziranma 自然码', 'sogou 搜狗', 'abc 智能ABC', 'ziguang 紫光', 'jiajia 拼音加加'],
+    );
+    assert.match(list.builtin[1].layout, /^ang=H$/m);
+    assert.equal(list.custom, null);
+    assert.equal((await call(port, 'GET', '/api/shuangpin')).status, 401);
+
+    assert.equal((await patch({ shuangpin: 'flypy' })).body.config.shuangpin, 'flypy');
+    const none = await patch({ shuangpin: 'custom' });
+    assert.equal(none.status, 400);
+    assert.match(none.body.error, /还没有自己的双拼布局/);
+    const bad = await patch({ shuangpin: 'custom', shuangpinLayout: 'zh=V\nabc=D' });
+    assert.equal(bad.status, 400);
+    assert.match(bad.body.error, /^布局第 2 行“abc=D”/);
+    assert.equal((await patch({ shuangpin: 'qwerty' })).status, 400);
+    assert.equal(schemeOf(ts.config.get()).name, '小鹤');
+
+    const layout = `${list.builtin[1].layout.replace('方案名称=小鹤', '方案名称=我的').replace('ing=K', 'ing=;')}`;
+    assert.equal((await patch({ shuangpin: 'custom', shuangpinLayout: layout })).status, 200);
+    assert.equal(schemeOf(ts.config.get()).name, '我的');
+    assert.equal(schemeOf(ts.config.get()), schemeOf(ts.config.get()));
+    assert.equal(schemeOf(ts.config.get()).encode('xing'), 'x;');
+    const { custom } = (await call(port, 'GET', '/api/shuangpin', undefined, { cookie })).body;
+    assert.equal(custom.name, '我的');
+    assert.deepEqual(custom.missing, []);
+    assert.deepEqual(custom.shared, [['lo', ['lo', 'luo']]]);
+    // 正用着就不能清空；换回内置的以后，自己写的还留着
+    assert.equal((await patch({ shuangpinLayout: '' })).status, 400);
+    await patch({ shuangpin: 'mspy' });
+    assert.equal(ts.config.get().shuangpinLayout, layout);
+    assert.deepEqual(Object.keys(ts.config.stored()), ['shuangpinLayout']);
+    ts.config.reset();
   });
 
   test('键位表：不认识的键、打字要用的键、撞键、必须留键的操作', async () => {

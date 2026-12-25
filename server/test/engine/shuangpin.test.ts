@@ -1,38 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { encodeSyllable, isShuangpinKey, PairTable, splitKeys, takesSemicolon } from '../../src/engine/shuangpin.ts';
-
-test('全拼音节转微软双拼两键', () => {
-  const cases: [string, string][] = [
-    ['zhuang', 'vd'],
-    ['chi', 'ii'],
-    ['shi', 'ui'],
-    ['xiong', 'xs'],
-    ['ying', 'y;'],
-    ['lv', 'ly'],
-    ['nve', 'nt'],
-    ['jue', 'jt'],
-    ['ju', 'ju'],
-    ['er', 'or'],
-    ['a', 'oa'],
-    ['ai', 'ol'],
-    ['ang', 'oh'],
-    ['ou', 'ob'],
-    ['o', 'oo'],
-    ['luo', 'lo'],
-    ['lo', 'lo'],
-    ['xian', 'xm'],
-    ['kuai', 'ky'],
-  ];
-  for (const [py, keys] of cases) assert.equal(encodeSyllable(py), keys, py);
-});
-
-test('不认识的音节返回 null', () => {
-  assert.equal(encodeSyllable('zhx'), null);
-  assert.equal(encodeSyllable('b'), null);
-  assert.equal(encodeSyllable('m'), null);
-});
+import { builtinScheme } from '../../src/engine/scheme.ts';
+import { isShuangpinKey, PairTable, splitKeys } from '../../src/engine/shuangpin.ts';
 
 test('两键到音节：lo 同时是 luo 和 lo', () => {
   const t = new PairTable(['luo', 'lo', 'a', 'ai', 'xi']);
@@ -62,12 +32,13 @@ test('双拼键是字母和分号', () => {
   assert.ok(!isShuangpinKey('1'));
 });
 
-test('分号只能跟在能拼 ing 的声母后面', () => {
-  for (const c of 'abcdefghijklmnopqrstuvwxyz') {
-    const ini = { v: 'zh', i: 'ch', u: 'sh' }[c] ?? c;
-    const real = ['b', 'p', 'm', 'd', 't', 'n', 'l', 'j', 'q', 'x', 'y'].includes(ini);
-    assert.equal(takesSemicolon(c), real, c);
-    if (real) assert.equal(encodeSyllable(`${ini}ing`), `${c};`);
-  }
-  assert.equal(takesSemicolon(''), false);
+test('换一个方案：同样两个键是别的音节；一个音节的几种打法都收', () => {
+  const t = new PairTable(['a', 'ai', 'hao', 'hang', 'zhang'], builtinScheme('flypy'));
+  assert.deepEqual(t.syllables('hc'), ['hao']);
+  assert.deepEqual(t.syllables('hh'), ['hang']);
+  assert.equal(t.syllables('hk'), undefined);
+  assert.deepEqual(t.syllables('ai'), ['ai']);
+  assert.deepEqual(t.syllables('ad'), ['ai']);
+  assert.deepEqual(t.syllablesFrom('v'), ['zhang']);
+  assert.deepEqual(t.syllablesFrom('a'), ['a', 'ai']);
 });

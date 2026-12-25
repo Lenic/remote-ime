@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 
 import { Cloud } from '../../src/cloud/index.ts';
 import { UserStore } from '../../src/learn/store.ts';
-import { DEFAULT_PANEL_APPS, SETTINGS_PATH } from '../../src/net/index.ts';
+import { DEFAULT_PANEL_APPS, schemeOf, SETTINGS_PATH } from '../../src/net/index.ts';
 import { FakeR2, FAST, PASSPHRASE } from '../cloud/fake-r2.ts';
 import { tempDir } from '../engine/fixtures.ts';
 import { PASSWORD, startTestServer, TestSocket } from '../net/fixtures.ts';
@@ -171,7 +171,7 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       return [...new Set(seen)];
     })()`);
     assert.deepEqual(
-      seen.filter((s: string) => s !== '显示'),
+      seen.filter((s: string) => s !== '双拼方案'),
       ['连接和断线'],
     );
     await openTab('按键');
@@ -289,6 +289,85 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.fill(field('选高亮的下一个候选，没有高亮就选第一个'), 'TAB C-o');
     assert.deepEqual((await pushed()).keymap.pickNext, ['TAB', 'C-o']);
     s.close();
+  });
+
+  test('双拼方案：换内置的；自己写一份，写错了说是哪一行，存好了就用它；从文件读入', async () => {
+    const section = 'section[aria-label="双拼方案"]';
+    const dropdown = `${row('方案')} [role=combobox]`;
+    const box = `${section} textarea`;
+    const value = () => page.eval(`document.querySelector('${box}')?.value`);
+    const write = async (text: string) => {
+      await page.eval(`(() => { const e = document.querySelector('${box}'); e.focus(); e.select(); })()`);
+      await page.send('Input.insertText', { text });
+    };
+    await openTab('常用');
+    assert.deepEqual(await open(dropdown), [
+      '微软',
+      '小鹤',
+      '自然码',
+      '搜狗',
+      '智能 ABC',
+      '紫光',
+      '拼音加加',
+      '自己的布局',
+    ]);
+    await pick('小鹤');
+    await saved('方案');
+    assert.equal(ts.config.get().shuangpin, 'flypy');
+
+    // 还没有自己的：先出来一个框，底稿是现在的方案，没存以前照用小鹤
+    await choose(dropdown, '自己的布局');
+    await page.waitFor(`!!document.querySelector('${box}')`);
+    const draft: string = await value();
+    assert.ok(draft.includes('方案名称=我的布局') && draft.includes('ang=H'), draft);
+    assert.equal(ts.config.get().shuangpin, 'flypy');
+    await shots('shuangpin');
+    await click(`${section} button`, '不写了');
+    await page.waitFor(`!document.querySelector('${box}')`);
+    await page.waitFor(`document.querySelector('${dropdown}').innerText.includes('小鹤')`);
+
+    await choose(dropdown, '自己的布局');
+    await page.waitFor(`!!document.querySelector('${box}')`);
+    await write('zh=V\nang H');
+    await click(`${section} button`, '保存并使用');
+    await page.waitFor(`${textOf(`${section} [role=alert]`)}?.startsWith('布局第 2 行“ang H”：没有等号')`);
+    assert.equal(ts.config.get().shuangpin, 'flypy');
+    assert.equal(await value(), 'zh=V\nang H', '写了的还在');
+    await shots('shuangpin-error');
+
+    await write(draft.replace('ing=K', 'ing=B').replace('ou=Z\n', ''));
+    await click(`${section} button`, '保存并使用');
+    await page.waitFor(`${textOf(`${section} [role=status].mt-2`)} === '存好了，从下一段起用它。'`);
+    assert.equal(ts.config.get().shuangpin, 'custom');
+    assert.equal(schemeOf(ts.config.get()).encode('xing'), 'xb');
+    await page.waitFor(
+      `${textOf(section)}.includes('个音节打不出来：') && ${textOf(section)}.includes('xb（xin、xing）')`,
+    );
+    await shots('shuangpin-saved');
+
+    // 从文件读入：先放进框里，点了保存才用
+    await page.eval(`(() => {
+      const files = new DataTransfer();
+      files.items.add(new File(['方案名称=文件里的\\nzh=A'], 'sp.dat'));
+      const input = document.querySelector('${section} input[type=file]');
+      input.files = files.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await page.waitFor(`document.querySelector('${box}').value === '方案名称=文件里的\\nzh=A'`);
+    await click(`${section} button`, '保存');
+    await page.waitFor(`document.querySelector('${section} button[disabled]')?.innerText === '保存'`);
+    assert.equal(schemeOf(ts.config.get()).name, '文件里的');
+
+    // 换回微软：自己的留着，再选时不用重写
+    await click(`${row('方案')} button`, '恢复默认');
+    await page.waitFor(`!document.querySelector('${box}')`);
+    assert.equal(ts.config.get().shuangpin, 'mspy');
+    await choose(dropdown, '自己的布局');
+    await page.waitFor(`document.querySelector('${box}')?.value.includes('文件里的')`);
+    assert.equal(ts.config.get().shuangpin, 'custom');
+    ts.config.set({ shuangpin: 'mspy', shuangpinLayout: '' });
+    await page.eval('location.reload()');
+    await page.waitFor(`!!document.querySelector('main') && !document.querySelector('${box}')`);
   });
 
   test('应用：设过或切换过的直接列出来，其余收着；改了马上存；删掉就不见了', async () => {

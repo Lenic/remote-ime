@@ -7,12 +7,14 @@
 
 import type { Observable } from 'rxjs';
 
+import type { Scheme } from '../engine/index.ts';
 import type { UserStore } from '../learn/store.ts';
 import type { SegmentOptions } from '../segment/segment.ts';
 
 import { BehaviorSubject } from 'rxjs';
 
 import { DEFAULT_PER_PAGE, MAX_PER_PAGE, MIN_PER_PAGE } from '../engine/pages.ts';
+import { BUILTIN_SCHEMES, builtinScheme, parseLayout } from '../engine/scheme.ts';
 import { CONFIG_SETTING } from '../learn/store.ts';
 import { DEFAULT_END_PUNCT } from '../segment/punct.ts';
 
@@ -81,7 +83,14 @@ export const BAR_SKINS = ['macos', 'glass', 'plain'] as const;
  */
 export const MACOS_TOGGLE_KEYS = ['shift', 'left-shift', 'right-shift', 'right-command', 'right-option'] as const;
 
+/** 双拼方案的选项：内置的几种，custom 是用户自己写的布局（shuangpinLayout）。 */
+export const SHUANGPIN_CHOICES = [...BUILTIN_SCHEMES, 'custom'] as const;
+
 export interface Config {
+  /** 双拼方案；换了以后从下一段起用新的 */
+  shuangpin: (typeof SHUANGPIN_CHOICES)[number];
+  /** 用户自己写的布局，整份文件的内容（格式见 docs/shuangpin.md）；没写过是空串 */
+  shuangpinLayout: string;
   /** 提交时英文和中文之间自动加空格 */
   autoSpace: boolean;
   /** 在段里打英文时出候选；关掉时也不学英文词 */
@@ -177,6 +186,8 @@ const isPanelAppsChange = (v: unknown): v is PanelAppsChange =>
   Array.isArray(v.removed);
 
 export const DEFAULT_CONFIG: Readonly<Config> = {
+  shuangpin: 'mspy',
+  shuangpinLayout: '',
   autoSpace: true,
   englishCandidates: true,
   chineseCandidates: true,
@@ -222,6 +233,8 @@ const inLimits = (k: keyof typeof CONFIG_LIMITS) => (v: unknown) =>
 const oneChar = (v: unknown) => typeof v === 'string' && Array.from(v).length === 1 && !/[\p{C}\p{Zl}\p{Zp}]/u.test(v);
 
 const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
+  shuangpin: (v) => (SHUANGPIN_CHOICES as readonly unknown[]).includes(v),
+  shuangpinLayout: (v) => typeof v === 'string', // 写得对不对见 parseLayout，要说清楚是哪一行
   autoSpace: (v) => typeof v === 'boolean',
   englishCandidates: (v) => typeof v === 'boolean',
   chineseCandidates: (v) => typeof v === 'boolean',
@@ -385,7 +398,22 @@ export function checkConfig(patch: ConfigPatch): void {
     const check = Object.hasOwn(CHECKS, k) ? CHECKS[k as keyof Config] : undefined;
     if (!check) throw new RangeError(`不认识的配置项 ${k}`);
     if (!check(v)) throw new RangeError(`配置项 ${k} 的值不合法：${JSON.stringify(v)}`);
+    if (k === 'shuangpinLayout' && v) parseLayout(v as string);
   }
+}
+
+/** 选了自己的布局，就得有一份。 */
+function checkCustomScheme({ shuangpin, shuangpinLayout }: ConfigPatch): void {
+  if (shuangpin === 'custom' && !shuangpinLayout) throw new RangeError('还没有自己的双拼布局，先写一份');
+}
+
+let custom: { text: string; scheme: Scheme } | undefined;
+
+/** 配置里选的双拼方案；同一份布局每次给的是同一个对象。 */
+export function schemeOf({ shuangpin, shuangpinLayout: text }: Config): Scheme {
+  if (shuangpin !== 'custom') return builtinScheme(shuangpin);
+  if (custom?.text !== text) custom = { text, scheme: parseLayout(text) };
+  return custom.scheme;
 }
 
 /** 局部配置叠在默认值上；键位表按操作叠（只改了一个操作的键，别的操作仍是默认）。 */
@@ -462,6 +490,13 @@ export class ConfigStore {
         ignored.push('emacsToggleKey');
         console.error('[remote-ime] 配置项 emacsToggleKey 不合法，已忽略');
       }
+      try {
+        checkCustomScheme(patch);
+      } catch {
+        delete patch.shuangpin;
+        ignored.push('shuangpin');
+        console.error('[remote-ime] 选了自己的双拼布局，但布局没有或不合法，已改用默认的方案');
+      }
       // 2026-12-23 之前存的是整份名单：趁自带的名单还没变过，换成只存增减
       if (Array.isArray(p.panelApps)) this.save(patch);
     } catch {
@@ -492,6 +527,7 @@ export class ConfigStore {
   set(patch: ConfigPatch): Config {
     checkConfig(patch);
     const next: ConfigPatch = { ...this.patch, ...structuredClone(patch) };
+    checkCustomScheme(next);
     if (patch.keymap) {
       // 键位表按操作叠，和默认一样的操作不存
       checkKeymap(this.patch.keymap ?? {}, patch.keymap);

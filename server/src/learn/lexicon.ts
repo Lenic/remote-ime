@@ -13,7 +13,6 @@ import type { Completion, Entry, Lexicon, SysDict } from '../engine/sysdict.ts';
 
 import type { UserStore, UserWord } from './store.ts';
 
-import { encodeSyllable } from '../engine/shuangpin.ts';
 import { entryWeight, readingsOf } from '../engine/sysdict.ts';
 
 // 打分参数（设计选择，docs/architecture.md 第 5 节）：写成有名字的常量，以后放进配置文件，不在设置页公开。
@@ -166,13 +165,16 @@ export class UserLexicon implements Lexicon {
     const rows = prefixes.flatMap((p) => this.store.wordsFrom(p));
     const hidden = prefixes.reduce((n, p) => n + this.store.hiddenFrom(p), 0);
     if (rows.length === 0 && hidden === 0) return this.sys.complete(pairs, limit, nextKey);
+    // 一个音节可能有几种打法，首键对得上哪一种都算
+    const nexts = nextKey ? new Set(this.pairs.syllablesFrom(nextKey)) : null;
     const best = new Map<string, Completion>();
     for (const c of this.sys.complete(pairs, limit + hidden, nextKey)) {
       if (!this.store.isHidden(c.pinyin, c.text)) best.set(c.text, c);
     }
     for (const w of rows) {
-      const rest = w.pinyin.split(' ').slice(pairs.length).map(encodeSyllable);
-      if (!rest.every((p) => p !== null) || !rest[0]!.startsWith(nextKey)) continue;
+      const sylls = w.pinyin.split(' ').slice(pairs.length);
+      const rest = sylls.map((s) => this.pairs.scheme.encode(s));
+      if (!rest.every((p) => p !== null) || (nexts && !nexts.has(sylls[0]!))) continue;
       // 学到过的系统词可能排在取回来的之外，单独查它的系统分数；被隐藏或词库里没有就不出
       const sys = this.store.isHidden(w.pinyin, w.text)
         ? undefined

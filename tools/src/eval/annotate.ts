@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 
-import { encodeSyllable, SYSDICT_FILE } from '../../../server/src/engine/index.ts';
+import { MSPY, SYSDICT_FILE } from '../../../server/src/engine/index.ts';
 
 import { CORPUS_FILE, EVAL_DIR, evalSentences } from './corpus.ts';
 import { annotate, bestReadings } from './score.ts';
@@ -43,7 +43,7 @@ export function buildEvalSet(dataDir: string): EvalSet {
   const items: Item[] = [];
   let unencodable = 0;
   for (const gold of sentences) {
-    const pairs = annotate(gold, readings)?.map(encodeSyllable);
+    const pairs = annotate(gold, readings)?.map((s) => MSPY.encode(s));
     if (!pairs || pairs.some((p) => !p)) {
       unencodable++;
       continue;

@@ -14,6 +14,7 @@ import type { AddressInfo } from 'node:net';
 import type { RawData, WebSocket } from 'ws';
 
 import type { Core } from '../core.ts';
+import type { Scheme } from '../engine/index.ts';
 
 import type { Config, ConfigStore } from './config.ts';
 import type { HelloErrCode, HelloMsg, ServerMessage } from './protocol.ts';
@@ -149,6 +150,7 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
     if (http.listening) log(`服务器出错：${err.message}`);
   });
   const live = new Set<{ ws: WebSocket; sub: Subscription; session: Session | null }>();
+  const dropped = new Map<string, Scheme>();
   let nextId = 1;
 
   wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
@@ -210,7 +212,12 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
       lockout.succeed(source);
       who = `连接 #${id}（${source}，${hello.client.name}${hello.client.version ? ' ' + hello.client.version : ''}）`;
       log(`${who}已登录`);
-      const session = new Session({ core, config: () => config.get(), ...(opts.now ? { now: opts.now } : {}) });
+      const session = new Session({
+        core,
+        config: () => config.get(),
+        dropped,
+        ...(opts.now ? { now: opts.now } : {}),
+      });
       conn.session = session;
       send(ws, {
         type: 'hello.ok',

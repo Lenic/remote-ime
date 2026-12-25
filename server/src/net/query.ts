@@ -9,7 +9,7 @@
 //
 // 结果是一个普通的 JSON 对象，客户端自己排版。不在服务端打日志（里面可能有上屏文字）。
 
-import type { Core } from '../core.ts';
+import type { Core, Typing } from '../core.ts';
 import type { LearnReceipt } from '../learn/learner.ts';
 import type { Segment } from '../segment/index.ts';
 
@@ -23,6 +23,8 @@ import { ProtocolError } from './protocol.ts';
 /** 查询要用到的会话里的东西。 */
 export interface QueryContext {
   core: Core;
+  /** 现在的双拼方案 */
+  typing: Typing;
   lastLearn: { segId: string; receipt: LearnReceipt } | null;
   segs: ReadonlyMap<string, Segment>;
   app: string;
@@ -32,7 +34,7 @@ const LIMIT = 10;
 const round = (x: number) => Math.round(x * 100) / 100;
 
 export function runQuery(ctx: QueryContext, what: QueryKind, arg: string, seq: number): unknown {
-  const { core } = ctx;
+  const { core, typing } = ctx;
   const store = core.store;
   switch (what) {
     case 'word': {
@@ -40,15 +42,15 @@ export function runQuery(ctx: QueryContext, what: QueryKind, arg: string, seq: n
       if (!a) throw new ProtocolError('bad_message', 'word 要给双拼编码（如 vhsjfg）或汉字（如 张三丰）', seq);
       if (/^[a-z;]+$/.test(a)) {
         const { pairs, pending } = splitKeys(a);
-        const readings = readingsOf(pairs, core.engine.dict.pairs);
+        const readings = readingsOf(pairs, typing.dict.pairs);
         if (pending || !readings) return { code: a, readings: null, note: '不是完整的双拼音节' };
         return {
           code: a,
           readings,
-          lexicon: core.lexicon
+          lexicon: typing.lexicon
             .lookup(pairs, LIMIT)
             .map((e) => ({ text: e.text, weight: round(e.weight), ...(e.made ? { made: true } : {}) })),
-          sys: core.engine.dict.lookup(pairs, LIMIT).map((e) => ({ text: e.text, weight: round(e.weight) })),
+          sys: typing.dict.lookup(pairs, LIMIT).map((e) => ({ text: e.text, weight: round(e.weight) })),
           user: readings.flatMap((r) => [...store.wordsAt(r)]),
           hidden: readings.flatMap((r) => [...(store.hiddenAt(r) ?? [])].map((text) => ({ pinyin: r, text }))),
         };

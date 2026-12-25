@@ -13,6 +13,7 @@ import type {
   ErrorReply,
   ImportCheck,
   ImportResult,
+  ShuangpinReply,
   SitesReply,
   WordsReply,
 } from '../../src/net/api-types.ts';
@@ -57,6 +58,8 @@ export const logout = () => request('DELETE', '/api/session');
 
 export const loadConfig = () => request<ConfigReply>('GET', '/api/config');
 export const saveConfig = (patch: ConfigPatch) => request<ConfigSaved>('PATCH', '/api/config', patch);
+
+export const loadShuangpin = () => request<ShuangpinReply>('GET', '/api/shuangpin');
 
 export const loadApps = () => request<AppsReply>('GET', '/api/apps');
 export const saveAppMode = (id: string, mode: AppMode) => request('PATCH', '/api/apps', { id, mode });
