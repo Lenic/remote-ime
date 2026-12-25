@@ -10,6 +10,7 @@ import { AppsSection, PanelAppsSection, SitesSection } from './apps.tsx';
 import { CloudSection } from './cloud.tsx';
 import { ConnectionSection, DisplaySection, InputSection, SegmentKeysSection, ToggleKeySection } from './config.tsx';
 import { TabScope } from './fields.tsx';
+import { ShuangpinSection } from './shuangpin.tsx';
 import { TransferSection } from './transfer.tsx';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs.tsx';
 import { WordsSection } from './words.tsx';
@@ -23,7 +24,7 @@ interface TabSpec {
 
 /** 有哪些 Tab、每个 Tab 里放哪几块，只在这里定：想挪一块，把它的名字挪到另一行就行。 */
 const TABS: readonly [TabSpec, ...TabSpec[]] = [
-  { id: 'general', label: '常用', sections: [DisplaySection, InputSection] },
+  { id: 'general', label: '常用', sections: [ShuangpinSection, DisplaySection, InputSection] },
   { id: 'keys', label: '按键', sections: [ToggleKeySection, SegmentKeysSection] },
   { id: 'apps', label: '应用和网站', sections: [AppsSection, SitesSection, PanelAppsSection] },
   { id: 'words', label: '词库和备份', sections: [WordsSection, CloudSection, TransferSection] },

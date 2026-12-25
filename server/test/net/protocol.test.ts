@@ -414,6 +414,22 @@ describe('配置', () => {
     store.close();
   });
 
+  test('存着的双拼布局坏了：丢掉它，选了自己的布局时退回默认的方案', () => {
+    const store = new UserStore(':memory:');
+    const orig = console.error;
+    console.error = () => {};
+    try {
+      store.setSetting('config', JSON.stringify({ shuangpin: 'custom', shuangpinLayout: 'zh V', perPage: 7 }));
+      const c = new ConfigStore(store).get();
+      assert.deepEqual([c.shuangpin, c.shuangpinLayout, c.perPage], ['mspy', '', 7]);
+      store.setSetting('config', JSON.stringify({ shuangpin: 'abc', shuangpinLayout: 'zh=V' }));
+      assert.equal(new ConfigStore(store).get().shuangpin, 'abc');
+    } finally {
+      console.error = orig;
+    }
+    store.close();
+  });
+
   test('存着的配置里不合法的项只丢掉那一项', () => {
     const store = new UserStore(':memory:');
     store.setSetting('config', JSON.stringify({ perPage: 99, autoSpace: false, gone: 1 }));

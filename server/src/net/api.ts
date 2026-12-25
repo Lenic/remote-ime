@@ -4,6 +4,7 @@
 //   DELETE /api/session                退出
 //   GET    /api/config                 { config, defaults, limits, server }
 //   PATCH  /api/config   局部配置       改几项，存进 user.db 并推给所有客户端；回 { config }
+//   GET    /api/shuangpin              { builtin, custom }：内置双拼方案的布局，自己写的那份有没有打不出来的音节
 //   GET    /api/apps                   { apps, terminals }：记过的应用，自带的终端名单（bundle id → 名字）
 //   PATCH  /api/apps     { id, mode }  改一个应用进入时的中英设置；回 { app }
 //   DELETE /api/apps     { id }        忘掉一个应用
@@ -47,6 +48,7 @@ import type {
   ErrorReply,
   ImportCheck,
   ImportResult,
+  ShuangpinReply,
   SitesReply,
   Tally,
   WordsReply,
@@ -64,6 +66,7 @@ import {
   S3Error,
   SealError,
 } from '../cloud/index.ts';
+import { BUILTIN_SCHEMES, builtinLayout, builtinScheme, parseLayout } from '../engine/index.ts';
 import { exportUserData, importUserData, parseExport } from '../learn/backup.ts';
 import { APP_MODES } from '../learn/store.ts';
 import { forgetWords, listWords, restoreWords, WORD_KINDS, WORD_SORTS } from '../learn/words.ts';
@@ -261,6 +264,14 @@ async function route(
       const next = config.set(patch);
       log(`设置页改了配置：${Object.keys(patch).join('、')}`);
       return send<ConfigSaved>(res, 200, { config: next });
+    }
+    case 'GET /api/shuangpin': {
+      const { shuangpinLayout } = config.get();
+      const own = shuangpinLayout ? parseLayout(shuangpinLayout) : null;
+      return send<ShuangpinReply>(res, 200, {
+        builtin: BUILTIN_SCHEMES.map((id) => ({ id, name: builtinScheme(id).name, layout: builtinLayout(id) })),
+        custom: own && { name: own.name, missing: own.missing, shared: own.shared },
+      });
     }
     case 'GET /api/apps':
       return send<AppsReply>(res, 200, { apps: store.apps(), terminals: BUILTIN_TERMINALS });

@@ -3,6 +3,7 @@
 // 只有类型，网页用 import type 引过去，不会把服务端的代码带进浏览器。
 
 import type { CloudView, DeviceBackups } from '../cloud/index.ts';
+import type { BuiltinScheme } from '../engine/index.ts';
 import type { AppRow } from '../learn/store.ts';
 import type { WordPage } from '../learn/words.ts';
 
@@ -19,6 +20,18 @@ export interface ConfigReply {
 
 /** PATCH /api/config */
 export type ConfigSaved = Pick<ConfigReply, 'config'>;
+
+/** GET /api/shuangpin */
+export interface ShuangpinReply {
+  /** 内置的方案，layout 是布局文件的内容，给自己写的当底稿 */
+  builtin: { id: BuiltinScheme; name: string; layout: string }[];
+  /** 自己写的那份：叫什么，哪些音节打不出来，哪些编码对应几个音节；没写过是 null */
+  custom: {
+    name: string;
+    missing: readonly string[];
+    shared: readonly (readonly [code: string, syllables: readonly string[]])[];
+  } | null;
+}
 
 /** GET /api/apps */
 export interface AppsReply {

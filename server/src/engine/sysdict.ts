@@ -1,7 +1,7 @@
 // 系统词库：只读的 sysdict.db（tools 的 `pnpm data` 生成，表见 docs/architecture.md 第 8 节）。
 //
 // 词库按无调全拼索引；引擎按双拼两键查，两键先换成音节（lo 对 luo 和 lo 两个音节），
-// 每种读音组合各查一次，再按词去重。
+// 每种读音组合各查一次，再按词去重。两键怎么换成音节看双拼方案：withScheme 换一个方案，用的还是同一个打开的库。
 // 词的分数照 librime：weight = ln(词频) - ln(1e8)，词频为 0 时用 DBL_EPSILON。
 //
 // 同一个库里还有英文词表（english），englishPrefix / englishFreq 给英文候选用（docs/architecture.md 4.5）；
@@ -9,9 +9,11 @@
 
 import type { StatementSync } from 'node:sqlite';
 
+import type { Scheme } from './scheme.ts';
+
 import { DatabaseSync } from 'node:sqlite';
 
-import { encodeSyllable, PairTable } from './shuangpin.ts';
+import { PairTable } from './shuangpin.ts';
 
 /** sysdict.db 的表结构版本，和 tools/src/build.ts 的 SCHEMA_VERSION 一致。 */
 export const SYSDICT_SCHEMA_VERSION = 1;
@@ -78,26 +80,26 @@ export function entryWeight(freq: number): number {
 export const UNKNOWN_WORD_WEIGHT = entryWeight(1);
 
 export interface SysDictOptions {
+  /** 双拼方案，默认微软 */
+  scheme?: Scheme;
   /** 同一段里会反复查同样的编码，留一个小缓存；默认 4096 条 */
   cacheEntries?: number;
 }
 
-export class SysDict implements Lexicon {
+/** 打开的 sysdict.db 和准备好的查询：和双拼方案无关，各方案的 SysDict 共用一份。 */
+class SysDb {
   readonly maxSyllables: number;
-  readonly pairs: PairTable;
+  readonly syllables: readonly string[];
   readonly meta: ReadonlyMap<string, string>;
-  private readonly db: DatabaseSync;
-  private readonly stmt: StatementSync;
-  private readonly prefixStmt: StatementSync;
-  private readonly freqStmt: StatementSync;
-  private readonly enPrefixStmt: StatementSync;
-  private readonly enStmt: StatementSync;
-  private readonly emojis = new Map<string, readonly string[]>();
-  private readonly cache = new Map<string, readonly Entry[]>();
-  private readonly completeCache = new Map<string, readonly Completion[]>();
-  private readonly cacheMax: number;
+  readonly db: DatabaseSync;
+  readonly stmt: StatementSync;
+  readonly prefixStmt: StatementSync;
+  readonly freqStmt: StatementSync;
+  readonly enPrefixStmt: StatementSync;
+  readonly enStmt: StatementSync;
+  readonly emojis = new Map<string, readonly string[]>();
 
-  constructor(path: string, opts: SysDictOptions = {}) {
+  constructor(path: string) {
     this.db = new DatabaseSync(path, { readOnly: true });
     try {
       const meta = new Map<string, string>();
@@ -111,10 +113,9 @@ export class SysDict implements Lexicon {
           `系统词库 ${path} 的表结构版本是 ${version ?? '空'}，需要 ${SYSDICT_SCHEMA_VERSION}；重跑一次 pnpm data build`,
         );
       }
-      const syllables = (this.db.prepare('SELECT pinyin FROM syllable').all() as { pinyin: string }[]).map(
+      this.syllables = (this.db.prepare('SELECT pinyin FROM syllable').all() as { pinyin: string }[]).map(
         (r) => r.pinyin,
       );
-      this.pairs = new PairTable(syllables);
       this.maxSyllables = Number(meta.get('max_syllables')) || this.scanMaxSyllables();
       this.stmt = this.db.prepare('SELECT text, freq FROM word WHERE pinyin = ? ORDER BY freq DESC LIMIT ?');
       // 空格比字母和 ! 都小，所以“gao xing”到“gao xing!”正好是读音等于它、或以它加空格开头的词
@@ -133,7 +134,6 @@ export class SysDict implements Lexicon {
           this.emojis.set(r.word, r.emoji.split(' '));
         }
       }
-      this.cacheMax = opts.cacheEntries ?? 4096;
     } catch (err) {
       this.db.close();
       throw err;
@@ -146,6 +146,33 @@ export class SysDict implements Lexicon {
       .prepare("SELECT max(length(pinyin) - length(replace(pinyin, ' ', ''))) AS m FROM word")
       .get() as { m: number | null };
     return (row.m ?? 0) + 1;
+  }
+}
+
+export class SysDict implements Lexicon {
+  readonly pairs: PairTable;
+  private readonly sys: SysDb;
+  private readonly cache = new Map<string, readonly Entry[]>();
+  private readonly completeCache = new Map<string, readonly Completion[]>();
+  private readonly cacheMax: number;
+
+  constructor(path: string | SysDb, opts: SysDictOptions = {}) {
+    this.sys = typeof path === 'string' ? new SysDb(path) : path;
+    this.pairs = new PairTable(this.sys.syllables, opts.scheme);
+    this.cacheMax = opts.cacheEntries ?? 4096;
+  }
+
+  /** 同一个词库，换一个双拼方案来查。库是共用的，关一个就都关了。 */
+  withScheme(scheme: Scheme): SysDict {
+    return scheme === this.pairs.scheme ? this : new SysDict(this.sys, { scheme, cacheEntries: this.cacheMax });
+  }
+
+  get maxSyllables(): number {
+    return this.sys.maxSyllables;
+  }
+
+  get meta(): ReadonlyMap<string, string> {
+    return this.sys.meta;
   }
 
   lookup(pairs: readonly string[], limit: number): readonly Entry[] {
@@ -164,11 +191,14 @@ export class SysDict implements Lexicon {
     if (hit) return hit;
     const best = new Map<string, Completion>();
     for (const r of pairs.length ? (readingsOf(pairs, this.pairs) ?? []) : []) {
-      const rows = this.prefixStmt.all(`${r} `, `${r}!`, limit) as { text: string; pinyin: string; freq: number }[];
+      const rows = this.sys.prefixStmt.all(`${r} `, `${r}!`, limit) as { text: string; pinyin: string; freq: number }[];
       for (const w of rows) {
         const weight = entryWeight(w.freq);
         if ((best.get(w.text)?.weight ?? -Infinity) >= weight) continue;
-        const rest = w.pinyin.split(' ').slice(pairs.length).map(encodeSyllable);
+        const rest = w.pinyin
+          .split(' ')
+          .slice(pairs.length)
+          .map((s) => this.pairs.scheme.encode(s));
         if (rest.every((p) => p !== null)) best.set(w.text, { text: w.text, weight, pinyin: w.pinyin, rest });
       }
     }
@@ -186,7 +216,7 @@ export class SysDict implements Lexicon {
     if (pairs.length === 0 || pairs.length > this.maxSyllables) return [];
     const out: { pinyin: string; weight: number }[] = [];
     for (const r of readingsOf(pairs, this.pairs) ?? []) {
-      const row = this.freqStmt.get(r, text) as { freq: number | null } | undefined;
+      const row = this.sys.freqStmt.get(r, text) as { freq: number | null } | undefined;
       if (row && row.freq !== null) out.push({ pinyin: r, weight: entryWeight(row.freq) });
     }
     return out;
@@ -195,22 +225,22 @@ export class SysDict implements Lexicon {
   /** 英文词表里以 prefix 开头的词，不分大小写：先是就差大小写的（ai → AI），再按词频从高到低。 */
   englishPrefix(prefix: string, limit: number): { text: string; freq: number }[] {
     const p = prefix.toLowerCase();
-    return this.enPrefixStmt.all(p, `${p}\uffff`, p, limit) as { text: string; freq: number }[];
+    return this.sys.enPrefixStmt.all(p, `${p}\uffff`, p, limit) as { text: string; freq: number }[];
   }
 
   /** 英文词表里这个词的词频，大小写要一样；没有是 undefined。 */
   englishFreq(text: string): number | undefined {
-    return (this.enStmt.get(text) as { freq: number } | undefined)?.freq;
+    return (this.sys.enStmt.get(text) as { freq: number } | undefined)?.freq;
   }
 
   /** 词库里有没有 emoji：旧库没有，重跑一次 pnpm data 才有。 */
   get hasEmoji(): boolean {
-    return this.emojis.size > 0;
+    return this.sys.emojis.size > 0;
   }
 
   /** 这个词的 emoji，好的在前；没有是空数组。 */
   emoji(word: string): readonly string[] {
-    return this.emojis.get(word) ?? [];
+    return this.sys.emojis.get(word) ?? [];
   }
 
   private query(pairs: readonly string[], limit: number): readonly Entry[] {
@@ -218,13 +248,13 @@ export class SysDict implements Lexicon {
     const readings = readingsOf(pairs, this.pairs);
     if (!readings) return [];
     if (readings.length === 1) {
-      const rows = this.stmt.all(readings[0]!, limit) as { text: string; freq: number }[];
+      const rows = this.sys.stmt.all(readings[0]!, limit) as { text: string; freq: number }[];
       return rows.map((r) => ({ text: r.text, weight: entryWeight(r.freq) }));
     }
     // 多个读音：合起来按词去重，同一个词取分数高的
     const best = new Map<string, number>();
     for (const r of readings) {
-      for (const row of this.stmt.all(r, limit) as { text: string; freq: number }[]) {
+      for (const row of this.sys.stmt.all(r, limit) as { text: string; freq: number }[]) {
         const w = entryWeight(row.freq);
         const prev = best.get(row.text);
         if (prev === undefined || prev < w) best.set(row.text, w);
@@ -237,6 +267,6 @@ export class SysDict implements Lexicon {
   }
 
   close(): void {
-    this.db.close();
+    this.sys.db.close();
   }
 }

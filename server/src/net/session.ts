@@ -7,10 +7,13 @@
 //   lastCommits 每个应用上次提交的那段文字和时间，只在内存里、过 lastCommitTtlMs 就不用（读不到光标前文字时当上下文）
 //   lastLearn   最近一次提交的学习回执，给上屏后退格撤回学习用
 //
+// 段用开段时的双拼方案，换了方案从下一段起才用新的。断线时开着的段用哪个方案记在 dropped 里（各连接共用），重连后接着用。
+//
 // 不记上屏文字：上面两样只在内存里，连接断开就没了，也不写日志。粘贴进段里的内容连内存里也不留，上屏后只剩占位。
 
 import type { Core } from '../core.ts';
-import type { LearnReceipt } from '../learn/learner.ts';
+import type { Scheme } from '../engine/index.ts';
+import type { Learner, LearnReceipt } from '../learn/learner.ts';
 import type { Lang, SegmentResult } from '../segment/index.ts';
 
 import type { Config } from './config.ts';
@@ -18,7 +21,7 @@ import type { ClientMessage, SegStartMsg, ServerMessage } from './protocol.ts';
 
 import { committedContext, openQuotes, Segment, SegmentClosedError } from '../segment/index.ts';
 
-import { segmentOptions } from './config.ts';
+import { schemeOf, segmentOptions } from './config.ts';
 import { MAX_SEGMENTS, ProtocolError, resumeOf } from './protocol.ts';
 import { runQuery } from './query.ts';
 
@@ -26,9 +29,14 @@ export interface SessionDeps {
   core: Core;
   /** 现在的配置（设置改了以后新开的段用新配置） */
   config: () => Config;
+  /** 断线时还开着的段用的双拼方案：segId → 方案，各连接共用一份 */
+  dropped?: Map<string, Scheme>;
   /** 毫秒时间，测试用 */
   now?: () => number;
 }
+
+/** dropped 里最多记几段，再多就去掉最早的。 */
+const MAX_DROPPED = 100;
 
 /** 取字符串的最后 n 个字（按码点）。 */
 export function lastChars(s: string, n: number): string {
@@ -55,7 +63,7 @@ export class Session {
   /** 浏览器里现在的网站；不是浏览器时没有 */
   private site: string | undefined;
   private readonly lastCommits = new Map<string, LastCommit>();
-  private lastLearn: { segId: string; receipt: LearnReceipt } | null = null;
+  private lastLearn: { segId: string; receipt: LearnReceipt; learner: Learner } | null = null;
 
   constructor(deps: SessionDeps) {
     this.deps = deps;
@@ -86,6 +94,14 @@ export class Session {
 
   /** 连接断开：丢掉所有段。 */
   close(): void {
+    const { dropped } = this.deps;
+    if (dropped) {
+      for (const [segId, seg] of this.segs) {
+        dropped.delete(segId); // 重新放到最后
+        dropped.set(segId, seg.scheme);
+        if (dropped.size > MAX_DROPPED) dropped.delete(dropped.keys().next().value!);
+      }
+    }
     this.segs.clear();
     this.lastLearn = null;
     this.lastCommits.clear();
@@ -103,13 +119,15 @@ export class Session {
       case 'seg.resume': {
         this.checkRoom(msg.segId, msg.seq);
         const config = this.deps.config();
+        const scheme = this.deps.dropped?.get(msg.segId) ?? schemeOf(config);
         let seg: Segment;
         try {
-          seg = Segment.resume(core.segmentDeps, resumeOf(msg), segmentOptions(config));
+          seg = Segment.resume(core.typing(scheme).segmentDeps, resumeOf(msg), segmentOptions(config));
         } catch (err) {
           if (err instanceof RangeError) throw new ProtocolError('bad_resume', err.message, msg.seq, msg.segId);
           throw err;
         }
+        this.deps.dropped?.delete(msg.segId);
         this.segs.set(msg.segId, seg);
         return { type: 'seg.state', seq: msg.seq, segId: msg.segId, state: seg.state() };
       }
@@ -127,7 +145,7 @@ export class Session {
         return this.result(msg.seq, msg.segId, this.seg(msg.seq, msg.segId).paste(msg.text));
       case 'commit.undo': {
         // 只管这个连接最近一次提交的那段；segId 对不上（已经又提交了别的段）就不动
-        if (this.lastLearn?.segId === msg.segId) core.undoLearn(this.lastLearn.receipt, msg.deleted);
+        if (this.lastLearn?.segId === msg.segId) this.lastLearn.learner.undo(this.lastLearn.receipt, msg.deleted);
         return { type: 'ack', seq: msg.seq };
       }
       case 'app.focus':
@@ -149,7 +167,8 @@ export class Session {
         return { type: 'ack', seq: msg.seq };
       }
       case 'query': {
-        const ctx = { core, lastLearn: this.lastLearn, segs: this.segs, app: this.app };
+        const typing = core.typing(schemeOf(this.deps.config()));
+        const ctx = { core, typing, lastLearn: this.lastLearn, segs: this.segs, app: this.app };
         return {
           type: 'query.result',
           seq: msg.seq,
@@ -197,7 +216,7 @@ export class Session {
     this.checkRoom(msg.segId, msg.seq);
     const config = this.deps.config();
     const seg = new Segment(
-      this.deps.core.segmentDeps,
+      this.deps.core.typing(schemeOf(config)).segmentDeps,
       {
         ...(msg.lang ? { lang: msg.lang } : {}),
         context: this.contextFor(msg, config),
@@ -270,7 +289,8 @@ export class Session {
         // 段已经结束了，学习出错也要把文字回给客户端，不然打的整段就没了
         this.lastLearn = null;
         try {
-          this.lastLearn = { segId, receipt: this.deps.core.learn(r.units, autoSpace, englishCandidates) };
+          const { learner } = this.deps.core.typing(seg.scheme);
+          this.lastLearn = { segId, receipt: learner.learn(r.units, autoSpace, englishCandidates), learner };
         } catch (err) {
           console.error('[remote-ime] 学习出错，这一段照常上屏：', err instanceof Error ? err.stack : err);
         }

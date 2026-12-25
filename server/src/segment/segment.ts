@@ -19,10 +19,12 @@
 // 全部是普通的同步函数，不用 RxJS；连接层（第 6 个 PR）把协议消息转成这里的 key / op。
 
 import type { Candidate, SentenceDecoder } from '../engine/decoder.ts';
+import type { Scheme } from '../engine/scheme.ts';
 
 import { hanziContext } from '../engine/context.ts';
 import { paginate, wordsPerPage, DEFAULT_PER_PAGE } from '../engine/pages.ts';
-import { splitKeys, takesSemicolon } from '../engine/shuangpin.ts';
+import { MSPY } from '../engine/scheme.ts';
+import { splitKeys } from '../engine/shuangpin.ts';
 
 import { cleanPaste, DEFAULT_PASTE_MARKS, MAX_PASTE_CHARS, shownPaste } from './paste.ts';
 import {
@@ -169,6 +171,8 @@ export interface DeletedWord {
 export interface SegmentDeps {
   /** 每个中文串一个解码器 */
   createDecoder(): SentenceDecoder;
+  /** 双拼方案，要和解码器用的一样；默认微软 */
+  scheme?: Scheme;
   /**
    * M-S-d：把词从词库删除（第 5 个 PR 接上用户词库和隐藏表）。
    * 返回后词库里应该已经没有这个词，段里的解码器随即丢掉查词缓存重算。
@@ -400,7 +404,7 @@ export class Segment {
     this.openQuotes = start.openQuotes ?? openQuotes(this.context);
     this.lang = 'zh';
     for (const ch of start.keys ?? '') {
-      if (/^[a-z]$/.test(ch) || (ch === ';' && this.items.at(-1)?.kind === 'pending')) this.typeShuangpin(ch);
+      if (/^[a-z]$/.test(ch) || (ch === ';' && this.semicolonIsCode(this.items.at(-1)))) this.typeShuangpin(ch);
       else this.insert({ kind: 'en', ch });
     }
     for (const ch of start.text ?? '') this.insert({ kind: 'en', ch });
@@ -476,6 +480,11 @@ export class Segment {
     return this.opts;
   }
 
+  /** 这一段的双拼方案：开段时定下，段开着时换了方案也不变。 */
+  get scheme(): Scheme {
+    return this.deps.scheme ?? MSPY;
+  }
+
   get isClosed(): boolean {
     return this.closed;
   }
@@ -514,7 +523,7 @@ export class Segment {
       this.insert({ kind: 'en', ch });
       return this.result();
     }
-    if (/^[a-z]$/.test(ch) || (ch === ';' && this.items[this.cursor - 1]?.kind === 'pending')) {
+    if (/^[a-z]$/.test(ch) || (ch === ';' && this.semicolonIsCode(this.items[this.cursor - 1]))) {
       this.typeShuangpin(ch);
       return this.result();
     }
@@ -623,6 +632,11 @@ export class Segment {
     this.picking = false;
     if (this.enBar === 'idle' || !isAlnum(item)) this.enBar = 'open';
     this.changed();
+  }
+
+  /** 跟在 prev 后面的分号是不是编码：这个方案用分号，而且 prev 是没打完的键。 */
+  private semicolonIsCode(prev: Item | undefined): boolean {
+    return prev?.kind === 'pending' && this.scheme.usesSemicolon;
   }
 
   /** 双拼键：光标左边是未完成的键就和它合成一个音节，否则成为新的未完成键。 */
@@ -817,7 +831,7 @@ export class Segment {
     let from = 0;
     for (let i = 0; i < run.length;) {
       if (run[i] === ';') from = ++i;
-      else if (run[i + 1] === ';' && !takesSemicolon(run[i]!)) from = i += 2;
+      else if (run[i + 1] === ';' && !this.scheme.takesSemicolon(run[i]!)) from = i += 2;
       else i += 2;
     }
     start += from;
@@ -1216,7 +1230,7 @@ export class Segment {
         fixed: chars[chars.length - cand.rest!.length + i]!,
         lockId: id,
       }));
-      const used = left.pending && cand.rest[0]![0] === left.pending.key ? left.pending : undefined;
+      const used = left.pending && this.scheme.canStart(cand.rest[0]!, left.pending.key) ? left.pending : undefined;
       this.items.splice(left.end, used ? 1 : 0, ...added);
       this.cursor += added.length - (used ? 1 : 0);
       rec.guessed = { added, pending: used };

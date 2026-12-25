@@ -41,7 +41,18 @@ export {
   type OctagramOptions,
 } from './gram.ts';
 export { DEFAULT_PER_PAGE, MAX_PER_PAGE, MIN_PER_PAGE, paginate, wordsPerPage } from './pages.ts';
-export { encodeSyllable, isShuangpinKey, PairTable, splitKeys } from './shuangpin.ts';
+export {
+  BUILTIN_SCHEMES,
+  builtinLayout,
+  builtinScheme,
+  LayoutError,
+  MAX_LAYOUT_CHARS,
+  MSPY,
+  parseLayout,
+  type BuiltinScheme,
+  type Scheme,
+} from './scheme.ts';
+export { isShuangpinKey, PairTable, splitKeys } from './shuangpin.ts';
 export {
   entryWeight,
   readingsOf,
@@ -68,6 +79,8 @@ export interface Engine {
   /** 解码器查词用的词库：系统词库，或叠了用户词库的那一层 */
   readonly lexicon: Lexicon;
   createDecoder(): SentenceDecoder;
+  /** 给另一层词库开解码器：换了双拼方案的（core.ts） */
+  decoderFor(lexicon: Lexicon): SentenceDecoder;
   close(): void;
 }
 
@@ -84,11 +97,13 @@ export function openEngine(dataDir: string, opts: EngineOptions = {}): Engine {
     throw err;
   }
   const lexicon = opts.lexicon ? opts.lexicon(dict) : dict;
+  const decoderFor = (lex: Lexicon) => new SentenceDecoder(lex, gram, opts.decoder);
   return {
     dict,
     gram,
     lexicon,
-    createDecoder: () => new SentenceDecoder(lexicon, gram, opts.decoder),
+    createDecoder: () => decoderFor(lexicon),
+    decoderFor,
     close() {
       gram.close();
       dict.close();

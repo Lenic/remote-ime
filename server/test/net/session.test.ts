@@ -1,6 +1,9 @@
 // 一个连接鉴权之后的会话（server/src/net/session.ts）：seg.* 转成段状态机的调用、提交时学习、
 // 上屏后退格撤回学习、光标前上下文、每个应用的中英状态。不经过网络。
 
+import type { Core } from '../../src/core.ts';
+import type { Scheme } from '../../src/engine/index.ts';
+import type { Learner } from '../../src/learn/learner.ts';
 import type { ClientMessage, ServerMessage } from '../../src/net/index.ts';
 import type { SegmentState } from '../../src/segment/index.ts';
 
@@ -198,12 +201,12 @@ describe('会话', () => {
 
   test('学习出错时照常上屏，不丢这一段', (t) => {
     const errors = t.mock.method(console, 'error', () => {});
-    const core = {
-      ...tc.core,
+    const learner = {
       learn: () => {
         throw new Error('坏了');
       },
-    };
+    } as unknown as Learner;
+    const core: Core = { ...tc.core, typing: (scheme) => ({ ...tc.core.typing(scheme), learner }) };
     const s = new Session({ core, config: () => tc.config.get() });
     const send = driver(s);
     send({ type: 'seg.start', segId: 'a' });
@@ -440,6 +443,54 @@ describe('会话', () => {
       tc.config.reset();
     }
   });
+  test('换双拼方案：打着的一段不变，学习也按它自己的；下一段、调试查询用新的', () => {
+    const send = driver(make());
+    const count = () => tc.core.store.word('ni hao', '你好')?.count ?? 0;
+    const before = count();
+    try {
+      send({ type: 'seg.start', segId: 'old', context: '' });
+      typeKeys(send, 'old', 'ni');
+      tc.config.set({ shuangpin: 'flypy' });
+      assert.equal(stateOf(typeKeys(send, 'old', 'hk')).text, '你好');
+      send({ type: 'seg.op', segId: 'old', op: 'commit' });
+      assert.equal(count(), before + 1);
+      // 上屏后退格撤回，按学的时候那个方案重算
+      send({ type: 'commit.undo', segId: 'old', deleted: 2 });
+      assert.equal(count(), before);
+
+      send({ type: 'seg.start', segId: 'new', context: '', keys: 'n' });
+      assert.equal(stateOf(typeKeys(send, 'new', 'ihc')).text, '你好');
+      send({ type: 'seg.op', segId: 'new', op: 'commit' });
+      assert.equal(count(), before + 1);
+      const r = send({ type: 'query', what: 'word', arg: 'nihc' });
+      assert.deepEqual(r.type === 'query.result' && (r.result as { readings: string[] }).readings, ['ni hao']);
+    } finally {
+      tc.config.reset();
+    }
+  });
+
+  test('断线时换了双拼方案：重连后那一段接着用原来的，再开的才用新的', () => {
+    const dropped = new Map<string, Scheme>();
+    const connect = () => new Session({ core: tc.core, config: () => tc.config.get(), dropped });
+    const first = connect();
+    const send = driver(first);
+    send({ type: 'seg.start', segId: 'e1', context: '' });
+    const copy = stateOf(typeKeys(send, 'e1', 'nihk'));
+    first.close();
+    try {
+      tc.config.set({ shuangpin: 'flypy' });
+      const send2 = driver(connect());
+      const resume = { type: 'seg.resume', lang: copy.lang, cursor: copy.cursor, units: copy.units };
+      assert.equal(stateOf(send2({ ...resume, segId: 'e1' })).text, '你好');
+      assert.equal(stateOf(typeKeys(send2, 'e1', 'hk')).text, '你好好');
+      assert.equal(dropped.size, 0);
+      send2({ type: 'seg.start', segId: 'e2', context: '' });
+      assert.equal(stateOf(typeKeys(send2, 'e2', 'hc')).text, '好');
+    } finally {
+      tc.config.reset();
+    }
+  });
+
   test('seg.paste：粘进段里，不提交；超过上限回 bad_message，段还在；没有段回 no_segment', () => {
     const send = driver(make());
     send({ type: 'seg.start', segId: 'p', context: '' });
