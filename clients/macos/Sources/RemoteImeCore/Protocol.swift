@@ -104,6 +104,8 @@ public struct Config: Decodable, Equatable, Sendable {
     public var barOrientation = "horizontal"
     /// 候选条的皮肤，原样交给候选条页面，客户端不管有哪几套。旧服务端没有这一项，是空的
     public var barSkin = ""
+    /// 悬浮条里的每一行最多几个汉字宽，原样交给候选条页面
+    public var barMaxWidth = 40
     public var englishKey = "`"
     public var endPunct = ["。", "？", "！", "……"]
     public var doubleCancelMs = 500
@@ -119,8 +121,12 @@ public struct Config: Decodable, Equatable, Sendable {
     public var keyTimeoutMs = 1000
     public var undoWindowMs = 2000
     public var lastCommitTtlMs = 60_000
-    /// 段画在自己的悬浮条里的应用（bundle id），默认是终端
+    /// 没上屏的段画在哪：inline 内嵌，画在应用里；panel 普通，画在自己的悬浮条里
+    public var segmentDisplay = "inline"
+    /// 不管 segmentDisplay 是什么，始终用普通模式的应用（bundle id），默认是终端
     public var panelApps = Config.defaultPanelApps
+    /// panelApps 里不是终端的：上屏时换行照旧
+    public var notTerminals: [String] = []
     /// 切换中英的键（ToggleKey 的 rawValue），旧服务端没有这一项
     public var macosToggleKey = "shift"
     /// 不认识的值（服务端比客户端新）按单按 Shift 算
@@ -156,8 +162,8 @@ public struct Config: Decodable, Equatable, Sendable {
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case autoSpace, candidateDelayMs, barOrientation, barSkin, englishKey, endPunct, doubleCancelMs, contextChars, macosMeta, perPage, separator, lockMarks
-        case heartbeatMs, heartbeatMisses, keyTimeoutMs, undoWindowMs, lastCommitTtlMs, panelApps, macosToggleKey, keymap
+        case autoSpace, candidateDelayMs, barOrientation, barSkin, barMaxWidth, englishKey, endPunct, doubleCancelMs, contextChars, macosMeta, perPage, separator, lockMarks
+        case heartbeatMs, heartbeatMisses, keyTimeoutMs, undoWindowMs, lastCommitTtlMs, segmentDisplay, panelApps, notTerminals, macosToggleKey, keymap
     }
 
     public init(from decoder: Decoder) throws {
@@ -168,6 +174,7 @@ public struct Config: Decodable, Equatable, Sendable {
         candidateDelayMs = v(.candidateDelayMs, d.candidateDelayMs)
         barOrientation = v(.barOrientation, d.barOrientation)
         barSkin = v(.barSkin, d.barSkin)
+        barMaxWidth = v(.barMaxWidth, d.barMaxWidth)
         englishKey = v(.englishKey, d.englishKey)
         endPunct = v(.endPunct, d.endPunct)
         doubleCancelMs = v(.doubleCancelMs, d.doubleCancelMs)
@@ -182,7 +189,9 @@ public struct Config: Decodable, Equatable, Sendable {
         keyTimeoutMs = v(.keyTimeoutMs, d.keyTimeoutMs)
         undoWindowMs = v(.undoWindowMs, d.undoWindowMs)
         lastCommitTtlMs = v(.lastCommitTtlMs, d.lastCommitTtlMs)
+        segmentDisplay = v(.segmentDisplay, d.segmentDisplay)
         panelApps = v(.panelApps, d.panelApps)
+        notTerminals = v(.notTerminals, d.notTerminals)
         macosToggleKey = v(.macosToggleKey, d.macosToggleKey)
         // 键位表按操作叠在默认值上（服务端下发的是完整的，这里只是兜底）
         keymap = Config.defaultKeymap.merging(v(.keymap, [String: [String]]())) { _, new in new }

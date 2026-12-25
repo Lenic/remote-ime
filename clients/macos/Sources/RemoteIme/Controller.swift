@@ -140,7 +140,7 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
     func show(_ state: SegmentState, config: Config) {
         guard let c = textClient else { return }
         caretIndex = 0
-        if Ime.shared.client.panelMode { return showBar(state, config: config) } // 终端：应用里只有占位（hold）
+        if Ime.shared.client.panelMode { return showBar(state, config: config) } // 普通模式：应用里只有占位（hold）
         let m = Display.marked(state, config: config, style: Settings.lockStyle)
         let s = NSMutableAttributedString(string: m.text)
         for (i, r) in m.runs.enumerated() {
@@ -162,7 +162,7 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
 
     func showBar(_ state: SegmentState, config: Config) {
         if Ime.shared.client.panelMode {
-            // 终端：段和候选都画在悬浮条里，放在段开始的地方（光标处）下面
+            // 普通模式：段和候选都画在悬浮条里，放在段开始的地方（光标处）下面，不跟着段里的光标走
             if let payload = Display.barPayload(state, config: config, withSegment: true) {
                 Ime.shared.panel.show(payload: payload, below: caretRect)
             }
@@ -173,7 +173,7 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
         if let payload = Display.barPayload(state, config: config) {
             let m = Display.marked(state, config: config, style: Settings.lockStyle)
             let last = max(0, (m.text as NSString).length - 1)
-            Ime.shared.panel.show(payload: payload, below: lineRect(of: [min(m.barIndex, last), caretIndex, 0]))
+            Ime.shared.panel.show(payload: payload, below: lineRect(of: [min(m.barIndex, last), caretIndex, 0]), follow: true)
         } else {
             Ime.shared.panel.hide()
         }
