@@ -93,7 +93,7 @@
 
 代码是旧的，`git pull` 后再跑一次 `pnpm data`，已经下好的文件不会重下。
 
-万象在 2026-12-22 换掉了语法模型，下载地址没变，旧代码就校验不过。现在换了也能装，见[根目录 README 3.1 节](../README.md#31-准备数据)。更新后还报错的话，照它最后几行说的做：没下全就再跑一次，要走代理就加 `NODE_USE_ENV_PROXY=1`。
+万象在 2026-12-22 换掉了语法模型，下载地址没变，旧代码就校验不过。现在换了也能装，见[开发和调试第 2 节](development.md#2-准备数据)。更新后还报错的话，照它最后几行说的做：没下全就再跑一次，要走代理就加 `NODE_USE_ENV_PROXY=1`。
 
 ### 2.2 `./build.sh` 报 `Invalid manifest`，后面是 `Undefined symbols` 和 `PackageDescription`
 

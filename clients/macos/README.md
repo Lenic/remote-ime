@@ -69,7 +69,7 @@ remote-ime 的 macOS 客户端：Swift 写的 IMK 输入法，连服务端，截
 
 ## 1. 编译和安装
 
-需要 Xcode 或命令行工具（`xcode-select --install`），macOS 12 以上。先按根目录 README 第 3.1、3.3 节准备数据、启动服务端（`pnpm server`，第一次启动时设密码）。
+需要 Xcode 或命令行工具（`xcode-select --install`），macOS 12 以上。先按[根目录 README 1.1 节](../../README.md#11-启动服务端)准备数据、启动服务端（`pnpm server`，第一次启动时设密码）。
 
 ```sh
 cd clients/macos
@@ -302,7 +302,7 @@ node tools/src/macos-icon.ts   # 重新生成上面两个文件，一起提交
 | 4（已合并） | 中英文：单按 Shift 切换、按应用记中英、光标旁提示、菜单栏图标和断开标识 |
 | 5（已合并） | 终端里段画在自己的悬浮条里、读不到光标前文字时用上次提交的那段、上屏后退格撤回学习 |
 
-设置页在第 4 步做：登录、配置、每个应用和网站的中英状态、始终用普通模式的应用、用户词库、导出导入已经有了，还没做的见[根目录 README 的 Roadmap](../../README.md#5-roadmap)。
+设置页在第 4 步做：登录、配置、每个应用和网站的中英状态、始终用普通模式的应用、用户词库、导出导入已经有了，还没做的见[根目录 README 的开发计划](../../README.md#5-开发计划roadmap)。
 
 ## 4. 代码
 

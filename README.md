@@ -1,204 +1,201 @@
 # remote-ime
 
-双拼整句输入法（默认微软双拼，内置七种方案）：一个 TypeScript 服务端承担全部输入逻辑、学习和数据，Emacs、macOS 等瘦客户端只截键、显示和上屏。目标是找回 XP 时代微软拼音 3.0 的整句手感，按键用 Emacs 风格。
+## 太长不读
 
-## 文档状态
+在 Emacs 和 macOS 上用的双拼整句输入法：一口气打完一句，错了再回头改，两边的按键和词库都一样。
 
-| 项目 | 内容 |
-| --- | --- |
-| 状态 | 新版从头重写，macOS 和 Emacs 客户端都在日常使用。做完了什么、接下来做什么见[第 5 节 Roadmap](#5-roadmap) |
-| 本文职责 | 总览、目录结构、开发命令、许可证和数据署名、Roadmap |
-| 细节去向 | 需求、架构、实测报告见 [docs/](docs/README.md)；装不上、用着不对先查[常见问题](docs/faq.md)；每一版改了什么、更新时要做什么见 [CHANGELOG.md](CHANGELOG.md)；协作约定、怎么发版见 [CONTRIBUTING.md](CONTRIBUTING.md) |
+- **整句准，出字快**：公开评测 [rime-schema-compare](https://github.com/gaboolic/rime-schema-compare/blob/main/report/2026-12-14.md) 的 311 句里，79.42% 整句一字不错；量下来 95% 的按键不到 1 毫秒就算完（[实测报告](docs/step0-report.md)）。
+- **改错省事**：手不用离开主键盘，光标移回去就出候选。选过的字锁住不变，不会被后面的字带跑。
+- **一处学会，到处能用**：输入逻辑和词库都在同一个服务端，Emacs 里学到的词，别的应用里马上能打。
+- **中英文少切换**：Emacs 看光标前是不是汉字，macOS 记住每个应用、每个网站上次用的是中文还是英文。
+- **打字不联网**：全在自己电脑上算，服务端只接受本机连接。只有你自己开了 R2 备份，才会上传加密过的词库。
 
-### 修订记录
-
-| 日期 | 修订 |
-| --- | --- |
-| 2026-12-21 | 重写：v1（Node 服务端 + Emacs 前端、雾凇词库）的代码和说明从 main 删掉，换成新版的总览 |
-| 2026-12-21 | 第 3 节加“准备数据”：`pnpm data` 下载万象数据并建系统词库 |
-| 2026-12-21 | 第 3 节加“评测”：`pnpm eval` 跑 311 句准确率和延迟 |
-| 2026-12-21 | 状态加上段状态机（第 4 个 PR） |
-| 2026-12-21 | 状态加上学习和 user.db（第 5 个 PR）；评测说明里写明评测也走用户词库那一层 |
-| 2026-12-21 | 第 3 节加“试用：服务端和命令行模拟客户端”和“经过 WebSocket 的延迟”（第 6 个 PR） |
-| 2026-12-21 | 状态改为第 2 步；第 3 节加“Emacs 客户端”；`pnpm test` 也跑 Emacs 客户端的测试 |
-| 2026-12-21 | 3.3 命令行模拟客户端补齐成全功能客户端：文档光标、模拟应用、日志和日志文件、查询、`--keys` 不进画面跑一串键 |
-| 2026-12-21 | 状态加上第 3 步；第 3 节加“macOS 客户端”；`pnpm test` 在 macOS 上也跑 macOS 客户端的测试 |
-| 2026-12-21 | 状态改为 macOS 客户端做到第 2 个 PR；服务端在 `/web/` 下提供候选条页面 |
-| 2026-12-21 | 状态改为 macOS 客户端做到第 3 个 PR |
-| 2026-12-21 | 状态改为 macOS 客户端做到第 4 个 PR |
-| 2026-12-21 | 状态改为 macOS 客户端做完；3.6 指向第一次真机试用的步骤 |
-| 2026-12-22 | 状态加上第 4 步；第 3 节加“设置页” |
-| 2026-12-23 | 整体检查：3.3 写明改密码马上生效、端口被占用时怎么办；第 4 节更正设置页的署名（已经有了） |
-| 2026-12-23 | 词库里加了 emoji 词表（3.1、第 4 节）：已经建过库的，重跑一次 `pnpm data` 才有 emoji 候选 |
-| 2026-12-23 | 设置页加用户词库、导出和导入（3.7），状态跟着改 |
-| 2026-12-23 | 设置页加每天备份到 Cloudflare R2（3.7） |
-| 2026-12-23 | 几台电脑的词库经过 R2 合并（3.7） |
-| 2026-12-23 | 版本号统一成 0.6.0，加更新记录；加第 5 节 Roadmap（Lenic 要的），开发计划以后只写在那里，开头的状态不再逐项写 |
-| 2026-12-24 | 3.1 写明语法模型被上游换掉时怎么办，Roadmap 里这一项做完 |
-| 2026-12-24 | 加[常见问题](docs/faq.md)，Roadmap 里这一项做完 |
-| 2026-12-24 | 切换中英文的键能在设置页改（3.7），Roadmap 里这一项做完 |
-| 2026-12-24 | 3.1 写明建库时会列出打不出来的单字；已经建过库的，重跑一次 `pnpm data build` 才打得出“嗯” |
-| 2026-12-24 | 3.3 的按键加 Tab，Roadmap“中途加的”加一项 |
-| 2026-12-24 | 3.3 写明怎么粘贴进段里、日志里不写粘贴的内容，Roadmap“中途加的”加一项 |
-| 2026-12-24 | 第 3 节加查和修代码风格的命令；Roadmap 加上设置页的两项（Lenic 定） |
-| 2026-12-24 | 3.2 去掉评测参数 `--whole-word`（整段是一个词时直接用它，不再是开关），Roadmap“中途加的”加一项 |
-| 2026-12-24 | 设置页换成 React + TypeScript + Vite：改第 2 节、3.7 的“改页面”，Roadmap 里这一项做完 |
-| 2026-12-24 | 设置页用 shadcn/ui 重做、分成五个 Tab：改第 2 节、3.7，第 4 节加 shadcn/ui 的授权，Roadmap 里这一项做完 |
-| 2026-12-25 | macOS 的普通模式、悬浮条最大宽度、候选条跟随：改 3.7，Roadmap“中途加的”加三项 |
-| 2026-12-25 | 双拼方案能换（3.7），开头跟着改，Roadmap“中途加的”加一项 |
+**先看合不合适**：只支持双拼（内置七种方案，也能自己写布局），不支持全拼；现在只有 Emacs 和 macOS 能用；没有安装包，要自己编译，并且开着一个服务端。
 
 ## 目录
 
-- [1. 总览](#1-总览)
-- [2. 目录结构](#2-目录结构)
+- [1. 安装和使用](#1-安装和使用)
+- [2. 常见问题](#2-常见问题)
 - [3. 开发](#3-开发)
-- [4. 许可证和数据署名](#4-许可证和数据署名)
-- [5. Roadmap](#5-roadmap)
+- [4. 许可证和署名](#4-许可证和署名)
+- [5. 开发计划（Roadmap）](#5-开发计划roadmap)
 
-## 1. 总览
+## 1. 安装和使用
 
-- **服务端**：一个 Node 进程、一个端口，同时提供 WebSocket 和网页；整句解码用万象词库和万象语法模型。
-- **客户端**：第一期是 Emacs 和 macOS；以后的平台只写外壳，协议和服务端不变。
-- **进度**：分步做，每一步做完先用、确认后再进下一步，见[第 5 节](#5-roadmap)。
+先启动服务端，再装你要用的客户端，两个都装也行。
 
-## 2. 目录结构
+### 1.1 启动服务端
 
-| 目录 | 内容 |
+要先装好 [fnm](https://github.com/Schniz/fnm)，用它装 Node；pnpm 由 Node 自带的 corepack 管。版本都在仓库里写好了，不用自己选。
+
+```sh
+git clone https://github.com/Lenic/remote-ime.git
+cd remote-ime
+fnm use          # 换到仓库指定的 Node 版本
+corepack enable
+pnpm install
+pnpm data        # 下载约 440 MB 的词库和语法模型，再建库；只用跑一次
+pnpm server      # 启动；第一次会让你设一个密码，客户端连接时要用
+```
+
+打字时 `pnpm server` 要一直开着，电脑重启后要重新启动它。
+
+### 1.2 macOS
+
+要 macOS 12 以上（实际用过的是 15 和 27），以及 Xcode 或命令行工具（`xcode-select --install`）。
+
+1. 服务端开着，另开一个终端，在仓库目录里编译安装：
+
+   ```sh
+   cd clients/macos
+   ./build.sh && ./install.sh
+   ```
+
+2. 在菜单栏的输入法菜单里选 remote-ime，再选“设置服务端…”，填上刚才设的密码。
+3. 按系统提示给两个权限，⌘ 组合键才能用来移动光标、选候选。不给也能打字，⌘ 换成 ⌥。
+4. 第一次进入一个应用是英文，单按一下 Shift 切成中文。
+
+以后更新要重新编译。想不用每次重给权限，先建一个[签名证书](clients/macos/README.md#13-重新编译后不用重给权限用自己的证书签名可选)再编译。完整步骤见 [macOS 客户端的说明](clients/macos/README.md)。
+
+### 1.3 Emacs
+
+要 Emacs 29.1 以上，先装 websocket 包：`M-x package-install RET websocket`。然后写进配置：
+
+```elisp
+(add-to-list 'load-path "/path/to/remote-ime/clients/emacs")
+(require 'ime)
+(global-set-key (kbd "M-j") #'ime-switch)
+```
+
+按 `M-j` 打开，第一次会问服务端密码。光标绿色是中文，蓝色是英文，红色是没连上；再按 `M-j` 切换。详细用法见 [Emacs 客户端的说明](clients/emacs/README.md)。
+
+### 1.4 怎么打字
+
+直接打双拼，没上屏的字随打随变成汉字，打完按回车上屏。下表的 M- 在 macOS 上是 ⌘，C- 是 ⌃：
+
+| 想做什么 | 按什么 |
 | --- | --- |
-| `server/` | 服务端：引擎、段状态机、学习、连接层 |
-| `server/web/` | 候选条和设置页的网页，由服务端提供；设置页用 React 和 shadcn/ui 写，Vite 打包 |
-| `clients/emacs/` | Emacs 客户端（第 2 步） |
-| `clients/macos/` | macOS 客户端（第 3 步） |
-| `tools/` | 万象数据下载、系统词库构建、评测脚本、命令行模拟客户端、WebSocket 延迟测试 |
-| `docs/` | 需求、架构、实测报告 |
+| 上屏 | 回车；或者在末尾连按两次空格；打句号、问号、感叹号也会上屏 |
+| 回头改错 | `M-b` 往左一个词，`M-f` 往右一个字，光标处自动出候选 |
+| 选候选 | 数字直接选，空格选高亮的，Tab 选它的下一个（没有高亮就选第一个） |
+| 翻页、移动高亮 | `M-n` `M-p` 翻页，`C-f` `C-b` 移动高亮 |
+| 收起候选、撤销选过的词 | `C-g`；快速连按两次取消没上屏的整段 |
+| 中文后面接着打英文 | 先打一个空格；或者切换中英文 |
+| 切换中英文 | macOS 单按 Shift，Emacs 按 `M-j` |
+| 粘贴进没上屏的字里 | `C-y` 或 `C-v` |
+| 从词库里删掉一个词 | 光标移到这个词上，按 `M-S-d` |
 
-根目录是 pnpm 工作区，`server`、`server/web` 和 `tools` 是其中的包。v1 的代码已从 main 删掉，要看旧代码查 git 历史（删除前的最后一个提交是 `8ef1f52`）。
+完整的规则见[需求文档](docs/requirements.md#5-未确认段编辑中的一段)第 5 到 8 节。
+
+### 1.5 设置页
+
+服务端开着时，用浏览器打开 `http://127.0.0.1:17321/web/settings.html`，用服务端密码登录。macOS 的输入法菜单里有“打开设置页”，Emacs 里是 `M-x ime-open-settings`。改完马上保存，所有客户端一起生效，正在打的那一段不变。
+
+| 标签页 | 能改什么 |
+| --- | --- |
+| 常用 | [双拼方案](docs/shuangpin.md)、没上屏的字显示在哪、候选条的样子、自动加空格、哪些标点直接上屏 |
+| 按键 | 切换中英文的键、打字时用的各个按键 |
+| 应用和网站 | 每个应用、每个网站进去时是中文、英文还是记住上次；哪些应用把没上屏的字放进悬浮条 |
+| 词库和备份 | 查看、删除学到的词，恢复删掉的词；导出和导入；加密备份到自己的 Cloudflare R2，几台电脑合并词库（[开通步骤](docs/r2-setup.md)，这一项还没有在两台电脑上实际用过） |
+| 高级 | 连接和断线，一般不用改 |
+
+## 2. 常见问题
+
+macOS 上先点开输入法菜单，前两行写着连没连上、键盘拦截开没开，多数问题能从这里看出来。
+
+**装的时候**
+
+- **`pnpm data` 下载失败**：再跑一次，下好的文件不会重下。要走代理就用 `NODE_USE_ENV_PROXY=1 pnpm data`。[更多](docs/faq.md#21-新电脑上-pnpm-data-报和固定版本不一致)
+- **菜单里没有 remote-ime，或者名字空白、是灰的**：注销重新登录一次。[更多](docs/faq.md#24-装完了菜单里没有-remote-ime或者名字是空白灰的切换时被跳过)
+- **图标还是旧的**：也是注销重新登录。[更多](docs/faq.md#25-重装后菜单栏里还是旧图标)
+- **编译报 `Invalid manifest`**：这台 Mac 的命令行工具坏了，要重装，见[步骤](docs/faq.md#22-buildsh-报-invalid-manifest后面是-undefined-symbols-和-packagedescription)。
+
+**打不了字的时候**
+
+- **没连上，打不出中文**：多半是 `pnpm server` 没在跑，注销和重启都会关掉它，重新启动后几秒内自己连上。还不行，看[按原因查](clients/macos/README.md#12-连不上时)。
+- **⌘ 组合键不管用，或者菜单写“没有权限”“收不到按键”**：见[键盘拦截的权限](docs/faq.md#5-键盘拦截的权限)。
+- **密码忘了**：在仓库目录里跑 `pnpm server --set-password` 重新设一个。[更多](docs/faq.md#36-服务端密码忘了)
+
+**更新以后**
+
+- **更新了却没变化**：看 [CHANGELOG.md](CHANGELOG.md) 里写的“更新时要做”，重启服务端、重装 macOS 客户端、重新加载 `ime.el` 各管各的。[更多](docs/faq.md#6-更新以后)
+- **每次重新编译都要重给权限**：建一个自己的签名证书，做一次就行，见[步骤](docs/faq.md#31-每次重新编译都要重给权限能不能不用)。
+
+**用的时候**
+
+- **想打数字，却选了候选**：接着上一个键马上打，就是数字；停过一下的，先按 `C-g` 收起候选。[更多](docs/faq.md#76-按数字有时选了候选有时打出数字)
+- **换电脑，学到的词怎么带走**：在设置页导出，到新电脑上导入；导入会整个换掉那台上的词库，换之前自动备份一份。[更多](docs/faq.md#91-学到的词怎么带到另一台电脑)
+
+这里没有的，看[完整的常见问题](docs/faq.md)。
 
 ## 3. 开发
 
-Node 版本固定在 `.node-version`（用 fnm），pnpm 版本固定在 `package.json` 的 `packageManager`（用 corepack）：
-
-```sh
-fnm use
-corepack enable
-pnpm install
-pnpm typecheck   # 各包跑 tsc 类型检查
-pnpm test        # 各包跑 node --test
-pnpm lint        # 查代码风格：ESLint 和 Prettier
-pnpm lint:fix    # 能自动修的都修好
-```
-
-代码直接用 TypeScript 写，Node 原生去掉类型后运行，不需要编译步骤；`tsc` 只做类型检查。只有设置页要打包，`pnpm server` 启动时自动做（3.7）。推到 GitHub 后 CI 会跑同样的类型检查、测试和代码风格检查。风格的规则、在编辑器里怎么用见 [CONTRIBUTING.md](CONTRIBUTING.md) 第 8 节。
-
-### 3.1 准备数据
-
-服务端要用的万象数据不进仓库，一条命令从零准备好：
-
-```sh
-pnpm data                        # 下载 + 建库，数据目录默认 ~/.config/remote-ime/
-pnpm data fetch                  # 只下载
-pnpm data build                  # 只建库（先校验已下载的文件）
-pnpm data --data-dir /某个/目录  # 换数据目录
-```
-
-- **下载**：按 `tools/src/wanxiang.ts` 里固定的版本下载约 440 MB（语法模型约 384 MB），逐个校验 SHA-256 和大小；已有且校验通过的文件不重下，对不上的重下，下载失败不留半截文件。
-- **语法模型例外**：万象会在同一个地址换掉它，旧的就下不到了。下载到的和固定版本不一样时，`pnpm data` 检查它能不能用（格式对、下全了、常用搭配查得到），能用就收下并说一声，不能用才报错。已经有旧模型的电脑接着用旧的，不重下；想换成新的，删掉数据目录里的 `wanxiang-lts-zh-hans.gram` 再跑一次。两台电脑的模型不一样没关系，学到的词照样能合。
-- **建库**：把万象词表建成只读的 `sysdict.db`（SQLite），约 12 秒、约 104 MB：中文词按无调全拼索引，另有音节表、英文词表、emoji 词表和记录版本与来源的 meta 表。词表里有、却打不出来的单字，建库时会列出来。
-- **目录**：原始文件在数据目录的 `wanxiang/<版本>/` 下，语法模型原样留在那里给服务端读；`sysdict.db` 在数据目录根下。
-- **代理**：Node 自带的 fetch 默认不走 `HTTPS_PROXY`，在代理后面跑时加 `NODE_USE_ENV_PROXY=1`。
-- **测试**：只用 `tools/test/fixtures/` 里的几行小样本，CI 不下载真数据。
-
-### 3.2 评测
-
-引擎改动后用这条命令确认准确率和延迟没变差（先跑过 `pnpm data`）：
-
-```sh
-pnpm eval                        # 311 句整句准确率、段尾每键延迟、段中间编辑的延迟
-pnpm eval --skip-edit            # 只量准确率和段尾打字
-pnpm eval --gram buffer          # 语法模型整份读入（默认按需读、32 MB 页缓存）
-pnpm eval --json 结果.json       # 完整结果（含转错的句子）写成 JSON
-```
-
-- **语料**：和公开评测 rime-schema-compare 2026-12-14 那次同一份语料、同样的切分和过滤，正好 311 句；第一次跑时下载到数据目录的 `eval/` 下并校验 SHA-256，不进仓库。句子的拼音用系统词库的读音生成。
-- **用户词库**：评测和服务端一样经过用户词库那一层，用内存里的空库，结果和只用系统词库一样；不读你的 user.db。
-- **基准**：整句准确率 79.42%（247 句全对），逐字 96.56%，和[第 0 步实测报告](docs/step0-report.md)一致。延迟受系统文件缓存影响大：隔一阵第一次跑时语法模型多半不在缓存里，每键 95% 分位会到 2 毫秒左右，紧接着再跑一次才是常态的数字。
-- **其他参数**：`--beam`、`--context`（每句用上一句当光标前文字）用来做对照实验，`pnpm eval --help` 看全部。
-
-### 3.3 试用：服务端和命令行模拟客户端
-
-不用 Emacs 或 macOS 客户端，在终端里就能打字（先跑过 `pnpm data`）。开两个终端：
-
-```sh
-pnpm server   # 终端 1：启动服务端；第一次会让你设定密码，监听 127.0.0.1:17321
-pnpm cli      # 终端 2：命令行模拟客户端，输入同一个密码
-```
-
-- **服务端**：同一个端口还在 `/web/` 下提供 macOS 客户端的候选条页面。`--data-dir` 换数据目录，`--port` 换端口，`--set-password` 改密码（服务端开着时也能改，已经连着的客户端不断开，下次连接用新密码，设置页要重新登录）；不在终端里启动时用环境变量 `REMOTE_IME_PASSWORD` 给密码。现在只监听本机，远程使用（TLS）在第 4 步。端口已经有程序在用时会说明并退出，多半是服务端已经开着。Ctrl-C 停止时先写回学习结果。
-- **命令行模拟客户端**：`pnpm cli --help` 看全部参数、按键和查询。`--url ws://主机:端口` 换地址，`--no-context` 模拟读不到光标前文字，`--app A --app B` 模拟 macOS 的几个应用（每个应用一份文档，C-o 切换，按应用记中英；浏览器里的网站写成 `bundle id@域名`）；密码也可以用 `REMOTE_IME_PASSWORD` 给。Ctrl-C 退出时把打好的文字打印出来。
-- **按键**：中文状态下打字母开始一段，按键和需求 5.2 一样（M-f 右移一字、M-b 左移一词、C-a/C-e、C-f/C-b、M-n/M-p、空格选高亮的、Tab 选它的下一个、数字直接选、段尾空格后打英文、再按空格或按回车提交、C-g 撤销锁定、连按两次取消、M-S-d 删词、C-v 或 C-y 把剪贴板粘贴进段里）；反引号开英文段，打英文时出英文候选；M-j 把光标前的字母和英文标点转成一段，段里则和 C-\ 一样切换中英。没有段时其余的键交给模拟的文档（←→、C-a/C-e、退格、C-d、回车），段开在文档光标处。终端里没法单按 Shift，切换中英用 C-\，段里还会把光标左边的字母转成中文。M- 要终端把 Option 当 Meta（iTerm2、Ghostty、Terminal.app 都有这个设置），也可以用方向键、PageUp/PageDown 和 Shift+Delete（删词）代替。按键读剪贴板只有 macOS 上行；别的系统在终端里直接粘贴，也会进段里。
-- **日志和查询**：画面中间是日志，每个操作一行（按了什么 → 段、锁定、候选、上屏、往返毫秒数），连接、断线、配置推送也各一行。C-q 打开查询框：`seg` `cand` `locks` `ctx` `config` `link` `apps` 在客户端答，`word <双拼编码或汉字>` `learned` `stats` `app` `segs` 问服务端（只读）；`help` 看说明。
-- **日志文件**：日志同时写进 `~/.config/remote-ime/logs/cli.log`，每行前面是本地时间，满 5 MB 轮换成 `cli.log.1`，最多留 3 个旧文件；文件只给自己读写（里面有打的字和上屏的文字；粘贴进来的不写，只写有几个字）。`--log-file <文件>` 换位置，`--no-log-file` 不写。
-- **复现问题**：`pnpm cli --keys "vhsjfg M-b 2 RET" --query "word vhsjfg" --query learned` 不进画面，按这串键（按键名用空格分开，连着的小写字母逐个按，`<sleep:600>` 停一下（紧接着打的数字还是数字，用数字选边打边出的候选前先 `<sleep:400>`；TAB 不用等），`<app>` 切换应用），日志打到标准输出，再执行查询、打印文档后退出。
-- **学习是真的**：命令行客户端打的字和正式客户端一样写进数据目录的 user.db。
-
-### 3.4 经过 WebSocket 的延迟
-
-```sh
-pnpm bench    # 起一个服务端，把评测的 311 句一个键一个键地经过 WebSocket 打进去，量往返时间
-```
-
-用内存里的空 user.db，不读也不改你的数据；顺带确认整句准确率和 `pnpm eval` 一样是 79.42%。
-
-### 3.5 Emacs 客户端
-
-装法和用法见 [clients/emacs/README.md](clients/emacs/README.md)：把 `clients/emacs` 加进 `load-path`、`(require 'ime)`，先 `pnpm server`，再在 Emacs 里用 M-j 或 C-\ 打开。`pnpm test` 会顺带跑 Emacs 客户端的测试（本机有 Emacs 时；连真服务端的那个还要 websocket 包）。
-
-### 3.6 macOS 客户端
-
-第一次在真机上试的步骤、编译安装和用法见 [clients/macos/README.md](clients/macos/README.md)：要 Xcode 或命令行工具，`clients/macos/build.sh` 编译、`install.sh` 装进 `~/Library/Input Methods`，先 `pnpm server`，再在输入法菜单里选 remote-ime、设好密码。在 macOS 上 `pnpm test` 会顺带跑它的 Swift 单元测试和连真服务端的端到端测试；CI 有一个单独的 macOS 任务。
-
-### 3.7 设置页
-
-服务端开着时，用浏览器打开 `http://127.0.0.1:17321/web/settings.html`（`pnpm server` 启动时会打印这个地址），用服务端密码登录。macOS 的输入法菜单里有“打开设置页”，Emacs 里是 `M-x ime-open-settings`。
-
-分成五个 Tab，当前的写在网址里（比如 `settings.html#keys`），刷新还在原处，浏览器的后退键回到上一个：
-
-| Tab | 里面有什么 |
+| 目录 | 内容 |
 | --- | --- |
-| 常用 | 双拼方案、显示、输入 |
-| 按键 | 切换中英文的键、段里的按键 |
-| 应用和网站 | 每个应用、每个网站的中英状态，始终用普通模式的应用 |
-| 词库和备份 | 用户词库、备份到 Cloudflare R2、导出和导入 |
-| 高级 | 连接和断线，一般不用改 |
+| `server/` | 服务端：转换引擎、没上屏那一段的编辑、学习、连接 |
+| `server/web/` | 候选条和设置页的网页，由服务端提供 |
+| `clients/emacs/` | Emacs 客户端 |
+| `clients/macos/` | macOS 客户端 |
+| `tools/` | 下载数据、建词库、评测、命令行客户端 |
+| `docs/` | 需求、架构、实测报告和各种说明 |
 
-- **改配置**：改一项存一项，所有客户端马上生效，正在打的那一段不变。没存成的，原因写在那一项旁边；这时去了别的 Tab，原来的 Tab 上有个红点。
-- **双拼方案**：内置七种，默认微软，也能用自己写的布局，怎么写见 [docs/shuangpin.md](docs/shuangpin.md)。换了从下一段起生效。
-- **用户词库**：看学到了哪些词，能搜、能勾上几个一起删；用 M-S-d 删掉的系统词可以恢复。
-- **导出和导入**：把词库、应用的中英设置和配置存成一个 JSON 文件，换电脑时导入。导入是整个换掉，之前自动备份一份；想退回去见[架构方案](docs/architecture.md)第 8 节。
-- **备份到 Cloudflare R2**：每天一份，加密后传到你自己的存储桶，换电脑或词库坏了能取回来；几台电脑连同一个存储桶，学到的词会合在一起，删掉的也一起删；要先在 Cloudflare 开通，步骤见 [docs/r2-setup.md](docs/r2-setup.md)。
-- **应用和网站**：列出用过的应用，和浏览器里切换过中英的网站，逐个选进去时是中文、英文还是记住上次，不要的能删掉；始终用普通模式的应用（自带的是终端）可以从用过的里加，也可以移除。
-- **改页面**：`pnpm server` 开着时再跑 `pnpm dev`，打开 `http://127.0.0.1:17322/web/settings.html`，改完存盘就能看到；平时用的那一页，重启 `pnpm server` 时自动构建。见 [server/web/README.md](server/web/README.md) 第 2、3、6 节。
-- **测试**：`pnpm test` 会用本机的 Chrome（无界面、临时的用户目录）把页面点一遍，没装 Chrome 就跳过；`CHROME_PATH` 可以指定别的位置。
+服务端和工具用 TypeScript 写，Node 直接运行，不用编译。常用的命令：
 
-## 4. 许可证和数据署名
+```sh
+pnpm typecheck   # 类型检查
+pnpm test        # 全部测试
+pnpm lint        # 查代码风格；pnpm lint:fix 自动修
+pnpm eval        # 量整句准确率和每键延迟
+pnpm cli         # 不装客户端，在终端里打字试
+```
 
-本仓库代码以 MIT 协议发布，见 [LICENSE](LICENSE)。
+- **怎么调试、怎么评测**：[开发和调试](docs/development.md)。
+- **怎么设计的**：[需求文档](docs/requirements.md)和[架构方案](docs/architecture.md)，全部文档见 [docs/](docs/README.md)。
+- **提交代码前**：看[协作约定](CONTRIBUTING.md)。
+- **每一版改了什么**：[CHANGELOG.md](CHANGELOG.md)。
 
-输入法用的词库、语法模型、英文词表和 emoji 词表来自[万象拼音](https://github.com/amzxyz/rime_wanxiang)（作者 amzxyz），以 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 授权。这些数据不进仓库，由构建脚本下载并校验（见 3.1）；设置页底部也写明了来源和授权。
+## 4. 许可证和署名
 
-设置页的界面组件（`server/web/settings/ui/`）来自 [shadcn/ui](https://ui.shadcn.com)，以 MIT 协议授权，见 [LICENSE.md](server/web/settings/ui/LICENSE.md)。
+本仓库的代码以 MIT 协议发布，版权归 Lenic 所有，全文见 [LICENSE](LICENSE)。下面这些来自别人，各自照原来的许可证。
 
-## 5. Roadmap
+### 4.1 词库和语法模型
 
-开发计划只有这一份，每个 PR 一起更新（规则见 [CONTRIBUTING.md](CONTRIBUTING.md) 第 3 节）。这里一条一行，怎么用、怎么做见 [docs/](docs/README.md)，每一版的变化见 [CHANGELOG.md](CHANGELOG.md)。用的时候发现的问题随时修，不列在这里。
+都来自[万象拼音](https://github.com/amzxyz/rime_wanxiang)，作者 amzxyz。它们不在本仓库里，`pnpm data` 从万象的仓库下载并校验，许可证全文一起放进数据目录；设置页底部也写明了来源。
+
+| 数据 | 许可证 | 改动 |
+| --- | --- | --- |
+| 中文词库、英文词表 | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | 转成 SQLite：去掉声调，去重，跳过读音不合法的条目，“嗯”的读音记成 en |
+| emoji 词表 | 同上 | 去掉不是 emoji 的符号，以及单字对应的“字画在框里”的 emoji；统一成彩色的写法 |
+| [语法模型](https://github.com/amzxyz/rime-wanxiang-data) | 发布它的仓库用的也是 CC BY 4.0 | 没有改动 |
+
+### 4.2 代码
+
+| 用在哪 | 来自 | 许可证 |
+| --- | --- | --- |
+| 整句解码（`server/src/engine/decoder.ts`） | 照 [librime](https://github.com/rime/librime) 的 `poet.cc` 用 TypeScript 重写，加了增量重算和锁定 | BSD 3-Clause，[全文](server/src/engine/LICENSE.md) |
+| 读语法模型、打分（`server/src/engine/gram.ts`） | 照 [librime-octagram](https://github.com/lotem/librime-octagram) 用 TypeScript 重写；文件里的双数组是 [darts-clone](https://github.com/s-yata/darts-clone) 的格式 | BSD 3-Clause，[全文](server/src/engine/LICENSE.md) |
+| 设置页的界面组件（`server/web/settings/ui/`、`shadcn.css`） | [shadcn/ui](https://ui.shadcn.com) | MIT，[全文](server/web/settings/ui/LICENSE.md) |
+
+运行时用到的依赖由 `pnpm install` 下载，不在本仓库里：
+
+- **MIT**：[React](https://react.dev)、[Base UI](https://base-ui.com)、[Tailwind CSS](https://tailwindcss.com)、[tw-animate-css](https://github.com/Wombosvideo/tw-animate-css)、[cn](https://github.com/shadcn-ui/cn)、[Vite](https://vite.dev)、[ws](https://github.com/websockets/ws)
+- **Apache 2.0**：[RxJS](https://rxjs.dev)、[class-variance-authority](https://github.com/joe-bell/cva)
+- **ISC**：[Lucide](https://lucide.dev) 图标
+
+### 4.3 参考过的资料
+
+- **双拼方案**：布局文件的格式照 [fcitx5（libime）](https://github.com/fcitx/libime)；键位对照过 libime、[rime-double-pinyin](https://github.com/rime/rime-double-pinyin)、[rime-ice](https://github.com/iDvel/rime-ice)、[libpinyin](https://github.com/libpinyin/libpinyin) 和[双拼练习 Shuang](https://github.com/BlueSky-07/Shuang)，只核对，没有复制它们的代码和文件。
+- **评测**：断句的方法和语料来自 [rime-schema-compare](https://github.com/gaboolic/rime-schema-compare)。语料原文是阮一峰的[《科技爱好者周刊》](https://github.com/ruanyf/weekly)，不在本仓库里，跑 `pnpm eval` 时才下载，只用来评测。
+
+## 5. 开发计划（Roadmap）
+
+开发计划只写在这里，一条一行，括号里是对应的 PR。用的时候发现的问题随时修，不列在这里。
 
 “中途加的”是不在最初计划里、边用边提出来的需求。
 
 ### 5.1 进行中
 
-2026-12-25 试用后定的，都是中途加的：
-
-- [ ] 内置七种双拼方案，在设置页里选
+暂无。
 
 ### 5.2 接下来
 
@@ -251,7 +248,7 @@ pnpm bench    # 起一个服务端，把评测的 311 句一个键一个键地�
 - [x] 安装和使用的[常见问题](docs/faq.md)：签名证书、权限这些（#68）
 - [x] 没有段时切换中英文的键能在设置页里改（#69）
 - [x] 设置页换成 React + TypeScript + Vite，界面不变（#76）
-- [x] 设置页用 shadcn/ui 重做界面，分成五个 Tab（#77）
+- [x] 设置页用 shadcn/ui 重做界面，分成五个标签页（#77）
 
 **中途加的**
 
@@ -270,7 +267,7 @@ pnpm bench    # 起一个服务端，把评测的 311 句一个键一个键地�
 - [x] 每天把加密的备份传到 Cloudflare R2（#63）
 - [x] 几台电脑学到的词经过 R2 合在一起（#64）
 - [x] 候选条的液态玻璃皮肤，在设置页里选，默认不变（#66）
-- [x] 统一版本号、更新记录和这份 Roadmap（#65）
+- [x] 统一版本号、更新记录和这份开发计划（#65）
 - [x] Tab 选高亮的下一个候选，没有高亮时选第一个，不用去按数字 1（#72）
 - [x] 把剪贴板的内容粘贴进没上屏的段里（#72）
 - [x] 用 ESLint 和 Prettier 统一代码风格，自动检查里也查（#71）
