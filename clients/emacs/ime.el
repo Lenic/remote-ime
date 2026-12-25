@@ -1514,6 +1514,13 @@ minibuffer 里只看输入那一行，从提示文字后面算起：提示文字
 有 `delete-selection' 属性的（c-electric-* 这类）不用列，认得出来。"
   :type '(repeat function))
 
+;; 没装的模式列着也没关系；从这些模式派生的（mhtml、js2、svelte 这类）不用列
+(defcustom ime-web-modes
+  '(sgml-mode html-ts-mode nxml-mode web-mode vue-mode vue-html-mode vue-ts-mode astro-ts-mode
+    js-base-mode js-mode typescript-mode typescript-ts-base-mode)
+  "写网页的模式。这里汉字后面的 < 和 { 多半是标签和变量，$ 是模板字符串里的 ${}，都保持半角（2026-12-25 Lenic 定）。"
+  :type '(repeat symbol))
+
 (defun ime--typing-command-p (cmd)
   "CMD 是不是把按的键打进 buffer 的命令。"
   (and (symbolp cmd) cmd
@@ -1562,14 +1569,17 @@ minibuffer 里只看输入那一行，从提示文字后面算起：提示文字
 (defun ime--full-width (ch)
   "没有段时在光标处打标点 CH，该出的全角标点（字符串）；不是标点、该用半角时是 nil。
 中文状态（光标是绿的）才换。规则和 macOS 一样：数字后面的 . , : 不换，引号按光标左边这一行配对。
-Emacs 里多一条：左半边是半角的，右半边也用半角，免得代码里一半全角一半半角。"
-  (let ((full (cdr (assq ch ime--punct))))
+Emacs 里多两条：左半边是半角的，右半边也用半角，免得代码里一半全角一半半角；
+写网页时（`ime-web-modes'）< { $ 保持半角，> 和 } 只配左边已经有的《『。"
+  (let ((full (cdr (assq ch ime--punct)))
+        (web (and (memq ch '(?< ?> ?{ ?} ?$)) (apply #'derived-mode-p ime-web-modes))))
     (and full
          (ime--online-p)
          (not buffer-read-only)
          (not (and (memq ch '(?. ?, ?:)) (<= ?0 (or (char-before) 0) ?9)))
          (not (ime--file-prompt-p))
          (ime--chinese-p)
+         (not (and web (memq ch '(?< ?{ ?$))))
          (cond
           ((consp full)
            (unless (ime--closes-string-p ch)
@@ -1578,9 +1588,10 @@ Emacs 里多一条：左半边是半角的，右半边也用半角，免得代�
                ('full (cadr full))
                (_ (car full)))))
           ((assq ch ime--brackets)
-           (let ((open (cdr (assq ch ime--brackets))))
-             (unless (eq (ime--open-half open ch (aref (cdr (assq open ime--punct)) 0) (aref full 0)) 'half)
-               full)))
+           (let* ((open (cdr (assq ch ime--brackets)))
+                  (half (ime--open-half open ch (aref (cdr (assq open ime--punct)) 0) (aref full 0))))
+             (and (if web (eq half 'full) (not (eq half 'half)))
+                  full)))
           (t full)))))
 
 (defun ime--plain-binding (ch)

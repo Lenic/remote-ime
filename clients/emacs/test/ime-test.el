@@ -1987,6 +1987,27 @@
     (should (equal (ime-test--punct "(defun f ()\n  \"第一行。\n第二行。" "\"") "(defun f ()\n  \"第一行。\n第二行。\""))
     (should (equal (ime-test--punct ";; 第二行。" "\"") ";; 第二行。“"))))
 
+(ert-deftest ime-test-punct-web ()
+  "写网页时，汉字后面的 < { $ 保持半角，别的标点照样全角；别的模式里都是全角。"
+  (ime-test--with-punct
+    (dolist (mode '(html-mode mhtml-mode nxml-mode js-mode js-jsx-mode))
+      (funcall mode)
+      (electric-indent-local-mode -1)   ; js 里打 } 会重新缩进
+      (ime-mode 1)
+      (ime-test--punct-cases
+       ("<p>你好" "<b>" "<p>你好<b>") ("`你好" "${a}" "`你好${a}") ("<p>你好" "{a}" "<p>你好{a}")
+       ;; 右半边没有左边的也是半角；段里打出来的《照样配上
+       ("你好" ">" "你好>") ("你好" "}" "你好}") ("看《书名" ">" "看《书名》")
+       ("你好" ",(" "你好，（"))
+      ;; 段刚提交时排着的键也一样
+      (erase-buffer)
+      (insert "你好")
+      (should-not (ime--full-width ?<)))
+    (dolist (mode '(text-mode emacs-lisp-mode css-mode org-mode))
+      (funcall mode)
+      (ime-mode 1)
+      (ime-test--punct-cases ("你好" "<" "你好《") ("你好" "$" "你好￥")))))
+
 (ert-deftest ime-test-punct-next-keys ()
   "标点后面马上打的字开新的一段；段刚提交、键还排着时按的标点也换。"
   (ime-test--with-punct
