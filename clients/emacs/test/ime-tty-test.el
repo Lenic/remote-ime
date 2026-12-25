@@ -1,4 +1,4 @@
-;;; ime-tty-test.el --- 终端里的 Emacs（emacs -nw）连真的服务端，试鼠标和 swiper  -*- lexical-binding: t; -*-
+;;; ime-tty-test.el --- 终端里的 Emacs（emacs -nw）连真的服务端，试鼠标、swiper 和几个 Frame  -*- lexical-binding: t; -*-
 
 ;; 由 tools/test/emacs.test.ts 启动：在一个伪终端里跑 `emacs -nw'，调 `ime-tty-run'。
 ;; 鼠标按终端实际发来的转义序列送（SGR 格式，ESC [ < 键 ; 列 ; 行 M / m），经过 xterm-mouse-mode 解析，
@@ -86,7 +86,7 @@
 (declare-function ivy-read "ivy")
 
 (defun ime-tty--in-minibuffer (command steps)
-  "调 COMMAND 打开 minibuffer，再一步步做 STEPS，最后按 C-g 退出（已经退出就不按）。
+  "调 COMMAND 打开 minibuffer，再一步步做 STEPS，最后按 C-] 退出（在哪个窗口里都行，已经退出就不按）。
 每一步是 (按键 等到什么 检查)：按键用 kbd 写法，后两个是在 minibuffer 里调的函数。
 检查出错、5 秒没等到都算失败，返回错误。"
   (let ((failure nil) (sent nil) (deadline (+ (float-time) 5)) timer)
@@ -100,7 +100,7 @@
                   ((or failure (null steps))
                    (cancel-timer timer)
                    (ime--abandon-seg)
-                   (setq unread-command-events (listify-key-sequence (kbd "C-g"))))
+                   (setq unread-command-events (listify-key-sequence (kbd "C-]"))))
                   (t
                    (with-selected-window (active-minibuffer-window)
                      (pcase-let ((`(,keys ,ready ,check) (car steps)))
@@ -170,6 +170,118 @@
                 ;; 关掉再退出：minibuffer 会留着 `current-input-method'，下一个测试的 C-\\ 就成了关
                 ,(lambda () (ime-mode -1)))))))
       (when failure (signal (car failure) (cdr failure))))))
+
+;;;; 旧的候选不能留在屏幕上：看着有高亮，按空格却只多一个空格（2026-12-25）
+
+(defun ime-tty--minibuffer-message ()
+  "minibuffer 开着时，别的地方的 `message' 接在它后面显示：现在显示的是什么。"
+  (and (overlayp minibuffer-message-overlay)
+       (overlay-buffer minibuffer-message-overlay)
+       (substring-no-properties (overlay-get minibuffer-message-overlay 'after-string))))
+
+(ert-deftest ime-tty-pick-clears-candidates-with-minibuffer-open ()
+  "有个 minibuffer 没退出、又切回了 buffer 里打字：空格选完最后一个词，候选要收起来，不能还留着高亮。"
+  (ime-tty--with
+    (let* ((buf (current-buffer))
+           (failure
+            (ime-tty--in-minibuffer
+             (lambda () (read-string "没退出的: "))
+             `(("C-x o w o x i h r M-b" ,(lambda () (string-search "1.喜欢" (or (ime-tty--minibuffer-message) "")))
+                ,#'ignore)
+               ;; 锁定“喜欢”，光标到了段尾，后面没有字可选
+               ("SPC" ,(lambda () (not (alist-get 'picking (plist-get ime--seg :state))))
+                ,(lambda ()
+                   (should (equal (ime-e2e--shown) "我喜欢"))
+                   (should-not ime--shown-candidates)
+                   (should-not (ime-tty--minibuffer-message))))
+               ("RET" ,(lambda () (not ime--seg))
+                ,(lambda () (should (equal (with-current-buffer buf (buffer-string)) "我喜欢"))))
+               ("C-x o" ,(lambda () (minibufferp (window-buffer (selected-window)))) ,#'ignore)))))
+      (when failure (signal (car failure) (cdr failure))))))
+
+(defconst ime-tty--size '(12 . 79) "另开的终端有几行几列。")
+
+(defun ime-tty--draw (output)
+  "照 vt100 终端的样子画 OUTPUT（Emacs 发给它的全部内容），返回屏幕上最后的文字。只认 Emacs 用到的那些序列。"
+  (let* ((rows (car ime-tty--size)) (cols (cdr ime-tty--size))
+         (screen (cl-loop repeat rows vconcat (list (make-vector cols ?\s))))
+         (row 0) (col 0)
+         (erase (lambda () (cl-loop for c from col below cols do (aset (aref screen row) c ?\s)))))
+    (with-temp-buffer
+      (insert output)
+      (goto-char (point-min))
+      (while (not (eobp))
+        (if (looking-at "\e\\(?:\\[\\([?0-9;]*\\)\\([@-~]\\)\\|[()].\\|[^[()]\\)")
+            (let* ((args (mapcar #'string-to-number (split-string (or (match-string 1) "") ";")))
+                   (n (max 1 (car args))))
+              (pcase (match-string 2)
+                ("H" (setq row (1- n) col (1- (max 1 (or (nth 1 args) 1)))))
+                ("A" (setq row (max 0 (- row n))))
+                ("B" (setq row (min (1- rows) (+ row n))))
+                ("C" (setq col (min (1- cols) (+ col n))))
+                ("D" (setq col (max 0 (- col n))))
+                ("K" (funcall erase))
+                ("J" (funcall erase)
+                 (cl-loop for r from (1+ row) below rows do (fillarray (aref screen r) ?\s))))
+              (goto-char (match-end 0)))
+          (let* ((ch (char-after)) (w (char-width ch)))
+            (pcase ch
+              (?\r (setq col 0))
+              (?\n (setq row (min (1- rows) (1+ row))))
+              (?\b (setq col (max 0 (1- col))))
+              (?\t (setq col (min (1- cols) (* 8 (1+ (/ col 8))))))
+              ((guard (>= ch 32))
+               (when (< col cols)
+                 (aset (aref screen row) col ch)
+                 (when (and (= w 2) (< (1+ col) cols)) (aset (aref screen row) (1+ col) nil)))
+               (setq col (+ col w))))
+            (forward-char)))))
+    (mapconcat (lambda (line) (concat (remq nil (append line nil)))) screen "\n")))
+
+(defmacro ime-tty--with-terminal (frame screen &rest body)
+  "再开一个终端，FRAME 是上面的 Frame，(SCREEN) 返回它现在显示的文字，然后跑 BODY。"
+  (declare (indent 2))
+  `(let* ((output "")
+          (proc (make-process :name "ime-tty" :command '("sleep" "600") :connection-type 'pty :noquery t
+                              :coding 'utf-8-unix :filter (lambda (_ s) (setq output (concat output s)))))
+          (main (selected-frame))
+          (,frame (progn
+                    (set-process-window-size proc (car ime-tty--size) (cdr ime-tty--size))
+                    (make-frame `((tty . ,(process-tty-name proc)) (tty-type . "vt100"))))))
+     (cl-flet ((,screen ()
+                 (redisplay t)
+                 (while (accept-process-output proc 0.1))
+                 (ime-tty--draw output)))
+       (unwind-protect
+           (progn ,@body)
+         (select-frame main)
+         (delete-frame ,frame t)
+         (delete-process proc)))))
+
+(ert-deftest ime-tty-other-frame-clears-candidates ()
+  "段在一个终端的 Frame 里，到另一个 Frame 里动了它：原来那个 Frame 上的候选要跟着清掉。"
+  (ime-tty--with
+    (let ((buf (current-buffer)))
+      (ime-tty--with-terminal other screen
+        (select-frame other)
+        (switch-to-buffer buf)
+        (ime-e2e--press "w o x i h r M-b")
+        (should (string-search "1.喜欢" (screen)))
+        ;; 同一个 buffer，在另一个 Frame 里收起候选
+        (select-frame main)
+        (ime-e2e--press "C-g")
+        (should-not (string-search "1.喜欢" (screen)))
+        ;; 回来接着选：候选又在这边，那边的清掉
+        (select-frame other)
+        (ime-e2e--press "M-b")
+        (should (string-search "1.我" (screen)))
+        ;; 到另一个 Frame 的别的 buffer：这一段上屏，这边的候选也清掉
+        (select-frame main)
+        (switch-to-buffer "*scratch*")
+        (screen)
+        (should (ime-e2e--wait (lambda () (not ime--seg))))
+        (should-not (string-search "1.我" (screen)))
+        (should (equal (with-current-buffer buf (buffer-string)) "我喜欢"))))))
 
 (defun ime-tty-run ()
   "跑这个文件里的测试，结果写进文件，退出 Emacs（全过退出码是 0）。"

@@ -1023,14 +1023,21 @@
     (ime-test--state '(units . [((kind . "en") (text . ","))]) '(cursor . 1) '(lang . "en"))
     (should (equal (alist-get 'op (ime-test--last)) "toggleLang"))
     (ime-test--state `(units . [,(ime-test--hz "你" "ni")]) '(cursor . 1))
-    ;; 段在别的 buffer 时不起作用
-    (with-temp-buffer
-      (ime-mode 1)
-      (insert "wo")
-      (let ((n (length ime-test--sent)))
-        (ime-switch)
-        (should (= (length ime-test--sent) n))
-        (should (equal (buffer-string) "wo"))))))
+    ;; 段在别的 buffer 时先把它上屏，再转换这里的
+    (let ((buf (current-buffer)) (first (plist-get ime--seg :id)))
+      (with-temp-buffer
+        (ime-mode 1)
+        (insert "wo")
+        (cl-letf (((symbol-function 'accept-process-output)
+                   (lambda (&rest _)
+                     (should (equal (alist-get 'op (ime-test--last)) "commit"))
+                     (ime-test--server `((type . "seg.committed") (seq . ,(ime-test--last-seq))
+                                         (segId . ,first) (text . "你"))))))
+          (ime-switch))
+        (should (equal (with-current-buffer buf (buffer-string)) "我说 你"))
+        (should (eq (plist-get ime--seg :buffer) (current-buffer)))
+        (should (equal (alist-get 'text (ime-test--last)) "wo"))
+        (should (equal (buffer-string) ""))))))
 
 (defun ime-test--convert (text)
   "buffer 里打好 TEXT，按 M-j 转成一段。"

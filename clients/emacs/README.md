@@ -136,6 +136,6 @@ remote-ime 的 Emacs 客户端：连服务端，截键、在光标处显示未�
 
 - **端到端**：起一个用小样本数据的服务端，再起一个 Emacs 跑 `test/ime-e2e-test.el`（打字上屏、连着打两段、候选、中英文和 `M-j`、标点、英文候选、连按两次 `C-g`、断线重连接着编辑、断线时回车上屏），还需要 websocket 包。
 
-- **终端**：在伪终端里跑 `emacs -nw`，按终端实际发来的序列送鼠标，跑 `test/ime-tty-test.el`（点、拖选、滚轮，再用真的 swiper 搜一次中文、用 ivy 打一次文件名）。只在 Linux 上跑。
+- **终端**：在伪终端里跑 `emacs -nw`，按终端实际发来的序列送鼠标，跑 `test/ime-tty-test.el`（点、拖选、滚轮，用真的 swiper 搜一次中文，用 ivy 打一次文件名，minibuffer 没退出时和另开一个终端的 Frame 时旧的候选要清掉）。只在 Linux 上跑。
 
 本机没有 Emacs、websocket 或 swiper 包时跳过对应的测试；CI 都装了（Ubuntu 的 `emacs-nox`、`elpa-websocket`、`elpa-swiper`），缺了算失败。
