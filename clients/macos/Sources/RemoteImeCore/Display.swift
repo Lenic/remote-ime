@@ -40,7 +40,7 @@ public struct MarkedText: Equatable, Sendable {
     public var runs: [Run]
     /// 光标位置（UTF-16 单位）
     public var cursor: Int
-    /// 候选条对着第几个 UTF-16 单位的那个字：中文候选对着光标处的字，英文候选对着正在打的词的词头
+    /// 候选条对着第几个 UTF-16 单位的那个字：选词时对着光标处的字，打字时对着正在打的词的词头
     /// （光标在段尾时光标处没有字；对着词头，接着打字时候选条也不会跟着往右跑）
     public var barIndex: Int
     /// 要不要按 runs 分节（NSMarkedClauseSegment）：只有原来的粗线画法分节
@@ -118,23 +118,20 @@ public enum Display {
         return MarkedText(text: text, runs: runs, cursor: end, barIndex: barIndex ?? end, clauses: style == .thick)
     }
 
-    /// 出着边打边出的候选（英文候选，或在段尾打中文）时，光标左边正在打的那个词从第几个单元开始；
-    /// 出的是光标右边那个字的候选、或者没有候选时是 nil。
+    /// 出着边打边出的候选时，光标左边正在打的那个词从第几个单元开始；
+    /// 出的是光标右边那个字的候选（选词状态）、或者没有候选时是 nil。
     private static func typingWordStart(_ state: SegmentState) -> Int? {
-        guard let bar = state.candidates else { return nil }
+        guard state.candidates != nil, state.picking != true else { return nil }
         let units = state.units
         let end = min(max(state.cursor, 0), units.count)
         guard end > 0 else { return nil }
         if units[end - 1].kind != "en" {
-            // 段尾的中文候选：光标右边没有字，对着显示的最后一个词的词首；打了一半的键跳过，算它前面的词
-            guard end == units.count else { return nil }
+            // 中文：显示的那个词的词首；打了一半的键跳过，算它前面的词
             var i = end - 1
             if units[i].kind == "pending" && i > 0 { i -= 1 }
             while i > 0, units[i].sep != true, ["hanzi", "raw"].contains(units[i - 1].kind) { i -= 1 }
             return i
         }
-        // 光标左边是英文、右边是汉字时，只有英文候选带 dismiss（docs/architecture.md 4.5）
-        guard bar.dismiss == true else { return nil }
         var i = end
         while i > 0, units[i - 1].kind == "en",
               units[i - 1].text.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "'") }) { i -= 1 }

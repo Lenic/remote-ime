@@ -260,6 +260,9 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.fill(field('锁定的词两边的符号'), '〔〕');
     assert.deepEqual((await pushed()).lockMarks, ['〔', '〕']);
     await page.waitFor(`${textOf(row('锁定的词两边的符号'))}.includes('今天·天气〔很好〕')`);
+    await page.fill(field('粘贴的内容两边的符号'), '«»');
+    assert.deepEqual((await pushed()).pasteMarks, ['«', '»']);
+    await page.waitFor(`${textOf(row('粘贴的内容两边的符号'))}.includes('«今天下午三...和充电器。»')`);
 
     await click(`${row('没上屏的字显示在哪')} button`, '普通');
     assert.equal((await pushed()).segmentDisplay, 'panel');
@@ -271,9 +274,6 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
 
     await page.fill(field('连按两次取消整段的间隔'), '0.8'); // 显示秒，存毫秒
     assert.equal((await pushed()).doubleCancelMs, 800);
-
-    await page.fill(field('停下打字多久出候选'), '0.3');
-    assert.equal((await pushed()).candidateDelayMs, 300);
 
     await openTab('按键');
     await choose(`${row('macOS')} [role=combobox]`, '右 ⌘');

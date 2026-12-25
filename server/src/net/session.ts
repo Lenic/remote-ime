@@ -16,7 +16,7 @@ import type { Lang, SegmentResult } from '../segment/index.ts';
 import type { Config } from './config.ts';
 import type { ClientMessage, SegStartMsg, ServerMessage } from './protocol.ts';
 
-import { committedContext, Segment, SegmentClosedError } from '../segment/index.ts';
+import { committedContext, openQuotes, Segment, SegmentClosedError } from '../segment/index.ts';
 
 import { segmentOptions } from './config.ts';
 import { MAX_SEGMENTS, ProtocolError, resumeOf } from './protocol.ts';
@@ -37,6 +37,16 @@ export function lastChars(s: string, n: number): string {
   return chars.length <= n ? s : chars.slice(-n).join('');
 }
 
+/** 一个应用上次提交的那段：只在内存里。 */
+interface LastCommit {
+  text: string;
+  at: number;
+  /** 只提交了一个标点时，标点前面的上下文：不然读不到光标前文字的应用里，打完逗号就只剩一个逗号了 */
+  context: string;
+  /** 这一段前面还没闭合的左引号 */
+  quotes: string;
+}
+
 export class Session {
   private readonly deps: SessionDeps;
   private readonly now: () => number;
@@ -44,7 +54,7 @@ export class Session {
   private app = '';
   /** 浏览器里现在的网站；不是浏览器时没有 */
   private site: string | undefined;
-  private readonly lastCommits = new Map<string, { text: string; at: number }>();
+  private readonly lastCommits = new Map<string, LastCommit>();
   private lastLearn: { segId: string; receipt: LearnReceipt } | null = null;
 
   constructor(deps: SessionDeps) {
@@ -110,7 +120,7 @@ export class Session {
         const r =
           msg.op === 'pick'
             ? seg.op({ op: 'pick', index: msg.index! })
-            : seg.op({ op: msg.op } as Exclude<Parameters<Segment['op']>[0], { op: 'pick' }>, msg.unseen);
+            : seg.op({ op: msg.op } as Exclude<Parameters<Segment['op']>[0], { op: 'pick' }>);
         return this.result(msg.seq, msg.segId, r);
       }
       case 'seg.paste':
@@ -191,6 +201,7 @@ export class Session {
       {
         ...(msg.lang ? { lang: msg.lang } : {}),
         context: this.contextFor(msg, config),
+        openQuotes: this.quotesFor(msg, config),
         ...(msg.keys ? { keys: msg.keys } : {}),
         ...(msg.text ? { text: msg.text } : {}),
       },
@@ -203,11 +214,33 @@ export class Session {
   /** 段左侧的上下文：客户端读到的光标前文字；读不到时用这个应用上次提交的那段里还在光标前的部分。 */
   private contextFor(msg: SegStartMsg, config: Config): string {
     if (msg.context !== undefined) return lastChars(msg.context, config.contextChars);
-    if (!msg.lastCommit) return '';
-    const last = this.lastCommits.get(this.app);
-    if (!last || this.now() - last.at > config.lastCommitTtlMs) return '';
+    const last = msg.lastCommit ? this.lastCommit(config) : undefined;
+    if (!last) return '';
     const kept = Array.from(last.text).slice(0, msg.lastCommit).join('');
-    return lastChars(kept, config.contextChars);
+    return lastChars(last.context + kept, config.contextChars);
+  }
+
+  private lastCommit(config: Config): LastCommit | undefined {
+    const last = this.lastCommits.get(this.app);
+    return last && this.now() - last.at <= config.lastCommitTtlMs ? last : undefined;
+  }
+
+  /**
+   * 段前面同一行里还没闭合的左引号：段里的下一个引号出左边还是右边看它（需求第 7 节）。
+   * 读到的文字里有整行就照它数。只读到半行、左引号可能在更前面时，光标还紧跟在上次提交的后面就用记着的；
+   * 读不到时也用记着的。
+   */
+  private quotesFor(msg: SegStartMsg, config: Config): string {
+    const { context } = msg;
+    const last = this.lastCommit(config);
+    if (context === undefined) {
+      if (!last || !msg.lastCommit) return '';
+      return openQuotes(last.quotes + Array.from(last.text).slice(0, msg.lastCommit).join(''));
+    }
+    const whole = context.includes('\n') || Array.from(context).length < config.contextChars;
+    if (whole || !last?.text || !(context.endsWith(last.text) || last.text.endsWith(context)))
+      return openQuotes(context);
+    return openQuotes(last.quotes + last.text);
   }
 
   private checkRoom(segId: string, seq: number): void {
@@ -231,7 +264,8 @@ export class Session {
         return { type: 'seg.cancelled', seq, segId };
       case 'committed': {
         // 按这一段自己的配置学，和上屏的文字、出没出过英文候选对得上（段开着时可能刚改过设置）
-        const { autoSpace, englishCandidates } = this.segs.get(segId)!.options;
+        const seg = this.segs.get(segId)!;
+        const { autoSpace, englishCandidates } = seg.options;
         this.segs.delete(segId);
         // 段已经结束了，学习出错也要把文字回给客户端，不然打的整段就没了
         this.lastLearn = null;
@@ -240,7 +274,12 @@ export class Session {
         } catch (err) {
           console.error('[remote-ime] 学习出错，这一段照常上屏：', err instanceof Error ? err.stack : err);
         }
-        this.lastCommits.set(this.app, { text: committedContext(r.units, autoSpace), at: this.now() });
+        this.lastCommits.set(this.app, {
+          text: committedContext(r.units, autoSpace),
+          at: this.now(),
+          context: r.units.every((u) => u.kind === 'punct') ? seg.context : '',
+          quotes: seg.openQuotes,
+        });
         return { type: 'seg.committed', seq, segId, text: r.text };
       }
     }

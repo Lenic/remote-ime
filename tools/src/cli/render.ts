@@ -2,13 +2,15 @@
 //
 //   没锁定的字细下划线，锁定的字粗下划线（终端里分不出粗细，用加粗 + 下划线代替）
 //   词间画分隔符（配置 separator，默认 ˌ），光标和分隔符在同一位置时光标画在分隔符右边
-//   边打边出的候选停下打字才显示；高亮的候选反色
+//   高亮的候选反色
 //   状态颜色和 Emacs 的光标颜色一样：中文绿、英文蓝、断开红
 //   文档下面是日志（每个操作一行，查询结果也在这里），再下面是候选条和按键说明
 
 import type { SegmentState } from '../../../server/src/segment/index.ts';
 
 import type { ImeClient } from './client.ts';
+
+import { charWidth, graphemes, textWidth } from '../../../server/src/segment/width.ts';
 
 const ESC = '\x1b[';
 const RESET = `${ESC}0m`;
@@ -22,30 +24,6 @@ const style = {
   red: `${ESC}31m`,
   bold: `${ESC}1m`,
 };
-
-/** 一个字符或一整个 emoji 在终端里占几列：汉字、全角标点、emoji 占 2 列。 */
-export function charWidth(ch: string): number {
-  const c = ch.codePointAt(0)!;
-  if (c < 0x20) return 0;
-  if (/\p{Emoji_Presentation}|\p{Regional_Indicator}|\ufe0f/u.test(ch)) return 2;
-  if (
-    (c >= 0x1100 && c <= 0x115f) ||
-    (c >= 0x2e80 && c <= 0xa4cf) ||
-    (c >= 0xac00 && c <= 0xd7a3) ||
-    (c >= 0xf900 && c <= 0xfaff) ||
-    (c >= 0xfe30 && c <= 0xfe4f) ||
-    (c >= 0xff00 && c <= 0xff60) ||
-    (c >= 0xffe0 && c <= 0xffe6) ||
-    (c >= 0x20000 && c <= 0x3fffd)
-  )
-    return 2;
-  return 1;
-}
-
-export const textWidth = (s: string) => graphemes(s).reduce((n, ch) => n + charWidth(ch), 0);
-
-/** 按看见的字切开：一个 emoji 可能有几个码点（❤️、🙆‍♂️、🇨🇳），算一个。 */
-const graphemes = (s: string) => Array.from(new Intl.Segmenter().segment(s), (x) => x.segment);
 
 /** 一个格子：要显示的字符和它的样式。 */
 interface Cell {
@@ -98,7 +76,7 @@ export const HELP = [
   '中文打字母开段  ` 英文段  M-j 转光标前的字母和标点，段里切换中英  C-\\ 切换中英  C-o 切换应用  C-q 查询  C-c 退出',
   '没有段时是文档的键：←→ C-b/C-f  C-a/C-e Home/End  退格 C-d Delete  回车换行',
   '段内：M-f →/← 右/左移一字  M-b 左移一词  C-a/C-e 段首段尾  C-f/C-b ↑↓ 高亮  M-n/M-p PgDn/PgUp 翻页  C-v/C-y 粘贴剪贴板，在终端里直接粘贴也行',
-  '      停下打字才出候选，显示着时数字选，Tab 选高亮的下一个（没有高亮选第一个），C-f 马上叫出来；有高亮时空格也选（边打边出的默认没有高亮，空格照打）  段尾空格后打英文，再按空格提交  回车提交  退格/C-d 删字  M-S-d 或 Shift+Delete 删词  C-g/Esc 收起边打边出的候选、撤销锁定',
+  '      出着候选时数字选（紧接着打字按的是数字），Tab 选高亮的下一个（没有高亮选第一个）；有高亮时空格也选，没有高亮时空格就是空格  段尾空格后打英文，再按空格提交  回车提交  退格/C-d 删字  M-S-d 或 Shift+Delete 删词  C-g/Esc 收起候选，再按撤销锁定',
   '      连按两次 C-g 取消整段；断线时只有回车（按显示的上屏）和 C-g（取消）；M- 要 Option 当 Meta',
 ];
 
@@ -204,9 +182,7 @@ export function renderScreen(
     else docLines[docLines.length - 1]!.push(cell);
   });
   if (cursorAt >= all.length) cursor = { line: docLines.length - 1, cell: docLines[docLines.length - 1]!.length };
-  const bar = c.seg
-    ? candidateLines({ ...c.seg.state, candidates: c.candidates }, c.config.barOrientation === 'vertical')
-    : [];
+  const bar = c.seg ? candidateLines(c.seg.state, c.config.barOrientation === 'vertical') : [];
   // 日志区：最近几条；在输入查询时最后一行是输入框
   const nLog = logRows(rows);
   const logs = c.logs.slice(-(prompt === null ? nLog : nLog - 1)).map((l) => clip(l, width));

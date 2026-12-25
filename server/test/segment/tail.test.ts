@@ -131,8 +131,8 @@ describe('段尾边打边出', () => {
   });
 });
 
-describe('候选条还没显示时按的键（unseen）', () => {
-  test('数字就是数字，不选候选；看得见时照旧选', () => {
+describe('紧接着打字按的数字（unseen）', () => {
+  test('是数字，不选候选；隔一会儿再按的才选', () => {
     const s = seg('woxihr');
     s.key('1', true);
     assert.equal(s.state().text, '我喜欢 1');
@@ -147,46 +147,13 @@ describe('候选条还没显示时按的键（unseen）', () => {
     assert.equal(s.state().text, '1 我 2 我');
   });
 
-  test('C-g 不用先收起候选，直接撤销锁定；候选也跟着收起，打完下一个音节再出', () => {
-    const s = seg('woxihr');
-    s.key('1');
-    type(s, 'ni');
-    assert.equal(view(s), '我·[西环]·你|');
-    const st = stateOf(s.op({ op: 'undoLock' }, true));
-    assert.equal(show(st), '我·喜欢·你|');
-    assert.equal(st.candidates, null);
-    type(s, 'wo');
-    assert.ok(cands(s));
-    // 看得见时照旧先收起
-    const t = seg('woxihr');
-    t.key('1');
-    type(t, 'ni');
-    assert.equal(show(op(t, 'undoLock')), '我·[西环]·你|');
-  });
-
-  test('没有可撤的锁定时，C-g 就是不要候选了', () => {
-    const s = seg('woxihr');
-    const st = stateOf(s.op({ op: 'undoLock' }, true));
-    assert.equal(st.candidates, null);
-    assert.equal(show(st), '我·喜欢|');
-  });
-
-  test('M-n 只是叫出来，不翻页；看见了再按才翻；C-f 高亮第一个', () => {
-    const s = seg('xi');
-    assert.equal(stateOf(s.op({ op: 'pageNext' }, true)).candidates!.page, 0);
-    assert.equal(op(s, 'pageNext').candidates!.page, 1);
-    const t = seg('woxihr');
-    assert.equal(stateOf(t.op({ op: 'candNext' }, true)).candidates!.highlight, 0);
-  });
-
-  test('高亮了的、光标左移以后的候选条不用等，连着按得快也照看得见算', () => {
+  test('有高亮就是在选词，按得再快也是选', () => {
     const s = seg('woxihr');
     op(s, 'candNext');
     s.key('2', true);
     assert.equal(view(s), '我·[喜换]|');
     const t = seg('woxihr');
     op(t, 'wordLeft');
-    assert.ok(cands(t));
     t.key('1', true);
     assert.equal(view(t), '我·[喜欢]|');
   });
@@ -253,17 +220,14 @@ describe('往后猜的词', () => {
 });
 
 describe('只打了下一个音节的声母', () => {
-  test('候选条不收起，猜的词只留对得上的', () => {
-    const s = seg('xi');
-    assert.deepEqual(cands(s), ['喜欢', '西环', '西', '系', '洗']);
-    s.key('h');
-    assert.deepEqual(cands(s), ['喜欢', '西环', '西', '系', '洗']);
-    const t = seg('xi');
-    t.key('n');
-    assert.deepEqual(cands(t)!.slice(0, 2), ['西', '系']);
+  test('候选和没打这个键时一样（2026-12-25 Lenic 定）', () => {
+    for (const keys of ['xi', 'vh', 'woxihr']) {
+      const want = seg(keys).state().candidates;
+      for (const k of 'hnz') assert.deepEqual(seg(keys + k).state().candidates, want, keys + k);
+    }
   });
 
-  test('选猜的词：用掉打了一半的键，撤销时还回来', () => {
+  test('选猜的词：打了一半的键是它下一个音节的第一个键时用掉，撤销时还回来', () => {
     const s = seg('xih');
     s.key('1');
     assert.equal(view(s), '[喜欢]|');
@@ -272,9 +236,18 @@ describe('只打了下一个音节的声母', () => {
     assert.equal(s.state().text, '喜欢');
   });
 
-  test('选前面的词或字：只换前面的，打了一半的键留在后面接着打', () => {
+  test('选猜的词：打了一半的键对不上时留在后面', () => {
     const s = seg('xin');
     s.key('1');
+    assert.equal(view(s), '[喜欢]n|');
+    assert.equal(show(op(s, 'undoLock')), '喜n|');
+    s.key('i');
+    assert.equal(view(s), '喜·你|');
+  });
+
+  test('选前面的词或字：只换前面的，打了一半的键留在后面接着打', () => {
+    const s = seg('xin');
+    s.key('3');
     assert.equal(view(s), '[西]n|');
     assert.equal(cands(s), null);
     s.key('i');
@@ -364,7 +337,7 @@ test('随机打字、选、撤：选一次再撤一次总是回到原样', () =>
       const text = bar.items[k]!.text;
       s.key(String(k + 1));
       const after = s.state();
-      assert.equal(after.cursor, after.units.length);
+      assert.equal(after.units.length - after.cursor, before.units.length - before.cursor);
       const body = after.units
         .filter((u) => u.kind !== 'pending')
         .map((u) => u.text)

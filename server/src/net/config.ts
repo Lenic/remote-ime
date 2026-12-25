@@ -14,6 +14,7 @@ import { BehaviorSubject } from 'rxjs';
 
 import { DEFAULT_PER_PAGE, MAX_PER_PAGE, MIN_PER_PAGE } from '../engine/pages.ts';
 import { CONFIG_SETTING } from '../learn/store.ts';
+import { DEFAULT_PASTE_MARKS } from '../segment/paste.ts';
 import { DEFAULT_END_PUNCT } from '../segment/punct.ts';
 
 import { MAX_CONTEXT_CHARS } from './protocol.ts';
@@ -86,15 +87,10 @@ export interface Config {
   autoSpace: boolean;
   /** 在段里打英文时出候选；关掉时也不学英文词 */
   englishCandidates: boolean;
-  /** 在段尾打中文时出候选；光标左移以后的候选不归它管 */
+  /** 打中文时边打边出候选；光标左移以后的候选不归它管 */
   chineseCandidates: boolean;
   /** 中文候选里带 emoji */
   emojiCandidates: boolean;
-  /**
-   * 边打边出的候选（段尾的中文、英文）等停下打字多久才显示（毫秒，客户端计时）；0 是一直显示。
-   * 光标左移以后的候选不等
-   */
-  candidateDelayMs: number;
   /** 候选条方向 */
   barOrientation: 'horizontal' | 'vertical';
   /** 候选条的皮肤（只有 macOS 客户端用） */
@@ -120,6 +116,8 @@ export interface Config {
   separator: string;
   /** macOS：锁定的词前后加的一对符号 [左, 右]，各一个字符 */
   lockMarks: [string, string];
+  /** 粘贴进段里的内容前后加的一对符号 [左, 右]，各一个字符；只是显示，不上屏 */
+  pasteMarks: [string, string];
   /** 客户端发心跳的间隔（毫秒） */
   heartbeatMs: number;
   /** 连续几次心跳没回就判定断开 */
@@ -193,7 +191,6 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
   englishCandidates: true,
   chineseCandidates: true,
   emojiCandidates: true,
-  candidateDelayMs: 500,
   barOrientation: 'horizontal',
   barSkin: 'macos',
   barMaxWidth: 40,
@@ -205,6 +202,7 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
   perPage: DEFAULT_PER_PAGE,
   separator: 'ˌ', // U+02CC，画在两个字之间靠下的位置，比中点窄
   lockMarks: ['‹', '›'], // U+2039、U+203A，窄，平时很少有人打
+  pasteMarks: [...DEFAULT_PASTE_MARKS],
   heartbeatMs: 5000,
   heartbeatMisses: 2,
   keyTimeoutMs: 1000,
@@ -220,7 +218,6 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
 
 /** 数字配置项的范围 [最小, 最大]，都是整数。设置页的输入框也用这份（GET /api/config 一起下发）。 */
 export const CONFIG_LIMITS = {
-  candidateDelayMs: [0, 3000],
   doubleCancelMs: [100, 2000],
   contextChars: [0, MAX_CONTEXT_CHARS],
   barMaxWidth: [20, 100],
@@ -238,13 +235,13 @@ const isAppList = (v: unknown) =>
   Array.isArray(v) && v.length <= 200 && v.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 256);
 /** 一个看得见的字符：控制字符、换行画不出来，不收。 */
 const oneChar = (v: unknown) => typeof v === 'string' && Array.from(v).length === 1 && !/[\p{C}\p{Zl}\p{Zp}]/u.test(v);
+const charPair = (v: unknown) => Array.isArray(v) && v.length === 2 && v.every(oneChar);
 
 const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   autoSpace: (v) => typeof v === 'boolean',
   englishCandidates: (v) => typeof v === 'boolean',
   chineseCandidates: (v) => typeof v === 'boolean',
   emojiCandidates: (v) => typeof v === 'boolean',
-  candidateDelayMs: inLimits('candidateDelayMs'),
   barOrientation: (v) => v === 'horizontal' || v === 'vertical',
   barSkin: (v) => (BAR_SKINS as readonly unknown[]).includes(v),
   barMaxWidth: inLimits('barMaxWidth'),
@@ -256,7 +253,8 @@ const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   macosMeta: (v) => v === 'command' || v === 'option',
   perPage: inLimits('perPage'),
   separator: oneChar,
-  lockMarks: (v) => Array.isArray(v) && v.length === 2 && v.every(oneChar),
+  lockMarks: charPair,
+  pasteMarks: charPair,
   heartbeatMs: inLimits('heartbeatMs'),
   heartbeatMisses: inLimits('heartbeatMisses'),
   keyTimeoutMs: inLimits('keyTimeoutMs'),
@@ -408,6 +406,9 @@ export function checkConfig(patch: ConfigPatch): void {
   }
 }
 
+/** 去掉了的配置项：user.db 和以前的导出文件里还会有，不用报“不合法”。 */
+const RETIRED = new Set(['candidateDelayMs']); // 停下打字多久才出候选，2026-12-25 改成不等
+
 /** 局部配置叠在默认值上；键位表按操作叠（只改了一个操作的键，别的操作仍是默认）。 */
 export function mergeConfig(patch: ConfigPatch): Config {
   return {
@@ -432,6 +433,7 @@ export function segmentOptions(c: Config): SegmentOptions {
     englishCandidates: c.englishCandidates,
     chineseCandidates: c.chineseCandidates,
     emojiCandidates: c.emojiCandidates,
+    pasteMarks: c.pasteMarks,
   };
 }
 
@@ -465,6 +467,7 @@ export class ConfigStore {
         if (Object.keys(km).length) patch.keymap = km;
       }
       for (const [k, stored] of Object.entries(p)) {
+        if (RETIRED.has(k)) continue;
         let v: unknown = k === 'panelApps' && isPanelAppsChange(stored) ? applyPanelApps(stored) : stored;
         try {
           checkConfig({ [k]: v });

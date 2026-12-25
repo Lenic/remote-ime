@@ -45,10 +45,10 @@ export interface Lexicon {
    */
   pairBonus?(prev: string, word: string): number;
   /**
-   * 以这几个音节开头、比它们长的词，分数从高到低，最多 limit 条（段尾候选往后猜，docs/architecture.md 4.3）。
-   * nextKey 是下一个音节已经打出的第一个键，给了就只要对得上的。不实现就不往后猜。
+   * 以这几个音节开头、比它们长的词，分数从高到低，最多 limit 条（打字时往后猜，docs/architecture.md 4.3）。
+   * 不实现就不往后猜。
    */
-  complete?(pairs: readonly string[], limit: number, nextKey?: string): readonly Completion[];
+  complete?(pairs: readonly string[], limit: number): readonly Completion[];
 }
 
 const LN_1E8 = Math.log(1e8);
@@ -158,22 +158,18 @@ export class SysDict implements Lexicon {
     return out;
   }
 
-  complete(pairs: readonly string[], limit: number, nextKey = ''): readonly Completion[] {
-    const key = `${pairs.join('')}${nextKey}#${limit}`;
+  complete(pairs: readonly string[], limit: number): readonly Completion[] {
+    const key = `${pairs.join('')}#${limit}`;
     const hit = this.completeCache.get(key);
     if (hit) return hit;
     const best = new Map<string, Completion>();
-    const nexts = nextKey ? this.pairs.syllablesFrom(nextKey) : [''];
     for (const r of pairs.length ? (readingsOf(pairs, this.pairs) ?? []) : []) {
-      for (const next of nexts) {
-        const from = `${r} ${next}`;
-        const to = next ? `${from}!` : `${r}!`;
-        for (const w of this.prefixStmt.all(from, to, limit) as { text: string; pinyin: string; freq: number }[]) {
-          const weight = entryWeight(w.freq);
-          if ((best.get(w.text)?.weight ?? -Infinity) >= weight) continue;
-          const rest = w.pinyin.split(' ').slice(pairs.length).map(encodeSyllable);
-          if (rest.every((p) => p !== null)) best.set(w.text, { text: w.text, weight, pinyin: w.pinyin, rest });
-        }
+      const rows = this.prefixStmt.all(`${r} `, `${r}!`, limit) as { text: string; pinyin: string; freq: number }[];
+      for (const w of rows) {
+        const weight = entryWeight(w.freq);
+        if ((best.get(w.text)?.weight ?? -Infinity) >= weight) continue;
+        const rest = w.pinyin.split(' ').slice(pairs.length).map(encodeSyllable);
+        if (rest.every((p) => p !== null)) best.set(w.text, { text: w.text, weight, pinyin: w.pinyin, rest });
       }
     }
     const out = [...best.values()].sort((a, b) => b.weight - a.weight).slice(0, limit);

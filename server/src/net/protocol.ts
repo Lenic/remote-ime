@@ -68,7 +68,10 @@ export interface SegKeyMsg {
   seq: number;
   segId: string;
   key: string;
-  /** 见 SegOpMsg 的 unseen：数字照常输入，不选候选 */
+  /**
+   * 紧接着上一个打字的键按的（0.3 秒内），人来不及看清边打边出的候选：数字照常输入，不选候选（需求 5.3）。
+   * 只有客户端知道，所以随键一起发；只有数字键用得上。
+   */
   unseen?: boolean;
 }
 
@@ -79,11 +82,6 @@ export interface SegOpMsg {
   segId: string;
   op: SegmentOpName;
   index?: number;
-  /**
-   * 按下这个键的时候，边打边出的候选条在等停顿（配置 candidateDelayMs）、还没显示，或者刚冒出来、来不及看清。
-   * 只有客户端知道，所以随键一起发；不带就当看得见（旧客户端一直显示着）。
-   */
-  unseen?: boolean;
 }
 
 /**
@@ -358,9 +356,6 @@ export function parseClientMessage(raw: string): ClientMessage {
   };
   if (typeof v.type !== 'string') bad('缺少 type');
   if (seq === undefined) bad('seq 应是非负整数');
-  const checkUnseen = () => {
-    if (v.unseen !== undefined && typeof v.unseen !== 'boolean') bad('unseen 应是布尔值');
-  };
   const needSegId = () => {
     if (!segId || segId.length > 64) bad('segId 应是 1 到 64 个字符的字符串');
   };
@@ -386,14 +381,13 @@ export function parseClientMessage(raw: string): ClientMessage {
     case 'seg.key':
       needSegId();
       if (typeof v.key !== 'string' || Array.from(v.key).length !== 1) bad('key 应是一个字符');
-      checkUnseen();
+      if (v.unseen !== undefined && typeof v.unseen !== 'boolean') bad('unseen 应是布尔值');
       break;
     case 'seg.op':
       needSegId();
       if (typeof v.op !== 'string' || !SEGMENT_OPS.has(v.op as SegmentOpName))
         bad(`不认识的操作 ${JSON.stringify(v.op)}`);
       if (v.op === 'pick' && !(isNat(v.index) && v.index >= 1)) bad('pick 的 index 应是从 1 开始的整数');
-      checkUnseen();
       break;
     case 'seg.paste':
       needSegId();
@@ -412,7 +406,7 @@ export function parseClientMessage(raw: string): ClientMessage {
       ) {
         bad('units 应是单元列表');
       }
-      if (v.typingEn !== undefined && typeof v.typingEn !== 'boolean') bad('typingEn 应是布尔值');
+      if (v.picking !== undefined && typeof v.picking !== 'boolean') bad('picking 应是布尔值');
       break;
     case 'commit.undo':
       needSegId();
@@ -459,6 +453,6 @@ export function resumeOf(m: SegResumeMsg): SegmentResume {
       ...(u.lockId !== undefined ? { lockId: u.lockId } : {}),
       ...(u.edited ? { edited: true as const } : {}),
     })),
-    ...(m.typingEn ? { typingEn: true as const } : {}),
+    ...(m.picking ? { picking: true as const } : {}),
   };
 }

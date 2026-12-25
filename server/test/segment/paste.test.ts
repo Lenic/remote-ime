@@ -148,9 +148,12 @@ describe('粘贴', () => {
     assert.equal(cands(s)![0], '你');
     s.key(' ');
     assert.equal(view(s), '[你]|foo喜欢');
-    // 光标右边是这一块：没有候选，空格跳过它
+    // 光标右边是这一块：没有候选，空格就是插入空格（2026-12-25 Lenic 定），退格能删掉
     assert.equal(cands(s), null);
     s.key(' ');
+    assert.equal(view(s), '[你] |foo喜欢');
+    s.op({ op: 'deleteLeft' });
+    s.op({ op: 'right' });
     assert.equal(view(s), '[你]foo|喜欢');
   });
 
@@ -299,36 +302,44 @@ describe('重连', () => {
 });
 
 describe('显示、整理、日志', () => {
-  test('短的单行原样，没有 shown', () => {
-    assert.equal(shownPaste('https://example.com/a'), undefined);
-    assert.equal(shownPaste('好'.repeat(30)), undefined);
-    const s = seg('ni');
-    s.paste('foo');
-    assert.equal('shown' in s.state().units[1]!, false);
-  });
-
-  test('太长的画开头、总字数、结尾，上屏的仍是全文', () => {
+  test('开头和结尾各 5 个汉字宽，中间三个点，前后加符号；上屏的仍是全文', () => {
     const long = `${'开'.repeat(20)}${'中'.repeat(100)}${'尾'.repeat(20)}`;
-    assert.equal(shownPaste(long), `${'开'.repeat(12)}…（共 140 字）…${'尾'.repeat(12)}`);
+    assert.equal(shownPaste(long), '[开开开开开...尾尾尾尾尾]');
+    assert.equal(shownPaste('const total = items.length;'), '[const tota...ms.length;]');
+    // 中英文混着：按宽度算，放不下半个汉字就少一列
+    assert.equal(shownPaste('a今天下午三点在二楼的会议室碰头b'), '[a今天下午...议室碰头b]');
     const s = seg('ni');
     s.paste(long);
     assert.equal(s.state().units[1]!.shown, shownPaste(long));
     assert.equal(committed(s.op({ op: 'commit' })), `你${long}`);
   });
 
-  test('有换行的不管多短都写总字数，换行画成 ⏎，段里永远是一行', () => {
-    assert.equal(shownPaste('a\nb'), 'a⏎b（共 3 字）');
-    assert.equal(shownPaste('ls -la\n'), 'ls -la⏎（共 7 字）');
-    assert.equal(shownPaste('a\tb'), 'a b（共 3 字）');
-    assert.equal(
-      shownPaste(`function a() {\n${'  x();\n'.repeat(20)}  return 1;\n}`),
-      'function a()…（共 168 字）… return 1;⏎}',
-    );
-    assert.ok(!/[\n\t]/.test(shownPaste('\n\t'.repeat(100))!));
+  test('缩了不会更短时整个画出来', () => {
+    assert.equal(shownPaste('foo'), '[foo]');
+    assert.equal(shownPaste('x'.repeat(23)), `[${'x'.repeat(23)}]`);
+    assert.equal(shownPaste('x'.repeat(24)), `[${'x'.repeat(10)}...${'x'.repeat(10)}]`);
+    assert.equal(shownPaste('好'.repeat(11)), `[${'好'.repeat(11)}]`);
+    assert.equal(shownPaste('好'.repeat(12)), '[好好好好好...好好好好好]');
+  });
+
+  test('前后的符号可以换，只管显示', () => {
+    const { seg: s } = make({}, { pasteMarks: ['«', '»'] });
+    type(s, 'ni');
+    s.paste('foo');
+    const st = s.state();
+    assert.equal(st.units[1]!.shown, '«foo»');
+    assert.equal(st.text, '你 foo');
+  });
+
+  test('换行画成 ⏎，段里永远是一行', () => {
+    assert.equal(shownPaste('a\nb'), '[a⏎b]');
+    assert.equal(shownPaste('a\tb'), '[a b]');
+    assert.equal(shownPaste(`function a() {\n${'  x();\n'.repeat(20)}  return 1;\n}`), '[function a...eturn 1;⏎}]');
+    assert.ok(!/[\n\t]/.test(shownPaste('\n\t'.repeat(100))));
   });
 
   test('emoji 不会从中间切开', () => {
-    assert.equal(shownPaste('😀'.repeat(31)), `${'😀'.repeat(12)}…（共 31 字）…${'😀'.repeat(12)}`);
+    assert.equal(shownPaste('🙆‍♂️'.repeat(31)), `[${'🙆‍♂️'.repeat(5)}...${'🙆‍♂️'.repeat(5)}]`);
   });
 
   test('换行统一，去掉控制字符，别的原样', () => {

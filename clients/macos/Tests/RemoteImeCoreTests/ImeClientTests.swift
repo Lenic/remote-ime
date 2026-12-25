@@ -101,8 +101,8 @@ final class ImeClientTests: XCTestCase {
         XCTAssertFalse(press("n"), "英文状态下字母给应用")
     }
 
-    /// 中文状态下没有段时按标点：开一段，标点作为第一个键发给服务端换成全角（真机上原来直接出半角）。
-    func testPunctuationStartsASegment() {
+    /// 中文状态下没有段时按标点：标点作为第一个键发给服务端，换成全角马上上屏，不留在段里（2026-12-25 Lenic 定）。
+    func testPunctuationAloneIsCommittedAtOnce() {
         connect()
         let comma = KeyInput(keyCode: 43, characters: ",", mods: [])
         XCTAssertTrue(client.handle(comma, owner: owner), "逗号截下")
@@ -111,20 +111,27 @@ final class ImeClientTests: XCTestCase {
         t.reply(stateMsg(t.lastSeq, "s1", []))
         XCTAssertEqual(t.last["type"] as? String, "seg.key")
         XCTAssertEqual(t.last["key"] as? String, ",")
-        t.reply(stateMsg(t.lastSeq, "s1", [["kind": "punct", "text": "，"]]))
-        XCTAssertEqual(owner.marked, "，", "逗号留在段里")
-        XCTAssertTrue(press("n"), "接着打字在同一段里")
+        // 标点还没上屏就接着打了两个字母：一个都不丢，进新的一段
+        XCTAssertTrue(press("n"))
+        XCTAssertTrue(press("i"))
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s1", "text": "，"])
+        XCTAssertTrue(owner.doc.hasSuffix("，"), "逗号上屏了")
+        XCTAssertEqual(t.last["type"] as? String, "seg.start")
+        XCTAssertEqual(t.last["keys"] as? String, "n")
+        t.reply(stateMsg(t.lastSeq, "s2", [["kind": "pending", "text": "n"]]))
         XCTAssertEqual(t.last["type"] as? String, "seg.key")
-        t.reply(stateMsg(t.lastSeq, "s1", [["kind": "punct", "text": "，"], ["kind": "pending", "text": "n"]]))
+        XCTAssertEqual(t.last["key"] as? String, "i")
+        t.reply(stateMsg(t.lastSeq, "s2", [["kind": "hanzi", "text": "你", "keys": "ni"]]))
         press("RET")
-        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s1", "text": "，n"])
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s2", "text": "你"])
+        XCTAssertTrue(owner.doc.hasSuffix("，你"))
 
-        // Shift 打出的结束标点：服务端当场连段一起上屏
+        // Shift 打出的标点也一样
         let bang = KeyInput(keyCode: 18, characters: "!", mods: [.shift])
         XCTAssertTrue(client.handle(bang, owner: owner))
-        t.reply(stateMsg(t.lastSeq, "s2", []))
+        t.reply(stateMsg(t.lastSeq, "s3", []))
         XCTAssertEqual(t.last["key"] as? String, "!")
-        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s2", "text": "！"])
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s3", "text": "！"])
         XCTAssertTrue(owner.doc.hasSuffix("！"))
         XCTAssertFalse(client.hasSegment)
 
@@ -133,8 +140,8 @@ final class ImeClientTests: XCTestCase {
         XCTAssertFalse(client.handle(KeyInput(keyCode: 47, characters: ".", mods: []), owner: owner))
         owner.context = "好"
         XCTAssertTrue(client.handle(KeyInput(keyCode: 47, characters: ".", mods: []), owner: owner))
-        t.reply(stateMsg(t.lastSeq, "s3", []))
-        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s3", "text": "。"])
+        t.reply(stateMsg(t.lastSeq, "s4", []))
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s4", "text": "。"])
 
         // 中文状态下也是半角的符号：没有段时直接给应用，不开段（行首的 - 清单、# 标题）
         let n = t.sent.count
@@ -147,12 +154,12 @@ final class ImeClientTests: XCTestCase {
         XCTAssertEqual(t.sent.count, n)
         // 有段时照样截下，交给服务端
         XCTAssertTrue(press("n"))
-        t.reply(stateMsg(t.lastSeq, "s4", [["kind": "pending", "text": "n"]]))
+        t.reply(stateMsg(t.lastSeq, "s5", [["kind": "pending", "text": "n"]]))
         XCTAssertTrue(client.handle(KeyInput(keyCode: 27, characters: "-", mods: []), owner: owner))
         XCTAssertEqual(t.last["key"] as? String, "-")
-        t.reply(stateMsg(t.lastSeq, "s4", [["kind": "pending", "text": "n"], ["kind": "en", "text": "-"]]))
+        t.reply(stateMsg(t.lastSeq, "s5", [["kind": "pending", "text": "n"], ["kind": "en", "text": "-"]]))
         press("RET")
-        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s4", "text": "n-"])
+        t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": "s5", "text": "n-"])
 
         // 反斜杠不是标点；英文状态下标点都给应用
         XCTAssertFalse(client.handle(KeyInput(keyCode: 42, characters: "\\", mods: []), owner: owner))
@@ -334,7 +341,7 @@ final class ImeClientTests: XCTestCase {
         press("n"); t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
         press("i"); t.reply(stateMsg(t.lastSeq, "s1", [hz("你", "ni")]))
         // 回车还在路上就接着打：h 开新的一段，数字原样补给应用
-        // （中文状态下标点会开段，见 testPunctuationStartsASegment，所以这里用数字）
+        // （中文状态下标点会开段，见 testPunctuationAloneIsCommittedAtOnce，所以这里用数字）
         press("RET")
         XCTAssertTrue(press("1"))
         XCTAssertTrue(press("h"))

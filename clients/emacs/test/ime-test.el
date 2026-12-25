@@ -65,16 +65,14 @@
            ime--seg nil ime--pending nil ime--queue nil ime--resuming nil ime--lang 'zh
            ime--seq 0 ime--last-undo-lock nil ime--session-password nil ime--reconnect-attempt 0
            ime--undo-watch nil ime--zh-here nil
-           ime--bar-due nil ime--bar-called nil ime--bar-shown-at nil ime--shown-candidates nil)
-     (ime--cancel-bar-timer)
+           ime--last-key nil ime--shown-candidates nil)
      (ime--rebuild-seg-map)
      (unwind-protect
          (with-temp-buffer
            (ime-mode 1)
            ,@body)
        (ime--cancel-reconnect)
-       (ime--cancel-bar-timer)
-       (ime--drop-conn)
+         (ime--drop-conn)
        (setq ime--want-connection nil ime--seg nil ime--link 'offline))))
 
 (defun ime-test--login ()
@@ -93,7 +91,7 @@
                                 (lang . ,(or (alist-get 'lang fields) "zh"))
                                 (candidates . ,(or (alist-get 'candidates fields) :null))
                                 ,@(when (alist-get 'leader fields) `((leader . ,(alist-get 'leader fields))))
-                                ,@(when (alist-get 'typingEn fields) '((typingEn . t)))
+                                ,@(when (alist-get 'picking fields) '((picking . t)))
                                 (text . ,(or (alist-get 'text fields) "")))))))
 
 (defun ime-test--hz (text keys &rest more)
@@ -471,7 +469,7 @@
     (ime-test--type ?v)
     (ime-test--state `(units . [,(ime-test--hz "张" "vh" '(lockId . 1) '(lockStart . t) '(edited . t))
                                 ,(ime-test--hz "三" "sj")])
-                     '(cursor . 1) '(text . "张三") '(typingEn . t))
+                     '(cursor . 1) '(text . "张三") '(picking . t))
     (funcall (plist-get ime-test--conn :on-close) ime-test--conn)
     (should (timerp ime--reconnect-timer))
     ;; 重连
@@ -484,7 +482,7 @@
       (should (equal (alist-get 'segId r) (plist-get ime--seg :id)))
       (should (equal (alist-get 'cursor r) 1))
       (should (equal (alist-get 'context r) "上文"))
-      (should (eq (alist-get 'typingEn r) t))
+      (should (eq (alist-get 'picking r) t))
       (let ((u0 (car (alist-get 'units r))))
         (should (equal (alist-get 'keys u0) "vh"))
         (should (equal (alist-get 'lockId u0) 1))
@@ -592,6 +590,31 @@
                     (cursor . 2)))
                  "no | de ， wo")))
 
+(ert-deftest ime-test-code-string-window ()
+  "整个方括号最多 20 列，长了只留光标附近的，藏起来的那一边画 …。"
+  (cl-flet ((code (cursor &rest units) (ime--code-string `((units . ,units) (cursor . ,cursor))))
+            (en (text) (mapcar (lambda (ch) `((kind . "en") (text . ,(string ch)))) text)))
+    (let ((ten (cl-loop for i below 10 collect (ime-test--hz "我" (format "%c%c" (+ ?a i) (+ ?a i))))))
+      ;; 正好放得下就不藏
+      (should (equal (apply #'code 5 (seq-take ten 5)) "aa bb cc dd ee |"))
+      (should (equal (apply #'code 6 (seq-take ten 6)) "… bb cc dd ee ff |"))
+      (should (equal (apply #'code 10 ten) "… ff gg hh ii jj |"))
+      (should (equal (apply #'code 5 ten) "… dd ee | ff gg …"))
+      (should (equal (apply #'code 0 ten) "| aa bb cc dd ee …")))
+    ;; 很长的英文只画靠光标的一截
+    (should (equal (apply #'code 30 (en "abcdefghijklmnopqrstuvwxyzabcd")) "…pqrstuvwxyzabcd |"))
+    (should (equal (apply #'code 0 (en "abcdefghijklmnopqrstuvwxyz")) "| abcdefghijklmno…"))
+    (should (equal (apply #'code 20 (en "abcdefghijklmnopqrstuvwxyzabcdefghijklmn")) "…opqrst | uvwxyza…"))
+    (should (equal (apply #'code 13 (en "abcdefghijklmnopqrstuvwxyz")) "abcdefghijklm | n…"))
+    ;; 粘贴的内容只写占位，和内容多长没有关系
+    (should (equal (code 1 '((kind . "paste") (text . "很长的一段内容很长的一段内容") (shown . "[很长的一段...的一段内容]")))
+                   "[...] |"))
+    ;; 不管怎么排都不超过
+    (dotimes (n 40)
+      (let ((units (append (cl-loop for i below n collect (ime-test--hz "我" "wo")) (en "hello world foo") (en "x"))))
+        (dotimes (c (1+ (length units)))
+          (should (<= (string-width (format "[%s]" (apply #'code c units))) 20)))))))
+
 (ert-deftest ime-test-candidates-string ()
   (let ((ime--config ime-test--config))
     (let ((s (ime--candidates-string `((units . (,(ime-test--hz "我" "wo") ,(ime-test--hz "喜" "xi") ,(ime-test--hz "欢" "hr")))
@@ -643,78 +666,53 @@
     (ime-test--state-with-bar 3 nil)
     (should (equal (current-message) "别人的消息")))))
 
-;; 边打边出的候选停下打字才显示（需求第 6 节“停下来才显示”）
+;; 边打边出的候选马上显示；紧接着上一个键按的数字还是数字（需求 5.3、第 6 节）
 
 (defconst ime-test--tail-bar
   '((items . [((text . "西环") (kind . "word")) ((text . "换") (kind . "char"))])
     (page . 0) (pages . 1) (highlight . -1)))
 
-(defmacro ime-test--with-pause (&rest body)
-  "停顿 0.5 秒的配置下，打出“我喜欢”、服务端给了段尾的候选以后，跑 BODY。"
+(defmacro ime-test--with-typed (&rest body)
+  "打出“我喜欢”、服务端给了边打边出的候选以后，跑 BODY。"
   (declare (indent 0))
   `(ime-test--with-echo
-     (let ((ime-test--config (cons '(candidateDelayMs . 500) ime-test--config)))
-       (ime-test--with
-         (ime-test--login)
-         (ime-test--type ?w)
-         (ime-test--state-with-bar 3 ime-test--tail-bar)
-         ,@body))))
+     (ime-test--with
+       (ime-test--login)
+       (ime-test--type ?w)
+       (ime-test--state-with-bar 3 ime-test--tail-bar)
+       ,@body)))
 
 (defun ime-test--unseen () (alist-get 'unseen (ime-test--last)))
 
-(ert-deftest ime-test-tail-candidates-wait-for-pause ()
-  (ime-test--with-pause
-    (should-not ime--shown-candidates)
-    (should (timerp ime--bar-timer))
-    (ime--bar-pause-over)
+(ert-deftest ime-test-typed-candidates-show-at-once ()
+  (ime-test--with-typed
     (should (string-search "1.西环 2.换" ime--shown-candidates))
-    ;; 接着打：不等服务端回就收起，重新计时
-    (ime-test--key "n")
-    (should-not (current-message))
-    (should (timerp ime--bar-timer))
-    (ime-test--state-with-bar 3 ime-test--tail-bar)
-    (should-not ime--shown-candidates)))
+    ;; Tab 不用等
+    (ime-test--key "TAB")
+    (should (equal (alist-get 'op (ime-test--last)) "pickNext"))
+    (should-not (ime-test--unseen))))
 
-(ert-deftest ime-test-digit-before-candidates-seen ()
-  (ime-test--with-pause
-    ;; 没显示
+(ert-deftest ime-test-fast-digit-is-typed ()
+  (ime-test--with-typed
+    ;; 紧接着段的第一个键
+    (setq ime-test--time (+ ime-test--time 0.1))
     (ime-test--key "1")
     (should (equal (alist-get 'key (ime-test--last)) "1"))
     (should (ime-test--unseen))
     (ime-test--state-with-bar 3 ime-test--tail-bar)
-    ;; 刚冒出来
-    (ime--bar-pause-over)
-    (setq ime-test--time (+ ime-test--time 0.1))
-    (ime-test--key "1")
+    ;; 从上一个键算起，数字自己也算
+    (setq ime-test--time (+ ime-test--time 0.25))
+    (ime-test--key "2")
     (should (ime-test--unseen))
     (ime-test--state-with-bar 3 ime-test--tail-bar)
-    ;; 看清楚了
-    (ime--bar-pause-over)
-    (setq ime-test--time (+ ime-test--time 0.3))
+    ;; 停了一下才按的是选
+    (setq ime-test--time (+ ime-test--time 0.35))
     (ime-test--key "1")
-    (should-not (ime-test--unseen))))
-
-;; Tab 没看见候选时不起作用：正等着的接着等，刚冒出来的不收
-(ert-deftest ime-test-tab-before-candidates-seen ()
-  (ime-test--with-pause
-    (let ((timer ime--bar-timer))
-      (ime-test--key "TAB")
-      (should (equal (alist-get 'op (ime-test--last)) "pickNext"))
-      (should (ime-test--unseen))
-      (should (eq ime--bar-timer timer)))
-    (ime-test--state-with-bar 3 ime-test--tail-bar)
-    (ime--bar-pause-over)
-    (setq ime-test--time (+ ime-test--time 0.1))
-    (ime-test--key "TAB")
-    (should (ime-test--unseen))
-    (ime-test--state-with-bar 3 ime-test--tail-bar)
-    (should (string-search "1.西环 2.换" ime--shown-candidates))
-    ;; 看清楚了：和数字一样，选了就收起
-    (setq ime-test--time (+ ime-test--time 0.3))
-    (ime-test--key "TAB")
-    (should (equal (alist-get 'op (ime-test--last)) "pickNext"))
     (should-not (ime-test--unseen))
-    (should-not ime--shown-candidates)))
+    (ime-test--state-with-bar 3 ime-test--tail-bar)
+    ;; 别的键不带
+    (ime-test--key "n")
+    (should-not (ime-test--unseen))))
 
 (ert-deftest ime-test-old-server-keeps-tab-blocked ()
   "旧服务端的键位表里没有 pickNext：Tab 照旧不起作用。"
@@ -730,34 +728,18 @@
         (ime-test--key "<tab>")
         (should (= (length ime-test--sent) n))))))
 
-(ert-deftest ime-test-browse-keys-call-candidates-out ()
-  (ime-test--with-pause
-    (ime-test--key "M-n")
-    (should (ime-test--unseen))
-    (ime-test--state-with-bar 3 ime-test--tail-bar)
-    (should (string-search "1.西环 2.换" ime--shown-candidates))
-    ;; 自己叫出来的，马上按数字就是选
-    (ime-test--key "2")
-    (should-not (ime-test--unseen))
-    (ime-test--state-with-bar 3 nil)
-    ;; 光标左移后的不等
-    (ime-test--key "M-b")
-    (ime-test--state-with-bar 1 ime-test--bar)
-    (should (string-search "2.西环" ime--shown-candidates))
-    (ime-test--key "1")
-    (should-not (ime-test--unseen))))
-
-(ert-deftest ime-test-c-g-before-candidates-seen-counts ()
-  (ime-test--with-pause
-    ;; 候选没显示：C-g 直接撤销锁定，连按两次取消整段，英文候选（dismiss）也一样
-    (ime-test--key "n")
-    (ime-test--state-with-bar 3 (append ime-test--tail-bar '((dismiss . t))))
-    (ime-test--key "C-g")
-    (should (equal (alist-get 'op (ime-test--last)) "undoLock"))
-    (should (ime-test--unseen))
-    (ime-test--state-with-bar 3 nil)
-    (ime-test--key "C-g")
-    (should (equal (alist-get 'op (ime-test--last)) "cancel"))))
+(ert-deftest ime-test-digit-after-browsing-picks ()
+  "翻看候选的键后面，马上按数字也是选。"
+  (ime-test--with-typed
+    (dolist (key '("M-n" "C-f"))
+      (ime-test--key "n")
+      (ime-test--state-with-bar 3 ime-test--tail-bar)
+      (ime-test--key key)
+      (ime-test--state-with-bar 3 ime-test--tail-bar)
+      (ime-test--key "2")
+      (should (equal (alist-get 'key (ime-test--last)) "2"))
+      (should-not (ime-test--unseen))
+      (ime-test--state-with-bar 3 ime-test--tail-bar))))
 
 (ert-deftest ime-test-commit-clears-candidates ()
   (ime-test--with-echo
@@ -1895,10 +1877,10 @@
   (ime-test--with-kill (list "第一行\n最后")
     (ime-test--key "C-y")
     (ime-test--state `(units . [,(ime-test--hz "我" "wo")
-                                ((kind . "paste") (text . "第一行\n最后") (shown . "第一行⏎最后（共 6 字）"))])
+                                ((kind . "paste") (text . "第一行\n最后") (shown . "[第一行⏎最后]"))])
                      '(cursor . 1) '(text . "我第一行\n最后"))
-    (should (equal (substring-no-properties (overlay-get ime--overlay 'before-string)) "我第一行⏎最后（共 6 字）"))
-    (should (equal (ime--code-string (plist-get ime--seg :state)) "wo | 第一行⏎最后（共 6 字）"))
+    (should (equal (substring-no-properties (overlay-get ime--overlay 'before-string)) "我[第一行⏎最后]"))
+    (should (equal (ime--code-string (plist-get ime--seg :state)) "wo | [...]"))
     (ime--resume)
     (should (equal (elt (alist-get 'units (ime-test--last)) 1) '((kind . "paste") (text . "第一行\n最后"))))
     (ime--go-offline nil)

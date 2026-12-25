@@ -92,9 +92,9 @@ describe('协议消息', () => {
       /units/,
     );
     rejects(
-      { type: 'seg.resume', seq: 1, segId: 'a', lang: 'zh', cursor: 0, units: [], typingEn: 1 },
+      { type: 'seg.resume', seq: 1, segId: 'a', lang: 'zh', cursor: 0, units: [], picking: 1 },
       'bad_message',
-      /typingEn/,
+      /picking/,
     );
     rejects({ type: 'hello', seq: 1, version: 2, client: {}, password: 'x' }, 'bad_message', /client/);
     rejects({ type: 'commit.undo', seq: 1, segId: 'a' }, 'bad_message', /deleted/);
@@ -107,7 +107,6 @@ describe('协议消息', () => {
     rejects({ type: 'query', seq: 1, what: 'word', arg: 3 }, 'bad_message', /arg/);
     assert.equal(parse({ type: 'query', seq: 1, what: 'word', arg: 'nihk' }).type, 'query');
     rejects({ type: 'seg.key', seq: 1, segId: 'a', key: '1', unseen: 1 }, 'bad_message', /unseen/);
-    rejects({ type: 'seg.op', seq: 1, segId: 'a', op: 'undoLock', unseen: 'x' }, 'bad_message', /unseen/);
     assert.equal(parse({ type: 'seg.paste', seq: 1, segId: 'a', text: '一\n二' }).type, 'seg.paste');
     rejects({ type: 'seg.paste', seq: 1, segId: 'a' }, 'bad_message', /text/);
     rejects({ type: 'seg.paste', seq: 1, text: 'x' }, 'bad_message', /segId/);
@@ -123,7 +122,7 @@ describe('协议消息', () => {
       lang: 'zh',
       cursor: 1,
       context: '前',
-      typingEn: true,
+      picking: true,
       units: [
         { kind: 'hanzi', text: '我', keys: 'wo', lockId: 1, lockStart: true, sep: true, edited: true, junk: 1 },
         { kind: 'pending', text: 'x' },
@@ -137,7 +136,7 @@ describe('协议消息', () => {
         { kind: 'hanzi', text: '我', keys: 'wo', lockId: 1, edited: true },
         { kind: 'pending', text: 'x' },
       ],
-      typingEn: true,
+      picking: true,
     });
   });
 });
@@ -216,12 +215,12 @@ describe('配置', () => {
     assert.equal(c.englishKey, '`');
     assert.deepEqual(c.endPunct, ['。', '？', '！', '……']);
     assert.equal(c.doubleCancelMs, 500);
-    assert.equal(c.candidateDelayMs, 500);
     assert.equal(c.contextChars, 50);
     assert.equal(c.macosMeta, 'command');
     assert.equal(c.perPage, 5);
     assert.equal(c.separator, 'ˌ');
     assert.deepEqual(c.lockMarks, ['‹', '›']);
+    assert.deepEqual(c.pasteMarks, ['[', ']']);
     assert.equal(c.heartbeatMs, 5000);
     assert.equal(c.heartbeatMisses, 2);
     assert.equal(c.keyTimeoutMs, 1000);
@@ -290,8 +289,10 @@ describe('配置', () => {
     assert.throws(() => checkConfig({ keymap: { fly: ['x'] } as never }), /keymap/);
     assert.throws(() => checkConfig({ separator: '··' }), /separator/);
     checkConfig({ lockMarks: ['[', ']'] });
-    for (const bad of [['‹'], ['‹', ''], ['<<', '>>'], '‹›'])
+    for (const bad of [['‹'], ['‹', ''], ['<<', '>>'], '‹›']) {
       assert.throws(() => checkConfig({ lockMarks: bad as never }), /lockMarks/);
+      assert.throws(() => checkConfig({ pasteMarks: bad as never }), /pasteMarks/);
+    }
     assert.throws(() => checkConfig({ panelApps: ['ok', ''] }), /panelApps/);
     assert.throws(() => checkConfig({ notTerminals: 'ok' as never }), /notTerminals/);
     assert.throws(() => checkConfig({ segmentDisplay: 'float' as never }), /segmentDisplay/);
@@ -303,6 +304,19 @@ describe('配置', () => {
     assert.equal(store.setting('config'), undefined);
     assert.equal(seen.length, 5);
     sub.unsubscribe();
+    store.close();
+  });
+
+  test('去掉了的配置项：以前存着的不报错、不算没用上，下次保存时丢掉', () => {
+    const store = new UserStore(':memory:');
+    store.setSetting('config', JSON.stringify({ perPage: 7, candidateDelayMs: 300 }));
+    const cs = new ConfigStore(store);
+    assert.deepEqual(cs.reload(), []);
+    assert.equal(cs.get().perPage, 7);
+    assert.ok(!('candidateDelayMs' in cs.get()));
+    assert.throws(() => cs.set({ candidateDelayMs: 0 } as never), /不认识的配置项/);
+    cs.set({ perPage: 8 });
+    assert.deepEqual(JSON.parse(store.setting('config')!), { perPage: 8 });
     store.close();
   });
 

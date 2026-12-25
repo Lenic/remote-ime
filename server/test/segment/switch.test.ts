@@ -96,8 +96,9 @@ describe('5.2 M-b 按词左移', () => {
     assert.equal(view(f), '我|5%你');
     // 段首的标点左边没有词了：到段首
     const d = make().seg;
-    type(d, '"wo');
-    d.op({ op: 'left' });
+    type(d, 'wo');
+    d.op({ op: 'start' });
+    type(d, '"');
     d.op({ op: 'wordLeft' });
     assert.equal(view(d), '|“我');
   });
@@ -295,11 +296,10 @@ describe('第 8 节 段里切换中英时转换字母', () => {
     toggle(seg);
     type(seg, 'react)');
     assert.equal(toggle(seg).text, '我（react）');
-    const q = make().seg;
-    type(q, '"');
+    const q = make({ context: '他说“' }).seg;
     toggle(q);
     type(q, 'ok"');
-    assert.equal(toggle(q).text, '“ok”');
+    assert.equal(toggle(q).text, 'ok”');
   });
 
   test('打错的一组原样留着，其余照转，不会错开；最后单独一个键是没打完的键', () => {

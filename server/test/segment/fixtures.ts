@@ -141,9 +141,9 @@ export class HidingLexicon implements Lexicon {
       .filter((e) => !this.hidden.has(e.text))
       .slice(0, limit);
   }
-  complete(pairs: readonly string[], limit: number, nextKey?: string): readonly Completion[] {
+  complete(pairs: readonly string[], limit: number): readonly Completion[] {
     return dict
-      .complete(pairs, limit + this.hidden.size, nextKey)
+      .complete(pairs, limit + this.hidden.size)
       .filter((e) => !this.hidden.has(e.text))
       .slice(0, limit);
   }

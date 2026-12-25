@@ -8,7 +8,7 @@ import { after, describe, test } from 'node:test';
 
 import { startServer } from '../../../server/src/net/index.ts';
 import { openTestCore, PASSWORD, until } from '../../../server/test/net/fixtures.ts';
-import { BAR_GRACE_MS, ImeClient } from '../../src/cli/client.ts';
+import { FAST_DIGIT_MS, ImeClient } from '../../src/cli/client.ts';
 import { segmentText } from '../../src/cli/render.ts';
 
 const tc = openTestCore();
@@ -53,10 +53,10 @@ async function press(c: ImeClient, ...names: string[]): Promise<void> {
   await until(() => c.idle);
 }
 
-/** 停下来，等边打边出的候选条显示出来、看清楚。 */
+/** 停一下再按数字：是看着候选按的，不是接着打字。 */
 async function pause(c: ImeClient): Promise<void> {
-  await until(() => c.candidates !== null);
-  await new Promise((r) => setTimeout(r, BAR_GRACE_MS + 20));
+  assert.ok(c.candidates);
+  await new Promise((r) => setTimeout(r, FAST_DIGIT_MS + 20));
 }
 
 const keys = (s: string) => Array.from(s);
@@ -129,57 +129,68 @@ describe('命令行模拟客户端', () => {
     }
   });
 
-  test('边打边出的候选停下来才显示：接着打就收起，没显示时数字就是数字，刚冒出来的一瞬间也是', async () => {
+  test('候选马上就有；紧接着打字按的数字是数字，停一下再按才选', async () => {
     const c = await connected();
     try {
       const sent = spy(c);
       await press(c, ...keys('ni'));
-      assert.ok(c.seg!.state.candidates, '服务端已经给了候选');
-      assert.equal(c.candidates, null);
+      assert.ok(c.candidates, '不用等');
       await press(c, '1');
-      assert.equal(view(c), '你1|');
       assert.equal(sent.at(-1)!.unseen, true);
+      assert.equal(view(c), '你1|');
       await press(c, ...keys('xi'));
-      const t0 = performance.now();
-      await until(() => c.candidates !== null);
-      assert.ok(performance.now() - t0 > 300, '停够了才显示');
-      await press(c, '2'); // 刚冒出来，来不及看
-      assert.equal(view(c), '你1喜2|');
-      await press(c, ...keys('xi'));
-      await pause(c);
-      await press(c, 'n');
-      assert.equal(c.candidates, null, '接着打就收起');
-      await press(c, 'i');
       await pause(c);
       const top = c.candidates!.items[0]!.text;
       await press(c, '1');
       assert.equal(sent.at(-1)!.unseen, undefined);
-      assert.ok(view(c)!.includes(`[${Array.from(top)[0]}]`), '看清楚了再按就是选');
+      assert.ok(view(c)!.includes(`[${Array.from(top)[0]}]`));
     } finally {
       c.stop();
     }
   });
 
-  test('C-f、M-n 马上叫出候选条；光标左移后不用等；没显示时 C-g 直接撤销锁定', async () => {
+  test('翻看候选的键后面紧接着按数字也是选；光标左移后有高亮，按得快也是选；C-g 先收起候选', async () => {
     const c = await connected();
     try {
-      await press(c, ...keys('ni'), 'M-n');
-      assert.equal(c.candidates!.highlight, -1);
-      assert.equal(c.candidates!.page, 0);
-      await press(c, 'x', 'i');
-      assert.equal(c.candidates, null);
-      // 连着按，不等回复：C-f 叫出来的，后面的空格选它
-      c.key('C-f');
-      c.key('SPC');
+      const sent = spy(c);
+      c.key('n');
+      c.key('i');
+      c.key('M-n');
+      c.key('1');
       await until(() => c.idle);
-      assert.ok(c.seg!.state.units.some((u) => u.lockId !== undefined));
-      await press(c, ...keys('xi'));
-      assert.ok(c.seg!.state.candidates);
+      assert.equal(sent.at(-1)!.unseen, undefined);
+      await press(c, ...keys('xihr'), 'M-b', '1');
+      assert.ok(c.seg!.state.units.at(-1)!.lockId !== undefined);
+      await press(c, ...keys('xi'), 'C-g');
       assert.equal(c.candidates, null);
+      assert.ok(
+        c.seg!.state.units.some((u) => u.lockId !== undefined),
+        '第一下只收起候选',
+      );
+      await new Promise((r) => setTimeout(r, c.config.doubleCancelMs + 20));
+      const locked = c.seg!.state.units.filter((u) => u.lockId !== undefined).length;
       await press(c, 'C-g');
-      assert.ok(!c.seg!.state.units.some((u) => u.lockId !== undefined), '不用先收起候选');
-      await press(c, 'M-b');
+      assert.ok(c.seg!.state.units.filter((u) => u.lockId !== undefined).length < locked);
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('段中间打字：空格就是空格，不会选到右边的字；断线重连后还是在打字', async () => {
+    const c = await connected();
+    try {
+      await press(c, ...keys('nihk'), 'C-a');
       assert.equal(c.candidates!.highlight, 0);
+      await press(c, ...keys('xi'));
+      assert.equal(c.candidates!.highlight, -1);
+      (c as unknown as { ws: WebSocket }).ws.close();
+      await until(() => c.link === 'offline');
+      await until(() => c.link === 'online' && c.idle);
+      assert.equal(c.candidates, null);
+      await press(c, 'SPC');
+      assert.equal(view(c), '喜 |你好');
+      await press(c, 'C-g', 'C-g');
+      assert.equal(c.seg, null);
     } finally {
       c.stop();
     }
@@ -192,9 +203,9 @@ describe('命令行模拟客户端', () => {
       const sent = spy(c);
       await press(c, 'n', 'i', 'C-v');
       assert.equal(sent.at(-1)!.type, 'seg.paste');
-      assert.equal(view(c), '你hunter2。⏎secret（共 15 字）|');
+      assert.equal(view(c), '你[hunter2。⏎secret]|');
       await press(c, 'M-b', 'C-d', 'C-y');
-      assert.equal(view(c), '你hunter2。⏎secret（共 15 字）|');
+      assert.equal(view(c), '你[hunter2。⏎secret]|');
       c.paste('direct');
       await until(() => c.idle);
       c.query('seg');
@@ -249,45 +260,16 @@ describe('命令行模拟客户端', () => {
     }
   });
 
-  test('Tab 选高亮的下一个：没有高亮选第一个，左移后选第二个；没显示时不起作用，也不重新等停顿', async () => {
+  test('Tab 选高亮的下一个：没有高亮选第一个，左移后选第二个', async () => {
     const c = await connected();
     try {
-      const sent = spy(c);
-      await press(c, ...keys('ni'));
-      const t0 = performance.now();
-      await new Promise((r) => setTimeout(r, 250));
-      await press(c, 'TAB');
-      assert.equal(sent.at(-1)!.op, 'pickNext');
-      assert.equal(sent.at(-1)!.unseen, true);
-      assert.equal(view(c), '你|');
-      await until(() => c.candidates !== null);
-      assert.ok(performance.now() - t0 < 700, '从打字算起停够了就显示，不从 Tab 算');
-      await press(c, 'TAB'); // 刚冒出来，来不及看
-      assert.equal(view(c), '你|');
-      assert.ok(c.candidates, '候选条还在，不闪');
-      await pause(c);
-      await press(c, 'TAB');
+      await press(c, ...keys('ni'), 'TAB');
       assert.equal(view(c), '[你][好]|');
       await press(c, ...keys('xi'), '<left>');
       const second = c.candidates!.items[1]!.text;
       await press(c, 'TAB');
       assert.ok(view(c)!.endsWith(`[${second}]|`), view(c)!);
     } finally {
-      c.stop();
-    }
-  });
-
-  test('停顿设成 0：和以前一样一直显示，数字直接选', async () => {
-    const c = await connected();
-    try {
-      tc.config.set({ candidateDelayMs: 0 });
-      await until(() => c.config.candidateDelayMs === 0);
-      await press(c, ...keys('ni'));
-      assert.ok(c.candidates);
-      await press(c, '1');
-      assert.equal(view(c), '[你][好]|');
-    } finally {
-      tc.config.reset();
       c.stop();
     }
   });
@@ -319,10 +301,12 @@ describe('命令行模拟客户端', () => {
     try {
       await press(c, ...keys('woxihr'), 'C-a', 'SPC');
       assert.match(view(c)!, /^\[我\]/);
-      await press(c, 'C-g');
+      await press(c, 'C-g'); // 刚选完词，先收起下一个词的候选：不算连按
+      assert.equal(c.candidates, null);
+      assert.match(view(c)!, /^\[我\]/);
+      await press(c, 'C-g'); // 紧接着第二下：退回选之前，段还在
       assert.doesNotMatch(view(c)!, /\[/);
-      await new Promise((r) => setTimeout(r, 600)); // 隔开，不算连按
-      await press(c, 'C-g', 'C-g');
+      await press(c, 'C-g'); // 第三下：取消整段
       assert.equal(c.seg, null);
       assert.equal(c.doc, '');
     } finally {
@@ -416,7 +400,7 @@ describe('命令行模拟客户端', () => {
       assert.equal(c.seg!.state.text, '我 2 喜欢 ');
       await press(c, 'M-j');
       assert.equal(c.seg!.state.lang, 'zh');
-      assert.ok(c.seg!.state.candidates);
+      assert.equal(c.seg!.state.candidates, null);
     } finally {
       c.stop();
     }

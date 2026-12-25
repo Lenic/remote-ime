@@ -231,16 +231,10 @@ describe('英文候选和数字', () => {
     assert.ok(bar(seg));
   });
 
-  it('候选条还没显示时（unseen）：数字照打，C-g 收着不出、直接撤上一次选的', () => {
+  it('紧接着打字按的数字（unseen）照打', () => {
     const { seg } = en('mp');
     seg.key('3', true);
     assert.equal(view(seg), 'mp3|');
-    const git = en('git').seg;
-    git.key('1');
-    type(git, ' gi');
-    git.op({ op: 'undoLock' }, true);
-    assert.equal(view(git), 'git| gi', '光标回到选的地方，和收起以后再按一样');
-    assert.equal(bar(git), null);
   });
 
   it('按错数字选了候选：C-g 换回打的字母，接着打数字', () => {
@@ -300,22 +294,22 @@ describe('英文候选和数字', () => {
     h.seg.op({ op: 'toggleLang' });
     type(h.seg, 'gi');
     const s = h.seg.state();
-    assert.equal(s.typingEn, true);
-    const back = (typingEn: boolean) =>
+    assert.equal(s.picking, undefined);
+    const back = (picking: boolean) =>
       Segment.resume(h.deps, {
         lang: s.lang,
         cursor: s.cursor,
         units: s.units,
-        ...(typingEn ? { typingEn: true as const } : {}),
+        ...(picking ? { picking: true as const } : {}),
       });
-    const seg = back(true);
+    const seg = back(false);
     assert.equal(bar(seg), null);
     seg.key('t');
     assert.deepEqual(cands(seg), ['GitHub', 'GitLab', 'GitHub Actions']);
     // 只是把光标移到那里：照旧出中文候选
-    const moved = back(false);
-    assert.equal(bar(moved)!.dismiss, undefined);
-    assert.equal(moved.state().typingEn, undefined);
+    const moved = back(true);
+    assert.equal(bar(moved)!.highlight, 0);
+    assert.equal(moved.state().picking, true);
   });
 });
 

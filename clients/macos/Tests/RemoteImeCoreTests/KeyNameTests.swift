@@ -181,7 +181,7 @@ final class DisplayTests: XCTestCase {
         func en(_ s: String) -> [RemoteImeCore.Unit] { s.map { Unit(kind: "en", text: String($0)) } }
         func index(_ units: [RemoteImeCore.Unit], _ cursor: Int, english: Bool, style: LockStyle = .default) -> Int {
             let bar = CandidateBar(items: [CandidateItem(text: "x")], highlight: english ? -1 : 0, dismiss: english ? true : nil)
-            return Display.marked(SegmentState(units: units, cursor: cursor, candidates: bar), config: Config(), style: style).barIndex
+            return Display.marked(SegmentState(units: units, cursor: cursor, candidates: bar, picking: english ? nil : true), config: Config(), style: style).barIndex
         }
         let zh = [Unit(kind: "hanzi", text: "我", keys: "wo"), Unit(kind: "hanzi", text: "喜", keys: "xi", sep: true)]
         XCTAssertEqual(index(zh, 1, english: false), 2, "我ˌ喜：对着喜，不是分隔符")
@@ -197,20 +197,21 @@ final class DisplayTests: XCTestCase {
         XCTAssertEqual(index(en("git"), 3, english: true, style: .segment), 1, "‹git›")
     }
 
-    /// 段尾的中文候选对着显示的最后一个词的词首，不越界；高亮了（带 dismiss）也不挪地方。
-    func testBarIndexAtTail() {
+    /// 打字时的中文候选对着光标左边那个词的词首，不越界；高亮了（带 dismiss）也不挪地方。
+    func testBarIndexWhileTyping() {
         func hz(_ s: String, sep: Bool? = nil, lock: Int? = nil) -> RemoteImeCore.Unit {
             Unit(kind: "hanzi", text: s, keys: "xx", lockId: lock, lockStart: lock == nil ? nil : true, sep: sep)
         }
-        func index(_ units: [RemoteImeCore.Unit], highlight: Int = -1, style: LockStyle = .default) -> Int {
+        func index(_ units: [RemoteImeCore.Unit], cursor: Int? = nil, highlight: Int = -1, style: LockStyle = .default) -> Int {
             let bar = CandidateBar(items: [CandidateItem(text: "x")], highlight: highlight, dismiss: highlight >= 0 ? true : nil)
-            return Display.marked(SegmentState(units: units, cursor: units.count, candidates: bar), config: Config(), style: style).barIndex
+            return Display.marked(SegmentState(units: units, cursor: cursor ?? units.count, candidates: bar), config: Config(), style: style).barIndex
         }
         let words = [hz("我"), hz("喜", sep: true), hz("欢")]
         let half = Unit(kind: "pending", text: "n")
         XCTAssertEqual(index([hz("你")]), 0)
         XCTAssertEqual(index(words), 2, "我ˌ喜欢：对着喜")
         XCTAssertEqual(index(words, highlight: 0), 2)
+        XCTAssertEqual(index(words + [hz("你", sep: true)], cursor: 3), 2, "在段中间打字也一样")
         XCTAssertEqual(index(words + [half]), 2, "打了一半的键不算")
         XCTAssertEqual(index([Unit(kind: "punct", text: "，"), hz("你"), half]), 1, "标点后面")
         XCTAssertEqual(index([Unit(kind: "en", text: "2"), hz("月")]), 1, "数字后面")
@@ -230,7 +231,6 @@ final class ProtocolTests: XCTestCase {
         XCTAssertNil(bar, "旧服务端没有")
         XCTAssertEqual(config.perPage, 7)
         XCTAssertEqual(config.doubleCancelMs, 500)
-        XCTAssertEqual(config.candidateDelayMs, 0, "旧服务端没有这一项：一直显示")
         XCTAssertEqual(config.segmentDisplay, "inline")
         XCTAssertEqual(config.notTerminals, [])
         XCTAssertEqual(config.keymap["commit"], ["RET", "C-m"])
@@ -276,9 +276,9 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(u?["lockId"] as? Int, 1)
         XCTAssertEqual(u?["edited"] as? Bool, true)
         XCTAssertNil(u?["sep"]) // 服务端不认的字段不发
-        XCTAssertNil(o["typingEn"])
-        let typing = SegmentState(lang: .en, typingEn: true)
-        XCTAssertEqual(ClientMessage.segResume(segId: "s1", state: typing, context: nil).object(seq: 1)["typingEn"] as? Bool, true)
+        XCTAssertNil(o["picking"])
+        let picking = SegmentState(picking: true)
+        XCTAssertEqual(ClientMessage.segResume(segId: "s1", state: picking, context: nil).object(seq: 1)["picking"] as? Bool, true)
         let start = ClientMessage.segStart(segId: "s2", lang: nil, context: nil, lastCommit: nil, keys: "n").object(seq: 1)
         XCTAssertNil(start["lang"])
         XCTAssertNil(start["context"])

@@ -4,7 +4,7 @@
 // 改了三处：^ 出“……”（架构 4.4 把省略号算作结束标点，用两个字符的中文省略号）；
 // 反引号不在表里（架构 3：段内按反引号就是输入反引号）；- * # + = % & @ | ~ 不在表里，中文状态下保持半角
 // （需求第 7 节：行首打清单、标题不用切英文）。macOS 客户端的 ImeClient.punctKeys 要和这张表一致。
-// 成对的引号左右交替：段里光标左边的左引号比右引号多，就出右引号，否则出左引号。
+// 成对的引号左右交替：光标左边（段里的，加上段前面同一行的）左引号比右引号多，就出右引号，否则出左引号。
 
 const TABLE: Readonly<Record<string, string | readonly [string, string]>> = {
   "'": ['‘', '’'],
@@ -80,7 +80,7 @@ export function isPunctKey(ch: string): boolean {
 }
 
 /**
- * 半角键对应的全角标点。before 是光标左边段里已有的标点，用来决定引号出左边还是右边。
+ * 半角键对应的全角标点。before 是光标左边已有的标点（段里的，和段前面还没闭合的引号），用来决定引号出左边还是右边。
  * 不是标点的键返回 null。
  */
 export function fullWidth(ch: string, before: readonly string[]): string | null {
@@ -94,6 +94,19 @@ export function fullWidth(ch: string, before: readonly string[]): string | null 
     else if (p === close && depth > 0) depth--;
   }
   return depth > 0 ? close : open;
+}
+
+/** text 最后一行里还没闭合的左引号，按先后。段上屏以后，靠它知道下一个引号该出左边还是右边。 */
+export function openQuotes(text: string): string {
+  const open: string[] = [];
+  for (const ch of text.slice(text.lastIndexOf('\n') + 1)) {
+    if (ch === '“' || ch === '‘') open.push(ch);
+    else if (ch === '”' || ch === '’') {
+      const i = open.lastIndexOf(ch === '”' ? '“' : '‘');
+      if (i >= 0) open.splice(i, 1); // 没有左边的不管：’ 也当撇号用
+    }
+  }
+  return open.join('');
 }
 
 /**

@@ -40,7 +40,7 @@ public struct KeyPress: Equatable, Sendable {
     public var base: String
     /// 不带 C- M- s- A- 时能直接输入的字符（字母带上大小写，空格是 " "）；没有就是 nil
     public var printable: String?
-    /// 按下时边打边出的候选条还没显示，或者刚冒出来（BarPause）；跟着键一起排队，发给服务端
+    /// 紧接着上一个键按的数字（FastDigit）；跟着键一起排队，发给服务端
     var unseen = false
 
     public init(mods: Set<Character>, base: String, printable: String? = nil) {

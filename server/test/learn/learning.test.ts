@@ -506,9 +506,8 @@ describe('架构第 3 节 上屏后按退格撤回学习', () => {
   });
 });
 
-describe('段尾往后猜的词（需求第 6 节）也看用户词库', () => {
-  const texts = (h: ReturnType<typeof make>, pairs: string[], next?: string) =>
-    h.lexicon.complete(pairs, 8, next).map((c) => c.text);
+describe('打字时往后猜的词（需求第 6 节）也看用户词库', () => {
+  const texts = (h: ReturnType<typeof make>, pairs: string[]) => h.lexicon.complete(pairs, 8).map((c) => c.text);
 
   test('学过的词加分，自造词也猜得到，M-S-d 删掉的不再猜', () => {
     const h = make();
@@ -519,8 +518,6 @@ describe('段尾往后猜的词（需求第 6 节）也看用户词库', () => {
     assert.deepEqual(texts(h, ['xi']), ['喜欢', '喜换', '西环']);
     h.store.putWord({ pinyin: 'zhang san feng', text: '张三丰', count: 1, last: h.clock.t, made: true });
     assert.ok(texts(h, ['vh']).includes('张三丰'));
-    assert.ok(texts(h, ['vh', 'sj'], 'f').includes('张三丰'));
-    assert.ok(!texts(h, ['vh', 'sj'], 'g').includes('张三丰'));
     assert.deepEqual(h.lexicon.complete(['vh', 'sj'], 8).find((c) => c.text === '张三丰')!.rest, ['fg']);
     h.learner.deleteWord({ text: '喜欢', pairs: ['xi', 'hr'] });
     assert.deepEqual(texts(h, ['xi']), ['喜换', '西环']);
