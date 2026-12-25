@@ -14,8 +14,10 @@ test('全拼音节转微软双拼两键', () => {
     ['xiong', 'xs'],
     ['ying', 'y;'],
     ['lv', 'ly'],
-    ['nve', 'nt'],
+    ['nve', 'nv'],
+    ['lve', 'lv'],
     ['jue', 'jt'],
+    ['yue', 'yt'],
     ['ju', 'ju'],
     ['er', 'or'],
     ['a', 'oa'],
@@ -50,7 +52,7 @@ test('微软：分号只能跟在能拼 ing 的声母后面', () => {
 describe('内置的方案', () => {
   // 每种挑几个最容易弄错的：翘舌音、ing、ü、复韵母和零声母。键位对照了 libime、rime、libpinyin、Shuang 里的表
   const SAMPLES: Record<(typeof BUILTIN_SCHEMES)[number], string> = {
-    mspy: 'zhong=vs chuang=id shi=ui xing=x; bin=bn lv=ly lve=lt jue=jt hui=hv liu=lq ai=ol er=or',
+    mspy: 'zhong=vs chuang=id shi=ui xing=x; bin=bn lv=ly lve=lv nve=nv jue=jt hui=hv liu=lq ai=ol er=or',
     flypy: 'zhong=vs chuang=il shi=ui xing=xk bin=bb lv=lv lve=lt jue=jt hui=hv liu=lq hao=hc ai=ai ang=ah er=er',
     ziranma: 'zhong=vs chuang=id shi=ui xing=xy bin=bn lv=lv lve=lt jue=jt hui=hv liu=lq ai=ai ang=ah er=er',
     sogou: 'zhong=vs chuang=id shi=ui xing=x; bin=bn lv=ly lve=lt jue=jt hui=hv liu=lq ai=ol er=or',

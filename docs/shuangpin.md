@@ -34,10 +34,10 @@
 | 紫光 | u a i | `;` | `oa` `op` `os` |
 | 拼音加加 | v u i | q | `aa` `as` `ag` |
 
-- **每个音节只有一种打法**（Lenic 定，2026-12-25）：内置的方案只认自己标准的编码，别家的、兼容用的都不收。以前微软双拼多收的 `aa` `al` `aj` `ah` `ak` `ee` `ez` `ef` `eg` `er` `ou` 也去掉了，打 `oa` `ol` `oj` `oh` `ok` `oe` `oz` `of` `og` `or` `ob`。自己写的布局不受这条限制。
+- **每个音节只有一种打法**（Lenic 定，2026-12-25）：内置的方案只认自己标准的编码，别家的、兼容用的都不收。以前微软双拼多收的 `aa` `al` `aj` `ah` `ak` `ee` `ez` `ef` `eg` `er` `ou` 也去掉了，打 `oa` `ol` `oj` `oh` `ok` `oe` `oz` `of` `og` `or` `ob`；略、虐从 `lt`、`nt` 换成 `lv`、`nv`。自己写的布局不受这条限制。
 - **完整的键位**：就是各方案的布局文件，在 [server/src/engine/layouts/](../server/src/engine/layouts/)。
 - **分号**：只有微软、搜狗、紫光用它当编码，别的方案里分号永远是标点。
-- **搜狗和微软**：现在这两份的键位完全一样。
+- **搜狗和微软**：只差略、虐：微软打 `lv`、`nv`，搜狗打 `lt`、`nt`。
 
 ## 2. 自己写一份
 
@@ -133,5 +133,6 @@ yu=yy
 - **小鹤、自然码的零声母**：四份都有 `aa`、`ai` 这样照全拼打的，Shuang 只收这一种；libime 和 rime 另外还收首字母加韵母的键（小鹤的 `ad`、自然码的 `al`），libpinyin 还收 `o` 开头的。取照全拼打的；`ang`、`eng` 是三个字母，取首字母加韵母的键 `ah`、`eg`（`eng` 在 libpinyin 里是 `og`，照多数）。
 - **拼音加加的零声母**：四份都有首字母加韵母的键（`as`、`af`），Shuang 只收这一种，别的另外还收 `o` 开头的。取首字母加韵母的键。`er` 在 libime 里既是“恩”也是“二”，别的都只是“恩”，“二”打 `eq`，照多数。
 - **ü**：rime 在 `ju qu xu yu` 之外还收 `jv qv xv yv` 这类，不收。
-- **微软的 üe（略、虐）**：libime 和 Shuang 写在 `v` 上，rime 和 libpinyin 是 `t`、`v` 都行。我们只认 `t`：打 `lt`、`nt`，不收 `lv`、`nv`（Lenic 定，2026-12-25）。
+- **微软的 üe（略、虐）**：四份都有 `lv`、`nv`，libime 和 Shuang 只收这一种，rime 和 libpinyin 另外还收 `lt`、`nt`。取 `lv`、`nv`（Lenic 定，2026-12-25；以前是 `lt`、`nt`）。`jue`、`yue` 这些还在 `t` 上。
+- **搜狗的 üe**：两份都只有 `lt`、`nt`，照资料。
 - **智能 ABC 的 üe**：都有 `m`，Shuang 和 libpinyin 另外还收 `v`。取 `m`。
