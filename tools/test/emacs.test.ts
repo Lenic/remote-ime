@@ -1,6 +1,7 @@
 // Emacs 客户端（clients/emacs）的测试从这里跑，跟着 pnpm test 一起：
 //
 //   字节编译  ime.el 编译时不能有警告
+//   标点表    ime.el 里的和服务端的一致
 //   单元测试  clients/emacs/test/ime-test.el：假连接，只需要 emacs
 //   端到端    起一个用小样本数据的服务端，再起一个 Emacs 跑 clients/emacs/test/ime-e2e-test.el；
 //             还需要 websocket 包
@@ -19,6 +20,7 @@ import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { startServer } from '../../server/src/net/index.ts';
+import { fullWidth } from '../../server/src/segment/punct.ts';
 import { openTestCore, PASSWORD } from '../../server/test/net/fixtures.ts';
 
 const EMACS = process.env.EMACS ?? 'emacs';
@@ -83,7 +85,7 @@ describe('Emacs 客户端', { skip: hasEmacs ? false : `找不到 ${EMACS}` }, (
   });
 
   test(
-    '连真的服务端：打字上屏、连着打两段、候选、中英文和 M-j、英文候选、连按两次 C-g、断线重连接着编辑、断线时回车上屏',
+    '连真的服务端：打字上屏、连着打两段、候选、中英文和 M-j、标点、英文候选、连按两次 C-g、断线重连接着编辑、断线时回车上屏',
     { skip: hasWebsocket ? false : '找不到 websocket 包' },
     async () => {
       const tc = openTestCore();
@@ -103,7 +105,7 @@ describe('Emacs 客户端', { skip: hasEmacs ? false : `找不到 ${EMACS}` }, (
           { REMOTE_IME_TEST_URL: `ws://127.0.0.1:${server.port}`, REMOTE_IME_TEST_PASSWORD: PASSWORD },
         );
         assert.equal(code, 0, output);
-        assert.match(output, /Ran 12 tests, 12 results as expected, 0 unexpected/, output);
+        assert.match(output, /Ran 13 tests, 13 results as expected, 0 unexpected/, output);
       } finally {
         await server.close();
         tc.close();
@@ -111,9 +113,30 @@ describe('Emacs 客户端', { skip: hasEmacs ? false : `找不到 ${EMACS}` }, (
     },
   );
 
+  test('标点表和服务端的一致', async () => {
+    const { code, output } = await runEmacs([
+      '-L',
+      clientDir,
+      '-l',
+      'ime',
+      '--eval',
+      '(progn (set-binary-mode (quote stdout) t) (princ (json-serialize (vconcat (mapcar' +
+        ' (lambda (e) (vector (string (car e)) (if (consp (cdr e)) (vconcat (cdr e)) (vector (cdr e))))) ime--punct)))))',
+    ]);
+    assert.equal(code, 0, output);
+    const client = JSON.parse(output) as [string, string[]][];
+    const server = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).flatMap((ch) => {
+      const open = fullWidth(ch, []);
+      if (open === null) return [];
+      const close = fullWidth(ch, [open])!; // 引号有左右两个
+      return [[ch, open === close ? [open] : [open, close]] as const];
+    });
+    assert.deepEqual(new Map(client), new Map(server));
+  });
+
   const ttySkip = !hasWebsocket ? '找不到 websocket 包' : process.platform !== 'linux' ? '只在 Linux 上跑' : false;
   test(
-    '终端里（emacs -nw 加 xterm-mouse-mode）：有段时点鼠标先上屏再移光标，拖选，滚轮照常滚；在 swiper 的搜索框里打中文',
+    '终端里（emacs -nw 加 xterm-mouse-mode）：有段时点鼠标先上屏再移光标，拖选，滚轮照常滚；在 swiper 的搜索框里打中文和标点，文件名保持半角',
     { skip: ttySkip },
     async () => {
       const tc = openTestCore();
@@ -157,7 +180,7 @@ describe('Emacs 客户端', { skip: hasEmacs ? false : `找不到 ${EMACS}` }, (
         const result = existsSync(out)
           ? readFileSync(out, 'utf8')
           : `没有结果，屏幕最后的内容：${JSON.stringify(screen.slice(-3000))}`;
-        assert.match(result, /Ran 5 tests, 0 unexpected/, result);
+        assert.match(result, /Ran 6 tests, 0 unexpected/, result);
         assert.equal(code, 0, result);
       } finally {
         rmSync(dir, { recursive: true, force: true });

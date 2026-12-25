@@ -83,6 +83,7 @@
 (defvar ivy-text)
 (defvar ivy--length)
 (declare-function swiper "swiper")
+(declare-function ivy-read "ivy")
 
 (defun ime-tty--in-minibuffer (command steps)
   "调 COMMAND 打开 minibuffer，再一步步做 STEPS，最后按 C-g 退出（已经退出就不按）。
@@ -146,9 +147,28 @@
                    (should (equal ivy-text ""))))
                ("RET" ,(lambda () (and (not ime--seg) (equal ivy-text "我喜欢")))
                 ,(lambda () (should (= ivy--length 1))))
+               ;; 汉字后面的标点直接进搜索框，不开段，列表马上更新
+               ("," ,(lambda () (equal ivy-text "我喜欢，"))
+                ,(lambda () (should-not ime--seg) (should (= ivy--length 0))))
                ("n i" ,(lambda () (equal (ime-e2e--shown) "你")) ,#'ignore)
                ("C-g C-g" ,(lambda () (not ime--seg))
-                ,(lambda () (should (equal ivy-text "我喜欢"))))))))
+                ,(lambda () (should (equal ivy-text "我喜欢，"))))))))
+      (when failure (signal (car failure) (cdr failure))))))
+
+(ert-deftest ime-tty-file-prompt ()
+  "ivy 问文件名时打的是路径：汉字后面的 . 和 / 保持半角。"
+  (unless (require 'ivy nil t) (ert-skip "找不到 ivy 包"))
+  (ime-tty--with
+    (let* ((default-input-method "remote-ime")
+           (ime-chinese-context-function #'ime-chinese-context-p)
+           (failure
+            (ime-tty--in-minibuffer
+             (lambda () (ivy-read "找文件：" #'read-file-name-internal))
+             `(("C-\\ n i M-j" ,(lambda () (equal (ime-e2e--shown) "你")) ,#'ignore)
+               ("RET" ,(lambda () (and (not ime--seg) (string-suffix-p "你" ivy-text))) ,#'ignore)
+               (". t x t" ,(lambda () (string-suffix-p "你.txt" ivy-text))
+                ;; 关掉再退出：minibuffer 会留着 `current-input-method'，下一个测试的 C-\\ 就成了关
+                ,(lambda () (ime-mode -1)))))))
       (when failure (signal (car failure) (cdr failure))))))
 
 (defun ime-tty-run ()

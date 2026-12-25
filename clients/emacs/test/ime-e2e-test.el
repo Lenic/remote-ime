@@ -253,6 +253,18 @@
       (ime-e2e--press "w o RET")
       (should (equal (buffer-string) "react,nihk。我")))))
 
+(ert-deftest ime-e2e-punct ()
+  "汉字后面的标点直接进 buffer；一口气打过去，字、标点、引号的左右都对。"
+  (ime-e2e--with
+    (let ((ime-chinese-context-function #'ime-chinese-context-p))
+      (insert "他说")
+      (ime-e2e--press ": \" n i h k . \"")
+      (should-not ime--seg)
+      (should (equal (buffer-string) "他说：“你好。”"))
+      ;; 回车的回复还没来就打的标点
+      (ime-e2e--press "w o RET , w o ! ? \"")
+      (should (equal (buffer-string) "他说：“你好。”我，我！？“")))))
+
 (ert-deftest ime-e2e-english-candidates ()
   (ime-e2e--with
     (ime-e2e--press "` g i t")

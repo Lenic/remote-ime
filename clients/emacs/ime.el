@@ -11,7 +11,8 @@
 ;; 连本机的 remote-ime 服务端（`pnpm server'）。所有输入逻辑和段的状态都在服务端，
 ;; 这里只截键、显示和上屏（docs/architecture.md 第 1、2 节）：
 ;;
-;;   截键  有段时这个 buffer 里所有键都截下（需求 5.2）；没有段时中文状态下的字母、反引号开启一段
+;;   截键  有段时这个 buffer 里所有键都截下（需求 5.2）；没有段时中文状态下的字母、反引号开启一段，
+;;         汉字后面的标点当场换成全角插进 buffer（需求第 7 节），不开段、不等服务端
 ;;   显示  段用 overlay 画在光标处，不改 buffer；没锁定的字细下划线，锁定的字粗下划线，词间画分隔符
 ;;   上屏  服务端回 seg.committed 时才把文字插进 buffer
 ;;         在 minibuffer 里（M-x、swiper 的搜索框）打字时，候选画在输入的那一行后面
@@ -27,7 +28,8 @@
 ;;
 ;; 中英文都用 M-j（`ime-switch'，代替单按 Shift；设置页能换成别的键）：有段时切换段里接下来的输入；
 ;; 没有段时，光标前有字母或英文标点就把它们转成一段，没有就切换光标处的中英文。
-;; 光标在汉字后面自动中文、其余英文。光标颜色：中文绿、英文蓝、断开红。
+;; 光标在汉字后面自动中文、其余英文，标点也跟着。光标颜色：中文绿、英文蓝、断开红。
+;; 汉字后面要一个半角标点：C-q 再按它。
 ;;
 ;; 段里 C-y（C-v、M-v 也行）把 kill-ring 最新的一条粘贴进段里，有句号也不会提交。
 ;;
@@ -461,7 +463,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 
 (defun ime--replay (inputs buf)
   "按下时还有段、轮到时段已经结束的键 INPUTS：在段所在的 BUF 里按没有段处理（架构 1.1）。
-该开段的字开新的一段，后面的键跟进去；别的能打的字、粘贴的内容补进 buffer；其余的键丢掉。"
+该开段的字开新的一段，后面的键跟进去；别的能打的字（该全角的标点换成全角）、粘贴的内容补进 buffer；其余的键丢掉。"
   (when (and inputs (buffer-live-p buf))
     (with-current-buffer buf
       (while (and inputs (not ime--seg))
@@ -475,7 +477,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
            (start (apply #'ime--start-seg start))
            ((and ch (not buffer-read-only))
             (setq ime--undo-watch nil)
-            (insert ch)
+            (insert (or (and (not (eq (car input) 'paste)) (ime--full-width (aref ch 0))) ch))
             (ime--minibuffer-changed buf)))))
       (when ime--seg
         (setq ime--queue (append ime--queue inputs))))))
@@ -1490,6 +1492,132 @@ minibuffer 里只看输入那一行，从提示文字后面算起：提示文字
 (define-obsolete-function-alias 'ime-convert-at-point #'ime-switch "0.3.0"
   "M-j 原来只转换，现在也管切换中英。")
 
+;;;; 没有段时的标点（需求第 7 节，架构 1.1 第 3 个 PR 的第 8 条）
+;;
+;; 光标是绿的（`ime--chinese-p'）时，标点出全角，直接插进 buffer，不开段。
+;; 当场在客户端换，不发给服务端：光标前的整行都读得到，用不着问；撤销、覆盖模式、键盘宏、自动配对、
+;; 补全弹窗都和自己打了一个全角标点一样，也不会因为服务端慢而卡住或丢键。
+;;
+;; 键位放在 `ime--punct-map'（`ime-mode-map' 的父键位表），用带 :filter 的绑定：
+;; 只有真的要换成全角时才有绑定，别的时候这个键原来是什么就是什么，一点不碰。
+
+(defconst ime--punct
+  '((?' "‘" "’") (?\" "“" "”") (?_ . "——") (?^ . "……") (?\] . "】") (?\[ . "【") (?? . "？")
+    (?> . "》") (?< . "《") (?\; . "；") (?: . "：") (?/ . "、") (?. . "。") (?, . "，")
+    (?\) . "）") (?\( . "（") (?$ . "￥") (?! . "！") (?} . "』") (?{ . "『"))
+  "半角 → 全角标点，引号是左右两个。
+和 server/src/segment/punct.ts 的 TABLE 一致，tools/test/emacs.test.ts 会对两边。")
+
+(defcustom ime-typing-commands '(sgml-slash nxml-electric-slash tex-insert-quote TeX-insert-quote)
+  "除了 `self-insert-command' 这类，还有哪些命令是在打一个标点。
+没有段时，标点键绑的是这些命令才换成全角；绑着别的命令（只读 buffer 里的快捷键这类）一律不动。
+有 `delete-selection' 属性的（c-electric-* 这类）不用列，认得出来。"
+  :type '(repeat function))
+
+(defun ime--typing-command-p (cmd)
+  "CMD 是不是把按的键打进 buffer 的命令。"
+  (and (symbolp cmd) cmd
+       (or (eq cmd 'self-insert-command)
+           (memq cmd ime-typing-commands)
+           ;; t 或函数：打字会换掉选中的文字；`yank'、`kill' 这些值是别的命令
+           (let ((prop (get cmd 'delete-selection)))
+             (or (eq prop t) (and (not (symbolp prop)) (functionp prop)))))))
+
+(defun ime--open-half (open close full-open full-close)
+  "光标左边、这一行里离光标最近的、还没配对的左半边：半角的（OPEN）是 `half'，全角的（FULL-OPEN）是 `full'，
+没有是 nil。CLOSE、FULL-CLOSE 是右半边；半角引号左右是同一个字符。"
+  (ime--with-input
+    (let* ((end (point))
+           (others (format "^%c%c%c%c" open close full-open full-close))
+           (letter (lambda (c) (and c (or (<= ?a c ?z) (<= ?A c ?Z)))))
+           (stack nil)
+           (shut (lambda (kind) (setq stack (cl-remove kind stack :count 1)))))
+      (goto-char (pos-bol))
+      (while (progn (skip-chars-forward others end) (< (point) end))
+        (let ((ch (char-after)))
+          (cond
+           ((eql ch full-open) (push 'full stack))
+           ((eql ch full-close) (funcall shut 'full))
+           ;; don't 里的撇号不是引号
+           ((and (eql ch ?') (funcall letter (char-before)) (funcall letter (char-after (1+ (point))))))
+           ((and (eql open close) (memq 'half stack)) (funcall shut 'half))
+           ((eql ch open) (push 'half stack))
+           (t (funcall shut 'half))))
+        (forward-char 1))
+      (car stack))))
+
+(defun ime--closes-string-p (ch)
+  "在代码里，光标在用引号 CH 开头的字符串里（可能是前面几行开的）：再打一个就是收尾，要用半角。"
+  (and (derived-mode-p 'prog-mode)
+       (let ((state (save-excursion (syntax-ppss))))
+         (and (nth 3 state) (eql (char-after (nth 8 state)) ch)))))
+
+(defun ime--file-prompt-p ()
+  "在问文件名的 minibuffer 里：那里打的是路径，/ 和 . 要用半角。"
+  (and (minibufferp)
+       (or minibuffer-completing-file-name
+           ;; ivy 的（counsel-find-file）：这个变量退出后还留着，要看现在是不是 ivy 的 minibuffer
+           (and (bound-and-true-p ivy--directory) (memq 'ivy--queue-exhibit post-command-hook)))))
+
+(defun ime--full-width (ch)
+  "没有段时在光标处打标点 CH，该出的全角标点（字符串）；不是标点、该用半角时是 nil。
+中文状态（光标是绿的）才换。规则和 macOS 一样：数字后面的 . , : 不换，引号按光标左边这一行配对。
+Emacs 里多一条：左半边是半角的，右半边也用半角，免得代码里一半全角一半半角。"
+  (let ((full (cdr (assq ch ime--punct))))
+    (and full
+         (ime--online-p)
+         (not buffer-read-only)
+         (not (and (memq ch '(?. ?, ?:)) (<= ?0 (or (char-before) 0) ?9)))
+         (not (ime--file-prompt-p))
+         (ime--chinese-p)
+         (cond
+          ((consp full)
+           (unless (ime--closes-string-p ch)
+             (pcase (ime--open-half ch ch (aref (car full) 0) (aref (cadr full) 0))
+               ('half nil)
+               ('full (cadr full))
+               (_ (car full)))))
+          ((assq ch ime--brackets)
+           (let ((open (cdr (assq ch ime--brackets))))
+             (unless (eq (ime--open-half open ch (aref (cdr (assq open ime--punct)) 0) (aref full 0)) 'half)
+               full)))
+          (t full)))))
+
+(defun ime--plain-binding (ch)
+  "没开输入法时 CH 这个键绑的命令。"
+  (let ((ime--seg-here nil) (ime-mode nil)) (key-binding (vector ch) t)))
+
+(defun ime--punct-filter (ch)
+  "返回标点键 CH 的绑定的 :filter：这时按它会打出全角标点才算有绑定。"
+  (lambda (cmd)
+    (save-match-data
+      (save-excursion
+        ;; 选中的文字会先被换掉（delete-selection-mode）：看的是它左边
+        (when (and (bound-and-true-p delete-selection-mode) (use-region-p))
+          (goto-char (region-beginning)))
+        (and (ime--full-width ch)
+             (ime--typing-command-p (ime--plain-binding ch))
+             cmd)))))
+
+(defun ime-insert-punct ()
+  "没有段时，汉字后面的标点：插进全角的。
+经过这个键原来的 `self-insert-command' 插（org 的表格里是 `org-self-insert-command'），所以前缀参数、
+撤销、覆盖模式、自动配对都照旧。想要半角的，\\[quoted-insert] 再按这个键。"
+  (interactive)
+  (let ((full (and (characterp last-command-event) (ime--full-width last-command-event)))
+        (cmd (ime--plain-binding last-command-event)))
+    (if (not full)
+        (ime--passthrough (this-single-command-keys))
+      ;; 换成打字的命令：撤销能和前后的字并在一起，补全弹窗认得出是在打字
+      (unless (and (symbolp cmd) (string-suffix-p "self-insert-command" (symbol-name cmd)))
+        (setq cmd 'self-insert-command))
+      (setq this-command cmd)
+      ;; —— 和 …… 是两个字
+      (dolist (ch (string-to-list full))
+        (let ((last-command-event ch)) (call-interactively cmd))))))
+
+(put 'ime-insert-punct 'delete-selection (get 'ime-self-insert 'delete-selection))
+
 (defvar ime-mode-map
   (let ((map (make-sparse-keymap)))
     (dolist (ch (number-sequence ?a ?z))
@@ -1498,7 +1626,18 @@ minibuffer 里只看输入那一行，从提示文字后面算起：提示文字
     (define-key map (kbd "M-j") #'ime-switch)
     map)
   "ime-mode 打开、没有段时的键位。M-j 换成别的键在设置页改（emacsToggleKey，见 `ime--bind-toggle-key'）；
-在这里自己绑的 `ime-switch' 也有效，段里同样能切中英。")
+在这里自己绑的 `ime-switch' 也有效，段里同样能切中英。
+标点在它的父键位表 `ime--punct-map' 里；不想要哪个，在这里绑成 `self-insert-command' 就行。")
+
+(defvar ime--punct-map
+  (let ((map (make-sparse-keymap)))
+    (dolist (entry ime--punct)
+      (define-key map (vector (car entry))
+                  `(menu-item "" ime-insert-punct :filter ,(ime--punct-filter (car entry)))))
+    map)
+  "没有段时标点的键位。")
+
+(set-keymap-parent ime-mode-map ime--punct-map)
 
 (defvar ime--english-key-bound "`" "`ime-mode-map' 里现在绑着的英文段起始键。")
 
@@ -1507,8 +1646,9 @@ minibuffer 里只看输入那一行，从提示文字后面算起：提示文字
   (let ((key (ime--conf 'englishKey)))
     (unless (equal key ime--english-key-bound)
       (when (eq (lookup-key ime-mode-map ime--english-key-bound) #'ime-self-insert)
-        (define-key ime-mode-map ime--english-key-bound nil))
-      (unless (lookup-key ime-mode-map key)
+        ;; 去掉而不是绑成 nil：绑成 nil 会挡住 `ime--punct-map' 里的标点
+        (define-key ime-mode-map ime--english-key-bound nil t))
+      (when (memq (lookup-key ime-mode-map key) '(nil ime-insert-punct))
         (define-key ime-mode-map key #'ime-self-insert))
       (setq ime--english-key-bound key))))
 
