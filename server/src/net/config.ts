@@ -95,6 +95,11 @@ export interface Config {
   barOrientation: 'horizontal' | 'vertical';
   /** 候选条的皮肤（只有 macOS 客户端用） */
   barSkin: (typeof BAR_SKINS)[number];
+  /**
+   * macOS：悬浮条里的每一行最多多宽，按几个汉字算（一个英文字母约半个）。
+   * 段更长时只露光标附近，候选更长时中间省略；屏幕放不下这么宽时以屏幕为准
+   */
+  barMaxWidth: number;
   /** 开启英文段的键 */
   englishKey: string;
   /** 会提交整段的中文结束标点 */
@@ -123,8 +128,15 @@ export interface Config {
   undoWindowMs: number;
   /** 读不到光标前文字时，上次提交的段在服务端内存里保留多久（毫秒） */
   lastCommitTtlMs: number;
-  /** macOS：段和候选都画在客户端自己的悬浮条里、应用里不放未确认文字的应用（bundle id），默认是终端 */
+  /** macOS：没上屏的段画在哪：inline 内嵌，画在应用里；panel 普通，和候选一起画在客户端自己的悬浮条里 */
+  segmentDisplay: 'inline' | 'panel';
+  /** macOS：不管 segmentDisplay 是什么，始终用普通模式的应用（bundle id），默认是终端 */
   panelApps: string[];
+  /**
+   * macOS：panelApps 里不是终端的那些，上屏时换行照旧。别的都当终端：换行、Tab 换成空格，免得命令马上执行。
+   * 名单反着记，漏了也只是少个换行；自带的终端写进来也不算（客户端判断）
+   */
+  notTerminals: string[];
   /** macOS：切换中英的键，段里段外都是它 */
   macosToggleKey: (typeof MACOS_TOGGLE_KEYS)[number];
   /** Emacs：切换中英的键（kbd 写法），没有段时绑在 ime-mode 里，段里也管用 */
@@ -181,6 +193,7 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
   emojiCandidates: true,
   barOrientation: 'horizontal',
   barSkin: 'macos',
+  barMaxWidth: 40,
   englishKey: '`',
   endPunct: [...DEFAULT_END_PUNCT],
   doubleCancelMs: 500,
@@ -195,7 +208,9 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
   keyTimeoutMs: 1000,
   undoWindowMs: 2000,
   lastCommitTtlMs: 60_000,
+  segmentDisplay: 'inline',
   panelApps: [...DEFAULT_PANEL_APPS],
+  notTerminals: [],
   macosToggleKey: 'shift',
   emacsToggleKey: 'M-j',
   keymap: structuredClone(DEFAULT_KEYMAP) as Required<Keymap>,
@@ -205,6 +220,7 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
 export const CONFIG_LIMITS = {
   doubleCancelMs: [100, 2000],
   contextChars: [0, MAX_CONTEXT_CHARS],
+  barMaxWidth: [20, 100],
   perPage: [MIN_PER_PAGE, MAX_PER_PAGE],
   heartbeatMs: [1000, 60_000],
   heartbeatMisses: [1, 10],
@@ -215,6 +231,8 @@ export const CONFIG_LIMITS = {
 
 const inLimits = (k: keyof typeof CONFIG_LIMITS) => (v: unknown) =>
   typeof v === 'number' && Number.isInteger(v) && v >= CONFIG_LIMITS[k][0] && v <= CONFIG_LIMITS[k][1];
+const isAppList = (v: unknown) =>
+  Array.isArray(v) && v.length <= 200 && v.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 256);
 /** 一个看得见的字符：控制字符、换行画不出来，不收。 */
 const oneChar = (v: unknown) => typeof v === 'string' && Array.from(v).length === 1 && !/[\p{C}\p{Zl}\p{Zp}]/u.test(v);
 const charPair = (v: unknown) => Array.isArray(v) && v.length === 2 && v.every(oneChar);
@@ -226,6 +244,7 @@ const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   emojiCandidates: (v) => typeof v === 'boolean',
   barOrientation: (v) => v === 'horizontal' || v === 'vertical',
   barSkin: (v) => (BAR_SKINS as readonly unknown[]).includes(v),
+  barMaxWidth: inLimits('barMaxWidth'),
   // 字母、数字、空格当了开启键就打不出来了
   englishKey: (v) => typeof v === 'string' && /^[!-/:-@[-`{-~]$/.test(v),
   endPunct: (v) => Array.isArray(v) && v.every((p) => typeof p === 'string' && p.length > 0 && p.length <= 4),
@@ -241,8 +260,9 @@ const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   keyTimeoutMs: inLimits('keyTimeoutMs'),
   undoWindowMs: inLimits('undoWindowMs'),
   lastCommitTtlMs: inLimits('lastCommitTtlMs'),
-  panelApps: (v) =>
-    Array.isArray(v) && v.length <= 200 && v.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 256),
+  segmentDisplay: (v) => v === 'inline' || v === 'panel',
+  panelApps: isAppList,
+  notTerminals: isAppList,
   macosToggleKey: (v) => (MACOS_TOGGLE_KEYS as readonly unknown[]).includes(v),
   emacsToggleKey: (v) => typeof v === 'string', // 是不是能用的键见 checkEmacsToggleKey，要说清楚哪里不对
   keymap: (v) =>

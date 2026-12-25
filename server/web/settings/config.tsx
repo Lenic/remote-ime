@@ -74,10 +74,19 @@ export function DisplaySection(props: PageProps) {
   const [pasteLeft, pasteRight] = config.pasteMarks;
   return (
     <Section title="显示">
+      <Choice
+        label="没上屏的字显示在哪"
+        hint="只管 macOS。内嵌是直接显示在应用里；普通是和候选一起显示在输入法自己的悬浮条里，应用里只留一个空格的位置。终端始终用普通，别的应用也能单独加，见“应用和网站”"
+        options={[
+          ['inline', '内嵌'],
+          ['panel', '普通'],
+        ]}
+        {...item('segmentDisplay')}
+      />
       <TextField label="词与词之间的分隔符" size={3} {...item('separator')} />
       <ParsedField
         label="锁定的词两边的符号"
-        hint={`macOS 普通应用里用。效果：今天${config.separator}天气${left}很好${right}`}
+        hint={`macOS 内嵌显示时用，悬浮条里画粗下划线。效果：今天${config.separator}天气${left}很好${right}`}
         size={3}
         {...symbolPair}
         {...item('lockMarks')}
@@ -106,6 +115,12 @@ export function DisplaySection(props: PageProps) {
           ['plain', '简洁'],
         ]}
         {...item('barSkin')}
+      />
+      <NumberField
+        label="悬浮条、候选条最多多宽"
+        hint="只管 macOS。按汉字算，一个英文字母只占半个汉字。没上屏的字更长时只显示光标附近，候选太长时中间省略；屏幕放不下这么宽时，以屏幕为准"
+        unit="个汉字"
+        {...number('barMaxWidth')}
       />
       <NumberField label="每页候选数" hint="大约三个词配两个单字" size={3} {...number('perPage')} />
     </Section>

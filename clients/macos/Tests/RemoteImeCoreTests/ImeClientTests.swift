@@ -1059,6 +1059,18 @@ final class ContextFallbackTests: XCTestCase {
         XCTAssertFalse(client.panelMode)
         t.reply(["type": "config", "config": ["panelApps": ["com.apple.TextEdit"]]])
         XCTAssertTrue(client.panelMode, "名单是服务端的配置")
+        // 全局选了普通：哪个应用都是，还不知道前台是哪个应用时也是
+        client.focus(app: "com.apple.Notes")
+        XCTAssertFalse(client.panelMode)
+        t.reply(["type": "config", "config": ["segmentDisplay": "panel"]])
+        XCTAssertTrue(client.panelMode)
+        // 选回内嵌、旧服务端没有这一项：只看名单，终端始终是普通
+        for config in [["segmentDisplay": "inline"], [:]] {
+            t.reply(["type": "config", "config": config])
+            XCTAssertFalse(client.panelMode)
+        }
+        client.focus(app: "com.googlecode.iterm2")
+        XCTAssertTrue(client.panelMode)
     }
 }
 

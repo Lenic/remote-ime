@@ -244,6 +244,30 @@ final class PasteTests: XCTestCase {
         XCTAssertEqual(owner.doc, "a b")
     }
 
+    /// 普通模式不等于终端：全局选了普通、名单里说明了不是终端的（微信），换行都留着；没说明的当终端
+    func testNewlinesInPanelModeOutsideTerminals() {
+        connect()
+        func commit(in app: String, _ config: [String: Any]) -> String {
+            t.reply(["type": "config", "config": config])
+            client.focus(app: app)
+            t.reply(["type": "app.lang", "seq": t.lastSeq, "app": app, "lang": "zh"])
+            XCTAssertTrue(client.panelMode)
+            owner.doc = ""
+            press("n")
+            let id = t.last["segId"] as? String ?? ""
+            t.reply(stateMsg(t.lastSeq, id, [paste("a\nb")]))
+            press("RET")
+            t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": id, "text": "a\nb"])
+            return owner.doc
+        }
+        let chat = "com.tencent.xinWeChat", term = "com.apple.Terminal"
+        XCTAssertEqual(commit(in: chat, ["segmentDisplay": "panel"]), "a\nb")
+        XCTAssertEqual(commit(in: term, ["segmentDisplay": "panel", "notTerminals": [term]]), "a b", "自带的终端总是终端")
+        XCTAssertEqual(commit(in: chat, ["panelApps": [chat]]), "a b")
+        XCTAssertEqual(commit(in: "com.example.other", ["panelApps": ["com.example.other", chat], "notTerminals": [chat]]), "a b")
+        XCTAssertEqual(commit(in: chat, ["panelApps": [chat], "notTerminals": [chat]]), "a\nb")
+    }
+
     func testClean() {
         XCTAssertEqual(Clip.clean("a\r\nb\rc\n\td\u{1b}\u{0}\u{7f}\u{85}é 　😀"), "a\nb\nc\n\tdé 　😀")
         XCTAssertEqual(Clip.clean("\r\r\n\n"), "\n\n\n")

@@ -21,4 +21,18 @@ export interface SegmentView {
   separator?: string;
 }
 
-export function segmentHtml(seg: SegmentView): string;
+/** 露出第几个到第几个单元（不含 end） */
+export interface Range {
+  start: number;
+  end: number;
+}
+
+export function segmentHtml(seg: SegmentView, range?: Range): string;
+export function segmentWindow(
+  widths: number[],
+  cursor: number,
+  o: { max: number; more: number; margin: number; from?: number },
+): Range;
+export function graphemes(text: string): string[];
+export function shorten(chars: string[], keep: number): string;
+export function capFor(widths: number[], excess: number): number;

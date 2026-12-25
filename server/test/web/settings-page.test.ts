@@ -264,6 +264,11 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     assert.deepEqual((await pushed()).pasteMarks, ['«', '»']);
     await page.waitFor(`${textOf(row('粘贴的内容两边的符号'))}.includes('«今天下午三...和充电器。»')`);
 
+    await click(`${row('没上屏的字显示在哪')} button`, '普通');
+    assert.equal((await pushed()).segmentDisplay, 'panel');
+    await page.fill(field('悬浮条、候选条最多多宽'), '50');
+    assert.equal((await pushed()).barMaxWidth, 50);
+
     await page.fill(field('每页候选数'), '7');
     assert.equal((await pushed()).perPage, 7);
 
@@ -344,12 +349,12 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     assert.deepEqual(store.sites(), []);
   });
 
-  test('终端：移除自带的，从用过的应用里加，恢复默认', async () => {
+  test('始终用普通模式的应用：移除自带的终端，从用过的应用里加，说明它不是终端，恢复默认', async () => {
     const list = () => ts.config.get().panelApps;
     await click(`${row('Warp')} button`, '移除');
     await page.waitFor(`!document.querySelector('${row('Warp')}')`);
     assert.ok(!list().includes('dev.warp.Warp-Stable'));
-    const add = row('加一个终端');
+    const add = row('加一个应用');
     const candidates = await open(`${add} [role=combobox]`);
     assert.ok(
       candidates.includes('Warp') && candidates.includes('微信') && !candidates.includes('Ghostty'),
@@ -357,13 +362,20 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     );
     await pick('微信');
     await click(`${add} button`, '添加');
-    await page.waitFor(`!!document.querySelector('section[aria-label="终端"] ${row('微信')}')`);
+    await page.waitFor(`!!document.querySelector('section[aria-label="普通模式"] ${row('微信')}')`);
     assert.equal(list().at(-1), 'com.tencent.xinWeChat');
-    await saved('加一个终端');
+    await saved('加一个应用');
+    // 自带的终端不问；加进来的先当终端，关掉以后换行照旧
+    assert.equal(await page.eval(`!!document.querySelector('${row('Ghostty是终端')}')`), false);
+    assert.deepEqual(ts.config.get().notTerminals, []);
+    await click(toggle('微信是终端'));
+    await saved('微信是终端');
+    assert.deepEqual(ts.config.get().notTerminals, ['com.tencent.xinWeChat']);
     await shots('apps');
     await click(`${add} button`, '恢复默认');
-    await page.waitFor(`!document.querySelector('section[aria-label="终端"] ${row('微信')}')`);
+    await page.waitFor(`!document.querySelector('section[aria-label="普通模式"] ${row('微信')}')`);
     assert.deepEqual(list(), DEFAULT_PANEL_APPS);
+    assert.deepEqual(ts.config.get().notTerminals, [], '移走以后不留着');
   });
 
   const words = 'section[aria-label="用户词库"]';

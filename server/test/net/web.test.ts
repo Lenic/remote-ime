@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import { BAR_SKINS, BAR_VERSION, SETTINGS_PATH, settingsPage, WEB_PREFIX } from '../../src/net/index.ts';
-import { barHtml, escapeHtml, segmentHtml } from '../../web/bar-render.js';
+import { barHtml, capFor, escapeHtml, graphemes, segmentHtml, segmentWindow, shorten } from '../../web/bar-render.js';
 
 import { startTestServer } from './fixtures.ts';
 
@@ -38,7 +38,7 @@ describe('网页', () => {
     assert.match(page.headers.get('content-type') ?? '', /^text\/html/);
     assert.equal(page.headers.get('cache-control'), 'no-cache');
     const html = await page.text();
-    assert.match(html, /import \{ barHtml, segmentHtml \} from '\.\/bar-render\.js'/);
+    assert.match(html, /import \{ barHtml, .*segmentHtml.* \} from '\.\/bar-render\.js'/);
     assert.match(html, /window\.remoteIme = /);
 
     const js = await fetch(`${base}/web/bar-render.js`);
@@ -300,5 +300,94 @@ describe('候选条的画法', () => {
     );
     assert.match(segmentHtml({ units: [{ text: '你' }], cursor: 1 }), /你<\/span><span class="caret"><\/span><\/div>$/);
     assert.equal(segmentHtml({ units: [], cursor: 0 }), '<div class="seg"><span class="caret"></span></div>');
+  });
+
+  test('段只露一部分：藏了东西的那边画 …，光标照样在', () => {
+    const seg = { units: [...'我们今天去'].map((text) => ({ text })), cursor: 3 };
+    const plain = (range: { start: number; end: number }) =>
+      segmentHtml(seg, range)
+        .replace('<span class="caret"></span>', '|')
+        .replace(/<[^>]+>/g, '');
+    assert.equal(plain({ start: 0, end: 5 }), '我们今|天去');
+    assert.equal(plain({ start: 1, end: 4 }), '…们今|天…');
+    assert.equal(plain({ start: 0, end: 3 }), '我们今|…');
+    assert.equal(plain({ start: 3, end: 5 }), '…|天去');
+  });
+});
+
+describe('太宽时怎么缩（纯函数）', () => {
+  const window = (n: number, cursor: number, from = 0) =>
+    segmentWindow(Array<number>(n).fill(10), cursor, { max: 100, more: 10, margin: 30, from });
+
+  test('段放得下就全露，不管上次从哪开始', () => {
+    assert.deepEqual(window(10, 10, 5), { start: 0, end: 10 });
+    assert.deepEqual(window(0, 0), { start: 0, end: 0 });
+  });
+
+  test('在段尾接着打：一次挪一个字，光标总在里面', () => {
+    let from = 0;
+    for (let n = 11; n < 40; n++) {
+      const w = window(n, n, from);
+      assert.deepEqual(w, { start: n - 9, end: n }); // … 占一个字
+      from = w.start;
+    }
+    // 退格：左边补回来，不留空
+    assert.deepEqual(window(20, 20, 30), { start: 11, end: 20 });
+  });
+
+  test('左右移光标：离边上还有三个字就不动，再近才一个字一个字地挪', () => {
+    let from = window(40, 40).start;
+    assert.equal(from, 31);
+    for (let c = 39; c >= 34; c--) assert.equal((from = window(40, c, from).start), 31, `光标在 ${c}`);
+    for (let c = 33; c >= 3; c--) {
+      const w = window(40, c, from);
+      assert.equal(w.start, c - 3);
+      assert.equal(w.end - w.start, w.start === 0 ? 9 : 8, '两边都藏着时少露一个');
+      from = w.start;
+    }
+    assert.deepEqual(window(40, 0, from), { start: 0, end: 9 });
+    // 往右
+    for (let c = 1; c <= 6; c++) assert.equal(window(40, c, 0).start, 0, `光标在 ${c}`);
+    assert.deepEqual(window(40, 7, 0), { start: 2, end: 10 });
+    // 一下跳到段首、段尾
+    assert.deepEqual(window(40, 40, 0), { start: 31, end: 40 });
+    assert.deepEqual(window(40, 0, 31), { start: 0, end: 9 });
+  });
+
+  test('宽窄不一的字：露出来的从不超宽，光标总露着，两边至少留出空', () => {
+    let seed = 7;
+    const rand = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    for (let round = 0; round < 300; round++) {
+      const widths = Array.from({ length: 1 + rand(60) }, () => 5 + rand(16));
+      const sum = (a: number, b: number) => widths.slice(a, b).reduce((x, y) => x + y, 0);
+      let from = 0;
+      for (let k = 0; k < 20; k++) {
+        const c = rand(widths.length + 1);
+        const { start, end } = segmentWindow(widths, c, { max: 200, more: 16, margin: 50, from });
+        const more = (start > 0 ? 16 : 0) + (end < widths.length ? 16 : 0);
+        assert.ok(sum(start, end) + more <= 200);
+        assert.ok(start <= c && c <= end);
+        assert.ok(start === 0 || sum(start, c) >= 50);
+        assert.ok(end === widths.length || sum(c, end) >= 50);
+        from = start;
+      }
+    }
+  });
+
+  test('中间省略：开头多留一个字，emoji 不切开', () => {
+    const cut = (t: string, keep: number) => shorten(graphemes(t), keep);
+    assert.equal(cut('中华人民共和国', 4), '中华…和国');
+    assert.equal(cut('中华人民共和国', 3), '中华…国');
+    assert.equal(cut('中华人民共和国', 1), '中…');
+    assert.equal(cut('中华人民共和国', 7), '中华人民共和国');
+    assert.equal(cut('我👨‍👩‍👧们都👍🏽', 2), '我…👍🏽');
+  });
+
+  test('只缩最长的几个候选，短的不动', () => {
+    const total = (w: number[], cap: number) => w.reduce((a, b) => a + Math.min(b, cap), 0);
+    assert.equal(capFor([100, 20, 20], 30), 70);
+    assert.equal(capFor([100, 80, 20], 50), 65);
+    for (const w of [[100, 20, 20], [100, 80, 20], [50], [30, 30, 30]])
+      assert.equal(total(w, capFor(w, 25)), total(w, Infinity) - 25);
   });
 });
