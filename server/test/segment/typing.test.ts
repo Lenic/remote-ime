@@ -153,12 +153,43 @@ describe('空格：有高亮就选，没有就是空格（2026-12-25 Lenic 定�
   });
 });
 
+describe('刚选完词时，收起下一个词的候选的 C-g 不算进“连按两次取消整段”', () => {
+  const dismiss = (st: SegmentState) => st.candidates?.dismiss ?? false;
+
+  test('空格、数字、Tab 选完都不算；翻看候选以后还是', () => {
+    for (const pick of ['space', 'pickNext', 'pick'] as const) {
+      const { seg: s } = make();
+      type(s, 'woxihrni');
+      assert.equal(dismiss(op(s, 'start')), false, '光标移过来的照旧算');
+      const st = pick === 'pick' ? stateOf(s.op({ op: 'pick', index: 1 })) : op(s, pick);
+      assert.ok(st.candidates, pick);
+      assert.equal(dismiss(st), true, pick);
+      assert.equal(dismiss(op(s, 'candNext')), true);
+      assert.equal(op(s, 'undoLock').candidates, null);
+      const back = op(s, 'undoLock');
+      assert.equal(back.cursor, 0, '第二下退回选错的词');
+      assert.equal(dismiss(back), false, '第三下照旧算，接着快按就取消整段');
+    }
+  });
+
+  test('选完又挪了光标、打了字，就照旧算', () => {
+    const { seg: s } = make();
+    type(s, 'woxihrni');
+    op(s, 'start', 'space');
+    assert.equal(dismiss(op(s, 'right', 'left')), false);
+    const t = make().seg;
+    type(t, 'woxihrni');
+    op(t, 'start', 'space');
+    type(t, 'ni');
+    assert.equal(dismiss(t.state()), false);
+  });
+});
+
 describe('C-g / Esc 收起候选就是输入状态', () => {
-  test('一下收起，不算 dismiss（要算进连按两次），再按才撤销锁定', () => {
+  test('一下收起，再按才撤销锁定', () => {
     const s = between('wo', 'xihrni');
     s.key('2'); // 西环
     assert.equal(view(s), '我·[西环]·|你');
-    assert.equal(s.state().candidates!.dismiss, undefined);
     const st = op(s, 'undoLock');
     assert.equal(st.candidates, null);
     assert.equal(show(st), '我·[西环]·|你');

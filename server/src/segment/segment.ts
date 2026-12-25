@@ -365,6 +365,8 @@ export class Segment {
    * 一打字、删字、粘贴、切换中英文，或者按 C-g 收起候选，就是输入状态（false），和光标在段尾时一样。
    */
   private picking = false;
+  /** 刚选完一个候选时的 version：内容没再变、光标没再挪，现在显示的就是下一个词的候选；0 是没有 */
+  private pickedAt = 0;
   /**
    * 正在打的这个英文词的候选：closed 是按 C-g 收起了，打完这个词才再出，这样能打 mp3；
    * idle 是刚选了一个、刚挪了光标，接着打字或删字就再出。
@@ -677,6 +679,7 @@ export class Segment {
   }
 
   private moveTo(pos: number): SegmentResult {
+    this.pickedAt = 0;
     const p = Math.max(0, Math.min(this.items.length, pos));
     // 已经在段首了还往左：光标不动，但也是要选词（按 C-g 收起候选以后，这样能再叫出来）；手动切换过中英的不算
     if (p === this.cursor && p < this.items.length && this.lang === this.langAt(p)) this.picking = true;
@@ -1114,9 +1117,18 @@ export class Segment {
       page: this.page,
       pages: bar.pages.length,
       highlight: this.highlightOf(bar),
-      // 中文候选几乎一直在，收起它的那一下要算连按，不然快速按两次 C-g 就取消不了整段了
-      ...(bar.kind === 'en' || (bar.kind === 'typed' && this.highlight !== null) ? { dismiss: true as const } : {}),
+      ...(this.dismissOnly(bar) ? { dismiss: true as const } : {}),
     };
+  }
+
+  /**
+   * 现在按 C-g 算不算“连按两次取消整段”里的一下：true 是不算（需求 5.4）。
+   * 中文候选几乎一直在，收起它的那一下平常要算，不然快速按两次就取消不了整段了；
+   * 刚选完词的不算（2026-12-25 Lenic 定）：这时多半是选错了，快按两下是要退回去，不是要丢掉整段。
+   */
+  private dismissOnly(bar: Bar): boolean {
+    if (bar.kind === 'en') return true;
+    return bar.kind === 'typed' ? this.highlight !== null : this.pickedAt === this.version;
   }
 
   /**
@@ -1175,6 +1187,7 @@ export class Segment {
     this.lang = 'zh';
     this.records.push({ kind: 'emoji', before, after, from });
     this.changed();
+    this.pickedAt = this.version;
     return this.result();
   }
 
@@ -1248,6 +1261,7 @@ export class Segment {
     this.lang = 'zh'; // 光标在刚选的字后面
     this.records.push(rec);
     this.changed();
+    this.pickedAt = this.version;
     return this.result();
   }
 

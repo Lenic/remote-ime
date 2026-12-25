@@ -301,15 +301,12 @@ describe('命令行模拟客户端', () => {
     try {
       await press(c, ...keys('woxihr'), 'C-a', 'SPC');
       assert.match(view(c)!, /^\[我\]/);
-      const apart = () => new Promise((r) => setTimeout(r, 600)); // 隔开，不算连按
-      await press(c, 'C-g'); // 先收起下一个词的候选
+      await press(c, 'C-g'); // 刚选完词，先收起下一个词的候选：不算连按
       assert.equal(c.candidates, null);
       assert.match(view(c)!, /^\[我\]/);
-      await apart();
-      await press(c, 'C-g');
+      await press(c, 'C-g'); // 紧接着第二下：退回选之前，段还在
       assert.doesNotMatch(view(c)!, /\[/);
-      await apart();
-      await press(c, 'C-g', 'C-g');
+      await press(c, 'C-g'); // 第三下：取消整段
       assert.equal(c.seg, null);
       assert.equal(c.doc, '');
     } finally {
