@@ -788,6 +788,8 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
 (defvar ime--shown-candidates nil
   "最近一次显示在 echo area 里的候选字符串；用来判断该不该清掉，免得清掉别人的消息。")
 
+(defvar ime--candidates-frame nil "候选最近一次显示在哪个 Frame 的 echo area 里。")
+
 (defconst ime--code-width 20
   "候选前面的编码最多占几列，连两头的方括号在内（2026-12-25 Lenic 定，不做成设置）。")
 
@@ -939,6 +941,25 @@ ivy 把高度限死在它的列表那么高，不放宽的话 Emacs 会把最上
           ((or op ch) (setq ime--last-key now)))
     fast))
 
+(defun ime--candidates-displayed-p ()
+  "echo area 里现在显示的是不是我们的候选。
+有 minibuffer 没退出时（比如 M-x 开着又切回了 buffer），`message' 的文字接在那个 minibuffer 后面，
+不在 echo area 里，`current-message' 是 nil，要到 `minibuffer-message-overlay' 里看。"
+  (or (equal (current-message) ime--shown-candidates)
+      (and (overlayp minibuffer-message-overlay)
+           (overlay-buffer minibuffer-message-overlay)
+           (string-search ime--shown-candidates
+                          (or (overlay-get minibuffer-message-overlay 'after-string) "")))))
+
+(defun ime--clear-other-frame ()
+  "候选原来显示在别的 Frame 里，现在选中的不是它了：把那边的清掉。
+`message' 只管选中的 Frame，不清的话那边一直留着旧的候选，看着还有高亮，按空格却选不了。"
+  (let ((frame ime--candidates-frame))
+    (when (and frame (not (eq frame (selected-frame))))
+      (setq ime--candidates-frame nil)
+      ;; 那边的 echo area 早就没有内容了，只是没有重画
+      (when (frame-live-p frame) (force-window-update (minibuffer-window frame))))))
+
 (defun ime--show-candidates ()
   "按副本显示或清掉候选：段在 minibuffer 里时画在输入那一行后面，其余在 echo area。"
   (let* ((inside (and (overlayp ime--overlay) (ime--seg-in-minibuffer-p)))
@@ -947,14 +968,15 @@ ivy 把高度限死在它的列表那么高，不放宽的话 Emacs 会把最上
     (when inside
       (with-current-buffer (plist-get ime--seg :buffer)
         (setq s (ime--draw-in-minibuffer parts))))
+    (ime--clear-other-frame)
     (cond
      (inside (setq ime--shown-candidates s))
      (s
-      (unless (equal s (current-message))
+      (unless (and (equal s (current-message)) (eq ime--candidates-frame (selected-frame)))
         (let ((message-log-max nil)) (message "%s" s)))
-      (setq ime--shown-candidates s))
+      (setq ime--shown-candidates s ime--candidates-frame (selected-frame)))
      (ime--shown-candidates
-      (when (equal (current-message) ime--shown-candidates)
+      (when (ime--candidates-displayed-p)
         (let ((message-log-max nil)) (message nil)))
       (setq ime--shown-candidates nil)))))
 
@@ -1263,6 +1285,13 @@ minibuffer 里只看输入那一行，从提示文字后面算起：提示文字
   (when ime--seg
     (ime--commit-text (alist-get 'text (plist-get ime--seg :state)))))
 
+(defun ime--commit-elsewhere ()
+  "要在这个 buffer 里开段了，别的 buffer 里还有段：先把它上屏。
+换 buffer 时本来会提交（`ime--check-seg-buffer'），但要等重画；换到另一个终端的 Frame 里，
+第一个键和换 Frame 是一起来的，比重画早。在 minibuffer 里打字也不会提交原来的段，到这里才提交。"
+  (when (and ime--seg (not (eq (plist-get ime--seg :buffer) (current-buffer))))
+    (ime--commit-now)))
+
 (defun ime--web-url (path)
   "服务端上网页 PATH 的地址：和 `ime-server-url' 同一个主机和端口，ws 换成 http、wss 换成 https。"
   (if (string-match "\\`ws\\(s?\\)://\\([^/?#]+\\)" ime-server-url)
@@ -1368,13 +1397,11 @@ minibuffer 里只看输入那一行，从提示文字后面算起：提示文字
   "ime-mode 里字母和反引号的命令：在线、中文状态下开启一段，否则照常输入。"
   (interactive)
   (let* ((ch last-command-event)
-         (start (and (not ime--seg) (characterp ch) (ime--start-fields (string ch)))))
-    (cond
-     (start (apply #'ime--start-seg start))
-     (t
-      (when (and ime--seg (not (eq (plist-get ime--seg :buffer) (current-buffer))))
-        (message "ime: 另一个 buffer 里还有没上屏的段"))
-      (ime--passthrough (this-command-keys-vector))))))
+         (start (and (characterp ch) (ime--start-fields (string ch)))))
+    (when start (ime--commit-elsewhere))
+    (if (and start (not ime--seg))
+        (apply #'ime--start-seg start)
+      (ime--passthrough (this-command-keys-vector)))))
 
 ;; 开着 delete-selection-mode 时，选中文字再打字会换掉选中的，和 `self-insert-command' 一样
 ;; （有的补全、成对括号要把选中的文字包起来，那时不删）
@@ -1461,16 +1488,14 @@ minibuffer 里只看输入那一行，从提示文字后面算起：提示文字
   (interactive)
   (let ((opening (not ime-mode)))
     (when opening (ime-mode 1))
+    (when (ime--online-p) (ime--commit-elsewhere))
     (cond
      ((not (ime--online-p))
       (message "ime: %s" (if (eq ime--link 'connecting)
                              "正在连接服务端，连上后再按一次"
                            "没连上服务端，只能输入英文")))
-     ;; 段里按 M-j 由段内键位处理；走到这里是 M-x 调的，或者段在别的 buffer
-     (ime--seg
-      (if (eq (plist-get ime--seg :buffer) (current-buffer))
-          (ime--enqueue '(op "toggleLang"))
-        (message "ime: 另一个 buffer 里还有没上屏的段")))
+     ;; 段里按 M-j 由段内键位处理；走到这里是 M-x 调的
+     (ime--seg (ime--enqueue '(op "toggleLang")))
      (t
       (let ((found (ime--text-before-point)))
         (cond

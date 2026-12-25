@@ -82,6 +82,35 @@
     (should-not ime--seg)
     (should (equal (buffer-string) "我你好"))))
 
+(ert-deftest ime-e2e-first-key-in-another-buffer ()
+  "段还没上屏就到别的 Frame 的另一个 buffer 里打字，第一个键来得比重画早：先把那一段上屏，这个键照样开新的一段。
+原来这个键直接进了 buffer，后面的编码全错一位，变成没有候选的怪音节，按空格也就选不了词。"
+  (ime-e2e--with
+    (ime-e2e--press "w o x i h r M-b")
+    (let ((other (generate-new-buffer "*ime-e2e-other*")))
+      (unwind-protect
+          (progn
+            (switch-to-buffer other)
+            (ime-mode 1)
+            (ime-e2e--press "n i h k M-b")
+            (should (equal (with-current-buffer buf (buffer-string)) "我喜欢"))
+            (should (eq (plist-get ime--seg :buffer) other))
+            (should (equal (ime-e2e--shown) "你好"))
+            (ime-e2e--press "SPC")
+            (should (cl-every (lambda (u) (alist-get 'lockId u)) (alist-get 'units (plist-get ime--seg :state))))
+            (ime-e2e--press "RET")
+            (should (equal (buffer-string) "你好"))
+            ;; M-j 也一样：先上屏那一段，再转换这里的字母
+            (switch-to-buffer buf)
+            (goto-char (point-max))
+            (ime-e2e--press "w o")
+            (switch-to-buffer other)
+            (insert " ni")
+            (ime-e2e--press "M-j")
+            (should (equal (with-current-buffer buf (buffer-string)) "我喜欢我"))
+            (should (equal (ime-e2e--shown) "你")))
+        (kill-buffer other)))))
+
 (ert-deftest ime-e2e-reconnect-resumes ()
   (ime-e2e--with
     (ime-e2e--press "n i")
