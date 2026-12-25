@@ -962,6 +962,8 @@
       (should (equal (at "wo.") "."))
       (should (equal (at "wo?") "?"))
       (should (equal (at "(") "("))
+      (should (equal (at "我$") "$"))
+      (should-not (at "我$5"))
       (should-not (at "react, "))                              ; 没有字母时标点要紧挨着光标
       (should-not (at "wo-"))                                  ; 这类符号在中文里也用半角
       (should (equal (at "a-wo") "wo"))

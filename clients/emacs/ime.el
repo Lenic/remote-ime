@@ -1416,7 +1416,7 @@ minibuffer 里只看输入那一行，从提示文字后面算起：提示文字
         (letter (lambda (c) (and c (or (<= ?a c ?z) (<= ?A c ?Z))))))
     (and ch
          (> pos bol)
-         (memq ch (string-to-list ",.?!:;^'\"()<>[]{}"))
+         (memq ch (string-to-list ",.?!:;^'\"()<>[]{}$"))
          (let ((left (char-before (1- pos))))
            (cond
             ((eql ch ?.) (not (funcall digit left)))
@@ -1518,7 +1518,8 @@ minibuffer 里只看输入那一行，从提示文字后面算起：提示文字
 (defcustom ime-web-modes
   '(sgml-mode html-ts-mode nxml-mode web-mode vue-mode vue-html-mode vue-ts-mode astro-ts-mode
     js-base-mode js-mode typescript-mode typescript-ts-base-mode)
-  "写网页的模式。这里汉字后面的 < 和 { 多半是标签和变量，$ 是模板字符串里的 ${}，都保持半角（2026-12-25 Lenic 定）。"
+  "写网页的模式。这里汉字后面的 < 和 { 多半是标签和变量，$ 是模板字符串里的 ${}，都保持半角（2026-12-25 Lenic 定）；
+要全角的，打完按 M-j。"
   :type '(repeat symbol))
 
 (defun ime--typing-command-p (cmd)

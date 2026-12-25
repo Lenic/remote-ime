@@ -248,6 +248,15 @@ describe('第 8 节 段里切换中英时转换字母', () => {
     assert.equal(toggle(english('ok,Hi')).text, 'ok,Hi');
   });
 
+  test('$ 转成 ￥，再按一次还原；和字母隔开的不动', () => {
+    const seg = english('$');
+    assert.equal(toggle(seg).text, '￥');
+    assert.equal(toggle(seg).text, '$');
+    assert.equal(toggle(english('$nihk')).text, '￥你好');
+    assert.equal(toggle(english('$5')).text, '$5');
+    assert.equal(toggle(english('$Name')).text, '$Name');
+  });
+
   test('转出来的句号、问号、叹号不提交整段', () => {
     for (const [s, want] of [
       ['ok.', 'ok。'],

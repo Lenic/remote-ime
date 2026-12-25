@@ -265,6 +265,45 @@
       (ime-e2e--press "w o RET , w o ! ? \"")
       (should (equal (buffer-string) "他说：“你好。”我，我！？“")))))
 
+(ert-deftest ime-e2e-punct-web ()
+  "写网页时汉字后面的 < { $ 是半角，顺着打标签和变量不受影响；要全角按 M-j，再按一次还原，回车上屏。"
+  (ime-e2e--with
+    (let ((ime-chinese-context-function #'ime-chinese-context-p))
+      (dolist (mode '(html-mode js-mode))
+        (funcall mode)
+        (electric-indent-local-mode -1)
+        (ime-mode 1)
+        (dolist (case '(("<" . "《") ("{" . "『") ("$" . "￥")))
+          (erase-buffer)
+          (insert "你好")
+          (ime-e2e--press (car case))
+          (should-not ime--seg)
+          (should (equal (buffer-string) (concat "你好" (car case))))
+          (ime-e2e--press "M-j")
+          (should (equal (ime-e2e--shown) (cdr case)))
+          (ime-e2e--press "M-j")
+          (should (equal (ime-e2e--shown) (car case)))
+          (ime-e2e--press "RET")
+          (should (equal (buffer-string) (concat "你好" (car case))))
+          (ime-e2e--press "M-j RET")
+          (should-not ime--seg)
+          (should (equal (buffer-string) (concat "你好" (cdr case))))
+          ;; 转完还是中文，接着打
+          (ime-e2e--press "n i h k RET")
+          (should (equal (buffer-string) (concat "你好" (cdr case) "你好"))))
+        ;; 转出来的《『，右边也配全角
+        (erase-buffer)
+        (insert "看《你好")
+        (ime-e2e--press ">")
+        (should (equal (buffer-string) "看《你好》"))
+        (dolist (case '(("<p>你好" "</p>" "<p>你好</p>") ("`你好" "${name}" "`你好${name}")   ; 反引号是英文段的起始键，不在这里试
+                        ("<p>你好" "{name}</p>" "<p>你好{name}</p>")))
+          (erase-buffer)
+          (insert (car case))
+          (execute-kbd-macro (cadr case))
+          (should-not ime--seg)
+          (should (equal (buffer-string) (caddr case))))))))
+
 (ert-deftest ime-e2e-english-candidates ()
   (ime-e2e--with
     (ime-e2e--press "` g i t")
