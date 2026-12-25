@@ -48,7 +48,7 @@ public struct MarkedText: Equatable, Sendable {
 }
 
 public enum Display {
-    /// 段画在悬浮条里时（终端）放在应用里的占位：一个全角空格。终端看标记文字空不空来判断是不是正在输入，
+    /// 段画在悬浮条里时（普通模式，终端总是这样）放在应用里的占位：一个全角空格。终端看标记文字空不空来判断是不是正在输入，
     /// 空的就把输入法吃掉的键也收走。用全角空格是照 Squirrel 的做法（它不在应用里画段时也放这个，注释里说半角的会让基线不稳）。
     public static let panelPlaceholder = "\u{3000}"
 
@@ -147,11 +147,12 @@ public enum Display {
 extension Display {
     /// 交给候选条页面（server/web/bar.html 的 remoteIme.render）的 JSON；没有候选时 nil（候选条收起）。
     /// id 是第几次画，页面画完回报时带回来。
-    /// withSegment：段也画在候选条里（终端，应用里只有占位），这时没有候选也要画。
+    /// withSegment：段也画在候选条里（普通模式，应用里只有占位），这时没有候选也要画。
     public static func barPayload(_ state: SegmentState, config: Config, withSegment: Bool = false, id: Int = 0) -> String? {
         var o: [String: Any] = [
             "orientation": config.barOrientation == "vertical" ? "vertical" : "horizontal",
             "id": id,
+            "maxChars": config.barMaxWidth,
         ]
         if !config.barSkin.isEmpty { o["skin"] = config.barSkin }
         if let bar = state.candidates, !bar.items.isEmpty {

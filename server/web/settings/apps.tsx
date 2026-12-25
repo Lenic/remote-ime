@@ -1,4 +1,4 @@
-// 应用的设置：每个应用、每个网站进入时是中文还是英文，和哪些应用算终端。
+// 应用的设置：每个应用、每个网站进入时是中文还是英文，和哪些应用始终用普通模式（终端）。
 
 import type { AppMode, AppRow } from '../../src/learn/store.ts';
 
@@ -6,9 +6,9 @@ import type { Options } from './fields.tsx';
 import type { ListedApp, ModeActions, PageProps } from './page.ts';
 
 import { ChevronRightIcon } from 'lucide-react';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 
-import { Choice, Dropdown, Row } from './fields.tsx';
+import { Choice, Dropdown, Row, Toggle } from './fields.tsx';
 import { Actions, Section } from './section.tsx';
 import { Button } from './ui/button.tsx';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './ui/collapsible.tsx';
@@ -112,11 +112,14 @@ export function SitesSection({ sites, forSites: { forgetAll, ...actions } }: Pag
   );
 }
 
-export function TerminalsSection({ apps, terminals, config, defaults, save }: PageProps) {
+export function PanelAppsSection({ apps, terminals, config, defaults, save }: PageProps) {
   const [chosen, setChosen] = useState<string | null>(null);
   const value = config.panelApps;
   const initial = defaults.panelApps;
-  const onSave = (panelApps: string[]) => save({ panelApps });
+  const { notTerminals } = config;
+  const onSave = (panelApps: string[]) =>
+    // 移走的应用不再记着是不是终端，以后加回来从头选
+    save({ panelApps, notTerminals: notTerminals.filter((id) => panelApps.includes(id)) });
   // 用过的应用以客户端报的名字为准，没用过的自带终端用服务端给的
   const nameOf = (id: string) => apps.find((a) => a.id === id)?.name ?? terminals[id];
   const label = (id: string) => nameOf(id) ?? id;
@@ -129,21 +132,33 @@ export function TerminalsSection({ apps, terminals, config, defaults, save }: Pa
 
   return (
     <Section
-      title="终端"
-      hint="在这些应用里，没上屏的字显示在输入法自己的悬浮条里，免得按键漏进命令行。加进来的应用整个都这样，比如加了 VS Code，写代码的地方也会用悬浮条。"
+      title="始终用普通模式的应用"
+      label="普通模式"
+      hint="在这些应用里，没上屏的字总是显示在输入法自己的悬浮条里，不管“常用”里选的是内嵌还是普通。终端一定要这样，免得按键漏进命令行。加进来的应用整个都算，比如加了 VS Code，写代码的地方也会用悬浮条。"
     >
       {value.map((id) => (
-        <Row key={id} label={label(id)} hint={nameOf(id) && id} value={value} initial={value} onSave={onSave}>
-          {(save) => (
-            <Button variant="ghost" size="sm" onClick={() => save(value.filter((v) => v !== id))}>
-              移除
-            </Button>
+        <Fragment key={id}>
+          <Row label={label(id)} hint={nameOf(id) && id} value={value} initial={value} onSave={onSave}>
+            {(save) => (
+              <Button variant="ghost" size="sm" onClick={() => save(value.filter((v) => v !== id))}>
+                移除
+              </Button>
+            )}
+          </Row>
+          {!(id in terminals) && (
+            <Toggle
+              label={`${label(id)}是终端`}
+              hint="开着时，粘贴的内容里的换行在上屏时换成空格，免得命令马上执行。聊天、写字的应用可以关掉"
+              value={!notTerminals.includes(id)}
+              initial={!notTerminals.includes(id)}
+              onSave={(on) => save({ notTerminals: on ? notTerminals.filter((v) => v !== id) : [...notTerminals, id] })}
+            />
           )}
-        </Row>
+        </Fragment>
       ))}
       <Row
-        label="加一个终端"
-        hint="从用过的应用里选。新终端先在里面切到 remote-ime 一次，再回到这里就有了"
+        label="加一个应用"
+        hint="从用过的应用里选。没用过的先在里面切到 remote-ime 一次，再回到这里就有了"
         value={value}
         initial={initial}
         onSave={onSave}

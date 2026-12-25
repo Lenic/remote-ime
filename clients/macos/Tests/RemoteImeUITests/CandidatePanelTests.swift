@@ -131,6 +131,130 @@ final class CandidatePanelTests: XCTestCase {
     }
 }
 
+/// 内嵌模式下怎么跟着光标走、太宽时怎么办。
+final class BarFollowTests: XCTestCase {
+    var panel: CandidatePanel!
+    var sizes = 0
+
+    override func setUpWithError() throws {
+        guard let ws = ProcessInfo.processInfo.environment["REMOTE_IME_TEST_URL"].flatMap(URL.init(string:)) else {
+            throw XCTSkip("没有 REMOTE_IME_TEST_URL")
+        }
+        _ = NSApplication.shared
+        panel = CandidatePanel()
+        panel.reduceMotion = { false }
+        sizes = 0
+        panel.onMessage = { [unowned self] type, _ in if type == "size" { self.sizes += 1 } }
+        panel.load(try XCTUnwrap(Display.barPageURL(webSocket: ws)))
+        wait("页面加载好") { self.panel.ready }
+    }
+
+    override func tearDown() { panel?.hide() }
+
+    func wait(_ what: String, until cond: () -> Bool) {
+        let end = Date().addingTimeInterval(10)
+        while !cond() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
+        XCTAssertTrue(cond(), "等不到：\(what)")
+    }
+
+    /// 候选条现在真的在哪，不算四边的空白。
+    var bar: NSRect { panel.frame.insetBy(dx: 16, dy: 16) }
+
+    /// 画一次，等页面回报大小。
+    func show(_ words: [String], x: CGFloat, y: CGFloat = 400) throws {
+        var config = Config()
+        config.barSkin = "macos"
+        let state = SegmentState(candidates: CandidateBar(items: words.map { CandidateItem(text: $0) }, highlight: -1))
+        let n = sizes
+        panel.show(payload: try XCTUnwrap(Display.barPayload(state, config: config)),
+                   below: NSRect(x: x, y: y, width: 2, height: 18), follow: true)
+        wait("画完") { self.sizes > n }
+    }
+
+    /// 等候选条到 x，返回路上经过的地方。
+    func path(to x: CGFloat) -> [CGFloat] {
+        var seen: [CGFloat] = []
+        wait("到 \(x)") {
+            if seen.last != self.bar.minX { seen.append(self.bar.minX) }
+            return self.bar.minX == x
+        }
+        return seen
+    }
+
+    func testStaysWhileTypingThenGlides() throws {
+        try show(["你好", "你", "尼", "泥"], x: 200)
+        wait("露出来") { self.panel.visible }
+        XCTAssertEqual(bar.minX, 200)
+        let wide = bar.width
+
+        // 接着打：内容变窄了，窗口不动、也不变窄；再打变宽了，就跟着变宽
+        try show(["我"], x: 240)
+        XCTAssertEqual(bar.minX, 200)
+        XCTAssertEqual(bar.width, wide)
+        try show(["你好", "你", "尼", "泥", "拟", "逆"], x: 270)
+        XCTAssertEqual(bar.minX, 200)
+        XCTAssertGreaterThan(bar.width, wide)
+        try show(["我"], x: 300)
+        XCTAssertEqual(bar.minX, 200)
+
+        // 停稳了：一步一步挪过去，这时才变窄
+        let steps = path(to: 300)
+        XCTAssertGreaterThan(steps.count, 2, "\(steps)")
+        XCTAssertEqual(steps, steps.sorted(), "不来回晃")
+        XCTAssertLessThan(bar.width, wide)
+        XCTAssertEqual(panel.occupied, bar)
+
+        // 开着“减弱动态效果”：停稳了直接到
+        panel.reduceMotion = { true }
+        try show(["我"], x: 250)
+        XCTAssertEqual(bar.minX, 300)
+        XCTAssertEqual(path(to: 250), [300, 250])
+    }
+
+    func testJumpsToAnotherLineOrFarAway() throws {
+        try show(["你好"], x: 200)
+        wait("露出来") { self.panel.visible }
+        try show(["你好"], x: 210, y: 380)
+        XCTAssertEqual(bar.minX, 210, "换了行：马上到")
+        XCTAssertEqual(bar.maxY, 378)
+        try show(["你好"], x: 600, y: 380)
+        XCTAssertEqual(bar.minX, 600, "跳得很远：马上到")
+        // 收起以后再出：在新位置出来
+        panel.hide()
+        try show(["你好"], x: 650, y: 380)
+        XCTAssertEqual(bar.minX, 650)
+        wait("露出来") { self.panel.visible }
+        // 正等着、正挪着时收起：不会再动
+        try show(["你好"], x: 700, y: 380)
+        panel.hide()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(bar.minX, 650)
+    }
+
+    /// 太长的段在 WebKit 里也只露光标附近，不出屏幕。
+    func testLongSegmentStaysOnScreen() throws {
+        let text = Array(repeating: "今天下午我们去公园散步", count: 12).joined()
+        let state = SegmentState(units: text.map { Unit(kind: "hanzi", text: String($0), keys: "aa") }, cursor: text.count, text: text)
+        var config = Config()
+        config.barSkin = "macos"
+        let screen = try XCTUnwrap(NSScreen.main).visibleFrame
+        for chars in [40, 1000] {
+            config.barMaxWidth = chars
+            let n = sizes
+            panel.show(payload: try XCTUnwrap(Display.barPayload(state, config: config, withSegment: true)),
+                       below: NSRect(x: screen.maxX - 20, y: 400, width: 2, height: 18))
+            wait("画完") { self.sizes > n }
+            var shown: String?
+            panel.evaluate("document.querySelector('.seg').textContent") { r, _ in shown = r as? String }
+            wait("取文字") { shown != nil }
+            XCTAssertTrue(shown!.hasPrefix("…") && shown!.hasSuffix("公园散步"), shown!)
+            XCTAssertLessThanOrEqual(bar.maxX, screen.maxX - 8)
+            XCTAssertGreaterThanOrEqual(bar.minX, screen.minX + 8)
+            if chars == 40 { XCTAssertEqual(bar.width, 640 + 18 + 6, accuracy: 1) }
+        }
+    }
+}
+
 final class GlassPanelTests: XCTestCase {
     /// 液态玻璃皮肤：系统有玻璃时垫在候选条底下，大小正好、不算阴影的空白；没有时候选条有自己的底色。
     func testGlassUnderBar() throws {

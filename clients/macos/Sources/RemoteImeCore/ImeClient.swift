@@ -4,7 +4,7 @@
 //   截键    handle() 当场回答“这个键我要不要”（输入法的回调不能等服务端）：有段时所有键都截下；
 //           没有段时只有中文状态下的小写字母和标点、英文段开启键（反引号）开启一段，其余原样放行；
 //           没连上时一律放行（按键原样当英文输入）
-//   占位    终端里段画在悬浮条里，但终端里没有标记文字时，很多终端（Ghostty、iTerm2 等）把输入法吃掉的键照样收走。
+//   占位    普通模式（全局选了普通，或者应用在 panelApps 里，终端都在）里段画在悬浮条里，但终端里没有标记文字时，很多终端（Ghostty、iTerm2 等）把输入法吃掉的键照样收走。
 //           所以有段时应用里一直有一个占位，每次都在 handle() 返回之前当场放好（等服务端回来就晚了，那个键已经漏了）
 //   排队    截下的键排着，一次只有一个请求在路上：上一个回复回来之前后面的键先等着
 //   副本    最近一次收到的段状态；断线时回车按副本上屏，单按 C-g 丢掉，其他键不起作用，
@@ -36,7 +36,7 @@ import Foundation
 public protocol SegmentOwner: AnyObject {
     /// 光标前最多 max 个字；读不到返回 nil，读到了但光标前没有字返回空串
     func contextBefore(max: Int) -> String?
-    /// 段画在悬浮条里时（终端），在应用里放一个占位的标记文字（Display.panelPlaceholder），让它知道正在输入。
+    /// 段画在悬浮条里时（普通模式），在应用里放一个占位的标记文字（Display.panelPlaceholder），让它知道正在输入。
     /// 只在 panelMode 时调；上屏（insert）和清段（clear）时占位跟着没了
     func hold()
     /// 画段（marked text）和候选条；段画在悬浮条里时只画悬浮条，应用里的占位归 hold() 管。
@@ -147,10 +147,16 @@ public final class ImeClient {
     /// 现在打字母会是什么：有段时是段的语言，没有段时是应用的状态。
     public var shownLang: Lang { seg?.state.lang ?? mode }
 
-    /// 前台应用的段要不要画在自己的悬浮条里（终端，配置 panelApps），应用里只放一个占位，不放未确认的文字。
+    /// 前台应用是不是普通模式：段画在自己的悬浮条里，应用里只放一个占位，不放未确认的文字。
+    /// 设置里全局选了普通（segmentDisplay），或者应用在始终用普通模式的名单里（panelApps，默认是终端）。
     public var panelMode: Bool {
-        guard let app = currentApp else { return false }
-        return config.panelApps.contains(app)
+        config.segmentDisplay == "panel" || currentApp.map { config.panelApps.contains($0) } ?? false
+    }
+
+    /// 前台应用是不是终端：上屏的换行要换成空格。名单里的都算，除非是自己加的、又说明了不是终端（微信这类）。
+    private var inTerminal: Bool {
+        guard let app = currentApp, config.panelApps.contains(app) else { return false }
+        return Config.defaultPanelApps.contains(app) || !config.notTerminals.contains(app)
     }
 
     /// 读不到光标前文字时用的上次提交的那段：还剩 len 个字，光标前有其中 keep 个。
@@ -634,7 +640,7 @@ public final class ImeClient {
         nextSegId += 1
         let context = owner.contextBefore(max: config.contextChars)
         seg = Seg(id: id, owner: owner, state: SegmentState(lang: lang ?? .zh), context: context, lang: lang ?? .zh, keys: nil,
-                  lastCommit: context == nil ? lastCommit.map { lastSizes.prefix($0.keep).reduce(0, +) } : nil, terminal: panelMode)
+                  lastCommit: context == nil ? lastCommit.map { lastSizes.prefix($0.keep).reduce(0, +) } : nil, terminal: inTerminal)
         lastCommit = nil
         undo = nil
         lastUndoLockAt = -.infinity
@@ -699,7 +705,7 @@ public final class ImeClient {
         guard let cur = seg, cur.id == segId else {
             // 按下时有段，轮到时已经上屏了（比如句号后面马上粘贴）：直接放进应用
             if seg == nil {
-                owner.insert(panelMode ? Clip.forTerminal(text) : text)
+                owner.insert(inTerminal ? Clip.forTerminal(text) : text)
                 cursorMoved()
             }
             return true

@@ -210,6 +210,9 @@ describe('配置', () => {
     assert.equal(c.autoSpace, true);
     assert.equal(c.barOrientation, 'horizontal');
     assert.equal(c.barSkin, 'macos');
+    assert.equal(c.barMaxWidth, 40); // 汉字
+    assert.equal(c.segmentDisplay, 'inline'); // 内嵌；终端在 panelApps 里，始终用普通模式
+    assert.deepEqual(c.notTerminals, []);
     assert.equal(c.englishKey, '`');
     assert.deepEqual(c.endPunct, ['。', '？', '！', '……']);
     assert.equal(c.doubleCancelMs, 500);
@@ -290,6 +293,10 @@ describe('配置', () => {
     for (const bad of [['‹'], ['‹', ''], ['<<', '>>'], '‹›'])
       assert.throws(() => checkConfig({ lockMarks: bad as never }), /lockMarks/);
     assert.throws(() => checkConfig({ panelApps: ['ok', ''] }), /panelApps/);
+    assert.throws(() => checkConfig({ notTerminals: 'ok' as never }), /notTerminals/);
+    assert.throws(() => checkConfig({ segmentDisplay: 'float' as never }), /segmentDisplay/);
+    checkConfig({ segmentDisplay: 'panel', barMaxWidth: 20 });
+    for (const bad of [19, 101, 40.5]) assert.throws(() => checkConfig({ barMaxWidth: bad }), /barMaxWidth/);
     cs.set({ panelApps: ['com.example.term'] }); // 设置页（第 4 步）改应用名单
     assert.deepEqual(cs.get().panelApps, ['com.example.term']);
     cs.reset();

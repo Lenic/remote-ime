@@ -236,6 +236,114 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
     }
   });
 
+  /** 限宽时画一次：段那一行现在露出来的字（光标写成 |），候选现在的字，各部分多宽。 */
+  const fitted = (p: object): Promise<{ seg: string; cands: string[]; box: number; row: number; caret: number }> =>
+    page.eval(`(() => {
+    remoteIme.render(${JSON.stringify({ skin: 'macos', maxChars: 40, maxWidth: 1000, ...p })});
+    const width = (e) => e?.getBoundingClientRect().width ?? 0;
+    const seg = document.querySelector('.seg');
+    return {
+      seg: seg ? [...seg.children].map((e) => (e.className === 'caret' ? '|' : e.textContent)).join('') : '',
+      cands: [...document.querySelectorAll('.t')].map((e) => e.textContent),
+      box: width(document.querySelector('.box')),
+      row: seg ? width(seg) - 18 : 0,
+      caret: document.querySelector('.caret')?.getBoundingClientRect().left ?? 0,
+    };
+  })()`);
+  const long = [
+    ...'今天下午我们去公园散步然后回家做饭晚上看一部电影明天早上还要上班所以不能睡得太晚不过周末可以多睡一会儿',
+  ].map((text, i) => ({ text, ...(i % 4 === 0 ? { sep: true } : {}), ...(i < 4 ? { locked: true } : {}) }));
+  const segAt = (cursor: number, units: object[] = long) => ({ candidates: null, segment: { units, cursor } });
+
+  test('段超过最大宽度：只露光标附近，藏了的那边画 …；光标快到边上才挪一点', async () => {
+    await fitted({ candidates: null });
+    const free = await fitted({ ...segAt(long.length), maxChars: undefined, maxWidth: undefined });
+    assert.ok(!free.seg.includes('…') && free.box > 700, '旧客户端不限宽，和原来一样');
+
+    const short = await fitted(segAt(3, long.slice(0, 30)));
+    assert.ok(!short.seg.includes('…'), '放得下就全露');
+
+    // 段尾：左边藏起来，右边露到头
+    const end = await fitted(segAt(long.length));
+    assert.match(end.seg, /^….*一会儿\|$/);
+    assert.equal(end.row, 640, '正好 40 个汉字宽');
+    // 左移：先不动，露的还是那些字
+    const shown = end.seg.replace('|', '');
+    const left = await fitted(segAt(long.length - 10));
+    assert.equal(left.seg.replace('|', ''), shown);
+    // 快到左边才挪，两边都藏着时宽度不变
+    const middle = await fitted(segAt(12));
+    assert.match(middle.seg, /^…[^|]{4,6}\|.*…$/);
+    assert.equal(middle.row, 640);
+    const start = await fitted(segAt(0));
+    assert.match(start.seg, /^ˌ?\|今天.*…$/);
+
+    // 在段尾接着打：光标停在原处
+    const a = await fitted(segAt(48, long.slice(0, 48)));
+    const b = await fitted(segAt(49, long.slice(0, 49)));
+    assert.ok(Math.abs(a.caret - b.caret) < 0.5, `${a.caret} ${b.caret}`);
+
+    // 屏幕放不下设置的宽度：以屏幕为准
+    const narrow = await fitted({ ...segAt(long.length), maxWidth: 400 });
+    assert.ok(narrow.box <= 400 && narrow.box > 380, `${narrow.box}`);
+
+    // 粘贴进来的一整块比半行还宽：从中间缩短，光标还在
+    const block = { text: '这是粘贴进来的一整块很长的文字'.repeat(4) };
+    const paste = await fitted({ ...segAt(1, [block, ...long]), maxChars: 20 });
+    assert.match(paste.seg, /^这是.+….+文字ˌ\|今/);
+    assert.ok(paste.row <= 320);
+  });
+
+  test('候选太宽：最长的从中间缩短，序号和个数都不少；缩了以后移动高亮也不挪', async () => {
+    const bar = (texts: string[], highlight = -1) => ({
+      candidates: { items: texts.map((text) => ({ text })), page: 0, pages: 3, highlight },
+    });
+    const normal = ['实时', 'internal', '是', '时', '☕'];
+    assert.deepEqual((await fitted(bar(normal))).cands, normal);
+    const wide = ['中华人民共和国中央人民政府驻香港特别行政区联络办公室', '中华人民共和国外交部发言人', '中华', '中'];
+    for (const [maxChars, limit] of [
+      [40, 640],
+      [24, 384],
+    ] as const) {
+      const d = await fitted({ ...bar(wide), maxChars });
+      assert.match(d.cands[0]!, /^中华人?.*….*室$/);
+      assert.deepEqual(d.cands.slice(2), wide.slice(2), '短的不动');
+      assert.ok(d.box <= limit + 6 && d.box > limit - 40, `${maxChars}：${d.box} ${d.cands}`);
+      const at = await draw({ ...bar(wide, 0), skin: 'macos', maxChars });
+      const next = await draw({ ...bar(wide, 1), skin: 'macos', maxChars });
+      assert.deepEqual(at.cands, next.cands);
+    }
+    assert.equal((await fitted({ ...bar(wide), maxChars: 40 })).cands[1], wide[1], '缩最长的就够了，别的不缩');
+    const vertical = await fitted({ ...bar(wide), maxChars: 20, orientation: 'vertical' });
+    assert.ok(vertical.cands[0]!.includes('…') && vertical.cands[1] === wide[1] && vertical.box <= 326);
+    // 9 个长候选挤在最窄的宽度里：一个都不藏，宁可宽一点
+    const nine = await fitted({ ...bar(Array<string>(9).fill(wide[0]!)), maxChars: 20 });
+    assert.ok(nine.cands.length === 9 && nine.cands.every((t) => t.includes('…')) && nine.box > 326);
+  });
+
+  test('打字时先不变窄：外壳给了 minWidth 就至少这么宽，不超过最大宽度', async () => {
+    const two = { candidates: { items: items.slice(0, 2), page: 0, pages: 1, highlight: -1 } };
+    const own = (await fitted(two)).box;
+    assert.equal((await fitted({ ...two, minWidth: 300 })).box, 300);
+    assert.equal((await fitted({ ...two, minWidth: 50 })).box, own);
+    assert.equal((await fitted({ ...two, minWidth: 5000 })).box, 646);
+    assert.equal((await fitted({ ...two, minWidth: 5000, maxWidth: 500 })).box, 500);
+    // 回报的大小跟着变，面板和玻璃才对得上
+    assert.equal((await draw({ ...two, skin: 'macos', minWidth: 300 })).size.w, 332);
+    if (!shotDir) return;
+    const bar = { candidates: { items, page: 0, pages: 3, highlight: 0 } };
+    const wide = ['中华人民共和国中央人民政府驻香港特别行政区联络办公室', '中华人民共和国外交部', '中华', '中', '种'];
+    for (const [name, p] of Object.entries({
+      'segment-end': { ...segAt(long.length), ...bar },
+      'segment-middle': { ...segAt(8), ...bar },
+      'long-candidate': { candidates: { ...bar.candidates, items: wide.map((text) => ({ text })) } },
+    })) {
+      await fitted(p);
+      await page.screenshot(join(shotDir, `bar-fit-${name}-light.png`), { width: 700 });
+      await page.screenshot(join(shotDir, `bar-fit-${name}-dark.png`), { width: 700, dark: true });
+    }
+  });
+
   test('终端里的段、竖排都画得出来，没有报错', async () => {
     for (const skin of BAR_SKINS) {
       for (const [name, p] of Object.entries({

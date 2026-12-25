@@ -51,6 +51,7 @@ describe('macOS 客户端', { skip: hasSwift ? false : isMac ? '找不到 swift'
       assert.doesNotMatch(output, /E2ETests testAgainstRealServer\]' skipped/, output);
       assert.match(output, /CandidatePanelTests testRendersCandidatesFromServerPage\]' passed/, output);
       assert.match(output, /SegmentInPanelTests testSegmentRow\]' passed/, output);
+      assert.match(output, /BarFollowTests testStaysWhileTypingThenGlides\]' passed/, output);
       assert.match(output, /GlassPanelTests testGlassUnderBar\]' passed/, output);
       // CI 上有一台系统够新的：液态玻璃真的测到了，没有退回去
       if (process.env.REMOTE_IME_GLASS_E2E === '1') assert.match(output, /液态玻璃：这个系统和 SDK 有/, output);

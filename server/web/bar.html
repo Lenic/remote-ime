@@ -5,8 +5,9 @@
 <title>remote-ime 候选条</title>
 <!--
   候选条（docs/architecture.md 第 1 节）：macOS 客户端在浮动面板的 WKWebView 里加载一次后常驻。
-  外壳调 remoteIme.render({ candidates, orientation, segment, skin, glass, dark }) 交候选进来：segment 只有终端里有，
-  段画在这里；glass 是外壳能在页面底下垫系统的液态玻璃；dark 是玻璃现在是深色的，它自己会变，变了外壳再调 remoteIme.look。
+  外壳调 remoteIme.render({ candidates, orientation, segment, skin, maxChars, maxWidth, minWidth, glass, dark }) 交候选进来：
+  segment 只有普通模式（终端等）有，段画在这里；maxChars 是一行最多几个汉字宽，maxWidth 是屏幕上最多放得下多宽，
+  minWidth 是现在先别窄过这么多（外壳等停稳了再重画一次、不带它），这三个旧客户端都没有，就不限；glass 是外壳能在页面底下垫系统的液态玻璃；dark 是玻璃现在是深色的，它自己会变，变了外壳再调 remoteIme.look。
   页面画完后通过 webkit.messageHandlers.remoteIme 回报：ready（可以画了）、size（页面的宽高，外壳据此调面板大小；margin 是
   四边留给阴影的空白，外壳摆位置时要扣掉；glass 是要垫的玻璃的圆角，没有就不垫）、shown（画完了，下一帧已经显示）。
   页面自己不连服务端。
@@ -23,7 +24,7 @@
   .seg { white-space: pre; }
   .seg .ul { text-decoration: underline 1px; text-underline-offset: 3px; }
   .seg .lk { text-decoration: underline 3px; text-underline-offset: 3px; }
-  .seg .sep { opacity: .6; }
+  .seg .sep, .seg .more { opacity: .6; }
   .caret { display: inline-block; width: 2px; height: 1.1em; margin: 0 -1px; vertical-align: text-bottom; }
 </style>
 <style data-skin="plain">
@@ -57,7 +58,7 @@
 <body>
 <div id="wrap"></div>
 <script type="module">
-  import { barHtml, segmentHtml } from './bar-render.js';
+  import { barHtml, capFor, graphemes, segmentHtml, segmentWindow, shorten } from './bar-render.js';
 
   const post = (m) => window.webkit?.messageHandlers?.remoteIme?.postMessage(m);
   const wrap = document.getElementById('wrap');
@@ -102,10 +103,105 @@
     document.documentElement.style.colorScheme = onGlass && typeof dark === 'boolean' ? (dark ? 'dark' : 'light') : '';
   }
 
+  /** 段太长时光标离边上至少留几个字，候选最短缩到几个字宽 */
+  const EDGE = 4;
+  const SHORTEST = 4;
+  const widthOf = (el) => el.getBoundingClientRect().width;
+  /** 左右的内边距和边框一共多宽 */
+  function sides(el) {
+    const s = getComputedStyle(el);
+    return ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'].reduce((n, k) => n + parseFloat(s[k]), 0);
+  }
+
+  /** 画出来再量，把 text 从中间缩短到不超过 max 宽；write 把文字写上去，返回写完多宽。返回最后写的文字 */
+  function shortenTo(text, max, write) {
+    const chars = graphemes(text);
+    let [lo, hi] = [2, chars.length - 1];
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (write(shorten(chars, mid)) <= max) lo = mid;
+      else hi = mid - 1;
+    }
+    const best = chars.length > 3 ? shorten(chars, lo) : text;
+    write(best);
+    return best;
+  }
+
+  /** 段这一行上次从第几个单元开始露 */
+  let segFrom = 0;
+
+  /** 段这一行最多 max 宽：放不下就只露光标附近。@param {HTMLElement} row @param {object} seg */
+  function fitSegment(row, seg, max, em) {
+    const all = () => [...row.querySelectorAll('.lk, .ul:not(.sep)')];
+    // 一个单元就占了半行（粘贴进来的一整块）：先从中间缩短，不然光标两边没地方了
+    const units = seg.units.map((u) => ({ ...u }));
+    all().forEach((el, i) => {
+      if (widthOf(el) > max / 2)
+        units[i].text = shortenTo(units[i].text, max / 2, (t) => ((el.textContent = t), widthOf(el)));
+    });
+    // 分隔符算在它后面那个字里：量每个字的右边到了哪
+    let x = row.getBoundingClientRect().left + parseFloat(getComputedStyle(row).paddingLeft);
+    const widths = all().map((el) => {
+      const right = el.getBoundingClientRect().right;
+      const w = right - x;
+      x = right;
+      return w;
+    });
+    const range = segmentWindow(widths, seg.cursor, { max, more: em, margin: em * EDGE, from: segFrom });
+    segFrom = range.start;
+    if (range.start === 0 && range.end === units.length) return;
+    row.outerHTML = segmentHtml({ ...seg, units }, range);
+    // 露出一部分时宽度固定，不会随着字的宽窄一跳一跳；露着段尾时靠右，接着打字光标就停在原处
+    const shown = wrap.querySelector('.seg');
+    shown.style.width = `${max}px`;
+    if (range.end === units.length) shown.style.textAlign = 'right';
+  }
+
+  /** 候选那一行最多 max 宽：放不下就把最长的几个从中间缩短。太短了认不出来，缩到头还放不下就宽一点。 */
+  function fitBar(bar, max, em) {
+    const cands = [...bar.querySelectorAll('.cand')];
+    const texts = cands.map((c) => c.querySelector('.t'));
+    const widths = texts.map(widthOf);
+    let caps;
+    if (bar.classList.contains('vertical')) {
+      // 竖排每个占一行，各管各的
+      caps = cands.map((c, i) => {
+        const before = texts[i].getBoundingClientRect().left - c.getBoundingClientRect().left;
+        return max - before - parseFloat(getComputedStyle(c).paddingRight);
+      });
+    } else {
+      const used = bar.lastElementChild.getBoundingClientRect().right - cands[0].getBoundingClientRect().left;
+      if (used <= max) return;
+      caps = cands.map(() => capFor(widths, used - max));
+    }
+    texts.forEach((el, i) => {
+      const cap = Math.max(caps[i], em * SHORTEST);
+      if (widths[i] <= cap) return;
+      // data-t 是给皮肤占加粗宽度用的，跟着一起换
+      shortenTo(el.dataset.t, cap, (t) => ((el.dataset.t = el.textContent = t), widthOf(el)));
+    });
+  }
+
+  /** 按 maxChars、maxWidth 限宽，按 minWidth 先不变窄。 */
+  function fit(box, p) {
+    const em = parseFloat(getComputedStyle(box).fontSize);
+    const chars = (p.maxChars ?? Infinity) * em;
+    const room = (p.maxWidth ?? Infinity) - sides(box);
+    const seg = box.querySelector('.seg');
+    const segSides = seg ? sides(seg) : 0;
+    const bar = box.querySelector('.bar');
+    if (seg && Math.min(chars, room - segSides) < Infinity) fitSegment(seg, p.segment, Math.min(chars, room - segSides), em);
+    if (bar && Math.min(chars, room) < Infinity) fitBar(bar, Math.min(chars, room), em);
+    if (p.minWidth) {
+      box.style.boxSizing = 'border-box';
+      box.style.minWidth = `${Math.min(p.minWidth, Math.min(chars + segSides, room) + sides(box))}px`;
+    }
+  }
+
   window.remoteIme = {
     /** 玻璃换了深浅 @param {boolean} dark */
     look: setLook,
-    /** @param {{ candidates: object | null, orientation?: string, segment?: object, skin?: string, glass?: boolean, dark?: boolean, id?: number }} p */
+    /** @param {{ candidates: object | null, orientation?: string, segment?: object, skin?: string, maxChars?: number, maxWidth?: number, minWidth?: number, glass?: boolean, dark?: boolean, id?: number }} p */
     render(p) {
       onGlass = useSkin(p.skin, p.glass);
       setLook(p.dark);
@@ -114,6 +210,8 @@
       wrap.style.padding = margin ? `${margin}px` : '';
       const inner = (p.segment ? segmentHtml(p.segment) : '') + (p.candidates ? barHtml(p.candidates, p.orientation) : '');
       wrap.innerHTML = inner ? `<div class="box">${inner}</div>` : '';
+      if (!p.segment) segFrom = 0;
+      if (inner) fit(wrap.firstChild, p);
       const r = wrap.getBoundingClientRect();
       const size = { type: 'size', w: Math.ceil(r.width), h: Math.ceil(r.height), margin, id: p.id ?? 0 };
       if (onGlass && inner) size.glass = parseFloat(getComputedStyle(wrap.firstChild).borderTopLeftRadius);
