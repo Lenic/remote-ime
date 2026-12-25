@@ -41,7 +41,7 @@ remote-ime 的 Emacs 客户端：连服务端，截键、在光标处显示未�
 
 ## 1. 安装
 
-需要 Emacs 29.1 以上和 [websocket](https://github.com/ahyatt/emacs-websocket) 包（GNU ELPA 里有，`M-x package-install RET websocket`）。先按根目录 README 第 3.1、3.3 节准备数据、启动服务端（`pnpm server`）。
+需要 Emacs 29.1 以上和 [websocket](https://github.com/ahyatt/emacs-websocket) 包（GNU ELPA 里有，`M-x package-install RET websocket`）。先按[根目录 README 1.1 节](../../README.md#11-启动服务端)准备数据、启动服务端（`pnpm server`）。
 
 ```elisp
 (add-to-list 'load-path "/path/to/remote-ime/clients/emacs")
