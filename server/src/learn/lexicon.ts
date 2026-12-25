@@ -148,33 +148,33 @@ export class UserLexicon implements Lexicon {
   }
 
   /** 往后猜的词：去掉隐藏的，学到过的加分，加上自造词。 */
-  complete(pairs: readonly string[], limit: number, nextKey = ''): readonly Completion[] {
+  complete(pairs: readonly string[], limit: number): readonly Completion[] {
     this.freshen();
-    const key = `${pairs.join('')}${nextKey}#${limit}`;
+    const key = `${pairs.join('')}#${limit}`;
     let out = this.completeCache.get(key);
     if (!out) {
-      out = this.queryComplete(pairs, limit, nextKey);
+      out = this.queryComplete(pairs, limit);
       this.completeCache.set(key, out);
       if (this.completeCache.size > 4096) this.completeCache.delete(this.completeCache.keys().next().value!);
     }
     return out;
   }
 
-  private queryComplete(pairs: readonly string[], limit: number, nextKey: string): readonly Completion[] {
+  private queryComplete(pairs: readonly string[], limit: number): readonly Completion[] {
     const prefixes = (pairs.length ? (readingsOf(pairs, this.sys.pairs) ?? []) : []).map((r) => `${r} `);
     const rows = prefixes.flatMap((p) => this.store.wordsFrom(p));
     const hidden = prefixes.reduce((n, p) => n + this.store.hiddenFrom(p), 0);
-    if (rows.length === 0 && hidden === 0) return this.sys.complete(pairs, limit, nextKey);
-    // 一个音节可能有几种打法，首键对得上哪一种都算
-    const nexts = nextKey ? new Set(this.pairs.syllablesFrom(nextKey)) : null;
+    if (rows.length === 0 && hidden === 0) return this.sys.complete(pairs, limit);
     const best = new Map<string, Completion>();
-    for (const c of this.sys.complete(pairs, limit + hidden, nextKey)) {
+    for (const c of this.sys.complete(pairs, limit + hidden)) {
       if (!this.store.isHidden(c.pinyin, c.text)) best.set(c.text, c);
     }
     for (const w of rows) {
-      const sylls = w.pinyin.split(' ').slice(pairs.length);
-      const rest = sylls.map((s) => this.pairs.scheme.encode(s));
-      if (!rest.every((p) => p !== null) || (nexts && !nexts.has(sylls[0]!))) continue;
+      const rest = w.pinyin
+        .split(' ')
+        .slice(pairs.length)
+        .map((s) => this.pairs.scheme.encode(s));
+      if (!rest.every((p) => p !== null)) continue;
       // 学到过的系统词可能排在取回来的之外，单独查它的系统分数；被隐藏或词库里没有就不出
       const sys = this.store.isHidden(w.pinyin, w.text)
         ? undefined

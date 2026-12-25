@@ -2,7 +2,7 @@
 方案名称=小鹤
 
 [零声母标识]
-=*
+=
 
 [声母]
 zh=V
@@ -39,8 +39,16 @@ uo=O
 ve=T
 
 [音节]
-# 韵母 ü 的键也能打 ju qu xu yu
-ju=jv
-qu=qv
-xu=xv
-yu=yv
+# 零声母：单字母重复，两个字母照全拼，三个字母是首字母加韵母的键
+a=aa
+ai=ai
+an=an
+ang=ah
+ao=ao
+e=ee
+ei=ei
+en=en
+eng=eg
+er=er
+o=oo
+ou=ou

@@ -2,7 +2,7 @@
 方案名称=拼音加加
 
 [零声母标识]
-=O
+=
 
 [声母]
 zh=V
@@ -40,7 +40,7 @@ uo=O
 ve=X
 
 [音节]
-# 零声母也可以重复首字母来打
+# 零声母：单字母重复，别的是首字母加韵母的键
 a=aa
 ai=as
 an=af
@@ -51,10 +51,5 @@ ei=ew
 en=er
 eng=et
 er=eq
+o=oo
 ou=op
-ou=ou
-# 韵母 ü 的键也能打 ju qu xu yu
-ju=jv
-qu=qv
-xu=xv
-yu=yv

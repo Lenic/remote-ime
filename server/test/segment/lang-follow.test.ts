@@ -225,7 +225,7 @@ describe('看得见候选就是选候选，看不见就是打字', () => {
     assert.equal(lang(s), 'en');
   });
 
-  test('手动切成英文：候选条收起，数字和空格都原样输入；切回来又能选', () => {
+  test('手动切成英文：候选条收起，数字和空格都原样输入；切回来还是在打字，挪了光标才又能选', () => {
     const s = seg('woxihr');
     op(s, 'wordLeft');
     assert.ok(cands(s));
@@ -241,19 +241,20 @@ describe('看得见候选就是选候选，看不见就是打字', () => {
     assert.equal(s.state().text, '我 2 喜欢');
     st = op(s, 'toggleLang');
     assert.equal(st.lang, 'zh');
-    assert.ok(st.candidates);
+    assert.equal(st.candidates, null);
+    op(s, 'left', 'right');
     s.key('1');
     assert.equal(view(s), '我2 [喜欢]|');
   });
 
-  test('在汉字中间手动打了英文又删光：回到中文，候选条也回来', () => {
+  test('在汉字中间手动打了英文又删光：回到中文，候选条不冒出来', () => {
     const s = seg('nihk');
     op(s, 'left', 'toggleLang');
     s.key('a');
     assert.equal(lang(s), 'en');
     const st = op(s, 'deleteLeft');
     assert.equal(st.lang, 'zh');
-    assert.ok(st.candidates);
+    assert.equal(st.candidates, null);
   });
 });
 
@@ -298,7 +299,7 @@ test('随机按键：规则处处成立', () => {
   const moves = ['left', 'right', 'wordLeft', 'start', 'end', 'deleteLeft', 'deleteRight'] as const;
   let checked = 0;
   let picked = 0;
-  for (let round = 0; round < 300; round++) {
+  for (let round = 0; round < 400; round++) {
     const start: Lang = rnd(4) ? 'zh' : 'en';
     const s = make({ lang: start }).seg;
     for (let i = 0; i < 40 && !s.isClosed; i++) {
@@ -310,12 +311,12 @@ test('随机按键：规则处处成立', () => {
         if (r.type !== 'state') break;
         const bar = before.candidates;
         if (bar?.highlight === -1 && /[1-3]/.test(ch) && Number(ch) <= bar.items.length) {
-          // 段尾边打边出的：选了往后猜的词，段会变长
+          // 边打边出的：选了往后猜的词，段会变长；光标留在正在打的地方
           assert.ok(
             !r.state.units.some((u) => u.text === ch && !before.units.some((b) => b.text === ch)),
             '数字没有打进段里',
           );
-          assert.equal(r.state.cursor, r.state.units.length);
+          assert.equal(r.state.units.length - r.state.cursor, before.units.length - before.cursor);
           assert.equal(r.state.lang, 'zh');
           picked++;
         } else if (bar && bar.highlight >= 0 && /[ 1-3]/.test(ch)) {

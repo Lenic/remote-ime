@@ -7,17 +7,9 @@ import type { SegmentState } from '../../../server/src/segment/index.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { charWidth, textWidth } from '../../../server/src/segment/width.ts';
 import { ImeClient } from '../../src/cli/client.ts';
-import {
-  candidateLines,
-  charWidth,
-  clip,
-  logRows,
-  renderScreen,
-  segmentCells,
-  segmentText,
-  textWidth,
-} from '../../src/cli/render.ts';
+import { candidateLines, clip, logRows, renderScreen, segmentCells, segmentText } from '../../src/cli/render.ts';
 
 const strip = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
 

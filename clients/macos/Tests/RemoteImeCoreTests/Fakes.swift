@@ -94,10 +94,6 @@ final class FakeOwner: SegmentOwner {
         bar = state.candidates?.items.map(\.text)
         events.append("show \(marked!)")
     }
-    func showBar(_ state: SegmentState, config: Config) {
-        bar = state.candidates?.items.map(\.text)
-        events.append("bar \(bar?.joined(separator: " ") ?? "收起")")
-    }
     func clear() {
         marked = nil
         shown = nil
@@ -151,7 +147,6 @@ final class FakeTerminal: SegmentOwner {
         events.append("hold")
     }
     func show(_ state: SegmentState, config: Config) { events.append("show \(state.text)") }
-    func showBar(_ state: SegmentState, config: Config) { events.append("bar \(state.text)") }
     func clear() {
         marked = ""
         events.append("clear")
@@ -178,9 +173,10 @@ func stateMsg(_ seq: Int, _ segId: String, _ units: [[String: Any]], cursor: Int
     var state: [String: Any] = ["units": units, "cursor": cursor ?? units.count, "lang": lang, "text": text]
     if let c = candidates {
         state["candidates"] = ["items": c.map { ["text": $0, "kind": "word"] }, "page": 0, "pages": 1, "highlight": 0]
+        state["picking"] = true
     } else if let c = english {
         state["candidates"] = ["items": c.map { ["text": $0, "kind": "en"] }, "page": 0, "pages": 1, "highlight": highlight, "dismiss": true]
-    } else if let c = tail { // 段尾的中文候选
+    } else if let c = tail { // 打字时的中文候选
         state["candidates"] = ["items": c.map { ["text": $0, "kind": "word"] }, "page": 0, "pages": 2, "highlight": highlight]
     } else {
         state["candidates"] = NSNull()

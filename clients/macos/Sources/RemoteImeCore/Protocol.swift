@@ -81,29 +81,29 @@ public struct SegmentState: Codable, Equatable, Sendable {
     public var text: String
     /// 英文段的引导符（反引号）：段里还没有内容时画它，不是段的内容，不上屏
     public var leader: String?
-    /// 正在打英文：重连时原样发回，服务端才知道该出英文候选还是中文候选
-    public var typingEn: Bool?
+    /// 选词状态：光标是移到段中间来的，候选是光标右边那个字的；没有就是在打字，候选是光标左边的。重连时原样发回
+    public var picking: Bool?
 
     public init(units: [Unit] = [], cursor: Int = 0, lang: Lang = .zh, candidates: CandidateBar? = nil, text: String = "",
-                leader: String? = nil, typingEn: Bool? = nil) {
+                leader: String? = nil, picking: Bool? = nil) {
         self.units = units
         self.cursor = cursor
         self.lang = lang
         self.candidates = candidates
         self.text = text
         self.leader = leader
-        self.typingEn = typingEn
+        self.picking = picking
     }
 }
 
 /// 服务端下发的配置（server/src/net/config.ts）。缺的项用默认值，免得服务端加了项、旧客户端解不开。
 public struct Config: Decodable, Equatable, Sendable {
     public var autoSpace = true
-    /// 边打边出的候选停下打字多久才显示，0 是一直显示。旧服务端没有这一项，也不认 unseen，所以缺了按 0 算
-    public var candidateDelayMs = 0
     public var barOrientation = "horizontal"
     /// 候选条的皮肤，原样交给候选条页面，客户端不管有哪几套。旧服务端没有这一项，是空的
     public var barSkin = ""
+    /// 悬浮条里的每一行最多几个汉字宽，原样交给候选条页面
+    public var barMaxWidth = 40
     public var englishKey = "`"
     public var endPunct = ["。", "？", "！", "……"]
     public var doubleCancelMs = 500
@@ -119,8 +119,12 @@ public struct Config: Decodable, Equatable, Sendable {
     public var keyTimeoutMs = 1000
     public var undoWindowMs = 2000
     public var lastCommitTtlMs = 60_000
-    /// 段画在自己的悬浮条里的应用（bundle id），默认是终端
+    /// 没上屏的段画在哪：inline 内嵌，画在应用里；panel 普通，画在自己的悬浮条里
+    public var segmentDisplay = "inline"
+    /// 不管 segmentDisplay 是什么，始终用普通模式的应用（bundle id），默认是终端
     public var panelApps = Config.defaultPanelApps
+    /// panelApps 里不是终端的：上屏时换行照旧
+    public var notTerminals: [String] = []
     /// 切换中英的键（ToggleKey 的 rawValue），旧服务端没有这一项
     public var macosToggleKey = "shift"
     /// 不认识的值（服务端比客户端新）按单按 Shift 算
@@ -156,8 +160,8 @@ public struct Config: Decodable, Equatable, Sendable {
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case autoSpace, candidateDelayMs, barOrientation, barSkin, englishKey, endPunct, doubleCancelMs, contextChars, macosMeta, perPage, separator, lockMarks
-        case heartbeatMs, heartbeatMisses, keyTimeoutMs, undoWindowMs, lastCommitTtlMs, panelApps, macosToggleKey, keymap
+        case autoSpace, barOrientation, barSkin, barMaxWidth, englishKey, endPunct, doubleCancelMs, contextChars, macosMeta, perPage, separator, lockMarks
+        case heartbeatMs, heartbeatMisses, keyTimeoutMs, undoWindowMs, lastCommitTtlMs, segmentDisplay, panelApps, notTerminals, macosToggleKey, keymap
     }
 
     public init(from decoder: Decoder) throws {
@@ -165,9 +169,9 @@ public struct Config: Decodable, Equatable, Sendable {
         func v<T: Decodable>(_ k: CodingKeys, _ d: T) -> T { ((try? c.decodeIfPresent(T.self, forKey: k)) ?? nil) ?? d }
         let d = Config()
         autoSpace = v(.autoSpace, d.autoSpace)
-        candidateDelayMs = v(.candidateDelayMs, d.candidateDelayMs)
         barOrientation = v(.barOrientation, d.barOrientation)
         barSkin = v(.barSkin, d.barSkin)
+        barMaxWidth = v(.barMaxWidth, d.barMaxWidth)
         englishKey = v(.englishKey, d.englishKey)
         endPunct = v(.endPunct, d.endPunct)
         doubleCancelMs = v(.doubleCancelMs, d.doubleCancelMs)
@@ -182,7 +186,9 @@ public struct Config: Decodable, Equatable, Sendable {
         keyTimeoutMs = v(.keyTimeoutMs, d.keyTimeoutMs)
         undoWindowMs = v(.undoWindowMs, d.undoWindowMs)
         lastCommitTtlMs = v(.lastCommitTtlMs, d.lastCommitTtlMs)
+        segmentDisplay = v(.segmentDisplay, d.segmentDisplay)
         panelApps = v(.panelApps, d.panelApps)
+        notTerminals = v(.notTerminals, d.notTerminals)
         macosToggleKey = v(.macosToggleKey, d.macosToggleKey)
         // 键位表按操作叠在默认值上（服务端下发的是完整的，这里只是兜底）
         keymap = Config.defaultKeymap.merging(v(.keymap, [String: [String]]())) { _, new in new }
@@ -277,9 +283,9 @@ public enum ServerMessage: Equatable {
 public enum ClientMessage: Equatable {
     case hello(password: String, clientVersion: String)
     case segStart(segId: String, lang: Lang?, context: String?, lastCommit: Int?, keys: String?)
-    /// unseen：按下时边打边出的候选条还没显示（server/src/net/protocol.ts）
+    /// unseen：紧接着上一个键按的数字，照打不选（server/src/net/protocol.ts）
     case segKey(segId: String, key: String, unseen: Bool = false)
-    case segOp(segId: String, op: String, index: Int?, unseen: Bool = false)
+    case segOp(segId: String, op: String, index: Int?)
     /// 把一块文字粘贴进段里
     case segPaste(segId: String, text: String)
     case segResume(segId: String, state: SegmentState, context: String?)
@@ -322,11 +328,10 @@ public enum ClientMessage: Equatable {
             o["segId"] = segId
             o["key"] = key
             if unseen { o["unseen"] = true }
-        case let .segOp(segId, op, index, unseen):
+        case let .segOp(segId, op, index):
             o["segId"] = segId
             o["op"] = op
             if let index = index { o["index"] = index }
-            if unseen { o["unseen"] = true }
         case let .segPaste(segId, text):
             o["segId"] = segId
             o["text"] = text
@@ -335,7 +340,7 @@ public enum ClientMessage: Equatable {
             o["lang"] = state.lang.rawValue
             o["cursor"] = state.cursor
             if let context = context { o["context"] = Self.wellFormed(context) }
-            if state.typingEn == true { o["typingEn"] = true }
+            if state.picking == true { o["picking"] = true }
             o["units"] = state.units.map { u -> [String: Any] in
                 var d: [String: Any] = ["kind": u.kind, "text": u.text]
                 if let keys = u.keys { d["keys"] = keys }

@@ -100,22 +100,50 @@ describe('换双拼方案', () => {
     assert.equal(stateOf(type(s, 'hee')).text, '张车');
   });
 
-  test('往后猜的词：剩下的音节用这个方案的键；零声母的几种打法都对得上', () => {
+  test('往后猜的词：剩下的音节用这个方案的键，打了一半的键也按这个方案对', () => {
+    const pickGuess = (scheme: BuiltinScheme | Scheme, keys: string, word: string) => {
+      const s = typeof scheme === 'string' ? seg(scheme) : open(scheme);
+      type(s, keys);
+      const i = cands(s)!.indexOf(word);
+      assert.ok(i >= 0, `${keys}：${cands(s)}`);
+      return stateOf(s.op({ op: 'pick', index: i + 1 })).units.map((u) => u.keys ?? u.text);
+    };
+    // 三（san）在微软、小鹤里是 sj，拼音加加里是 sf；张：vh、vh、vg；风：fg、fg、ft
+    assert.deepEqual(pickGuess('jiajia', 'vgsf', '张三风'), ['vg', 'sf', 'ft']);
+    assert.deepEqual(pickGuess('abc', 'ahsj', '张三风'), ['ah', 'sj', 'fg']);
+
+    // 下一个音节的声母：微软的 ch 是 i，紫光是 a，智能 ABC 是 e。对得上就用掉，对不上的留在后面
+    core.store.putWord({ pinyin: 'zhang che', text: '张车', count: 1, last: 0, made: true });
+    assert.deepEqual(pickGuess('mspy', 'vhi', '张车'), ['vh', 'ie']);
+    assert.deepEqual(pickGuess('ziguang', 'usa', '张车'), ['us', 'ae']);
+    assert.deepEqual(pickGuess('abc', 'ahe', '张车'), ['ah', 'ee']);
+    assert.deepEqual(pickGuess('abc', 'ahi', '张车'), ['ah', 'ee', 'i']);
+    core.store.deleteWord('zhang che', '张车');
+
+    // 零声母的首键各家不一样：小鹤的爱是 ai，智能 ABC 是 ol，a 在那里是 zh
+    core.store.putWord({ pinyin: 'zhang ai', text: '张爱', count: 1, last: 0, made: true });
+    assert.deepEqual(pickGuess('flypy', 'vha', '张爱'), ['vh', 'ai']);
+    assert.deepEqual(pickGuess('flypy', 'vho', '张爱'), ['vh', 'ai', 'o']);
+    assert.deepEqual(pickGuess('abc', 'aho', '张爱'), ['ah', 'ol']);
+    assert.deepEqual(pickGuess('abc', 'aha', '张爱'), ['ah', 'ol', 'a']);
+    // 自己写的布局里一个音节能有几种打法，哪种开头都算
+    const own = parseLayout('=O*\nzh=V\nang=H\nai=L');
+    for (const first of ['a', 'o']) assert.equal(pickGuess(own, `vh${first}`, '张爱').length, 2, first);
+    core.store.deleteWord('zhang ai', '张爱');
+  });
+
+  test('在段中间打字：候选和猜的词也用这个方案的键', () => {
     const s = seg('jiajia');
+    type(s, 'womf');
+    s.op({ op: 'left' });
     type(s, 'vgsf');
     const i = cands(s)!.indexOf('张三风');
     assert.ok(i >= 0, String(cands(s)));
-    const units = stateOf(s.op({ op: 'pick', index: i + 1 })).units;
-    assert.deepEqual(units.map((u) => u.keys).join(' '), 'vg sf ft');
-
-    // 自造词的下一个音节是 ai：首键打 a 或 o 都算
-    core.store.putWord({ pinyin: 'zhang ai', text: '张爱', count: 1, last: 0, made: true });
-    for (const first of ['a', 'o']) {
-      const q = seg('ziranma');
-      type(q, `vh${first}`);
-      assert.ok(cands(q)!.includes('张爱'), `${first}：${cands(q)}`);
-    }
-    core.store.deleteWord('zhang ai', '张爱');
+    const st = stateOf(s.op({ op: 'pick', index: i + 1 }));
+    assert.deepEqual(
+      st.units.map((u) => u.keys),
+      ['wo', 'vg', 'sf', 'ft', 'mf'],
+    );
   });
 
   test('自己写的布局：打不出来的键原样显示', () => {

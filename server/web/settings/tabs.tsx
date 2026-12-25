@@ -6,7 +6,7 @@ import type { PageProps } from './page.ts';
 
 import { useCallback, useEffect, useState } from 'react';
 
-import { AppsSection, SitesSection, TerminalsSection } from './apps.tsx';
+import { AppsSection, PanelAppsSection, SitesSection } from './apps.tsx';
 import { CloudSection } from './cloud.tsx';
 import { ConnectionSection, DisplaySection, InputSection, SegmentKeysSection, ToggleKeySection } from './config.tsx';
 import { TabScope } from './fields.tsx';
@@ -26,7 +26,7 @@ interface TabSpec {
 const TABS: readonly [TabSpec, ...TabSpec[]] = [
   { id: 'general', label: '常用', sections: [ShuangpinSection, DisplaySection, InputSection] },
   { id: 'keys', label: '按键', sections: [ToggleKeySection, SegmentKeysSection] },
-  { id: 'apps', label: '应用和网站', sections: [AppsSection, SitesSection, TerminalsSection] },
+  { id: 'apps', label: '应用和网站', sections: [AppsSection, SitesSection, PanelAppsSection] },
   { id: 'words', label: '词库和备份', sections: [WordsSection, CloudSection, TransferSection] },
   { id: 'advanced', label: '高级', sections: [ConnectionSection] },
 ];

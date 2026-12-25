@@ -8,6 +8,9 @@
 // 面板一直留在屏幕上，收起时只把透明度设成 0（第 0 步：省掉每次重新显示窗口的耗时）；
 // 不接收鼠标、不抢焦点。页面加载失败（服务端没开）时，连上服务端后再加载一次。
 //
+// 内嵌模式下（follow）打字、移光标时内容马上换，窗口先不动、也不变窄，停稳了再平滑地挪到现在的词下面；
+// 位置和时间怎么算在 BarPlace.swift。普通模式的悬浮条不跟着段里的光标走，每次直接放好。
+//
 // 液态玻璃皮肤：玻璃是系统的控件，垫在透明的网页底下（BarGlass.swift）。每次画都告诉页面现在能不能用玻璃，
 // 用不用由页面按皮肤定，回报大小时带上圆角。
 
@@ -26,6 +29,9 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
     private static let revealWait: TimeInterval = 0.05
     /// 页面加载完以后，等 ready 最多等这么久（秒）
     private static let readyWait: TimeInterval = 1
+
+    /// 系统设置里开了“减弱动态效果”：不挪，直接到（测试里换成固定的）
+    var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     /// 鼠标在哪（测试里换成固定的）
     var mouseLocation: () -> NSPoint = { NSEvent.mouseLocation }
@@ -47,7 +53,18 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
     /// 最近一次要画的是第几次（页面回报大小时带回来，过期的不管）
     private var renderId = 0
     private var wantVisible = false
+    /// 候选条现在对着的那一行：正挪着时是要挪到的
     private var lineRect = NSRect.zero
+    /// 光标现在在哪一行：窗口还没跟过来时和 lineRect 不一样
+    private var wantedRect = NSRect.zero
+    /// 最近一次画的内容，停稳了再画一次（这次可以变窄）
+    private var payload = ""
+    /// 等停稳
+    private var settling: DispatchWorkItem?
+    /// 停稳了，下一次回报大小时开始挪
+    private var glideNext = false
+    /// 正在挪：每一帧调一次
+    private var gliding: (timer: Timer, from: NSPoint, start: TimeInterval)?
     /// 页面最近一次回报的大小；还没回报过时先按一行候选估
     private var size = NSSize(width: 300, height: 36)
     /// 页面四边留给阴影的空白，算在 size 里；对齐光标、避让时只算里面的候选条
@@ -101,11 +118,21 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
 
     /// 画候选条，放在 lineRect（屏幕坐标，光标那一行）下面；下面放不下就放上面。
     /// lineRect 是零（应用给不出位置）时，正显示着就留在原处，否则放在鼠标旁边。
-    public func show(payload: String, below lineRect: NSRect) {
-        if lineRect != .zero {
-            self.lineRect = lineRect
-        } else if !wantVisible {
-            self.lineRect = LineRect.beside(mouse: mouseLocation())
+    /// follow：内嵌模式，正显示着时先不动，停稳了再挪过去；换了行、跳得很远时还是马上到。
+    public func show(payload: String, below lineRect: NSRect, follow: Bool = false) {
+        let line = lineRect != .zero ? lineRect : wantVisible ? wantedRect : LineRect.beside(mouse: mouseLocation())
+        let stay = follow && ready && visible && !BarPlace.jumps(shown: self.lineRect, last: wantedRect, to: line)
+        wantedRect = line
+        self.payload = payload
+        settling?.cancel()
+        settling = nil
+        if stay {
+            let work = DispatchWorkItem { [weak self] in self?.settled() }
+            settling = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + BarPlace.settle, execute: work)
+        } else {
+            stopGliding()
+            self.lineRect = line
         }
         wantVisible = true
         if !panel.isVisible { panel.orderFrontRegardless() }
@@ -113,12 +140,16 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
             pendingPayload = payload
             return
         }
-        render(payload)
+        render(payload, minWidth: stay ? barSize.width : 0)
     }
 
     public func hide() {
         wantVisible = false
         pendingPayload = nil
+        payload = ""
+        settling?.cancel()
+        settling = nil
+        stopGliding()
         if visible {
             panel.alphaValue = 0
             visible = false
@@ -139,10 +170,54 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
         web.evaluateJavaScript(js, completionHandler: completion)
     }
 
-    private func render(_ payload: String) {
+    /// minWidth：候选条先别窄过这么多，0 是不管。
+    private func render(_ payload: String, minWidth: CGFloat = 0) {
         renderId += 1
+        var extra = "id: \(renderId), glass: \(glassAvailable()), dark: \(glassDark), minWidth: \(Double(minWidth))"
+        if let area = visibleFrame { extra += ", maxWidth: \(Double(area.width - BarPlace.gap * 2))" }
         // payload 是 JSON，本身就是合法的 JS 表达式；id 换成这次的
-        web.evaluateJavaScript("remoteIme.render(Object.assign(\(payload), {id: \(renderId), glass: \(glassAvailable()), dark: \(glassDark)}))", completionHandler: nil)
+        web.evaluateJavaScript("remoteIme.render(Object.assign(\(payload), {\(extra)}))", completionHandler: nil)
+    }
+
+    // MARK: - 跟着光标走
+
+    /// 停稳了：重画一次，这次可以变窄；量好大小就挪到现在的词下面。
+    private func settled() {
+        settling = nil
+        guard wantVisible, ready else { return }
+        lineRect = wantedRect
+        glideNext = true
+        render(payload)
+    }
+
+    /// 按这次回报的大小摆好面板。大小马上变，正挪着、要开始挪时只有位置慢慢变，页面和玻璃都贴着面板，一直对得上。
+    private func arrange() {
+        let target = place(barSize).insetBy(dx: -margin, dy: -margin)
+        var origin = target.origin
+        if glideNext, visible, gliding == nil, !reduceMotion(), BarPlace.glides(from: panel.frame.origin, to: origin) {
+            // 不用系统的窗口动画：挪到一半又打了字、大小变了时，它会一下跳到头
+            let timer = Timer(timeInterval: 1 / 120, repeats: true) { [weak self] _ in self?.step() }
+            RunLoop.main.add(timer, forMode: .common)
+            gliding = (timer, panel.frame.origin, ProcessInfo.processInfo.systemUptime)
+        }
+        glideNext = false
+        if gliding != nil { origin = panel.frame.origin }
+        panel.setFrame(NSRect(origin: origin, size: target.size), display: true)
+    }
+
+    /// 挪一帧。每次都现算要到哪：挪的时候大小可能变了。
+    private func step() {
+        guard let g = gliding else { return }
+        let target = place(barSize).insetBy(dx: -margin, dy: -margin).origin
+        let t = (ProcessInfo.processInfo.systemUptime - g.start) / BarPlace.glide
+        panel.setFrameOrigin(t >= 1 ? target : BarPlace.between(g.from, target, at: t))
+        if t >= 1 { stopGliding() }
+    }
+
+    private func stopGliding() {
+        gliding?.timer.invalidate()
+        gliding = nil
+        glideNext = false
     }
 
     /// 按页面这次回报的圆角垫好玻璃，正好垫住候选条，不算四边的空白；页面没要就收起来。
@@ -192,7 +267,7 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
                   let w = (m["w"] as? NSNumber)?.doubleValue, let h = (m["h"] as? NSNumber)?.doubleValue, w > 0, h > 0 else { break }
             size = NSSize(width: w, height: h)
             margin = CGFloat((m["margin"] as? NSNumber)?.doubleValue ?? 0)
-            panel.setFrame(place(barSize).insetBy(dx: -margin, dy: -margin), display: true)
+            arrange()
             setGlass(radius: (m["glass"] as? NSNumber).map { CGFloat($0.doubleValue) })
             if !visible {
                 let id = renderId
@@ -218,15 +293,13 @@ public final class CandidatePanel: NSObject, WKNavigationDelegate {
         NSSize(width: size.width - margin * 2, height: size.height - margin * 2)
     }
 
-    /// 放在光标那一行下面；下面放不下就放上面。
+    /// 光标所在的屏幕，菜单栏和程序坞除外
+    private var visibleFrame: NSRect? {
+        (NSScreen.screens.first { $0.frame.contains(lineRect.origin) } ?? NSScreen.main)?.visibleFrame
+    }
+
     private func place(_ size: NSSize) -> NSRect {
-        var origin = NSPoint(x: lineRect.minX, y: lineRect.minY - size.height - 2)
-        let screen = NSScreen.screens.first { $0.frame.contains(lineRect.origin) } ?? NSScreen.main
-        if let vf = screen?.visibleFrame {
-            if origin.y < vf.minY { origin.y = lineRect.maxY + 2 }
-            origin.x = min(max(origin.x, vf.minX), vf.maxX - size.width)
-        }
-        return NSRect(origin: origin, size: size)
+        BarPlace.frame(size, line: lineRect, visible: visibleFrame)
     }
 
     // MARK: - WKNavigationDelegate

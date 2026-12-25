@@ -134,8 +134,8 @@ describe('第 7 节 数字后面的句号', () => {
 
   test('引号没闭合、光标不在段尾时，只替换不提交；结束标点的配置照样管用', () => {
     const { seg } = make();
-    assert.equal(type(seg, '"3..').type, 'state');
-    assert.equal(shown(seg), '“3。');
+    assert.equal(type(seg, 'wo"3..').type, 'state');
+    assert.equal(shown(seg), '我“3。');
     const b = make().seg;
     type(b, '3ni');
     b.op({ op: 'left' });

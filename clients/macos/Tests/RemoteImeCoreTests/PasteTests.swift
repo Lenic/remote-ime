@@ -208,9 +208,9 @@ final class PasteTests: XCTestCase {
         content = .text("第一行\n最后")
         press("C-v")
         var u = paste("第一行\n最后")
-        u["shown"] = "第一行⏎最后（共 6 字）"
+        u["shown"] = "[第一行⏎最后]"
         t.reply(stateMsg(t.lastSeq, "s1", [hz("你", "ni"), u]))
-        XCTAssertEqual(owner.marked, "你第一行⏎最后（共 6 字）")
+        XCTAssertEqual(owner.marked, "你[第一行⏎最后]")
         XCTAssertEqual(Display.barPayload(client.segmentState!, config: client.config, withSegment: true)!.contains("⏎"), true)
         t.drop()
         XCTAssertTrue(press("C-v"), "断线时不起作用，也不漏给应用")
@@ -242,6 +242,30 @@ final class PasteTests: XCTestCase {
         client.focus(app: "com.apple.TextEdit")
         client.commitComposition(owner: owner)
         XCTAssertEqual(owner.doc, "a b")
+    }
+
+    /// 普通模式不等于终端：全局选了普通、名单里说明了不是终端的（微信），换行都留着；没说明的当终端
+    func testNewlinesInPanelModeOutsideTerminals() {
+        connect()
+        func commit(in app: String, _ config: [String: Any]) -> String {
+            t.reply(["type": "config", "config": config])
+            client.focus(app: app)
+            t.reply(["type": "app.lang", "seq": t.lastSeq, "app": app, "lang": "zh"])
+            XCTAssertTrue(client.panelMode)
+            owner.doc = ""
+            press("n")
+            let id = t.last["segId"] as? String ?? ""
+            t.reply(stateMsg(t.lastSeq, id, [paste("a\nb")]))
+            press("RET")
+            t.reply(["type": "seg.committed", "seq": t.lastSeq, "segId": id, "text": "a\nb"])
+            return owner.doc
+        }
+        let chat = "com.tencent.xinWeChat", term = "com.apple.Terminal"
+        XCTAssertEqual(commit(in: chat, ["segmentDisplay": "panel"]), "a\nb")
+        XCTAssertEqual(commit(in: term, ["segmentDisplay": "panel", "notTerminals": [term]]), "a b", "自带的终端总是终端")
+        XCTAssertEqual(commit(in: chat, ["panelApps": [chat]]), "a b")
+        XCTAssertEqual(commit(in: "com.example.other", ["panelApps": ["com.example.other", chat], "notTerminals": [chat]]), "a b")
+        XCTAssertEqual(commit(in: chat, ["panelApps": [chat], "notTerminals": [chat]]), "a\nb")
     }
 
     func testClean() {

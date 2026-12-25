@@ -152,21 +152,14 @@ describe('会话', () => {
     }
   });
 
-  test('候选条还没显示时按的键带 unseen：数字照打；不带的照旧选（旧客户端）', () => {
+  test('紧接着打字按的数字带 unseen：照打；不带的选候选', () => {
     const send = driver(make());
     send({ type: 'seg.start', segId: 'u' });
     typeKeys(send, 'u', 'ni');
     assert.equal(stateOf(send({ type: 'seg.key', segId: 'u', key: '1', unseen: true })).text, '你 1');
-    typeKeys(send, 'u', 'xi');
-    assert.equal(stateOf(send({ type: 'seg.op', segId: 'u', op: 'undoLock', unseen: true })).candidates, null);
-    send({ type: 'seg.start', segId: 'old' });
-    typeKeys(send, 'old', 'ni');
-    assert.equal(stateOf(send({ type: 'seg.key', segId: 'old', key: '1' })).text, '你好');
-    // Tab（pickNext）没看见时不起作用，看见了选第一个
-    send({ type: 'seg.start', segId: 'tab' });
-    typeKeys(send, 'tab', 'ni');
-    assert.equal(stateOf(send({ type: 'seg.op', segId: 'tab', op: 'pickNext', unseen: true })).text, '你');
-    assert.equal(stateOf(send({ type: 'seg.op', segId: 'tab', op: 'pickNext' })).text, '你好');
+    send({ type: 'seg.start', segId: 'v' });
+    typeKeys(send, 'v', 'ni');
+    assert.equal(stateOf(send({ type: 'seg.key', segId: 'v', key: '1' })).text, '你好');
   });
 
   test('反引号开的英文段带引导符（配置 englishKey），重建后还在；段尾空格提交时上屏文字和学习都不含它', () => {
@@ -265,6 +258,66 @@ describe('会话', () => {
     t = 0;
     send({ type: 'app.focus', app: 'other' });
     assert.equal(ctx(2), '');
+  });
+
+  /** 照客户端那样接着打：一段一段开，标点单独一段；read 是应用给的光标前文字（最多 50 个字），读不到是 null。 */
+  function writer(s: Session, read: (doc: string) => string | null) {
+    const send = driver(s);
+    let doc = '';
+    let last = 0;
+    let id = 0;
+    return (keys: string) => {
+      const segId = `w${++id}`;
+      const context = read(doc);
+      const first = send({
+        type: 'seg.start',
+        segId,
+        ...(context !== null ? { context: lastChars(context, 50) } : last ? { lastCommit: last } : {}),
+      });
+      stateOf(first);
+      let r = typeKeys(send, segId, keys);
+      if (r.type === 'seg.state') r = send({ type: 'seg.op', segId, op: 'commit' });
+      if (r.type !== 'seg.committed') throw new Error(JSON.stringify(r));
+      doc += r.text;
+      last = Array.from(r.text).length;
+      return doc;
+    };
+  }
+
+  test('标点单独上屏，引号照样左右配对：读得到、读不到光标前文字都一样', () => {
+    for (const read of [(d: string) => d, () => null]) {
+      const write = writer(make(), read);
+      for (const keys of ['"', 'nihk,', '"', 'wo', ',', '"', 'nihk.', '"']) write(keys);
+      assert.equal(write('"'), '“你好，”我，“你好。”“');
+      const nested = writer(make(), read);
+      for (const keys of ['"', 'wo', "'", 'nihk', "'", '"']) nested(keys);
+      assert.equal(nested(','), '“我‘你好’”，');
+    }
+  });
+
+  test('左引号在 50 个字以前、读不到了：光标还跟在上次提交的后面就记得', () => {
+    const write = writer(make(), (d) => d);
+    write('"');
+    for (let i = 0; i < 15; i++) write('nihkni,');
+    assert.ok(write('"').endsWith('，”'));
+    // 挪到别处了，前面 50 个字里没有引号：当作没有
+    const s = make();
+    writer(s, (d) => d)('"');
+    const r = driver(s);
+    r({ type: 'seg.start', segId: 'x', context: '别处的文字'.repeat(10) });
+    assert.equal((r({ type: 'seg.key', segId: 'x', key: '"' }) as { text: string }).text, '“');
+  });
+
+  test('读不到光标前文字：单独打了一个标点，前面那段还当上下文', () => {
+    const s = make();
+    const write = writer(s, () => null);
+    write('nihk');
+    write(',');
+    const ctx = (s as unknown as { contextFor(m: unknown, c: unknown): string }).contextFor(
+      { lastCommit: 1 },
+      tc.config.get(),
+    );
+    assert.equal(ctx, '你好，');
   });
 
   test('进入应用时的中英状态：第一次是英文，之后记住上次；设成默认中文或英文时照设置', () => {
@@ -443,7 +496,7 @@ describe('会话', () => {
     send({ type: 'seg.start', segId: 'p', context: '' });
     typeKeys(send, 'p', 'ni');
     const st = stateOf(send({ type: 'seg.paste', segId: 'p', text: '完了。' }));
-    assert.deepEqual(st.units.at(-1), { kind: 'paste', text: '完了。' });
+    assert.deepEqual(st.units.at(-1), { kind: 'paste', text: '完了。', shown: '[完了。]' });
     const over = send({ type: 'seg.paste', segId: 'p', text: 'x'.repeat(MAX_PASTE_CHARS) });
     assert.equal(over.type === 'error' && over.code, 'bad_message');
     assert.equal(stateOf(send({ type: 'seg.key', segId: 'p', key: 'h' })).text, '你完了。h');

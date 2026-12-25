@@ -28,7 +28,7 @@ const ZERO_FINALS = 'a ai an ang ao e ei en eng er o ou'.split(' ');
  * 普通话的全部音节，按声母列出韵母，和现在的词库里的 415 个一样。用来看一个布局有没有打不出来的、
  * 哪些编码对应两个音节、分号能跟在哪些键后面；查词时以词库里的音节为准，不看这张表。
  */
-const SYLLABLES: readonly string[] = Object.entries({
+export const SYLLABLES: readonly string[] = Object.entries({
   '': ZERO_FINALS.join(' '),
   b: 'a ai an ang ao ei en eng i ian iang iao ie in ing o u',
   p: 'a ai an ang ao ei en eng i ian iao ie in ing o ou u',
@@ -65,7 +65,7 @@ function split(py: string): [initial: string, final: string] | null {
 /** 布局文件里读出来的东西：左边是拼音，右边是它的键，先写的在前。 */
 interface Layout {
   name: string;
-  /** 零声母标识：几个首键，和 *（见 docs/shuangpin.md） */
+  /** 零声母标识：几个首键，和 *（见 docs/shuangpin.md）；空的是没有，零声母全写在 syllables 里 */
   zero: string;
   initials: ReadonlyMap<string, readonly string[]>;
   finals: ReadonlyMap<string, readonly string[]>;
@@ -140,6 +140,14 @@ export class Scheme {
     return this.codes(py)[0] ?? null;
   }
 
+  /** 编码是 pair 的音节，有没有哪种打法是用 first 这个键开头的。内置的方案每个音节只有一种打法，自己写的布局可以有几种。 */
+  canStart(pair: string, first: string): boolean {
+    return SYLLABLES.some((s) => {
+      const codes = this.codes(s);
+      return codes.includes(pair) && codes.some((c) => c[0] === first);
+    });
+  }
+
   /** first 后面跟分号是不是合法的音节：微软双拼里是 bing ping ming ding ting ning ling jing qing xing ying。 */
   takesSemicolon(first: string): boolean {
     return this.beforeSemicolon.has(first);
@@ -153,7 +161,7 @@ export class LayoutError extends RangeError {}
 export function parseLayout(text: string): Scheme {
   if (Array.from(text).length > MAX_LAYOUT_CHARS) throw new LayoutError(`布局太长了，最多 ${MAX_LAYOUT_CHARS} 个字符`);
   let name = '自定义';
-  let zero = '';
+  let zero = 'o';
   const initials = new Map<string, string[]>();
   const finals = new Map<string, string[]>();
   const syllables = new Map<string, string[]>();
@@ -182,7 +190,7 @@ export function parseLayout(text: string): Scheme {
       const keys = right.toLowerCase();
       if (!left) {
         if (!/^[a-z*]*$/.test(keys)) throw bad('零声母标识只能是字母和 *');
-        zero = keys || zero;
+        zero = keys; // 空的就是没有：零声母全写在音节里
         return;
       }
       if (!/^[a-z;]{1,2}$/.test(keys)) throw bad('等号右边要是一个或两个键，只能用字母和分号');
@@ -199,7 +207,7 @@ export function parseLayout(text: string): Scheme {
       add(syllables, py, keys);
     });
   if (!initials.size && !finals.size && !syllables.size) throw new LayoutError('布局里一个键位都没有');
-  return new Scheme({ name, zero: zero || 'o', initials, finals, syllables });
+  return new Scheme({ name, zero, initials, finals, syllables });
 }
 
 /** 内置方案的布局文件，设置页拿它当自己写的底稿。 */

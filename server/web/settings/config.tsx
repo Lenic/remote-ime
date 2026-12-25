@@ -71,15 +71,32 @@ export function DisplaySection(props: PageProps) {
   const { item, number } = itemsOf(props);
   const { config } = props;
   const [left, right] = config.lockMarks;
+  const [pasteLeft, pasteRight] = config.pasteMarks;
   return (
     <Section title="显示">
+      <Choice
+        label="没上屏的字显示在哪"
+        hint="只管 macOS。内嵌是直接显示在应用里；普通是和候选一起显示在输入法自己的悬浮条里，应用里只留一个空格的位置。终端始终用普通，别的应用也能单独加，见“应用和网站”"
+        options={[
+          ['inline', '内嵌'],
+          ['panel', '普通'],
+        ]}
+        {...item('segmentDisplay')}
+      />
       <TextField label="词与词之间的分隔符" size={3} {...item('separator')} />
       <ParsedField
         label="锁定的词两边的符号"
-        hint={`macOS 普通应用里用。效果：今天${config.separator}天气${left}很好${right}`}
+        hint={`macOS 内嵌显示时用，悬浮条里画粗下划线。效果：今天${config.separator}天气${left}很好${right}`}
         size={3}
         {...symbolPair}
         {...item('lockMarks')}
+      />
+      <ParsedField
+        label="粘贴的内容两边的符号"
+        hint={`没上屏时粘进来的内容缩成开头和结尾，用它们括起来，上屏的仍是全文。效果：${pasteLeft}今天下午三...和充电器。${pasteRight}`}
+        size={3}
+        {...symbolPair}
+        {...item('pasteMarks')}
       />
       <Choice
         label="候选条方向"
@@ -99,6 +116,12 @@ export function DisplaySection(props: PageProps) {
         ]}
         {...item('barSkin')}
       />
+      <NumberField
+        label="悬浮条、候选条最多多宽"
+        hint="只管 macOS。按汉字算，一个英文字母只占半个汉字。没上屏的字更长时只显示光标附近，候选太长时中间省略；屏幕放不下这么宽时，以屏幕为准"
+        unit="个汉字"
+        {...number('barMaxWidth')}
+      />
       <NumberField label="每页候选数" hint="大约三个词配两个单字" size={3} {...number('perPage')} />
     </Section>
   );
@@ -111,7 +134,7 @@ export function InputSection(props: PageProps) {
       <Toggle label="中英文之间自动加空格" {...item('autoSpace')} />
       <Toggle
         label="打中文时出候选"
-        hint="候选显示着时数字键直接选，选中的词就固定下来。关掉以后，光标移到前面时照样出"
+        hint="边打边出，数字键直接选，选中的词就固定下来；紧接着打字按的数字还是数字。关掉以后，光标移到前面时照样出"
         {...item('chineseCandidates')}
       />
       <Toggle
@@ -121,15 +144,8 @@ export function InputSection(props: PageProps) {
       />
       <Toggle
         label="打英文时出候选"
-        hint="候选显示着时数字键直接选；停了一下、候选已经出来，还要打 mp3 这样带数字的词，先按 C-g 收起。关掉以后也不记你打过的英文词"
+        hint="数字键直接选；mp3 这样带数字的词一口气打就行，停了一下再打数字，先按 C-g 收起候选。关掉以后也不记你打过的英文词"
         {...item('englishCandidates')}
-      />
-      <NumberField
-        label="停下打字多久出候选"
-        hint="连着打字时候选不出来，这时数字就是数字。等不及就按 C-f。填 0 就一直显示。光标移到前面时不用等"
-        unit="秒"
-        scale={1000}
-        {...number('candidateDelayMs')}
       />
       <Several label="打了就提交整段的标点" options={['。', '？', '！', '……', '；']} {...item('endPunct')} />
       <TextField label="开始英文段的键" hint="还没有段时按它，直接以英文开头" size={3} {...item('englishKey')} />

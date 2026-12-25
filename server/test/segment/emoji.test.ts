@@ -173,6 +173,7 @@ describe('选 emoji', () => {
     op(s, 'start');
     pick(s, '☕');
     assert.equal(view(s), '☕|我');
+    op(s, 'undoLock'); // 收起“我”的候选
     op(s, 'undoLock');
     assert.equal(view(s), '|咖啡·我');
   });
@@ -186,6 +187,7 @@ describe('选 emoji', () => {
     assert.equal(view(s), '我🧾|');
     op(s, 'undoLock');
     assert.equal(view(s), '我·|[卡费]');
+    op(s, 'undoLock'); // 又回到选词，先收起候选
     op(s, 'undoLock');
     assert.equal(view(s), '我·咖啡|');
   });

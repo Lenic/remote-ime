@@ -140,7 +140,7 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
     func show(_ state: SegmentState, config: Config) {
         guard let c = textClient else { return }
         caretIndex = 0
-        if Ime.shared.client.panelMode { return showBar(state, config: config) } // 终端：应用里只有占位（hold）
+        if Ime.shared.client.panelMode { return showBar(state, config: config) } // 普通模式：应用里只有占位（hold）
         let m = Display.marked(state, config: config, style: Settings.lockStyle)
         let s = NSMutableAttributedString(string: m.text)
         for (i, r) in m.runs.enumerated() {
@@ -162,18 +162,18 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
 
     func showBar(_ state: SegmentState, config: Config) {
         if Ime.shared.client.panelMode {
-            // 终端：段和候选都画在悬浮条里，放在段开始的地方（光标处）下面
+            // 普通模式：段和候选都画在悬浮条里，放在段开始的地方（光标处）下面，不跟着段里的光标走
             if let payload = Display.barPayload(state, config: config, withSegment: true) {
                 Ime.shared.panel.show(payload: payload, below: caretRect)
             }
             return
         }
-        // 候选条：光标右边有字时放在那个字下面，边打边出的（英文、段尾的中文）放在正在打的词的词头下面。
+        // 候选条：光标右边有字时放在那个字下面，打字时边打边出的放在光标左边正在打的词的词头下面。
         // 光标在段尾时光标处没有字，问了应用多半给零（候选条就跑到屏幕左下角），所以不能直接拿 m.cursor 去问
         if let payload = Display.barPayload(state, config: config) {
             let m = Display.marked(state, config: config, style: Settings.lockStyle)
             let last = max(0, (m.text as NSString).length - 1)
-            Ime.shared.panel.show(payload: payload, below: lineRect(of: [min(m.barIndex, last), caretIndex, 0]))
+            Ime.shared.panel.show(payload: payload, below: lineRect(of: [min(m.barIndex, last), caretIndex, 0]), follow: true)
         } else {
             Ime.shared.panel.hide()
         }

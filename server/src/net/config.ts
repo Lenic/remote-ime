@@ -16,6 +16,7 @@ import { BehaviorSubject } from 'rxjs';
 import { DEFAULT_PER_PAGE, MAX_PER_PAGE, MIN_PER_PAGE } from '../engine/pages.ts';
 import { BUILTIN_SCHEMES, builtinScheme, parseLayout } from '../engine/scheme.ts';
 import { CONFIG_SETTING } from '../learn/store.ts';
+import { DEFAULT_PASTE_MARKS } from '../segment/paste.ts';
 import { DEFAULT_END_PUNCT } from '../segment/punct.ts';
 
 import { MAX_CONTEXT_CHARS } from './protocol.ts';
@@ -95,19 +96,19 @@ export interface Config {
   autoSpace: boolean;
   /** 在段里打英文时出候选；关掉时也不学英文词 */
   englishCandidates: boolean;
-  /** 在段尾打中文时出候选；光标左移以后的候选不归它管 */
+  /** 打中文时边打边出候选；光标左移以后的候选不归它管 */
   chineseCandidates: boolean;
   /** 中文候选里带 emoji */
   emojiCandidates: boolean;
-  /**
-   * 边打边出的候选（段尾的中文、英文）等停下打字多久才显示（毫秒，客户端计时）；0 是一直显示。
-   * 光标左移以后的候选不等
-   */
-  candidateDelayMs: number;
   /** 候选条方向 */
   barOrientation: 'horizontal' | 'vertical';
   /** 候选条的皮肤（只有 macOS 客户端用） */
   barSkin: (typeof BAR_SKINS)[number];
+  /**
+   * macOS：悬浮条里的每一行最多多宽，按几个汉字算（一个英文字母约半个）。
+   * 段更长时只露光标附近，候选更长时中间省略；屏幕放不下这么宽时以屏幕为准
+   */
+  barMaxWidth: number;
   /** 开启英文段的键 */
   englishKey: string;
   /** 会提交整段的中文结束标点 */
@@ -124,6 +125,8 @@ export interface Config {
   separator: string;
   /** macOS：锁定的词前后加的一对符号 [左, 右]，各一个字符 */
   lockMarks: [string, string];
+  /** 粘贴进段里的内容前后加的一对符号 [左, 右]，各一个字符；只是显示，不上屏 */
+  pasteMarks: [string, string];
   /** 客户端发心跳的间隔（毫秒） */
   heartbeatMs: number;
   /** 连续几次心跳没回就判定断开 */
@@ -134,8 +137,15 @@ export interface Config {
   undoWindowMs: number;
   /** 读不到光标前文字时，上次提交的段在服务端内存里保留多久（毫秒） */
   lastCommitTtlMs: number;
-  /** macOS：段和候选都画在客户端自己的悬浮条里、应用里不放未确认文字的应用（bundle id），默认是终端 */
+  /** macOS：没上屏的段画在哪：inline 内嵌，画在应用里；panel 普通，和候选一起画在客户端自己的悬浮条里 */
+  segmentDisplay: 'inline' | 'panel';
+  /** macOS：不管 segmentDisplay 是什么，始终用普通模式的应用（bundle id），默认是终端 */
   panelApps: string[];
+  /**
+   * macOS：panelApps 里不是终端的那些，上屏时换行照旧。别的都当终端：换行、Tab 换成空格，免得命令马上执行。
+   * 名单反着记，漏了也只是少个换行；自带的终端写进来也不算（客户端判断）
+   */
+  notTerminals: string[];
   /** macOS：切换中英的键，段里段外都是它 */
   macosToggleKey: (typeof MACOS_TOGGLE_KEYS)[number];
   /** Emacs：切换中英的键（kbd 写法），没有段时绑在 ime-mode 里，段里也管用 */
@@ -192,9 +202,9 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
   englishCandidates: true,
   chineseCandidates: true,
   emojiCandidates: true,
-  candidateDelayMs: 500,
   barOrientation: 'horizontal',
   barSkin: 'macos',
+  barMaxWidth: 40,
   englishKey: '`',
   endPunct: [...DEFAULT_END_PUNCT],
   doubleCancelMs: 500,
@@ -203,12 +213,15 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
   perPage: DEFAULT_PER_PAGE,
   separator: 'ˌ', // U+02CC，画在两个字之间靠下的位置，比中点窄
   lockMarks: ['‹', '›'], // U+2039、U+203A，窄，平时很少有人打
+  pasteMarks: [...DEFAULT_PASTE_MARKS],
   heartbeatMs: 5000,
   heartbeatMisses: 2,
   keyTimeoutMs: 1000,
   undoWindowMs: 2000,
   lastCommitTtlMs: 60_000,
+  segmentDisplay: 'inline',
   panelApps: [...DEFAULT_PANEL_APPS],
+  notTerminals: [],
   macosToggleKey: 'shift',
   emacsToggleKey: 'M-j',
   keymap: structuredClone(DEFAULT_KEYMAP) as Required<Keymap>,
@@ -216,9 +229,9 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
 
 /** 数字配置项的范围 [最小, 最大]，都是整数。设置页的输入框也用这份（GET /api/config 一起下发）。 */
 export const CONFIG_LIMITS = {
-  candidateDelayMs: [0, 3000],
   doubleCancelMs: [100, 2000],
   contextChars: [0, MAX_CONTEXT_CHARS],
+  barMaxWidth: [20, 100],
   perPage: [MIN_PER_PAGE, MAX_PER_PAGE],
   heartbeatMs: [1000, 60_000],
   heartbeatMisses: [1, 10],
@@ -229,8 +242,11 @@ export const CONFIG_LIMITS = {
 
 const inLimits = (k: keyof typeof CONFIG_LIMITS) => (v: unknown) =>
   typeof v === 'number' && Number.isInteger(v) && v >= CONFIG_LIMITS[k][0] && v <= CONFIG_LIMITS[k][1];
+const isAppList = (v: unknown) =>
+  Array.isArray(v) && v.length <= 200 && v.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 256);
 /** 一个看得见的字符：控制字符、换行画不出来，不收。 */
 const oneChar = (v: unknown) => typeof v === 'string' && Array.from(v).length === 1 && !/[\p{C}\p{Zl}\p{Zp}]/u.test(v);
+const charPair = (v: unknown) => Array.isArray(v) && v.length === 2 && v.every(oneChar);
 
 const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   shuangpin: (v) => (SHUANGPIN_CHOICES as readonly unknown[]).includes(v),
@@ -239,9 +255,9 @@ const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   englishCandidates: (v) => typeof v === 'boolean',
   chineseCandidates: (v) => typeof v === 'boolean',
   emojiCandidates: (v) => typeof v === 'boolean',
-  candidateDelayMs: inLimits('candidateDelayMs'),
   barOrientation: (v) => v === 'horizontal' || v === 'vertical',
   barSkin: (v) => (BAR_SKINS as readonly unknown[]).includes(v),
+  barMaxWidth: inLimits('barMaxWidth'),
   // 字母、数字、空格当了开启键就打不出来了
   englishKey: (v) => typeof v === 'string' && /^[!-/:-@[-`{-~]$/.test(v),
   endPunct: (v) => Array.isArray(v) && v.every((p) => typeof p === 'string' && p.length > 0 && p.length <= 4),
@@ -250,14 +266,16 @@ const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   macosMeta: (v) => v === 'command' || v === 'option',
   perPage: inLimits('perPage'),
   separator: oneChar,
-  lockMarks: (v) => Array.isArray(v) && v.length === 2 && v.every(oneChar),
+  lockMarks: charPair,
+  pasteMarks: charPair,
   heartbeatMs: inLimits('heartbeatMs'),
   heartbeatMisses: inLimits('heartbeatMisses'),
   keyTimeoutMs: inLimits('keyTimeoutMs'),
   undoWindowMs: inLimits('undoWindowMs'),
   lastCommitTtlMs: inLimits('lastCommitTtlMs'),
-  panelApps: (v) =>
-    Array.isArray(v) && v.length <= 200 && v.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 256),
+  segmentDisplay: (v) => v === 'inline' || v === 'panel',
+  panelApps: isAppList,
+  notTerminals: isAppList,
   macosToggleKey: (v) => (MACOS_TOGGLE_KEYS as readonly unknown[]).includes(v),
   emacsToggleKey: (v) => typeof v === 'string', // 是不是能用的键见 checkEmacsToggleKey，要说清楚哪里不对
   keymap: (v) =>
@@ -416,6 +434,9 @@ export function schemeOf({ shuangpin, shuangpinLayout: text }: Config): Scheme {
   return custom.scheme;
 }
 
+/** 去掉了的配置项：user.db 和以前的导出文件里还会有，不用报“不合法”。 */
+const RETIRED = new Set(['candidateDelayMs']); // 停下打字多久才出候选，2026-12-25 改成不等
+
 /** 局部配置叠在默认值上；键位表按操作叠（只改了一个操作的键，别的操作仍是默认）。 */
 export function mergeConfig(patch: ConfigPatch): Config {
   return {
@@ -440,6 +461,7 @@ export function segmentOptions(c: Config): SegmentOptions {
     englishCandidates: c.englishCandidates,
     chineseCandidates: c.chineseCandidates,
     emojiCandidates: c.emojiCandidates,
+    pasteMarks: c.pasteMarks,
   };
 }
 
@@ -473,6 +495,7 @@ export class ConfigStore {
         if (Object.keys(km).length) patch.keymap = km;
       }
       for (const [k, stored] of Object.entries(p)) {
+        if (RETIRED.has(k)) continue;
         let v: unknown = k === 'panelApps' && isPanelAppsChange(stored) ? applyPanelApps(stored) : stored;
         try {
           checkConfig({ [k]: v });

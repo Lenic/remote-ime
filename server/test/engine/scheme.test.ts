@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { BUILTIN_SCHEMES, builtinScheme, LayoutError, MSPY, parseLayout } from '../../src/engine/scheme.ts';
+import { BUILTIN_SCHEMES, builtinScheme, LayoutError, MSPY, parseLayout, SYLLABLES } from '../../src/engine/scheme.ts';
+import { PairTable } from '../../src/engine/shuangpin.ts';
 
 test('全拼音节转微软双拼两键', () => {
   const cases: [string, string][] = [
@@ -57,14 +58,27 @@ describe('内置的方案', () => {
     ziguang: 'zhong=uh chuang=ag shi=ii xing=x; bin=by lv=lv lve=ln jue=jn hui=hn liu=lj zhu=uu ai=op er=oj',
     jiajia: 'zhong=vy chuang=uh shi=ii xing=xq bin=bl lv=lv lve=lx jue=jx hui=hv liu=ln ai=as en=er er=eq ou=op',
   };
+  // 零声母各家不一样：微软、搜狗、智能 ABC、紫光是 o 加韵母的键，小鹤、自然码照全拼，拼音加加是首字母加韵母的键
+  const ZEROS: typeof SAMPLES = {
+    mspy: 'a=oa ai=ol an=oj ang=oh ao=ok e=oe ei=oz en=of eng=og er=or o=oo ou=ob',
+    flypy: 'a=aa ai=ai an=an ang=ah ao=ao e=ee ei=ei en=en eng=eg er=er o=oo ou=ou',
+    ziranma: 'a=aa ai=ai an=an ang=ah ao=ao e=ee ei=ei en=en eng=eg er=er o=oo ou=ou',
+    sogou: 'a=oa ai=ol an=oj ang=oh ao=ok e=oe ei=oz en=of eng=og er=or o=oo ou=ob',
+    abc: 'a=oa ai=ol an=oj ang=oh ao=ok e=oe ei=oq en=of eng=og er=or o=oo ou=ob',
+    ziguang: 'a=oa ai=op an=or ang=os ao=oq e=oe ei=ok en=ow eng=ot er=oj o=oo ou=oz',
+    jiajia: 'a=aa ai=as an=af ang=ag ao=ad e=ee ei=ew en=er eng=et er=eq o=oo ou=op',
+  };
   for (const id of BUILTIN_SCHEMES) {
-    test(`${builtinScheme(id).name}：每个音节都打得出来，只有 lo 对应两个音节`, () => {
+    test(`${builtinScheme(id).name}：每个音节正好一个编码，只有 lo 对应两个音节`, () => {
       const s = builtinScheme(id);
       assert.deepEqual(s.missing, []);
+      const table = new PairTable(SYLLABLES, s);
+      assert.equal(table.size, SYLLABLES.length - 1);
+      for (const py of SYLLABLES) assert.equal(s.codes(py).length, 1, `${py}：${s.codes(py).join('、')}`);
       assert.deepEqual(s.shared, [['lo', ['lo', 'luo']]]);
-      for (const pair of SAMPLES[id].split(' ')) {
+      for (const pair of `${SAMPLES[id]} ${ZEROS[id]}`.split(' ')) {
         const [py, code] = pair.split('=') as [string, string];
-        assert.ok(s.codes(py).includes(code), `${pair}，现在是 ${s.codes(py).join('、')}`);
+        assert.equal(s.encode(py), code, py);
       }
       assert.equal(s.usesSemicolon, ['mspy', 'sogou', 'ziguang'].includes(id));
     });
@@ -118,6 +132,13 @@ describe('读布局文件', () => {
     assert.deepEqual(s.codes('en'), ['en', 'er', 'or']);
     assert.deepEqual(s.codes('er'), ['eq', 'oq']);
     assert.deepEqual(parseLayout('=*\nang=H').codes('ang'), ['ah']);
+  });
+
+  test('零声母标识写成空的：没有标识，零声母全照 [音节] 里写的', () => {
+    const s = parseLayout('=\nang=H\nang=ah\nai=ai');
+    assert.deepEqual(s.codes('ang'), ['ah']);
+    assert.deepEqual(s.codes('ai'), ['ai']);
+    assert.ok(s.missing.includes('a'));
   });
 
   test('分号能当韵母的键；几个韵母放在一个键上时说得出哪些编码对应几个音节', () => {

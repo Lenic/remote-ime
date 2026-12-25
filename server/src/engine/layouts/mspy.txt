@@ -39,17 +39,3 @@ un=P
 uo=O
 v=Y
 ve=T
-
-[音节]
-# 零声母也可以重复首字母来打
-a=aa
-ai=al
-an=aj
-ang=ah
-ao=ak
-e=ee
-ei=ez
-en=ef
-eng=eg
-er=er
-ou=ou

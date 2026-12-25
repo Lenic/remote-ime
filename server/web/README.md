@@ -24,6 +24,7 @@
 | 2026-12-23 | 候选条加液态玻璃皮肤（`glass.css`）：第 5 节写叠在别的皮肤上的写法 |
 | 2026-12-24 | 设置页从 Preact + htm 换成 React + TypeScript + Vite（Lenic 定，取代 2026-12-22 定的不打包）：第 1–3 节重写 |
 | 2026-12-24 | 设置页用 shadcn/ui 重做、分成五个 Tab（Lenic 定）：改第 1–3 节，加第 6 节 |
+| 2026-12-25 | 候选条限宽：第 4 节写外壳交哪几个数，第 5 节加 `.more` |
 
 ## 目录
 
@@ -45,7 +46,7 @@ server/web/
 │   ├── tabs.tsx       有哪几个 Tab、每个 Tab 里放哪几块
 │   ├── config.tsx     各项配置：显示、输入、按键、连接，怎么说明
 │   ├── shuangpin.tsx  双拼方案：选内置的，或者写自己的布局
-│   ├── apps.tsx       应用和网站的中英状态、终端名单
+│   ├── apps.tsx       应用和网站的中英状态、始终用普通模式的应用
 │   ├── words.tsx      用户词库：查、删、恢复
 │   ├── cloud.tsx      备份到 R2、和别的电脑合并词库
 │   ├── transfer.tsx   导出和导入
@@ -128,13 +129,15 @@ pnpm dev      # 终端 2：开发服务器
 
 候选条的文件（`bar.html`、`bar-render.js`、`skins/`）不打包，服务端启动时就读好了，改完要重启 `pnpm server`；客户端重连后发现页面变了，会自己重新加载。这样更新代码后、重启之前，发出去的仍是完整的旧页面。
 
+**限宽**：外壳在 `render` 里交 `maxChars`（一行最多几个汉字宽）、`maxWidth`（屏幕上最多放得下多宽）和 `minWidth`（打字时先别变窄）。段太长时只露光标附近，候选太长时从中间省略，算法在 `bar-render.js`（`segmentWindow`、`capFor`、`shorten`），量宽度在 `bar.html` 的 `fit`。都不交（旧客户端）就不限。
+
 候选条不用 React：它只画一行字，要快，也没有状态要管。
 
 ## 5. 加一套皮肤
 
 `bar.html` 只管排法（横排、竖排、段和候选分两行），颜色、圆角、间距、字重都在 `skins/<名字>.css` 里。加一套要动四处，都不碰客户端：
 
-1. 写 `skins/<名字>.css`，照着 `macos.css` 改最省事。要画的有：`.box` 外框，`.bar` 一排候选（竖排时加 `.vertical`），`.cand` 一个候选（高亮时加 `.hl`），`.n` 序号，`.t` 候选的字，`.page` 页码，`.seg` 终端里的段，`.caret` 段里的光标。
+1. 写 `skins/<名字>.css`，照着 `macos.css` 改最省事。要画的有：`.box` 外框，`.bar` 一排候选（竖排时加 `.vertical`），`.cand` 一个候选（高亮时加 `.hl`），`.n` 序号，`.t` 候选的字，`.page` 页码，`.seg` 普通模式里的段，`.caret` 段里的光标，`.more` 段太长时两头的 `…`。
 2. 在 `bar.html` 里加一行 `<link>`。
 3. 在 `server/src/net/config.ts` 的 `BAR_SKINS` 里加上名字。
 4. 在 `settings/config.tsx` 的“候选条的皮肤”里加上中文名。

@@ -5,7 +5,7 @@ import type { SegmentResult } from '../../src/segment/index.ts';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { fullWidth, hasUnclosed, isPunctKey } from '../../src/segment/index.ts';
+import { fullWidth, hasUnclosed, isPunctKey, openQuotes } from '../../src/segment/index.ts';
 
 import { make, stateOf, type, view } from './fixtures.ts';
 
@@ -80,20 +80,61 @@ describe('第 7 节 标点', () => {
 
   test('引号左右交替', () => {
     const { seg } = make();
-    type(seg, '"wo"');
-    assert.equal(seg.state().text, '“我”');
+    type(seg, 'ni"wo"');
+    assert.equal(seg.state().text, '你“我”');
     type(seg, "'ni'");
-    assert.equal(seg.state().text, '“我”‘你’');
+    assert.equal(seg.state().text, '你“我”‘你’');
+  });
+
+  test('没有段时按标点不开段：哪个标点都马上上屏', () => {
+    for (const [ch, want] of Object.entries({
+      ',': '，',
+      ';': '；',
+      ':': '：',
+      '/': '、',
+      '(': '（',
+      '[': '【',
+      '<': '《',
+      '"': '“',
+      "'": '‘',
+      '.': '。',
+    }))
+      assert.equal(committed(make().seg.key(ch)), want);
+    // 和配成不提交的结束标点无关；段里已经有字时照旧留在段里
+    assert.equal(committed(make({}, { endPunct: [] }).seg.key('.')), '。');
+    assert.equal(type(make().seg, 'wo,').type, 'state');
+    // 反引号开了英文段、切回中文、还什么都没打，也算没有段
+    const { seg } = make({ lang: 'en' });
+    seg.op({ op: 'toggleLang' });
+    assert.equal(committed(seg.key(',')), '，');
+  });
+
+  test('引号接着段前面的算：左引号已经上屏了，段里和单独打的下一个都是右引号', () => {
+    const quote = (context: string, keys: string) => {
+      const r = type(make({ context }).seg, keys);
+      return r.type === 'committed' ? r.text : stateOf(r).text;
+    };
+    assert.equal(quote('他说“你好。', '"'), '”');
+    assert.equal(quote('他说“', 'nihk"'), '你好”');
+    assert.equal(quote('他说“你好。”', '"'), '“');
+    assert.equal(quote('他说“你听过‘', "nihk'"), '你好’');
+    assert.equal(quote('他说“你听过‘你好’', '"'), '”');
+    assert.equal(quote('他说“你听过', "'"), '‘');
+    assert.equal(quote('他说“你好\n', '"'), '“', '换了一行就重新算');
+    assert.equal(openQuotes('“a‘b'), '“‘');
+    assert.equal(openQuotes('it’s “a”'), '');
   });
 
   test('引号或括号没闭合时，里面的结束标点不提交；闭合后遇到下一个结束标点才提交', () => {
     const { seg } = make();
-    assert.equal(type(seg, '"wo.').type, 'state');
+    assert.equal(type(seg, 'ni"wo.').type, 'state');
     assert.equal(type(seg, '"').type, 'state');
-    assert.equal(committed(seg.key('.')), '“我。”。');
+    assert.equal(committed(seg.key('.')), '你“我。”。');
     const b = make();
-    assert.equal(type(b.seg, '(wo!').type, 'state');
-    assert.equal(committed(type(b.seg, ')!')), '（我！）！');
+    assert.equal(type(b.seg, 'ni(wo!').type, 'state');
+    assert.equal(committed(type(b.seg, ')!')), '你（我！）！');
+    // 左半边在段前面、已经上屏了：不等它，句号照常提交
+    assert.equal(committed(type(make({ context: '他说“' }).seg, 'wo.')), '我。');
   });
 
   test('光标不在段尾时，结束标点只插进去，不提交', () => {
@@ -211,12 +252,17 @@ describe('第 8 节 中英文混输', () => {
     assert.deepEqual(seg.state().units.at(-1), { kind: 'en', text: '`' });
   });
 
-  test('中文状态下光标右边是标点时按 Space：跳过它', () => {
-    const { seg } = make();
-    type(seg, 'wo,');
-    seg.op({ op: 'left' });
-    assert.equal(seg.key(' ').type, 'state');
-    assert.equal(view(seg), '我，|');
+  test('光标右边是标点、英文时没有候选，按 Space 就是输入空格', () => {
+    for (const [keys, want] of [
+      ['wo,', '我 |，'],
+      ['woA', '我 |A'],
+    ] as const) {
+      const { seg } = make();
+      type(seg, keys);
+      seg.op({ op: 'left' });
+      assert.equal(seg.key(' ').type, 'state');
+      assert.equal(view(seg), want);
+    }
   });
 
   test('数字和汉字挨着时也自动加空格', () => {

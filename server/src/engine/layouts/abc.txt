@@ -38,10 +38,3 @@ ui=M
 un=N
 uo=O
 ve=M
-
-[音节]
-# 韵母 ü 的键也能打 ju qu xu yu
-ju=jv
-qu=qv
-xu=xv
-yu=yv
