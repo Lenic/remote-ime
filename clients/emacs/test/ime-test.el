@@ -962,6 +962,8 @@
       (should (equal (at "wo.") "."))
       (should (equal (at "wo?") "?"))
       (should (equal (at "(") "("))
+      (should (equal (at "我$") "$"))
+      (should-not (at "我$5"))
       (should-not (at "react, "))                              ; 没有字母时标点要紧挨着光标
       (should-not (at "wo-"))                                  ; 这类符号在中文里也用半角
       (should (equal (at "a-wo") "wo"))
@@ -1916,6 +1918,227 @@
                         (segId . ,(plist-get ime--seg :id)) (text . "我")))
     (should-not ime--seg)
     (should (equal (buffer-string) "我w"))))
+
+;;;; 没有段时的标点（2026-12-25）
+
+(defmacro ime-test--with-punct (&rest body)
+  "在线、按光标前判断中英文，在选中的窗口里跑 BODY；按键走真的命令循环。"
+  (declare (indent 0))
+  `(ime-test--with
+     (let ((ime-chinese-context-function #'ime-chinese-context-p))
+       (switch-to-buffer (current-buffer))
+       (ime-test--login)
+       (setq ime-test--sent nil)
+       ,@body)))
+
+(defun ime-test--punct (before keys &optional after)
+  "清空 buffer，光标前后放 BEFORE、AFTER，按 KEYS（字符串或向量），返回整个 buffer。没有开段、没有发消息。"
+  (erase-buffer)
+  (insert before)
+  (save-excursion (insert (or after "")))
+  (execute-kbd-macro keys)
+  (should-not ime--seg)
+  (should-not ime-test--sent)
+  (buffer-string))
+
+(defmacro ime-test--punct-cases (&rest cases)
+  "CASES 是 (光标前 按键 结果)。"
+  `(dolist (case ',cases)
+     (should (equal (cons (car case) (ime-test--punct (car case) (cadr case))) (cons (car case) (caddr case))))))
+
+(ert-deftest ime-test-punct-after-chinese ()
+  "汉字、中文标点后面的标点出全角，直接进 buffer；别处照旧半角。"
+  (ime-test--with-punct
+    (ime-test--punct-cases
+     ("你好" "," "你好，") ("你好" "." "你好。") ("你好" "?" "你好？") ("你好" "!" "你好！")
+     ("你好" ":" "你好：") ("你好" ";" "你好；") ("你好" "/" "你好、") ("你好" "^" "你好……")
+     ("你好" "_" "你好——") ("你好" "$" "你好￥") ("你好" "[]" "你好【】") ("你好" "()" "你好（）")
+     ("你好" "{}" "你好『』") ("你好" "<>" "你好《》")
+     ;; 中文标点、半角符号后面也算
+     ("你好，" "(" "你好，（") ("六合彩-" "," "六合彩-，")
+     ;; 一直是半角的
+     ("你好" "-*#+=%&@|~" "你好-*#+=%&@|~")
+     ;; 行首、缩进、空格、英文、半角标点后面
+     ("" ",.\"(" ",.\"(") ("你好\n  " "," "你好\n  ,") ("你好 " "," "你好 ,") ("abc" "," "abc,") ("你好)" "," "你好),")
+     ;; 数字后面的 . , : 不换，别的换
+     ("有3" "." "有3.") ("有3" "," "有3,") ("10" ":" "10:") ("有3" "!" "有3！") ("涨了5%" ":" "涨了5%："))
+    ;; 光标颜色说的就是标点会出什么
+    (erase-buffer)
+    (insert "你好")
+    (should (equal (ime--indicator-color) ime-cursor-color-chinese))
+    ;; 英文状态、断线时半角
+    (setq ime--lang 'en)
+    (should (equal (ime-test--punct "你好" ",") "你好,"))
+    (setq ime--lang 'zh)
+    (ime--go-offline nil)
+    (should (equal (ime-test--punct "你好" ",") "你好,"))
+    (setq ime--link 'connecting)
+    (should (equal (ime-test--punct "你好" ",") "你好,"))))
+
+(ert-deftest ime-test-punct-pairs ()
+  "引号按这一行左右配对；左半边是半角的，右半边也半角。"
+  (ime-test--with-punct
+    (ime-test--punct-cases
+     ("他说：" "\"" "他说：“") ("他说：“你好。" "\"" "他说：“你好。”") ("“你好”他说，" "\"" "“你好”他说，“")
+     ("他说：“这是" "'" "他说：“这是‘") ("他说：“这是‘好’" "\"" "他说：“这是‘好’”")
+     ("“你好\n他说" "\"" "“你好\n他说“")
+     ;; 代码里的字符串、括号、链接
+     ("x = \"你好" "\"" "x = \"你好\"") ("f('a', '你好" "'" "f('a', '你好'") ("f(你好" ")" "f(你好)")
+     ("[中文" "](" "[中文](") ("{你好" "}" "{你好}") ("<标签" ">" "<标签>")
+     ;; 前面的已经闭合了，这是新的一对
+     ("x = \"a\"; // 他说" "\"" "x = \"a\"; // 他说“") ("f(a)，你好" ")" "f(a)，你好）")
+     ("don't 他说" "'" "don't 他说‘")
+     ;; 半角里面套着全角：看最近的
+     ("f(你好（世界" "))" "f(你好（世界）)") ("x = \"他说“好" "\"" "x = \"他说“好”"))
+    ;; 引号在后面几行才收尾的字符串
+    (emacs-lisp-mode)
+    (ime-mode 1)
+    (should (equal (ime-test--punct "(defun f ()\n  \"第一行。\n第二行。" "\"") "(defun f ()\n  \"第一行。\n第二行。\""))
+    (should (equal (ime-test--punct ";; 第二行。" "\"") ";; 第二行。“"))))
+
+(ert-deftest ime-test-punct-web ()
+  "写网页时，汉字后面的 < { $ 保持半角，别的标点照样全角；别的模式里都是全角。"
+  (ime-test--with-punct
+    (dolist (mode '(html-mode mhtml-mode nxml-mode js-mode js-jsx-mode))
+      (funcall mode)
+      (electric-indent-local-mode -1)   ; js 里打 } 会重新缩进
+      (ime-mode 1)
+      (ime-test--punct-cases
+       ("<p>你好" "<b>" "<p>你好<b>") ("`你好" "${a}" "`你好${a}") ("<p>你好" "{a}" "<p>你好{a}")
+       ;; 右半边没有左边的也是半角；段里打出来的《照样配上
+       ("你好" ">" "你好>") ("你好" "}" "你好}") ("看《书名" ">" "看《书名》")
+       ("你好" ",(" "你好，（"))
+      ;; 段刚提交时排着的键也一样
+      (erase-buffer)
+      (insert "你好")
+      (should-not (ime--full-width ?<)))
+    (dolist (mode '(text-mode emacs-lisp-mode css-mode org-mode))
+      (funcall mode)
+      (ime-mode 1)
+      (ime-test--punct-cases ("你好" "<" "你好《") ("你好" "$" "你好￥")))))
+
+(ert-deftest ime-test-punct-next-keys ()
+  "标点后面马上打的字开新的一段；段刚提交、键还排着时按的标点也换。"
+  (ime-test--with-punct
+    (insert "你好")
+    (execute-kbd-macro ",w")
+    (should (equal (buffer-string) "你好，"))
+    (should (equal (alist-get 'type (ime-test--last)) "seg.start"))
+    (should (equal (alist-get 'context (ime-test--last)) "你好，"))
+    (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1) '(text . "我"))
+    (dolist (k '("RET" "," "\"" "1" "." "a")) (ime-test--key k))
+    (ime-test--committed "我")
+    (should (equal (buffer-string) "你好，我，“1.a"))))
+
+(ert-deftest ime-test-punct-leaves-other-commands ()
+  "标点键绑着别的命令时不碰：只读 buffer、模式自己的快捷键、前缀键；打字的命令才换。"
+  (ime-test--with-punct
+    (insert "你好")
+    (should (eq (key-binding ",") 'ime-insert-punct))
+    (setq buffer-read-only t)
+    (should (eq (key-binding ",") 'self-insert-command))
+    (setq buffer-read-only nil)
+    (let ((map (make-sparse-keymap)) (ran nil))
+      (define-key map "," (lambda () (interactive) (setq ran t)))
+      (define-key map "." #'yank)
+      (define-key map ";" (make-sparse-keymap))
+      (define-key map ";a" #'ignore)
+      (define-key map ":" #'c-electric-colon)
+      (put 'c-electric-colon 'delete-selection t)
+      (use-local-map map)
+      (execute-kbd-macro ",")
+      (should ran)
+      (should (eq (key-binding ".") 'yank))
+      (should (eq (key-binding ";a") 'ignore))
+      (execute-kbd-macro ":")
+      (should (equal (buffer-string) "你好：")))
+    ;; 自己绑回去的也算数
+    (use-local-map nil)
+    (unwind-protect
+        (progn
+          (define-key ime-mode-map "!" #'self-insert-command)
+          (should (equal (ime-test--punct "你好" "!") "你好!")))
+      (define-key ime-mode-map "!" nil t))
+    (should (equal (ime-test--punct "你好" "!") "你好！"))
+    ;; C-q 直接打半角的
+    (should (equal (ime-test--punct "你好" [?\C-q ?,]) "你好,"))))
+
+(ert-deftest ime-test-punct-org ()
+  "org 里走 org 自己的打字命令，表格照样对齐。"
+  (ime-test--with-punct
+    (org-mode)
+    (ime-mode 1)
+    (should (equal (ime-test--punct "你好" ",") "你好，"))
+    (let ((this-command nil) (last-command-event ?.))
+      (ime-insert-punct)
+      (should (eq this-command 'org-self-insert-command)))
+    (should (equal (buffer-string) "你好，。"))))
+
+(ert-deftest ime-test-punct-editing ()
+  "前缀参数、撤销、覆盖模式、自动配对、选中的文字，都和打一个普通的字一样。"
+  (ime-test--with-punct
+    (should (equal (ime-test--punct "你好" [?\C-u ?3 ?!]) "你好！！！"))
+    (should (equal (ime-test--punct "你好" [?\M-2 ?^]) "你好…………"))
+    ;; 撤销：连着打的一次撤掉
+    (buffer-enable-undo)
+    (erase-buffer)
+    (insert "你好")
+    (undo-boundary)
+    (setq last-command nil)
+    (execute-kbd-macro ",!")
+    (should (equal (buffer-string) "你好，！"))
+    (undo-boundary)
+    (let ((last-command nil)) (undo))
+    (should (equal (buffer-string) "你好"))
+    (overwrite-mode 1)
+    (should (equal (ime-test--punct "你好" "," "吗呢") "你好，呢"))
+    (overwrite-mode -1)
+    ;; 自动配对：补上右半边，再打一次右半边是跳过去
+    (electric-pair-local-mode 1)
+    (should (equal (ime-test--punct "你好" "(") "你好（）"))
+    (should (equal (ime-test--punct "你好" "(!)") "你好（！）"))
+    (should (equal (ime-test--punct "你好" "\"!\"") "你好“！”"))
+    (electric-pair-local-mode -1)
+    ;; 选中的先换掉，再看它左边是不是中文
+    (let ((transient-mark-mode t) (old delete-selection-mode))
+      (unwind-protect
+          (progn
+            (delete-selection-mode 1)
+            (dolist (case '(("你好" "abc" "你好，") ("abc" "你好" "abc,")))
+              (erase-buffer)
+              (insert (car case))
+              (push-mark (point) t t)
+              (insert (cadr case))
+              (execute-kbd-macro ",")
+              (should (equal (buffer-string) (caddr case)))))
+        (unless old (delete-selection-mode -1))))))
+
+(ert-deftest ime-test-punct-minibuffer ()
+  "minibuffer 里照样换，提示文字里的引号不算；问文件名时打的是路径，保持半角。"
+  (ime-test--with-minibuffer "你好"
+    (use-local-map minibuffer-local-map)
+    (ime-test--prompt "找“：")
+    (dolist (key '("," "/" "\""))
+      (should (eq (key-binding key) 'ime-insert-punct)))
+    (let ((last-command-event ?\"))
+      (ime-insert-punct))
+    (should (equal (ime-test--input) "你好“"))
+    (let ((minibuffer-completing-file-name t))
+      (should (eq (key-binding ".") 'self-insert-command))
+      (should (eq (key-binding "/") 'self-insert-command)))))
+
+(ert-deftest ime-test-punct-english-key ()
+  "英文段的起始键设成标点时，它先是起始键；换走以后又是标点。"
+  (ime-test--with-punct
+    (insert "你好")
+    (unwind-protect
+        (progn
+          (ime-test--server `((type . "config") (config . ((englishKey . ";") ,@(assq-delete-all 'englishKey (copy-alist ime-test--config))))))
+          (should (eq (key-binding ";") 'ime-self-insert))
+          (ime-test--server `((type . "config") (config . ,ime-test--config)))
+          (should (eq (key-binding ";") 'ime-insert-punct))
+          (should (eq (key-binding "`") 'ime-self-insert)))
+      (ime--bind-english-key))))
 
 (provide 'ime-test)
 ;;; ime-test.el ends here

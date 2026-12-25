@@ -112,8 +112,9 @@ export function openQuotes(text: string): string {
 /**
  * 段里切换中英时能跟着转成全角的英文符号：在中文里当标点用的那些。
  * - / + * # % _ ~ 这类英文里多半是词的一部分（c++、a/b、100%），不转。
+ * $ 转成 ￥：Emacs 里写网页时汉字后面的 $ 是半角的，要能按 M-j 变成全角（2026-12-25 Lenic 定）。
  */
-const CONVERTIBLE = new Set([...',.?!:;^\'"()<>[]{}']);
+const CONVERTIBLE = new Set([...',.?!:;^\'"()<>[]{}$']);
 const HALF_OPEN: Readonly<Record<string, string>> = { ')': '(', '>': '<', ']': '[', '}': '{' };
 
 /**
