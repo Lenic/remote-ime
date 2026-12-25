@@ -26,5 +26,5 @@ export {
   type Unit,
   type UnitKind,
 } from './segment.ts';
-export { DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isPunctKey, PAIRS } from './punct.ts';
+export { DEFAULT_END_PUNCT, fullWidth, hasUnclosed, isPunctKey, openQuotes, PAIRS } from './punct.ts';
 export { cleanPaste, DEFAULT_PASTE_MARKS, MAX_PASTE_CHARS, pasteLabel, redactState, shownPaste } from './paste.ts';

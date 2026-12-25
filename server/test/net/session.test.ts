@@ -257,6 +257,66 @@ describe('会话', () => {
     assert.equal(ctx(2), '');
   });
 
+  /** 照客户端那样接着打：一段一段开，标点单独一段；read 是应用给的光标前文字（最多 50 个字），读不到是 null。 */
+  function writer(s: Session, read: (doc: string) => string | null) {
+    const send = driver(s);
+    let doc = '';
+    let last = 0;
+    let id = 0;
+    return (keys: string) => {
+      const segId = `w${++id}`;
+      const context = read(doc);
+      const first = send({
+        type: 'seg.start',
+        segId,
+        ...(context !== null ? { context: lastChars(context, 50) } : last ? { lastCommit: last } : {}),
+      });
+      stateOf(first);
+      let r = typeKeys(send, segId, keys);
+      if (r.type === 'seg.state') r = send({ type: 'seg.op', segId, op: 'commit' });
+      if (r.type !== 'seg.committed') throw new Error(JSON.stringify(r));
+      doc += r.text;
+      last = Array.from(r.text).length;
+      return doc;
+    };
+  }
+
+  test('标点单独上屏，引号照样左右配对：读得到、读不到光标前文字都一样', () => {
+    for (const read of [(d: string) => d, () => null]) {
+      const write = writer(make(), read);
+      for (const keys of ['"', 'nihk,', '"', 'wo', ',', '"', 'nihk.', '"']) write(keys);
+      assert.equal(write('"'), '“你好，”我，“你好。”“');
+      const nested = writer(make(), read);
+      for (const keys of ['"', 'wo', "'", 'nihk', "'", '"']) nested(keys);
+      assert.equal(nested(','), '“我‘你好’”，');
+    }
+  });
+
+  test('左引号在 50 个字以前、读不到了：光标还跟在上次提交的后面就记得', () => {
+    const write = writer(make(), (d) => d);
+    write('"');
+    for (let i = 0; i < 15; i++) write('nihkni,');
+    assert.ok(write('"').endsWith('，”'));
+    // 挪到别处了，前面 50 个字里没有引号：当作没有
+    const s = make();
+    writer(s, (d) => d)('"');
+    const r = driver(s);
+    r({ type: 'seg.start', segId: 'x', context: '别处的文字'.repeat(10) });
+    assert.equal((r({ type: 'seg.key', segId: 'x', key: '"' }) as { text: string }).text, '“');
+  });
+
+  test('读不到光标前文字：单独打了一个标点，前面那段还当上下文', () => {
+    const s = make();
+    const write = writer(s, () => null);
+    write('nihk');
+    write(',');
+    const ctx = (s as unknown as { contextFor(m: unknown, c: unknown): string }).contextFor(
+      { lastCommit: 1 },
+      tc.config.get(),
+    );
+    assert.equal(ctx, '你好，');
+  });
+
   test('进入应用时的中英状态：第一次是英文，之后记住上次；设成默认中文或英文时照设置', () => {
     const send = driver(make());
     assert.deepEqual(send({ type: 'app.focus', app: 'com.example.Chat' }), {

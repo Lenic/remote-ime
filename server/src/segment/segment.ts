@@ -33,6 +33,7 @@ import {
   isHalfWidthSymbol,
   isPunctKey,
   NUMBER_PUNCT,
+  openQuotes,
   spaceAfterSymbol,
   spaceAroundSymbol,
   spaceBeforeSymbol,
@@ -189,6 +190,8 @@ export interface SegmentStart {
   lang?: Lang;
   /** 段左侧的上下文：光标前文字，读不到时是上次提交的那段 */
   context?: string;
+  /** 段前面同一行里还没闭合的左引号（punct.ts 的 openQuotes）；不给就从 context 里数 */
+  openQuotes?: string;
   /** 初始编码：按中文双拼键处理；分号只当音节的第二个键，不在第二位就原样留下 */
   keys?: string;
   /** 从应用里收进段的英文（Emacs 没有段时的 M-j），原样留在段里，接着用 toggleLang 转成中文 */
@@ -369,7 +372,10 @@ export class Segment {
   private enBar: 'open' | 'closed' | 'idle' = 'open';
   /** 边打边出的中文候选开着没有：打完一个音节就开，按 C-g、挪光标、撤销锁定就收起，再打完一个音节才再开 */
   private typedOpen = false;
-  private readonly context: string;
+  /** 段左侧的上下文 */
+  readonly context: string;
+  /** 段前面同一行里还没闭合的左引号：段里的引号出左边还是右边要接着它算 */
+  readonly openQuotes: string;
   private records: (LockRecord | ReplacePick)[] = [];
   private nextLockId = 1;
   private decoders: SentenceDecoder[] = [];
@@ -389,6 +395,7 @@ export class Segment {
     this.opts = { ...DEFAULT_SEGMENT_OPTIONS, ...opts };
     paginate([], this.opts.perPage); // 检查每页个数
     this.context = start.context ?? '';
+    this.openQuotes = start.openQuotes ?? openQuotes(this.context);
     this.lang = 'zh';
     for (const ch of start.keys ?? '') {
       if (/^[a-z]$/.test(ch) || (ch === ';' && this.items.at(-1)?.kind === 'pending')) this.typeShuangpin(ch);
@@ -655,9 +662,12 @@ export class Segment {
   }
 
   private punct(ch: string): SegmentResult {
+    const first = this.items.length === 0;
     const before = this.items.slice(0, this.cursor).flatMap((it) => (it.kind === 'punct' ? [it.ch] : []));
-    const p = fullWidth(ch, before)!;
+    const p = fullWidth(ch, [...this.openQuotes, ...before])!;
     this.insert({ kind: 'punct', ch: p });
+    // 标点不开段（需求第 7 节，2026-12-25）：段里还什么都没有时按的标点，不管是哪个都直接上屏
+    if (first) return this.commit();
     // 结束标点：光标在段尾、引号括号都已闭合时，连同这个标点提交整段（需求第 7 节，架构 4.4）
     if (this.opts.endPunct.includes(p) && this.cursor === this.items.length) {
       const all = this.items.flatMap((it) => (it.kind === 'punct' ? [it.ch] : []));
@@ -837,9 +847,8 @@ export class Segment {
     if (isDigit(left.at(-1)) && (it.ch === '.' || (/^[,:]$/.test(it.ch) && isDigit(this.items[pos])))) return null;
     // 段前面同一行里没配对的左半边也算：“你好" → “你好”；半角的 "hi" 右边那个不转，免得一半全角一半半角
     const before = this.context.slice(this.context.lastIndexOf('\n') + 1);
-    const line = Array.from(before);
     const half = before + left.map((x) => (x.kind === 'en' ? x.ch : ' ')).join('');
-    return convertSymbol(it.ch, half, [...line, ...left.flatMap((x) => (x.kind === 'punct' ? [x.ch] : []))]);
+    return convertSymbol(it.ch, half, [...this.openQuotes, ...left.flatMap((x) => (x.kind === 'punct' ? [x.ch] : []))]);
   }
 
   // ---------- 解码和排版 ----------

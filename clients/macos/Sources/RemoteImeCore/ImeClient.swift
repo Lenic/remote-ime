@@ -593,8 +593,8 @@ public final class ImeClient {
     ]
 
     /// 没有段时这个键会不会开一段，开的话是什么语言。
-    /// 中文状态下的标点也开一段（需求第 7 节：中文状态下标点出全角）：服务端把它换成全角，
-    /// 结束标点（。？！……）当场连段一起上屏；逗号、引号等留在段里，接着打字就在同一段里（段尽量长）。
+    /// 中文状态下的标点也走这条路（需求第 7 节：出全角）：发给服务端换成全角，服务端马上让它上屏，
+    /// 不会留在段里（2026-12-25 改，原来逗号、引号会留下来等着接着打）。没等它上屏就打的字进新的一段。
     private func startKind(_ press: KeyPress) -> Lang?? {
         guard online, let ch = press.printable else { return nil }
         if press.mods.isEmpty && ch == config.englishKey { return .some(.en) }
@@ -847,7 +847,7 @@ public final class ImeClient {
             return
         }
         if let cur = seg {
-            touchBar(op: "toggleLang", typed: false)
+            fastDigit.note(at: scheduler.now())
             queue.append(.toggleSeg(segId: cur.id))
             // 切成什么由服务端定（刚转成中文时再按是还原字母、仍是中文），回复回来再提示
             drain()
