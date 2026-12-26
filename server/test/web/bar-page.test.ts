@@ -344,12 +344,50 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
     }
   });
 
+  test('可能转错的词：画在候选后面，隔一条线，不改高度；改上去时谁也不挪；没有候选时只画它们；太宽时先缩候选', async () => {
+    const changes = [{ text: '时间→事件' }, { text: '及是→几十' }];
+    const parts = (): Promise<{ box: number[]; split: number[]; fix: number[]; lastCand: number }> =>
+      page.eval(`(() => {
+      const rect = (s) => { const r = [...document.querySelectorAll(s)].at(-1)?.getBoundingClientRect(); return r ? [r.left, r.top, r.right, r.bottom] : []; };
+      return { box: rect('.box'), split: rect('.split'), fix: rect('.fix'), lastCand: rect('.cand')[2] ?? 0 };
+    })()`);
+    for (const skin of BAR_SKINS) {
+      const without = await draw({ skin });
+      const { box } = await draw({ skin, changes });
+      assert.equal(box[3], without.box[3], skin);
+      const p = await parts();
+      assert.ok(p.lastCand < p.split[0]! && p.split[2]! < p.fix[0]! && p.fix[2]! < p.box[2]!, skin);
+      assert.equal(p.split[2]! - p.split[0]!, 1, skin);
+      await draw({ skin, changes: [{ ...changes[0]!, applied: true }, changes[1]!] });
+      assert.deepEqual(await parts(), p, `${skin}：改上去了，位置不变`);
+      const rings = await page.eval(`[...document.querySelectorAll('.fix')].map((e) => getComputedStyle(e).boxShadow)`);
+      assert.match(rings[0], /1\.5px inset$/, `${skin}：改上去了，画出框来`);
+      assert.equal(rings[1], 'none', skin);
+      const vertical = (await draw({ skin, changes, orientation: 'vertical' }), await parts());
+      assert.ok(vertical.split[3]! - vertical.split[1]! === 1 && vertical.fix[1]! >= vertical.split[3]!, skin);
+      const alone = await draw({ skin, changes, candidates: null });
+      assert.ok(alone.cands.length === 0 && alone.box[2]! > 60, skin);
+      assert.deepEqual((await parts()).split, []);
+    }
+    const wide = Array(3).fill({ text: '中华人民共和国外交部发言人' });
+    const d = await fitted({ candidates: { items: wide, page: 0, pages: 3, highlight: -1 }, changes, maxChars: 34 });
+    assert.ok(
+      d.cands[0]!.includes('…') && d.cands.slice(-2).join() === '时间→事件,及是→几十' && d.box <= 34 * 16 + 6,
+      `${d.box}`,
+    );
+    assert.ok((await parts()).fix[2]! < (await parts()).box[2]!, '在框里面');
+    const long = [{ text: '中华人民共和国外交部→中华人民共和国外交不' }, { text: '元→圆' }];
+    const cut = await fitted({ candidates: null, changes: long, maxChars: 20 });
+    assert.ok(cut.cands[0]!.includes('…') && cut.cands[1] === '元→圆' && cut.box <= 20 * 16 + 6, `${cut.box}`);
+  });
+
   test('终端里的段、竖排都画得出来，没有报错', async () => {
     for (const skin of BAR_SKINS) {
       for (const [name, p] of Object.entries({
         bar: {},
         terminal: { segment },
         vertical: { orientation: 'vertical' },
+        changes: { segment, changes: [{ text: '时间→事件', applied: true }, { text: '及是→几十' }] },
       })) {
         assert.equal((await draw({ skin, ...p }, 0)).cands.length, items.length);
         if (!shotDir) continue;

@@ -244,7 +244,7 @@ pnpm server --set-password
 ls -l ~/Library/Input\ Methods/RemoteIme.app/Contents/MacOS/RemoteIme
 ```
 
-不是刚才的，就在 `clients/macos` 里重新 `./build.sh && ./install.sh`。版本号只在发版时变，两版之间靠它看不出来。
+不是刚才的，就在 `clients/macos` 里重新 `./build.sh && ./install.sh`。也可以看 `pnpm server` 的终端：客户端登录成功那一行写着它的版本，和 [CHANGELOG.md](../CHANGELOG.md) 里 macOS 最新的一样，就是新的（0.7.0 起每次改动都会变）。
 
 ### 6.3 候选里没有 emoji
 

@@ -18,6 +18,7 @@ import { SentenceDecoder } from './decoder.ts';
 import { Octagram } from './gram.ts';
 import { SysDict } from './sysdict.ts';
 
+export { alternativesOf, type Alternative, type Change } from './changes.ts';
 export { hanziContext } from './context.ts';
 export {
   DEFAULT_DECODER_OPTIONS,

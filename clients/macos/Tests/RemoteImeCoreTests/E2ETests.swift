@@ -174,6 +174,12 @@ final class E2ETests: XCTestCase {
         press("C-g C-g")
         XCTAssertFalse(client.hasSegment)
 
+        // 可能转错的词写在候选后面（怎么用键去改还没定）
+        press("n i h k x i")
+        XCTAssertEqual(client.segmentState?.changes, [ChangeHint(text: "喜→西"), ChangeHint(text: "喜→系")])
+        press("C-g C-g")
+        XCTAssertFalse(client.hasSegment)
+
         // Tab 选高亮的下一个：边打边出的选第一个，左移后选第二个
         press("n i TAB")
         XCTAssertEqual(owner.shown, "你好")

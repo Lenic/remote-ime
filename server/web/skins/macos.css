@@ -40,7 +40,7 @@
 .seg { padding: 0 9px; line-height: 24px; }
 .caret { background: var(--blue); }
 
-.cand {
+.cand, .fix {
   display: flex;
   align-items: center;
   height: 24px;
@@ -49,12 +49,16 @@
   font-weight: 500;
 }
 .cand.hl { background: var(--blue); color: #fff; font-weight: 600; }
+.fix.on { --applied: var(--blue); }
 .n { margin-right: 4px; color: var(--number); font-size: 11px; font-weight: 500; }
 .hl .n { color: inherit; }
 
 /* 高亮的字加粗，英文加粗会变宽：先按加粗的宽度占好位置，移动高亮时后面的候选不会跟着挪 */
 .t { display: inline-grid; }
 .t::after { content: attr(data-t); height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+
+.split { height: 18px; background: var(--divider); opacity: 1; }
+.vertical .split { height: 1px; margin: 0 8px; }
 
 .page {
   margin-left: 4px;

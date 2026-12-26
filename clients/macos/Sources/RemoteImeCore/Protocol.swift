@@ -72,12 +72,27 @@ public struct CandidateBar: Codable, Equatable, Sendable {
     }
 }
 
+/// 一处可能转错的词的改法（server/src/segment/segment.ts 的 ChangeHint）。
+public struct ChangeHint: Codable, Equatable, Sendable {
+    /// 如“时间→事件”
+    public var text: String
+    /// 已经改上去了
+    public var applied: Bool?
+
+    public init(text: String, applied: Bool? = nil) {
+        self.text = text
+        self.applied = applied
+    }
+}
+
 /// 段的完整状态，每个段操作都回一份。candidates 为 nil 时不显示候选条；text 是断线时按它上屏的整段文字。
 public struct SegmentState: Codable, Equatable, Sendable {
     public var units: [Unit]
     public var cursor: Int
     public var lang: Lang
     public var candidates: CandidateBar?
+    /// 可能转错的词，最多两处；没有、旧服务端时是 nil。没有候选时也可能有，这时候选条里只画它们
+    public var changes: [ChangeHint]?
     public var text: String
     /// 英文段的引导符（反引号）：段里还没有内容时画它，不是段的内容，不上屏
     public var leader: String?
@@ -85,11 +100,12 @@ public struct SegmentState: Codable, Equatable, Sendable {
     public var picking: Bool?
 
     public init(units: [Unit] = [], cursor: Int = 0, lang: Lang = .zh, candidates: CandidateBar? = nil, text: String = "",
-                leader: String? = nil, picking: Bool? = nil) {
+                leader: String? = nil, picking: Bool? = nil, changes: [ChangeHint]? = nil) {
         self.units = units
         self.cursor = cursor
         self.lang = lang
         self.candidates = candidates
+        self.changes = changes
         self.text = text
         self.leader = leader
         self.picking = picking

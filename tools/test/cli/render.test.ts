@@ -91,6 +91,15 @@ test('候选条：页内序号、高亮反色、页码；竖排一行一个', ()
   assert.deepEqual(candidateLines({ ...state, candidates: null }, false), []);
 });
 
+test('候选条：可能转错的词隔开画在最后，改上去了的画下划线；没有候选时只画它们', () => {
+  const lines = (s: SegmentState, vertical = false) => candidateLines(s, vertical).map(strip);
+  const both = { ...state, changes: [{ text: '时间→事件', applied: true as const }, { text: '及是→几十' }] };
+  assert.deepEqual(lines(both), ['1.丰  2.风  1/2  │  时间→事件  及是→几十']);
+  assert.ok(candidateLines(both, false)[0]!.includes('\x1b[4m时间→事件'));
+  assert.deepEqual(lines(both, true).slice(-3), ['──', '时间→事件', '及是→几十']);
+  assert.deepEqual(lines({ ...both, candidates: null }), ['时间→事件  及是→几十']);
+});
+
 /** 直接设模拟文档的文字，光标放在 at（默认末尾）。 */
 function setDoc(c: ImeClient, text: string, at?: number): void {
   c.app.chars = Array.from(text);

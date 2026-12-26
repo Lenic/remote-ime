@@ -137,6 +137,12 @@ export function InputSection(props: PageProps) {
         hint="边打边出，数字键直接选，选中的词就固定下来；紧接着打字按的数字还是数字。关掉以后，光标移到前面时照样出"
         {...item('chineseCandidates')}
       />
+      <NumberField
+        label="可能转错的词，提示得多还是少"
+        hint="整句还有分数很接近的转法时，候选后面写出不一样的词，比如“时间→事件”，最多两处。数字越大提示得越多，没用的也越多；0 是不提示"
+        size={3}
+        {...number('fixGap')}
+      />
       <Toggle
         label="候选里带 emoji"
         hint="打“咖啡”时这一页最后一个是 ☕，按它的数字就换成 ☕"

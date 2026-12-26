@@ -1,7 +1,7 @@
 ;;; ime.el --- remote-ime 的 Emacs 客户端（微软双拼整句）  -*- lexical-binding: t; -*-
 
 ;; Author: Lenic
-;; Version: 0.6.0
+;; Version: 0.7.0
 ;; Package-Requires: ((emacs "29.1") (websocket "1.15"))
 ;; Keywords: i18n, input method
 ;; URL: https://github.com/Lenic/remote-ime
@@ -80,7 +80,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   '((t (:inherit shadow)))
   "段里词与词之间的分隔符。")
 
-(defconst ime-version "0.6.0")
+(defconst ime-version "0.7.0")
 
 (defconst ime-protocol-version 2)
 
@@ -775,114 +775,63 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
 
 ;;;; minibuffer 里的候选（需求第 8 节“Emacs 里的中英文状态”最后一条，架构 1.1）
 ;;
-;; 格式沿用 v1：[编码]  1.候选 2.候选 …  页码。编码按单元列出，汉字是它的两个双拼键，
-;; 光标处画 |，整个方括号最多占 20 列，长了只画光标附近；高亮的候选反色。
-;; 有没有候选由服务端决定（state 里 candidates 不是 null）。
+;; 格式：1.候选 2.候选 …  页码  │ 时间→事件  及是→几十。高亮的候选反色；竖线后面是可能转错的词
+;; （需求第 6 节），改上去了的画下划线。有没有这些都由服务端决定（state 里的 candidates、changes）。
 
 (defface ime-candidate-highlight-face
   '((t (:inverse-video t)))
   "minibuffer 里高亮的候选。默认反色：有些主题的 `highlight' 背景和默认背景几乎一样。")
 
-(defface ime-candidate-code-face
-  '((t (:inherit shadow)))
-  "minibuffer 里候选前面的编码。")
+(defface ime-candidate-applied-face
+  '((t (:underline t)))
+  "候选后面写着的可能转错的词，已经改上去了的那处。")
 
 (defvar ime--shown-candidates nil
   "最近一次显示在 echo area 里的候选字符串；用来判断该不该清掉，免得清掉别人的消息。")
 
 (defvar ime--candidates-frame nil "候选最近一次显示在哪个 Frame 的 echo area 里。")
 
-(defconst ime--code-width 20
-  "候选前面的编码最多占几列，连两头的方括号在内（2026-12-25 Lenic 定，不做成设置）。")
-
-(defun ime--code-string (state)
-  "段的编码：汉字（和不合法的两键）写它的双拼键，没完成的键、英文、标点写原样，粘贴的内容只写个占位，
-单元之间空一格（连续的英文字符连在一起），光标处画 |。太长时只留光标附近的，见 `ime--code-window'。"
-  (let ((cursor (or (alist-get 'cursor state) 0))
-        (before nil) (after nil)        ; 光标两边的编码，后画的在前
-        (last-en nil)                   ; 前一个单元是英文，而且和现在这个在光标的同一边
-        (i 0))
-    (dolist (u (alist-get 'units state))
-      (when (= i cursor) (setq last-en nil))
-      (let* ((kind (alist-get 'kind u))
-             (en (equal kind "en"))
-             (tok (cond ((equal kind "paste") (string-join (ime--conf 'pasteMarks) "..."))
-                        ((alist-get 'keys u))
-                        (t (alist-get 'text u))))
-             (tok (if (and en last-en) (concat (car (if (< i cursor) before after)) tok) tok)))
-        (when (and en last-en) (if (< i cursor) (pop before) (pop after)))
-        (if (< i cursor) (push tok before) (push tok after))
-        (setq last-en en i (1+ i))))
-    (ime--code-window before (nreverse after) (- ime--code-width 2))))
-
-(defun ime--code-window (before after width)
-  "光标左边的编码 BEFORE、右边的 AFTER（都是离光标近的在前）画成一行，光标是 |，最多占 WIDTH 列。
-放不下时从光标往两边轮流加，藏起来的那一边画 …；离光标最近的一个就放不下时（很长的英文），画它靠光标的一截。"
-  (let* ((left nil) (right nil)         ; 画出来的，按从左到右的顺序
-         (draw (lambda (l r more-l more-r)
-                 (string-join (append (and more-l '("…")) l '("|") r (and more-r '("…"))) " ")))
-         (fits (lambda (&rest args) (<= (string-width (apply draw args)) width)))
-         (more t))
-    (while more
-      (setq more nil)
-      (when (and before (funcall fits (cons (car before) left) right (cdr before) after))
-        (push (pop before) left)
-        (setq more t))
-      (when (and after (funcall fits left (append right (list (car after))) before (cdr after)))
-        (setq right (append right (list (pop after)))
-              more t)))
-    ;; 一个都没放下的那一边：接着 … 画一截，两边都是这样就各占一半
-    (let* ((room (- width (string-width (funcall draw left right before after))))
-           (cut-l (and before (null left)))
-           (cut-r (and after (null right)))
-           (room-l (cond ((not cut-l) 0) (cut-r (/ room 2)) (t room))))
-      (when cut-l
-        (let ((tok (car before)))
-          (setq left (list (concat "…" (cl-loop for i from 1 to (length tok)
-                                                for part = (substring tok i)
-                                                when (<= (string-width part) room-l) return part)))
-                before nil)))
-      (when cut-r
-        (setq right (list (concat (truncate-string-to-width (car after) (- room room-l)) "…"))
-              after nil)))
-    (funcall draw left right before after)))
-
 (defun ime--candidate-parts (state)
-  "候选条的各部分：(编码 候选 … 页码)；候选条不显示时为 nil。"
-  (let ((bar (alist-get 'candidates state)))
-    (when bar
-      (let* ((items (append (alist-get 'items bar) nil))
-             (hl (or (alist-get 'highlight bar) 0))
-             (cands (cl-loop for item in items
-                             for i from 0
-                             collect (let ((s (format "%d.%s" (1+ i) (alist-get 'text item))))
-                                       (if (= i hl) (propertize s 'face 'ime-candidate-highlight-face) s))))
-             (pages (or (alist-get 'pages bar) 1))
-             (page (propertize (format "%d/%d" (1+ (or (alist-get 'page bar) 0)) pages)
-                               'face 'ime-candidate-code-face))
-             (code (propertize (format "[%s]" (ime--code-string state)) 'face 'ime-candidate-code-face)))
-        (append (list code) cands (list page))))))
+  "候选条的各部分，每个是 (和前面空几格 . 文字)：候选、页码、竖线、可能转错的词；什么都没有时为 nil。"
+  (let* ((bar (alist-get 'candidates state))
+         (changes (append (alist-get 'changes state) nil))
+         (hl (or (alist-get 'highlight bar) 0)))
+    (append
+     (cl-loop for item in (append (alist-get 'items bar) nil)
+              for i from 0
+              collect (let ((s (format "%d.%s" (1+ i) (alist-get 'text item))))
+                        (cons 1 (if (= i hl) (propertize s 'face 'ime-candidate-highlight-face) s))))
+     (when bar
+       (list (cons 2 (propertize (format "%d/%d" (1+ (or (alist-get 'page bar) 0)) (or (alist-get 'pages bar) 1))
+                                 'face 'shadow))))
+     (when (and bar changes)
+       (list (cons 2 (propertize "│" 'face 'shadow))))
+     (cl-loop for c in changes
+              for gap = 1 then 2
+              collect (let ((s (alist-get 'text c)))
+                        (cons gap (if (alist-get 'applied c) (propertize s 'face 'ime-candidate-applied-face) s)))))))
 
 (defun ime--candidates-string (state)
   "候选条在 echo area 里的样子；候选条不显示时为 nil。"
   (let ((parts (ime--candidate-parts state)))
     (cond
      ((null parts) nil)
-     ((equal (ime--conf 'barOrientation) "vertical") (string-join parts "\n"))
-     (t (concat (car parts) "  " (string-join (butlast (cdr parts)) " ") "  " (car (last parts)))))))
+     ((equal (ime--conf 'barOrientation) "vertical") (string-replace "│" "──" (mapconcat #'cdr parts "\n")))
+     (t (apply #'concat (cdar parts)
+               (mapcar (lambda (p) (concat (make-string (car p) ?\s) (cdr p))) (cdr parts)))))))
 
 (defun ime--fit-line (parts column width)
   "把候选条的各部分 PARTS 接在已经占了 COLUMN 列的一行后面，放不下 WIDTH 列就在两个候选之间换行。
 不靠窗口自己折行：ivy 的 minibuffer 不折行，长出来的部分会看不见。"
-  (let ((out "") (n (length parts)))
-    (cl-loop for part in parts
-             for i from 0
-             ;; 和 echo area 里一样：编码后面、页码前面空两格，候选之间空一格
-             for gap = (if (or (= i 0) (= i 1) (= i (1- n))) 2 1)
+  (let ((out ""))
+    (cl-loop for (gap . part) in parts
+             for first = t then nil
+             ;; 第一个和前面的输入空两格
+             for space = (if first 2 gap)
              for w = (string-width part)
-             do (if (and (> column 0) (> (+ column gap w) width))
+             do (if (and (> column 0) (> (+ column space w) width))
                     (setq out (concat out "\n" part) column w)
-                  (setq out (concat out (make-string gap ?\s) part) column (+ column gap w))))
+                  (setq out (concat out (make-string space ?\s) part) column (+ column space w))))
     out))
 
 (defvar-local ime--mini-height nil "候选折行、放宽 `max-mini-window-height' 之前它的值。")
@@ -974,7 +923,8 @@ ivy 把高度限死在它的列表那么高，不放宽的话 Emacs 会把最上
     (cond
      (inside (setq ime--shown-candidates s))
      (s
-      (unless (and (equal s (current-message)) (eq ime--candidates-frame (selected-frame)))
+      ;; 连字体一起比：字一样、只是哪一处改上去了变了，也要重画
+      (unless (and (equal-including-properties s (current-message)) (eq ime--candidates-frame (selected-frame)))
         (let ((message-log-max nil)) (message "%s" s)))
       (setq ime--shown-candidates s ime--candidates-frame (selected-frame)))
      (ime--shown-candidates

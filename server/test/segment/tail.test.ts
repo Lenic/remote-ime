@@ -1,6 +1,6 @@
 // 段尾的中文候选（需求第 6 节“在段尾边打边出”，架构 4.3）：什么时候出、数字怎么选、往后猜的词、C-g。
 
-import type { SegmentOpName, SegmentState } from '../../src/segment/index.ts';
+import type { PlainOp, SegmentState } from '../../src/segment/index.ts';
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -9,7 +9,7 @@ import { Segment } from '../../src/segment/index.ts';
 
 import { cands, make, show, stateOf, type, view } from './fixtures.ts';
 
-const op = (s: Segment, ...ops: Exclude<SegmentOpName, 'pick'>[]): SegmentState => {
+const op = (s: Segment, ...ops: PlainOp['op'][]): SegmentState => {
   let st = s.state();
   for (const o of ops) st = stateOf(s.op({ op: o }));
   return st;

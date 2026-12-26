@@ -242,6 +242,8 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await click(toggle('候选里带 emoji'));
     assert.equal((await pushed()).emojiCandidates, false);
     await saved('候选里带 emoji');
+    await page.fill(field('可能转错的词，提示得多还是少'), '4');
+    assert.equal((await pushed()).fixGap, 4);
     await click(toggle('打英文时出候选'));
     assert.equal((await pushed()).englishCandidates, false);
     await saved('打英文时出候选');

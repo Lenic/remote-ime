@@ -12,8 +12,14 @@ export interface Bar {
   highlight: number;
 }
 
+/** 一处可能转错的词的改法；applied 是已经改上去了 */
+export interface Change {
+  text: string;
+  applied?: boolean;
+}
+
 export function escapeHtml(t: string): string;
-export function barHtml(bar: Bar, orientation?: 'horizontal' | 'vertical'): string;
+export function barHtml(bar: Bar | null, orientation?: 'horizontal' | 'vertical', changes?: Change[]): string;
 
 export interface SegmentView {
   units: { text: string; locked?: boolean; sep?: boolean }[];

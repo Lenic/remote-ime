@@ -260,6 +260,24 @@ describe('命令行模拟客户端', () => {
     }
   });
 
+  test('change 1、change 2：改上去、改回来，接着打字就锁定；没有段时说一声', async () => {
+    const c = await connected();
+    try {
+      c.query('change 1');
+      assert.match(c.logs.at(-1)!, /没有段/);
+      await press(c, ...keys('nihkxi'), '<change:2>');
+      assert.equal(view(c), '你好·系|');
+      c.query('change 1');
+      await until(() => view(c) === '你好·西|');
+      c.query('change 1');
+      await until(() => view(c) === '你好·喜|');
+      await press(c, '<change:1>', 'RET');
+      assert.equal(c.doc, '你好西');
+    } finally {
+      c.stop();
+    }
+  });
+
   test('Tab 选高亮的下一个：没有高亮选第一个，左移后选第二个', async () => {
     const c = await connected();
     try {

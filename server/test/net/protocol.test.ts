@@ -107,6 +107,7 @@ describe('协议消息', () => {
     rejects({ type: 'query', seq: 1, what: 'word', arg: 3 }, 'bad_message', /arg/);
     assert.equal(parse({ type: 'query', seq: 1, what: 'word', arg: 'nihk' }).type, 'query');
     rejects({ type: 'seg.key', seq: 1, segId: 'a', key: '1', unseen: 1 }, 'bad_message', /unseen/);
+    rejects({ type: 'seg.op', seq: 1, segId: 'a', op: 'toggleChange' }, 'bad_message', /toggleChange 的 index/);
     assert.equal(parse({ type: 'seg.paste', seq: 1, segId: 'a', text: '一\n二' }).type, 'seg.paste');
     rejects({ type: 'seg.paste', seq: 1, segId: 'a' }, 'bad_message', /text/);
     rejects({ type: 'seg.paste', seq: 1, text: 'x' }, 'bad_message', /segId/);
@@ -234,6 +235,7 @@ describe('配置', () => {
     assert.deepEqual(c.keymap.undoLock, ['C-g', '<escape>']);
     assert.deepEqual(c.keymap.toggleLang, ['M-j']); // 段里切换中英
     assert.deepEqual(c.keymap.pickNext, ['TAB']); // 选高亮的下一个候选
+    assert.equal(c.fixGap, 2);
     assert.deepEqual(c.keymap.paste, ['C-v', 'C-y', 'M-v']); // 粘贴进段里
     // 没有段时的切换键，两个客户端各一个
     assert.equal(c.macosToggleKey, 'shift');
