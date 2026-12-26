@@ -923,7 +923,8 @@ ivy 把高度限死在它的列表那么高，不放宽的话 Emacs 会把最上
     (cond
      (inside (setq ime--shown-candidates s))
      (s
-      (unless (and (equal s (current-message)) (eq ime--candidates-frame (selected-frame)))
+      ;; 连字体一起比：字一样、只是哪一处改上去了变了，也要重画
+      (unless (and (equal-including-properties s (current-message)) (eq ime--candidates-frame (selected-frame)))
         (let ((message-log-max nil)) (message "%s" s)))
       (setq ime--shown-candidates s ime--candidates-frame (selected-frame)))
      (ime--shown-candidates

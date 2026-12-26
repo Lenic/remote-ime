@@ -1,5 +1,5 @@
 // 看样子：真的 NSTextView 里放一段没上屏的字，下面是真的候选条，截一张屏幕，内嵌和普通两种模式各两张
-// （刚打完、可能转错的两处都改上去）。设了 REMOTE_IME_SCREENSHOT_DIR 才跑，图存在那里（CI 上传成 macos-icons）。
+// （刚打完、可能转错的第一处改上去）。设了 REMOTE_IME_SCREENSHOT_DIR 才跑，图存在那里（CI 上传成 macos-icons）。
 // 段的状态是真词库的服务端给的（打 wzuumzzgjwyiwz，再 toggleChange），原样抄在这里：CI 上的服务端用的是小样本词库。
 // 和装好的输入法差在：文字是测试放进去的，不经过系统的输入法那一层；别的（文字怎么画、候选条怎么摆）是同一份代码。
 
@@ -11,8 +11,8 @@ import XCTest
 final class LookTests: XCTestCase {
     /// 刚打完：尾数没增加一位（应该是“位数每增加一位”）。
     static let typed = #"{"units":[{"kind":"hanzi","text":"尾","keys":"wz"},{"kind":"hanzi","text":"数","keys":"uu"},{"kind":"hanzi","text":"没","keys":"mz","sep":true},{"kind":"hanzi","text":"增","keys":"zg"},{"kind":"hanzi","text":"加","keys":"jw"},{"kind":"hanzi","text":"一","keys":"yi","sep":true},{"kind":"hanzi","text":"位","keys":"wz"}],"cursor":7,"lang":"zh","candidates":{"items":[{"text":"以为","kind":"word"},{"text":"一味","kind":"word"},{"text":"一为","kind":"word"},{"text":"为","kind":"char"},{"text":"味","kind":"char"}],"page":0,"pages":92,"highlight":-1},"changes":[{"text":"没→每"},{"text":"尾数→位数"}],"text":"尾数没增加一位"}"#
-    /// 两处都改上去。
-    static let fixed = #"{"units":[{"kind":"hanzi","text":"位","keys":"wz"},{"kind":"hanzi","text":"数","keys":"uu"},{"kind":"hanzi","text":"每","keys":"mz","sep":true},{"kind":"hanzi","text":"增","keys":"zg","sep":true},{"kind":"hanzi","text":"加","keys":"jw"},{"kind":"hanzi","text":"一","keys":"yi","sep":true},{"kind":"hanzi","text":"位","keys":"wz"}],"cursor":7,"lang":"zh","candidates":{"items":[{"text":"以为","kind":"word"},{"text":"一味","kind":"word"},{"text":"一为","kind":"word"},{"text":"为","kind":"char"},{"text":"味","kind":"char"}],"page":0,"pages":92,"highlight":-1,"dismiss":true},"changes":[{"text":"没→每","applied":true},{"text":"尾数→位数","applied":true}],"text":"位数每增加一位"}"#
+    /// 第一处改上去了：尾数每增加一位。
+    static let changed = #"{"units":[{"kind":"hanzi","text":"尾","keys":"wz"},{"kind":"hanzi","text":"数","keys":"uu"},{"kind":"hanzi","text":"每","keys":"mz","sep":true},{"kind":"hanzi","text":"增","keys":"zg","sep":true},{"kind":"hanzi","text":"加","keys":"jw"},{"kind":"hanzi","text":"一","keys":"yi","sep":true},{"kind":"hanzi","text":"位","keys":"wz"}],"cursor":7,"lang":"zh","candidates":{"items":[{"text":"以为","kind":"word"},{"text":"一味","kind":"word"},{"text":"一为","kind":"word"},{"text":"为","kind":"char"},{"text":"味","kind":"char"}],"page":0,"pages":92,"highlight":-1,"dismiss":true},"changes":[{"text":"没→每","applied":true},{"text":"尾数→位数"}],"text":"尾数每增加一位"}"#
 
     private func wait(_ what: String, _ seconds: TimeInterval = 10, until cond: () -> Bool) {
         let end = Date().addingTimeInterval(seconds)
@@ -51,10 +51,10 @@ final class LookTests: XCTestCase {
         var config = Config()
         config.barSkin = "macos"
 
-        for (name, json) in [("1", Self.typed), ("2", Self.fixed)] {
+        for (name, json) in [("1", Self.typed), ("2", Self.changed)] {
             let state = try JSONDecoder().decode(SegmentState.self, from: Data(json.utf8))
             for panelMode in [false, true] {
-                view.string = "规则很简单："
+                view.string = "1. " // 前面没有汉字，和取状态时一样
                 view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
                 let m = panelMode ? nil : Display.marked(state, config: config)
                 // 和 Controller.swift 的 show、hold 一样：整段一条细线；普通模式只放占位

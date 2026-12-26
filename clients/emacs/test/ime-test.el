@@ -671,6 +671,10 @@
       (let ((s (ime--candidates-string (plist-get ime--seg :state))))
         (should (eq (get-text-property (string-search "时间→" s) 'face s) 'ime-candidate-applied-face))
         (should-not (get-text-property (string-search "及是→" s) 'face s)))
+      ;; 字没变，只是改回来了：echo area 里的也要跟着重画
+      (ime--request '((type . "seg.op") (segId . "x") (op . "toggleChange") (index . 1)))
+      (ime-test--with-changes [((text . "时间→事件")) ((text . "及是→几十"))] ime-test--tail-bar)
+      (should-not (get-text-property (string-search "时间→" (current-message)) 'face (current-message)))
       (setf (alist-get 'barOrientation ime--config) "vertical")
       (should (string-suffix-p "\n──\n时间→事件\n及是→几十"
                                (substring-no-properties (ime--candidates-string (plist-get ime--seg :state)))))
