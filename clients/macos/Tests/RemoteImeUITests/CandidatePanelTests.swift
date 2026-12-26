@@ -365,5 +365,15 @@ final class SegmentInPanelTests: XCTestCase {
         panel.evaluate("document.querySelector('.seg').innerHTML") { r, _ in html = r as? String }
         while html == nil && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
         XCTAssertEqual(html, #"<span class="lk">你</span><span class="ul sep">ˌ</span><span class="caret"></span><span class="ul">好</span>"#)
+        // 这台系统的 WebKit 真的认这些写法：写在一起的 text-decoration，Safari 26.2 之前会整条作废，一条线都没有
+        var lines: [String]?
+        panel.evaluate("""
+        ['.lk', '.ul:not(.sep)'].map((q) => {
+          const s = getComputedStyle(document.querySelector(q));
+          return s.textDecorationLine + ' ' + s.textDecorationThickness;
+        })
+        """) { r, _ in lines = r as? [String] }
+        while lines == nil && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertEqual(lines, ["underline 2px", "underline 1px"])
     }
 }
