@@ -19,6 +19,7 @@ const style = {
   thick: `${ESC}1;4m`,
   dim: `${ESC}2m`,
   inverse: `${ESC}7m`,
+  underline: `${ESC}4m`,
   green: `${ESC}32m`,
   blue: `${ESC}34m`,
   red: `${ESC}31m`,
@@ -60,16 +61,18 @@ export function segmentText(state: SegmentState, separator = '·'): string {
   return s;
 }
 
-/** 候选条一行（或竖排时几行）。 */
+/** 候选条一行（或竖排时几行）：候选、页码，最后是可能转错的词，和前面隔开，改上去了的画下划线。 */
 export function candidateLines(state: SegmentState, vertical: boolean): string[] {
-  const bar = state.candidates;
-  if (!bar) return [];
-  const items = bar.items.map((c, i) => {
+  const { candidates: bar, changes } = state;
+  const parts = (bar?.items ?? []).map((c, i) => {
     const s = `${i + 1}.${c.text}`;
-    return i === bar.highlight ? `${style.inverse}${s}${RESET}` : s;
+    return i === bar!.highlight ? `${style.inverse}${s}${RESET}` : s;
   });
-  const page = `${style.dim}${bar.page + 1}/${bar.pages}${RESET}`;
-  return vertical ? [...items, page] : [`${items.join('  ')}  ${page}`];
+  const dim = (s: string) => `${style.dim}${s}${RESET}`;
+  if (bar) parts.push(dim(`${bar.page + 1}/${bar.pages}`));
+  if (bar && changes) parts.push(dim(vertical ? '──' : '│'));
+  for (const c of changes ?? []) parts.push(c.applied ? `${style.underline}${c.text}${RESET}` : c.text);
+  return vertical || !parts.length ? parts : [parts.join('  ')];
 }
 
 export const HELP = [

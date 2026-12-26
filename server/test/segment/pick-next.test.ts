@@ -1,6 +1,6 @@
 // Tab 选高亮的下一个候选（docs/requirements.md 5.3）：三种候选条都一样，翻页的边界，没有候选时不起作用。
 
-import type { Segment, SegmentOpName } from '../../src/segment/index.ts';
+import type { Segment, PlainOp } from '../../src/segment/index.ts';
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -8,7 +8,7 @@ import { describe, test } from 'node:test';
 import { cands, make, stateOf, type, view } from './fixtures.ts';
 
 type Start = Parameters<typeof make>[0];
-type Step = Exclude<SegmentOpName, 'pick'>;
+type Step = PlainOp['op'];
 
 /** 打 keys，再按 steps；每次都是新的一段。 */
 const seg = (keys: string, steps: Step[] = [], start: Start = {}): Segment => {

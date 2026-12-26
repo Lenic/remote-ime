@@ -64,6 +64,31 @@ final class CandidatePanelTests: XCTestCase {
         wait("取页码") { pager != nil }
         XCTAssertEqual(pager, "2/3")
 
+        // 可能转错的词画在候选后面，用一条线隔开；没有候选时只画它们
+        XCTAssertEqual(snap?["fixes"] as? [String], [])
+        var hinted = state
+        hinted.changes = [ChangeHint(text: "时间→事件", applied: true), ChangeHint(text: "及是→几十")]
+        func draw(_ s: SegmentState) throws -> [String: Any] {
+            let before = sizes.count
+            panel.show(payload: try XCTUnwrap(Display.barPayload(s, config: Config())), below: NSRect(x: 200, y: 400, width: 2, height: 18))
+            wait("带改法的画完") { sizes.count > before }
+            var r: [String: Any]?
+            panel.evaluate("({...remoteIme.snapshot(), split: document.querySelector('.split')?.getBoundingClientRect().width ?? 0})") { v, _ in r = v as? [String: Any] }
+            wait("取画面") { r != nil }
+            return try XCTUnwrap(r)
+        }
+        let both = try draw(hinted)
+        XCTAssertEqual(both["items"] as? [String], ["你好", "<你>", "尼"])
+        XCTAssertEqual(both["fixes"] as? [String], ["时间→事件", "及是→几十"])
+        XCTAssertEqual(both["applied"] as? [Bool], [true, false])
+        XCTAssertEqual((both["split"] as? NSNumber)?.doubleValue, 1)
+        hinted.candidates = nil
+        let alone = try draw(hinted)
+        XCTAssertEqual(alone["items"] as? [String], [])
+        XCTAssertEqual(alone["fixes"] as? [String], ["时间→事件", "及是→几十"])
+        XCTAssertEqual((alone["split"] as? NSNumber)?.doubleValue, 0)
+        sizes.removeSubrange(1...)
+
         // 竖排
         var config = Config()
         config.barOrientation = "vertical"

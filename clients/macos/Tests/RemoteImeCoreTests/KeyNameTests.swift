@@ -308,6 +308,20 @@ final class BarPayloadTests: XCTestCase {
         XCTAssertNil(Display.barPayload(SegmentState(), config: config))
     }
 
+    /// 可能转错的词原样交给页面；没有候选、只有它们时也要画。
+    func testChangesPayload() throws {
+        func changes(_ state: SegmentState) throws -> [[String: Any]]? {
+            let json = try XCTUnwrap(Display.barPayload(state, config: Config()))
+            let o = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+            return o["changes"] as? [[String: Any]]
+        }
+        let bar = CandidateBar(items: [CandidateItem(text: "你好")])
+        XCTAssertNil(try changes(SegmentState(candidates: bar)), "没有，或者旧服务端")
+        let list = try changes(SegmentState(changes: [ChangeHint(text: "时间→事件", applied: true), ChangeHint(text: "及是→几十")]))
+        XCTAssertEqual(list?.map { $0["text"] as? String }, ["时间→事件", "及是→几十"])
+        XCTAssertEqual(list?.map { $0["applied"] as? Bool }, [true, false])
+    }
+
     func testPageURL() {
         XCTAssertEqual(Display.barPageURL(webSocket: URL(string: "ws://127.0.0.1:17321")!)?.absoluteString,
                        "http://127.0.0.1:17321/web/bar.html")

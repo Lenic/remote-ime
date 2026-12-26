@@ -75,7 +75,7 @@ export interface SegKeyMsg {
   unseen?: boolean;
 }
 
-/** 段内操作；pick 带页内序号，从 1 开始。 */
+/** 段内操作；pick 带页内序号，toggleChange 带第几处可能转错的词（state.changes），都从 1 开始。 */
 export interface SegOpMsg {
   type: 'seg.op';
   seq: number;
@@ -298,6 +298,7 @@ export const SEGMENT_OPS: ReadonlySet<SegmentOpName> = new Set<SegmentOpName>([
   'space',
   'pick',
   'pickNext',
+  'toggleChange',
   'deleteLeft',
   'deleteRight',
   'deleteWord',
@@ -387,7 +388,8 @@ export function parseClientMessage(raw: string): ClientMessage {
       needSegId();
       if (typeof v.op !== 'string' || !SEGMENT_OPS.has(v.op as SegmentOpName))
         bad(`不认识的操作 ${JSON.stringify(v.op)}`);
-      if (v.op === 'pick' && !(isNat(v.index) && v.index >= 1)) bad('pick 的 index 应是从 1 开始的整数');
+      if ((v.op === 'pick' || v.op === 'toggleChange') && !(isNat(v.index) && v.index >= 1))
+        bad(`${v.op} 的 index 应是从 1 开始的整数`);
       break;
     case 'seg.paste':
       needSegId();

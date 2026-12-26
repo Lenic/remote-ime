@@ -79,6 +79,7 @@ export const QUERY_HELP = [
   '  config [项]  配置  link 连接  apps 模拟的应用',
   '  word <双拼编码|汉字> 词库里的这个词  learned 上次提交学了什么  stats 用户词库条数',
   '  app [bundle id] 应用和网站的中英设置  segs 服务端开着的段',
+  '  change <1|2> 把候选条最后写着的第几处改法改上去，再来一次改回来（还没有键，--keys 里写 <change:1>）',
 ];
 
 export type Link = 'connecting' | 'online' | 'offline';
@@ -621,6 +622,7 @@ export class ImeClient {
     if (!text) return;
     const [what = '', ...rest] = text.split(/\s+/);
     const arg = rest.join(' ');
+    if (what === 'change' && /^[12]$/.test(arg)) return this.key(`<change:${arg}>`);
     if ((LOCAL_QUERIES as readonly string[]).includes(what)) {
       this.log(`? ${text}`);
       for (const line of this.localQuery(what, arg)) this.log(`  ${line}`);
@@ -646,9 +648,9 @@ export class ImeClient {
           seg.state.units.map(unitDetail).join(' ') || '（空）',
         ];
       case 'cand':
-        if (!seg?.state.candidates) return ['没有候选条'];
+        if (!seg?.state.candidates) return [candLine(null, seg?.state.changes) || '没有候选条'];
         return [
-          candLine(seg.state.candidates),
+          candLine(seg.state.candidates, seg.state.changes),
           `  ${seg.state.candidates.highlight < 0 ? '没有高亮' : `高亮第 ${seg.state.candidates.highlight + 1} 个`}，每页 ${this.config.perPage} 个`,
         ];
       case 'locks': {
@@ -740,6 +742,13 @@ export class ImeClient {
         false,
         `? ${text}`,
       );
+    }
+    const change = /^<change:([12])>$/.exec(name);
+    if (change) {
+      const { seg } = this;
+      if (!seg || !online) return this.log(`${name}：没有段，或者断线了，改不了`);
+      const index = Number(change[1]);
+      return this.request({ type: 'seg.op', segId: seg.id, op: 'toggleChange', index }, true, name);
     }
     if (name !== 'DEL') this.undo = null;
     if (this.seg) return online ? this.segKey(name) : this.offlineSegKey(name);

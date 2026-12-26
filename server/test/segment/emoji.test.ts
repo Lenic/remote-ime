@@ -1,6 +1,6 @@
 // emoji 候选（需求第 6 节“emoji 候选”，架构 4.3）：出在哪、怎么选、C-g 换回去、和锁定的词的关系、不学。
 
-import type { SegmentOpName, SegmentState } from '../../src/segment/index.ts';
+import type { PlainOp, SegmentState } from '../../src/segment/index.ts';
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -12,7 +12,7 @@ import { TableGrammar } from '../engine/fixtures.ts';
 
 import { cands, dict, make, stateOf, type, view } from './fixtures.ts';
 
-const op = (s: Segment, ...ops: Exclude<SegmentOpName, 'pick'>[]): SegmentState => {
+const op = (s: Segment, ...ops: PlainOp['op'][]): SegmentState => {
   let st = s.state();
   for (const o of ops) st = stateOf(s.op({ op: o }));
   return st;

@@ -119,9 +119,9 @@ public enum Display {
     }
 
     /// 出着边打边出的候选时，光标左边正在打的那个词从第几个单元开始；
-    /// 出的是光标右边那个字的候选（选词状态）、或者没有候选时是 nil。
+    /// 出的是光标右边那个字的候选（选词状态）、或者没有候选、也没有可能转错的词时是 nil。
     private static func typingWordStart(_ state: SegmentState) -> Int? {
-        guard state.candidates != nil, state.picking != true else { return nil }
+        guard state.candidates != nil || state.changes != nil, state.picking != true else { return nil }
         let units = state.units
         let end = min(max(state.cursor, 0), units.count)
         guard end > 0 else { return nil }
@@ -142,7 +142,7 @@ public enum Display {
 // MARK: - 候选条
 
 extension Display {
-    /// 交给候选条页面（server/web/bar.html 的 remoteIme.render）的 JSON；没有候选时 nil（候选条收起）。
+    /// 交给候选条页面（server/web/bar.html 的 remoteIme.render）的 JSON；没有候选、也没有可能转错的词时 nil（候选条收起）。
     /// id 是第几次画，页面画完回报时带回来。
     /// withSegment：段也画在候选条里（普通模式，应用里只有占位），这时没有候选也要画。
     public static func barPayload(_ state: SegmentState, config: Config, withSegment: Bool = false, id: Int = 0) -> String? {
@@ -152,6 +152,9 @@ extension Display {
             "maxChars": config.barMaxWidth,
         ]
         if !config.barSkin.isEmpty { o["skin"] = config.barSkin }
+        if let changes = state.changes {
+            o["changes"] = changes.map { ["text": $0.text, "applied": $0.applied == true] as [String: Any] }
+        }
         if let bar = state.candidates, !bar.items.isEmpty {
             o["candidates"] = [
                 "items": bar.items.map { ["text": $0.text] },
@@ -159,7 +162,7 @@ extension Display {
                 "pages": bar.pages,
                 "highlight": bar.highlight,
             ] as [String: Any]
-        } else if !withSegment {
+        } else if state.changes == nil && !withSegment {
             return nil
         }
         if withSegment {

@@ -92,6 +92,7 @@
                                 (candidates . ,(or (alist-get 'candidates fields) :null))
                                 ,@(when (alist-get 'leader fields) `((leader . ,(alist-get 'leader fields))))
                                 ,@(when (alist-get 'picking fields) '((picking . t)))
+                                ,@(when (alist-get 'changes fields) `((changes . ,(alist-get 'changes fields))))
                                 (text . ,(or (alist-get 'text fields) "")))))))
 
 (defun ime-test--hz (text keys &rest more)
@@ -576,50 +577,11 @@
               ((text . "喜") (kind . "char")) ((text . "西") (kind . "char"))])
     (page . 0) (pages . 2) (highlight . 1)))
 
-(ert-deftest ime-test-code-string ()
-  (should (equal (ime--code-string
-                  `((units . (,(ime-test--hz "我" "wo") ,(ime-test--hz "喜" "xi") ((kind . "pending") (text . "h"))))
-                    (cursor . 1)))
-                 "wo | xi h"))
-  (should (equal (ime--code-string `((units . (,(ime-test--hz "我" "wo"))) (cursor . 1))) "wo |"))
-  (should (equal (ime--code-string `((units . (,(ime-test--hz "我" "wo"))) (cursor . 0))) "| wo"))
-  ;; 连续的英文字符连在一起，标点照写
-  (should (equal (ime--code-string
-                  `((units . (((kind . "en") (text . "n")) ((kind . "en") (text . "o")) ((kind . "en") (text . "d"))
-                              ((kind . "en") (text . "e")) ((kind . "punct") (text . "，")) ,(ime-test--hz "我" "wo")))
-                    (cursor . 2)))
-                 "no | de ， wo")))
-
-(ert-deftest ime-test-code-string-window ()
-  "整个方括号最多 20 列，长了只留光标附近的，藏起来的那一边画 …。"
-  (cl-flet ((code (cursor &rest units) (ime--code-string `((units . ,units) (cursor . ,cursor))))
-            (en (text) (mapcar (lambda (ch) `((kind . "en") (text . ,(string ch)))) text)))
-    (let ((ten (cl-loop for i below 10 collect (ime-test--hz "我" (format "%c%c" (+ ?a i) (+ ?a i))))))
-      ;; 正好放得下就不藏
-      (should (equal (apply #'code 5 (seq-take ten 5)) "aa bb cc dd ee |"))
-      (should (equal (apply #'code 6 (seq-take ten 6)) "… bb cc dd ee ff |"))
-      (should (equal (apply #'code 10 ten) "… ff gg hh ii jj |"))
-      (should (equal (apply #'code 5 ten) "… dd ee | ff gg …"))
-      (should (equal (apply #'code 0 ten) "| aa bb cc dd ee …")))
-    ;; 很长的英文只画靠光标的一截
-    (should (equal (apply #'code 30 (en "abcdefghijklmnopqrstuvwxyzabcd")) "…pqrstuvwxyzabcd |"))
-    (should (equal (apply #'code 0 (en "abcdefghijklmnopqrstuvwxyz")) "| abcdefghijklmno…"))
-    (should (equal (apply #'code 20 (en "abcdefghijklmnopqrstuvwxyzabcdefghijklmn")) "…opqrst | uvwxyza…"))
-    (should (equal (apply #'code 13 (en "abcdefghijklmnopqrstuvwxyz")) "abcdefghijklm | n…"))
-    ;; 粘贴的内容只写占位，和内容多长没有关系
-    (should (equal (code 1 '((kind . "paste") (text . "很长的一段内容很长的一段内容") (shown . "[很长的一段...的一段内容]")))
-                   "[...] |"))
-    ;; 不管怎么排都不超过
-    (dotimes (n 40)
-      (let ((units (append (cl-loop for i below n collect (ime-test--hz "我" "wo")) (en "hello world foo") (en "x"))))
-        (dotimes (c (1+ (length units)))
-          (should (<= (string-width (format "[%s]" (apply #'code c units))) 20)))))))
-
 (ert-deftest ime-test-candidates-string ()
   (let ((ime--config ime-test--config))
     (let ((s (ime--candidates-string `((units . (,(ime-test--hz "我" "wo") ,(ime-test--hz "喜" "xi") ,(ime-test--hz "欢" "hr")))
                                        (cursor . 1) (candidates . ,ime-test--bar)))))
-      (should (equal (substring-no-properties s) "[wo | xi hr]  1.喜欢 2.西环 3.喜 4.西  1/2"))
+      (should (equal (substring-no-properties s) "1.喜欢 2.西环 3.喜 4.西  1/2"))
       ;; 高亮的是第 2 个
       (let ((i (string-search "2.西环" s)))
         (should (eq (get-text-property i 'face s) 'ime-candidate-highlight-face))
@@ -631,7 +593,7 @@
     (should (equal (substring-no-properties
                     (ime--candidates-string `((units . (,(ime-test--hz "我" "wo"))) (cursor . 0)
                                               (candidates . ,ime-test--bar))))
-                   "[| wo]\n1.喜欢\n2.西环\n3.喜\n4.西\n1/2"))))
+                   "1.喜欢\n2.西环\n3.喜\n4.西\n1/2"))))
 
 (ert-deftest ime-test-candidates-shown-and-hidden ()
   (ime-test--with-echo
@@ -644,11 +606,11 @@
     (ime-test--key "M-b")
     (ime-test--state-with-bar 1 ime-test--bar)
     (should (equal (substring-no-properties (current-message))
-                   "[wo | xi hr]  1.喜欢 2.西环 3.喜 4.西  1/2"))
+                   "1.喜欢 2.西环 3.喜 4.西  1/2"))
     ;; 按键清掉 echo area 后，命令结束时画回来
     (message nil)
     (ime--post-command)
-    (should (string-prefix-p "[wo | xi hr]" (current-message)))
+    (should (string-prefix-p "1.喜欢" (current-message)))
     ;; 回到段尾：候选消失
     (ime-test--key "C-e")
     (ime-test--state-with-bar 3 nil)
@@ -691,6 +653,34 @@
     (ime-test--key "TAB")
     (should (equal (alist-get 'op (ime-test--last)) "pickNext"))
     (should-not (ime-test--unseen))))
+
+(defun ime-test--with-changes (changes &optional bar)
+  "段是“时间”，可能转错的词是 CHANGES，候选是 BAR。"
+  (ime-test--state `(units . [,(ime-test--hz "时" "ui") ,(ime-test--hz "间" "jm")]) '(cursor . 2) '(text . "时间")
+                   `(candidates . ,(or bar :null)) (when changes `(changes . ,changes))))
+
+(ert-deftest ime-test-changes-shown ()
+  "可能转错的词画在候选后面，用竖线隔开，改上去了的画下划线；没有候选时只画它们；竖排时一行一个。"
+  (ime-test--with-echo
+    (ime-test--with
+      (ime-test--login)
+      (ime-test--type ?u)
+      (ime-test--with-changes [((text . "时间→事件") (applied . t)) ((text . "及是→几十"))] ime-test--tail-bar)
+      (should (string-suffix-p "  │ 时间→事件  及是→几十" (substring-no-properties (current-message))))
+      (should (string-prefix-p "1.西环 2.换" (substring-no-properties (current-message))))
+      (let ((s (ime--candidates-string (plist-get ime--seg :state))))
+        (should (eq (get-text-property (string-search "时间→" s) 'face s) 'ime-candidate-applied-face))
+        (should-not (get-text-property (string-search "及是→" s) 'face s)))
+      (setf (alist-get 'barOrientation ime--config) "vertical")
+      (should (string-suffix-p "\n──\n时间→事件\n及是→几十"
+                               (substring-no-properties (ime--candidates-string (plist-get ime--seg :state)))))
+      (setf (alist-get 'barOrientation ime--config) "horizontal")
+      (ime-test--key "n")
+      (ime-test--with-changes [((text . "时间→事件"))])
+      (should (equal (substring-no-properties (current-message)) "时间→事件"))
+      (ime-test--key "n")
+      (ime-test--with-changes nil)
+      (should-not (current-message)))))
 
 (ert-deftest ime-test-fast-digit-is-typed ()
   (ime-test--with-typed
@@ -1749,7 +1739,7 @@
       (ime-test--mini-convert)
       (ime-test--state (list 'units (ime-test--hz "喜" "xi") (ime-test--hz "欢" "hr")) '(cursor . 2)
                        '(text . "喜欢") `(candidates . ,ime-test--mini-bar))
-      (should (equal (substring-no-properties (ime-test--seg-string)) "喜欢  [xi hr |]  1.喜欢 2.西环  1/2"))
+      (should (equal (substring-no-properties (ime-test--seg-string)) "喜欢  1.喜欢 2.西环  1/2"))
       (should (equal (get-text-property 2 'cursor (ime-test--seg-string)) 1))
       (should-not (equal (current-message) ime--shown-candidates))
       ;; 竖排的设置在这里不管用：每个候选占一行会把列表推下去
@@ -1773,7 +1763,7 @@
                      `(candidates . ,ime-test--mini-bar))
     (should (equal (ime-test--seg-string) "喜"))
     (should (= (overlay-start ime--bar-overlay) (save-excursion (goto-char (point-min)) (search-forward " abc") (point))))
-    (should (string-prefix-p "  [xi |]" (overlay-get ime--bar-overlay 'after-string)))
+    (should (string-prefix-p "  1.喜欢" (overlay-get ime--bar-overlay 'after-string)))
     (ime-test--key "RET")
     (ime-test--committed "喜")
     (should-not ime--bar-overlay)
@@ -1781,9 +1771,10 @@
 
 (ert-deftest ime-test-fit-line ()
   "放不下时在两个候选之间换行，不拆开候选。"
-  (should (equal (ime--fit-line '("[bm ji |]" "1.编辑" "2.边际" "1/2") 0 40) "  [bm ji |]  1.编辑 2.边际  1/2"))
-  (should (equal (ime--fit-line '("[bm ji |]" "1.编辑" "2.边际" "1/2") 5 25) "  [bm ji |]  1.编辑\n2.边际  1/2"))
-  (should (equal (ime--fit-line '("[bm ji |]" "1.编辑") 38 40) "\n[bm ji |]  1.编辑")))
+  (let ((parts '((1 . "1.编辑") (1 . "2.边际") (2 . "1/2") (2 . "│") (1 . "编辑→边际"))))
+    (should (equal (ime--fit-line parts 0 40) "  1.编辑 2.边际  1/2  │ 编辑→边际"))
+    (should (equal (ime--fit-line parts 5 25) "  1.编辑 2.边际  1/2\n│ 编辑→边际"))
+    (should (equal (ime--fit-line (list (car parts)) 38 40) "\n1.编辑"))))
 
 (ert-deftest ime-test-minibuffer-allows-wrapped-lines ()
   "ivy 限死了 minibuffer 的高度：候选折行时放宽，段结束后还原。"
@@ -1889,7 +1880,6 @@
                                 ((kind . "paste") (text . "第一行\n最后") (shown . "[第一行⏎最后]"))])
                      '(cursor . 1) '(text . "我第一行\n最后"))
     (should (equal (substring-no-properties (overlay-get ime--overlay 'before-string)) "我[第一行⏎最后]"))
-    (should (equal (ime--code-string (plist-get ime--seg :state)) "wo | [...]"))
     (ime--resume)
     (should (equal (elt (alist-get 'units (ime-test--last)) 1) '((kind . "paste") (text . "第一行\n最后"))))
     (ime--go-offline nil)

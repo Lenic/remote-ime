@@ -152,6 +152,25 @@ describe('会话', () => {
     }
   });
 
+  test('可能转错的词：toggleChange 改上去、改回来，要带第几处；提示多少跟着 fixGap', () => {
+    const send = driver(make());
+    send({ type: 'seg.start', segId: 'on' });
+    const before = stateOf(typeKeys(send, 'on', 'nihkxi'));
+    assert.deepEqual(before.changes, [{ text: '喜→西' }, { text: '喜→系' }]);
+    const toggle = (index: number) => stateOf(send({ type: 'seg.op', segId: 'on', op: 'toggleChange', index }));
+    const st = toggle(1);
+    assert.equal(st.text, '你好西');
+    assert.deepEqual(st.changes, [{ text: '喜→西', applied: true }, { text: '喜→系' }]);
+    assert.deepEqual(toggle(1), before);
+    try {
+      tc.config.set({ fixGap: 0 });
+      send({ type: 'seg.start', segId: 'off' });
+      assert.equal(stateOf(typeKeys(send, 'off', 'nihkxi')).changes, undefined);
+    } finally {
+      tc.config.reset();
+    }
+  });
+
   test('紧接着打字按的数字带 unseen：照打；不带的选候选', () => {
     const send = driver(make());
     send({ type: 'seg.start', segId: 'u' });

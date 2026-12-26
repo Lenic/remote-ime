@@ -165,7 +165,7 @@
     (should (string-suffix-p "2" (ime-e2e--shown)))
     (ime-e2e--press "DEL")
     (ime-e2e--pause)
-    (should (string-prefix-p "[wo xi hr |]" (substring-no-properties ime--shown-candidates)))
+    (should (string-prefix-p "1." (substring-no-properties ime--shown-candidates)))
     (should (equal (alist-get 'highlight (alist-get 'candidates (plist-get ime--seg :state))) -1))
     (should-not (cl-loop for i below (length ime--shown-candidates)
                          thereis (eq (get-text-property i 'face ime--shown-candidates) 'ime-candidate-highlight-face)))
@@ -177,10 +177,10 @@
     (should-not ime--shown-candidates)
     ;; M-b 左移一个词，← 左移一个字
     (ime-e2e--press "M-b")
-    (should (string-prefix-p "[wo | xi hr]" (substring-no-properties ime--shown-candidates)))
+    (should (string-prefix-p "1.喜欢" (substring-no-properties ime--shown-candidates)))
     (ime-e2e--press "C-e <left>")
-    ;; 左移一个字：minibuffer 里出候选，编码里画光标
-    (should (string-prefix-p "[wo xi | hr]" (substring-no-properties ime--shown-candidates)))
+    ;; 左移一个字：minibuffer 里出候选
+    (should (string-prefix-p "1.欢" (substring-no-properties ime--shown-candidates)))
     (let* ((items (alist-get 'items (alist-get 'candidates (plist-get ime--seg :state))))
            (k (cl-position "换" items :key (lambda (i) (alist-get 'text i)) :test #'equal)))
       (should k)
@@ -202,6 +202,13 @@
       (should (equal (ime-e2e--shown) (concat "你好" (alist-get 'text (elt items 1))))))
     (ime-e2e--press "RET")
     (should-not (string-search "\t" (buffer-string)))))
+
+(ert-deftest ime-e2e-changes-shown ()
+  "可能转错的词写在候选后面。"
+  (ime-e2e--with
+    (ime-e2e--press "n i h k x i")
+    (should (string-suffix-p "│ 喜→西  喜→系" (substring-no-properties ime--shown-candidates)))
+    (ime-e2e--press "RET")))
 
 (ert-deftest ime-e2e-auto-chinese-and-m-j ()
   (ime-e2e--with

@@ -289,6 +289,20 @@ describe('候选条的画法', () => {
     assert.doesNotMatch(barHtml(bar(2)), /class="page"/);
   });
 
+  test('可能转错的词画在最后，和候选隔开，不编号，改上去了的加 on；没有候选时只画它们，不画分隔线', () => {
+    const changes = [{ text: '时间→事件', applied: true }, { text: '及是→几十' }];
+    const fixes =
+      '<span class="fix on"><span class="t" data-t="时间→事件">时间→事件</span></span>' +
+      '<span class="fix"><span class="t" data-t="及是→几十">及是→几十</span></span>';
+    assert.ok(
+      barHtml(bar(2, -1, 0, 3), 'horizontal', changes).endsWith(
+        `<span class="page">1/3</span><span class="split"></span>${fixes}</div>`,
+      ),
+    );
+    assert.equal(barHtml(null, 'vertical', changes), `<div class="bar vertical">${fixes}</div>`);
+    assert.match(barHtml(null, 'horizontal', [{ text: '<b>' }]), /&lt;b&gt;/);
+  });
+
   test('候选里的文字转义', () => {
     assert.equal(escapeHtml(`<a href="x">&'`), '&lt;a href=&quot;x&quot;&gt;&amp;&#39;');
     assert.match(

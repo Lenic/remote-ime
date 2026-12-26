@@ -18,6 +18,7 @@ import { BUILTIN_SCHEMES, builtinScheme, parseLayout } from '../engine/scheme.ts
 import { CONFIG_SETTING } from '../learn/store.ts';
 import { DEFAULT_PASTE_MARKS } from '../segment/paste.ts';
 import { DEFAULT_END_PUNCT } from '../segment/punct.ts';
+import { DEFAULT_FIX_GAP } from '../segment/segment.ts';
 
 import { MAX_CONTEXT_CHARS } from './protocol.ts';
 
@@ -100,6 +101,8 @@ export interface Config {
   chineseCandidates: boolean;
   /** 中文候选里带 emoji */
   emojiCandidates: boolean;
+  /** 提示可能转错的词：备选整句的分数低多少以内才算，越大提示得越多，0 是不提示 */
+  fixGap: number;
   /** 候选条方向 */
   barOrientation: 'horizontal' | 'vertical';
   /** 候选条的皮肤（只有 macOS 客户端用） */
@@ -202,6 +205,7 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
   englishCandidates: true,
   chineseCandidates: true,
   emojiCandidates: true,
+  fixGap: DEFAULT_FIX_GAP,
   barOrientation: 'horizontal',
   barSkin: 'macos',
   barMaxWidth: 40,
@@ -233,6 +237,7 @@ export const CONFIG_LIMITS = {
   contextChars: [0, MAX_CONTEXT_CHARS],
   barMaxWidth: [20, 100],
   perPage: [MIN_PER_PAGE, MAX_PER_PAGE],
+  fixGap: [0, 10],
   heartbeatMs: [1000, 60_000],
   heartbeatMisses: [1, 10],
   keyTimeoutMs: [200, 10_000],
@@ -255,6 +260,7 @@ const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   englishCandidates: (v) => typeof v === 'boolean',
   chineseCandidates: (v) => typeof v === 'boolean',
   emojiCandidates: (v) => typeof v === 'boolean',
+  fixGap: inLimits('fixGap'),
   barOrientation: (v) => v === 'horizontal' || v === 'vertical',
   barSkin: (v) => (BAR_SKINS as readonly unknown[]).includes(v),
   barMaxWidth: inLimits('barMaxWidth'),
@@ -461,6 +467,7 @@ export function segmentOptions(c: Config): SegmentOptions {
     englishCandidates: c.englishCandidates,
     chineseCandidates: c.chineseCandidates,
     emojiCandidates: c.emojiCandidates,
+    fixGap: c.fixGap,
     pasteMarks: c.pasteMarks,
   };
 }

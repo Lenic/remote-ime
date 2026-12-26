@@ -77,6 +77,9 @@
 | 2026-12-25 | Emacs 没有段时，汉字后面的标点出全角（需求第 7 节，Lenic 定）：1.1 第 3 个 PR 加第 8 条，1.3 的对照、第 2 节“截键在客户端本地判断”、2.1 第 11 条、4.4 跟着改 |
 | 2026-12-25 | 修 Emacs 里有高亮的候选、按空格却锁不住：1.1 第 1 个 PR 的第 11 条改写（另一个 buffer 里有段时先上屏），第 2 个 PR 的第 4 条加两种要清掉旧候选的情况 |
 | 2026-12-26 | 修悬浮条里段的下划线，Safari 26.2 之前的 WebKit 一条都不画：1.2 第 5 个 PR 的第 2 条写明粗细 |
+| 2026-12-27 | 提示可能转错的词（需求第 6 节“可能转错的词”，Lenic 定）：新加 4.7；`seg.op` 加 `toggleChange`、`seg.state` 加 `changes`（3.1），第 9 节加一行 |
+| 2026-12-27 | Emacs 的候选前面不再显示编码（Lenic 定）：1.1 第 2 个 PR 的第 1 条和 1.3 改 |
+| 2026-12-27 | 服务端、macOS 客户端、Emacs 客户端各有各的版本号（Lenic 定）：3.1 的 `hello` 写明带的是哪个，规则在 [CONTRIBUTING.md](../CONTRIBUTING.md) 第 7 节 |
 
 新版是一个 TypeScript 服务端加若干瘦客户端：所有输入逻辑和未确认段的状态都在服务端，客户端只负责截键、显示和上屏，第 0 步原型已经实测过万象的准确率、每键延迟和内存，结论已并入本文。
 
@@ -149,7 +152,7 @@
 
 第 2 个 PR（minibuffer 候选）补的设计选择：
 
-1. **格式沿用 v1**：`[编码]  1.候选 2.候选 …  页码`，例如 `[wo xi | hr]  1.欢 2.换  1/1`。编码按单元列：汉字写它的两个双拼键，没完成的键、英文、标点写原样，单元之间空一格，连续的英文字符连在一起；光标处画 `|`。整个方括号最多 20 列（2026-12-25 Lenic 定，写死在 `ime--code-width`）：放不下时从光标往两边轮流加单元，藏起来的那一边画 `…`；紧挨光标的一个单元自己就放不下时（很长的英文），画它靠光标的一截。粘贴的内容在这里只画 `[...]`。高亮的候选反色（face `ime-candidate-highlight-face`），编码和页码用暗色。配置 `barOrientation` 是 vertical 时每个候选一行。
+1. **格式**：`1.候选 2.候选 …  页码`，例如 `1.时间 2.实践  1/3  │ 时间→事件  及是→几十`。v1 起前面还有一栏编码，2026-12-27 Lenic 去掉了。竖线后面是可能转错的词（4.7），改上去了的画下划线，没有就连竖线一起不画。高亮的候选反色（face `ime-candidate-highlight-face`），页码、竖线用暗色。配置 `barOrientation` 是 vertical 时每个候选一行，竖线换成一行 `──`。
 2. **什么时候显示全听服务端的**：`seg.state` 里 `candidates` 不是 null 就显示，是 null 就清掉，客户端不自己判断（2026-12-23 到 25 日边打边出的候选要等停顿，现在不等了，4.6）。
 3. **不写进 \*Messages\***：候选每键都变，写进去会把日志冲掉。
 4. **只清自己的**：候选消失时 echo area 里如果已经是别的消息，就不去清它。旧的候选留在屏幕上，看着有高亮，按空格却只多一个空格，所以两种不在 `current-message` 里的也要清（2026-12-25）：
@@ -368,7 +371,7 @@
 | 中英状态 | 整个 Emacs 一个；中文状态下还要光标在汉字后面才开段 | 按应用记，浏览器里按域名记（`app.focus`、`app.lang`），中文状态下到处都开段 |
 | 中英提示 | 光标颜色 | 光标旁的字和菜单栏图标 |
 | 锁定的词 | 粗下划线 | 用 `lockMarks` 括起来；悬浮条里是粗下划线 |
-| 候选 | minibuffer，带编码，一页也写页码；在 minibuffer 里打字时跟在输入后面 | 光标下的候选条，不带编码，不止一页才写页码 |
+| 候选 | minibuffer，一页也写页码；在 minibuffer 里打字时跟在输入后面 | 光标下的候选条，不止一页才写页码 |
 | 读不到光标前的文字 | 总能读到 | 用上次提交的那段（`lastCommit`） |
 | 段画在悬浮条里（`segmentDisplay`、`panelApps`） | 不需要 | 普通模式：终端总是，别的应用可以选 |
 | 粘贴的内容从哪来 | kill-ring 最新的一条，不用权限 | 系统剪贴板，以后的系统可能要问 |
@@ -542,7 +545,7 @@
 | `ping` / `pong` | 双向 | 心跳，用来尽快发现断线、切换断线提示 |
 | `error` | 服务端 → 客户端 | 出错：`code`、`message`、对应的 `seq` |
 
-`seg.op` 的取值对应需求 5.2 的按键：`right` / `left`（一个汉字）、`wordLeft`（M-b，左移到词首，见 2.2）、`start` / `end`、`candNext` / `candPrev`、`pageNext` / `pagePrev`、`space`、`pick`（带页内序号，数字键 1 到每页候选数，默认 1-5）、`pickNext`（Tab，选高亮的下一个，没有高亮时选第一个）、`deleteLeft`（退格键，删光标前一个字）、`deleteRight`（C-d，删光标后一个字）、`deleteWord`（M-S-d，删光标所在的词，见 4.3）、`undoLock`（C-g）、`cancel`（连按两次 C-g）、`commit`（Enter，照显示的上屏；段尾按 Space 先输入空格，段尾已经是空格时再按才提交，最后这个空格不上屏，见 4.4）、`toggleLang`（段内切换中英，切到中文时转换光标左边的字母，见 2.2：macOS 单按 Shift，Emacs M-j，命令行客户端 C-\；用哪个键是客户端的事，服务端只认这个操作。段内按反引号就是输入反引号，不切换）。
+`seg.op` 的取值对应需求 5.2 的按键：`right` / `left`（一个汉字）、`wordLeft`（M-b，左移到词首，见 2.2）、`start` / `end`、`candNext` / `candPrev`、`pageNext` / `pagePrev`、`space`、`pick`（带页内序号，数字键 1 到每页候选数，默认 1-5）、`pickNext`（Tab，选高亮的下一个，没有高亮时选第一个）、`toggleChange`（把第几处可能转错的词改上去或改回来，2026-12-27 加，还没有键，见 4.7）、`deleteLeft`（退格键，删光标前一个字）、`deleteRight`（C-d，删光标后一个字）、`deleteWord`（M-S-d，删光标所在的词，见 4.3）、`undoLock`（C-g）、`cancel`（连按两次 C-g）、`commit`（Enter，照显示的上屏；段尾按 Space 先输入空格，段尾已经是空格时再按才提交，最后这个空格不上屏，见 4.4）、`toggleLang`（段内切换中英，切到中文时转换光标左边的字母，见 2.2：macOS 单按 Shift，Emacs M-j，命令行客户端 C-\；用哪个键是客户端的事，服务端只认这个操作。段内按反引号就是输入反引号，不切换）。
 
 `seg.state` 的段内容是一个单元列表，每个单元是下面之一：
 
@@ -570,7 +573,7 @@
 | `hello` | → | `version`（2）、`client: { name, version? }`、`password` | `hello.ok`：`version`、`server: { name, version, bar }`（`bar` 是候选条页面的版本，1.2 第 2 个 PR 的第 9 条）、`config`（全部配置，含键位表）；或 `hello.err`：`code`（`bad_password` / `bad_version` / `locked_out` / `timeout` / `bad_hello`）、`message`，随后断开 |
 | `seg.start` | → | `segId`、`lang?`、`context?`、`lastCommit?`、`keys?`（第一个字母，按双拼键处理）、`text?`（最多 100 个半角字符，原样放进段，2026-12-23 加） | `seg.state` |
 | `seg.key` | → | `segId`、`key`（一个字符）、`unseen?`（紧接着上一个键按的数字，4.6；2026-12-23 加，2026-12-25 改成这个意思） | `seg.state`、`seg.committed` 或 `seg.cancelled` |
-| `seg.op` | → | `segId`、`op`、`index?`（`pick` 的页内序号，从 1 开始） | 同上 |
+| `seg.op` | → | `segId`、`op`、`index?`（`pick` 的页内序号、`toggleChange` 的第几处，从 1 开始） | 同上 |
 | `seg.paste` | → | `segId`、`text`（2026-12-24 加，2.5） | `seg.state`；太长时 `error`（`bad_message`），段不变 |
 | `seg.resume` | → | `segId`、`lang`、`cursor`、`context?`、`units`（副本里的单元，带 `keys`、`lockId`、`edited`）、`picking?`（副本里有就照样发回） | `seg.state` |
 | `commit.undo` | → | `segId`（刚提交的那段）、`deleted`（从上屏算起一共删了几个字，按 Unicode 码点数） | `ack` |
@@ -578,7 +581,7 @@
 | `app.lang` | → | `app`、`site?`、`lang` | `ack` |
 | `ping` | → | 无 | `pong` |
 | `query` | → | `what`（`word` / `learned` / `stats` / `app` / `segs`）、`arg?` | `query.result`：`what`、`result`（只读，调试用，见 3.2） |
-| `seg.state` | ← | `segId`、`state`：`units`、`cursor`、`lang`、`candidates`（`items`、`page`、`pages`、`highlight`（没有高亮是 -1）、`dismiss?`（现在按 C-g 只动候选条，不算连按，4.3、4.5），不显示时为 null）、`text`（这一段现在按回车会上屏的文字，带自动加的空格；断线、macOS 失去焦点时客户端按它上屏，显示用 `units`）、`leader?`（英文段还没有内容时的引导符，只给客户端画）、`picking?`（选词状态，2.3；2026-12-25 加，取代 `typingEn`。客户端重连时发回，macOS 还用它决定候选条对着哪个词） | |
+| `seg.state` | ← | `segId`、`state`：`units`、`cursor`、`lang`、`candidates`（`items`、`page`、`pages`、`highlight`（没有高亮是 -1）、`dismiss?`（现在按 C-g 只动候选条，不算连按，4.3、4.5），不显示时为 null）、`text`（这一段现在按回车会上屏的文字，带自动加的空格；断线、macOS 失去焦点时客户端按它上屏，显示用 `units`）、`leader?`（英文段还没有内容时的引导符，只给客户端画）、`picking?`（选词状态，2.3；2026-12-25 加，取代 `typingEn`。客户端重连时发回，macOS 还用它决定候选条对着哪个词）、`changes?`（可能转错的词，每处 `text`、`applied?`，4.7；2026-12-27 加） | |
 | `seg.committed` | ← | `segId`、`text` | |
 | `seg.cancelled` | ← | `segId` | |
 | `config` | ← | `config`（不带 `seq`） | |
@@ -911,6 +914,57 @@
 
 测试在 `server/test/segment/typing.test.ts`、`tail.test.ts`、`tools/test/cli/client.test.ts`、`clients/macos/Tests/RemoteImeCoreTests/FastDigitTests.swift` 和 `clients/emacs/test/ime-test.el`。
 
+### 4.7 可能转错的词（2026-12-27）
+
+规则在需求第 6 节“可能转错的词”（Lenic 定）。整句解码只给最好的一句，要指出哪里可能错，得有分数接近的别的整句。
+
+**备选整句从哪来**（`decoder.ts` 的 `alternatives()`）
+
+- 解码用的词格每个位置按“最后一个词”去重，只留 7 条，凑不出几句完整的备选。所以另算一份宽的：每个位置留 16 条（`WIDE_BEAM`），按整串文字去重。查词和打分的缓存两份共用。
+- 和原来的词格一样增量算：多打一个键只算最后一格，改了前面就从那里重算。
+- 现在显示的那一句不受影响，还是原来那份词格给的；311 句的正确率不变（79.42%）。
+
+**拆成一处一处**（`changes.ts` 和段状态机的 `fixes()`）
+
+- 按备选的分词，文字不同的整词就是一处；挨在一起的几处合成一处，因为多半是重新分了词（及是个 → 几十个），只改一半读不通。
+- 他、她、它互换的当作一样：门槛 2 时出 73 次只有 4 次是对的，去掉它们没有少改对一句。
+- 分数比现在这一句低的在门槛（配置 `fixGap`）以内的备选才要。段里有几个中文串（中间隔着逗号、英文）时放在一起，按分数排。
+- 选词状态下，碰到光标所在那个词的去掉。一样的改法合成一处（`×2`），取最前面的两处。
+
+**门槛怎么定的**：`pnpm eval --changes`，311 句逐键打完，64 句转错、247 句没错。宽度按汉字算，只算提示那一截。
+
+| 门槛 | 转错的，改一处就全对 | 最多改两处 | 转错时提示 | 没错也提示 | 打字时有提示的键 | 提示变了的键 | 宽度中位 / 95% / 最大 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 15 | 15 | 22 | 10 | 13.0% | 10.6% | 5 / 13 / 23 |
+| 1.5 | 18 | 18 | 26 | 13 | 17.9% | 14.3% | 5 / 13 / 23 |
+| **2** | **22** | **23** | **32** | **18** | **22.8%** | **17.8%** | **5 / 13 / 23** |
+| 2.5 | 23 | 24 | 33 | 24 | 28.3% | 22.1% | 7 / 13 / 23 |
+| 3 | 24 | 25 | 37 | 31 | 34.4% | 25.7% | 7 / 13 / 23 |
+| 4 | 28 | 29 | 45 | 48 | 43.0% | 30.3% | 7 / 13 / 23 |
+| 6 | 34 | 35 | 52 | 84 | 56.6% | 37.2% | 7 / 13 / 23 |
+| 10 | 38 | 39 | 62 | 173 | 80.5% | 44.9% | 9 / 15 / 27 |
+
+- 整句全对的从 79.4%，到改一处的 86.5%、最多两处的 86.8%。门槛开到最大是 91.6% 和 92.0%，但那时每按十个键有八个带着提示，没错的句子也有七成提示。
+- 2 是拐点：再往上，没错也提示的涨得比改对的快。
+- 同时改两处很少用得上（64 句里 1 句）：两处都错的整句，多半有一处根本不在备选里。
+- 宽度加上平常的候选，多数放得进默认的 40 个字；放不下时先缩平常的候选，再缩提示。
+
+**协议**：`seg.state` 加 `changes: [{ text, applied? }]`，最多两项，没有就不带。`seg.op` 加 `toggleChange`，带 `index`（从 1 开始）：没改的改上去，改了的改回来，没有这一处就什么都不做。
+
+- 还没有哪个键会发它：键位表里没有，macOS 和 Emacs 客户端只显示。命令行客户端里能试：C-q 里打 `change 1`，或者 `--keys` 里写 `<change:1>`。
+- 旧客户端不认 `changes`，不显示；协议版本不变。
+
+**改上去、还没选定**（`segment.ts` 的 `trying`）
+
+- 只记着改了第几处，换掉的字在 `units()` 里盖上去：解码器、锁定、候选条、光标都没有动。所以列出来的两处不变，都改回来就和没改过一样。
+- 别的操作先 `settle()`：换过的词各锁成一段，一起记成一条撤销记录。锁定以后解码器可能把别处也跟着改了，变了的那几个词也照看到的锁住：看到哪一句，留下的就是哪一句。
+- 选候选时先记下选的是哪个再 `settle()`：改着的时候候选条没变过，看到的就是选中的。
+- 重连时副本里没有 `trying`，显示的字和重新解码的不一样，就照显示的锁住。
+
+**耗时**：`pnpm bench` 每键来回（真数据、本机），中位 1.5 → 1.8 毫秒，95% 分位 2.8 → 3.3 毫秒，离 50 毫秒的目标还远。
+
+测试在 `server/test/engine/changes.test.ts`、`server/test/segment/changes.test.ts`、`server/test/web/bar-page.test.ts` 和三个客户端各自的测试里。
+
 ## 5. 学习
 
 每次提交整段时学下面几样东西，规则来自需求第 10 节，存放和打分方式是我的设计。
@@ -1190,6 +1244,7 @@
 | 打英文时出候选 | 开；关掉时也不学英文词 | 你定（2026-12-23） |
 | 打中文时出候选 | 开；只管打字时边打边出的，关掉后移动光标照样出 | 你定要做，开关是设计选择（2026-12-23） |
 | 中文候选里带 emoji | 开；打字时的和移动光标后的都管 | 你定要做，开关是设计选择（2026-12-23） |
+| 可能转错的词，提示得多还是少 | 2；0 是不提示，最大 10 | 你定要做（2026-12-27），默认值是量出来的（4.7） |
 | 候选条方向 | 横排 | 需求 |
 | 候选条的皮肤（只管 macOS） | macOS；另有“液态玻璃”“简洁” | 你定的（2026-12-23） |
 | 没上屏的段显示在哪（只管 macOS） | 内嵌；另一种是普通 | 你定的（2026-12-25） |
@@ -1221,7 +1276,7 @@
 | 上屏后按退格撤回学习的时间窗（客户端计时） | 2 秒 | 你定保留，默认值沿用旧版 |
 | 读不到光标前文字时，上次提交的段在内存保留多久 | 1 分钟 | 你定的 |
 
-配置项在协议里（`hello.ok` 和 `config` 消息的 `config`）的名字（2026-12-21，第 6 个 PR）：`autoSpace`、`englishCandidates`、`chineseCandidates`、`emojiCandidates`、`barOrientation`、`barSkin`（2026-12-23 加）、`englishKey`、`endPunct`、`doubleCancelMs`、`contextChars`、`macosMeta`、`perPage`、`separator`、`lockMarks`（2026-12-22 加，两个各一个字符的数组）、`pasteMarks`（2026-12-25 加，也是一对）、`heartbeatMs`、`heartbeatMisses`、`keyTimeoutMs`、`undoWindowMs`、`lastCommitTtlMs`、`panelApps`（2026-12-21 macOS 客户端第 5 个 PR 加）、`segmentDisplay`、`barMaxWidth` 和 `notTerminals`（2026-12-25 加）、`macosToggleKey` 和 `emacsToggleKey`（2026-12-24 加）、`shuangpin` 和 `shuangpinLayout`（2026-12-25 加，客户端用不到）、`keymap`；服务端地址、密码、TLS、端口、备份天数不下发。默认值和上表一样，定义在 `server/src/net/config.ts`。
+配置项在协议里（`hello.ok` 和 `config` 消息的 `config`）的名字（2026-12-21，第 6 个 PR）：`autoSpace`、`englishCandidates`、`chineseCandidates`、`emojiCandidates`、`fixGap`（2026-12-27 加）、`barOrientation`、`barSkin`（2026-12-23 加）、`englishKey`、`endPunct`、`doubleCancelMs`、`contextChars`、`macosMeta`、`perPage`、`separator`、`lockMarks`（2026-12-22 加，两个各一个字符的数组）、`pasteMarks`（2026-12-25 加，也是一对）、`heartbeatMs`、`heartbeatMisses`、`keyTimeoutMs`、`undoWindowMs`、`lastCommitTtlMs`、`panelApps`（2026-12-21 macOS 客户端第 5 个 PR 加）、`segmentDisplay`、`barMaxWidth` 和 `notTerminals`（2026-12-25 加）、`macosToggleKey` 和 `emacsToggleKey`（2026-12-24 加）、`shuangpin` 和 `shuangpinLayout`（2026-12-25 加，客户端用不到）、`keymap`；服务端地址、密码、TLS、端口、备份天数不下发。默认值和上表一样，定义在 `server/src/net/config.ts`。
 
 没有段时切换中英文的键（2026-12-24）是两项配置，因为两边能认的键不一样：
 

@@ -5,7 +5,8 @@
 <title>remote-ime 候选条</title>
 <!--
   候选条（docs/architecture.md 第 1 节）：macOS 客户端在浮动面板的 WKWebView 里加载一次后常驻。
-  外壳调 remoteIme.render({ candidates, orientation, segment, skin, maxChars, maxWidth, minWidth, glass, dark }) 交候选进来：
+  外壳调 remoteIme.render({ candidates, changes, orientation, segment, skin, maxChars, maxWidth, minWidth, glass, dark }) 交候选进来：
+  changes 是可能转错的词的改法，画在候选后面，没有候选时只画它们，旧客户端没有；
   segment 只有普通模式（终端等）有，段画在这里；maxChars 是一行最多几个汉字宽，maxWidth 是屏幕上最多放得下多宽，
   minWidth 是现在先别窄过这么多（外壳等停稳了再重画一次、不带它），这三个旧客户端都没有，就不限；glass 是外壳能在页面底下垫系统的液态玻璃；dark 是玻璃现在是深色的，它自己会变，变了外壳再调 remoteIme.look。
   页面画完后通过 webkit.messageHandlers.remoteIme 回报：ready（可以画了）、size（页面的宽高，外壳据此调面板大小；margin 是
@@ -22,6 +23,9 @@
   .bar { display: inline-flex; white-space: nowrap; }
   .bar.vertical { flex-direction: column; }
   .seg { white-space: pre; }
+  /* 普通候选和可能转错的词之间的分隔线 */
+  .split { align-self: center; width: 1px; height: 1.1em; background: currentColor; opacity: .25; }
+  .vertical .split { align-self: stretch; width: auto; height: 1px; }
   /*
     分开写，不写成 text-decoration: underline 2px：Safari 26.2 之前的 WebKit 不认，整条作废，一条线都不画。
     从字的基线往下 4px 画起，粗线的下边到 6px，不碰字，也不碰下面高亮的候选；字母伸到线上时线不断开。
@@ -49,8 +53,9 @@
   .bar { gap: 12px; align-items: baseline; }
   .bar.vertical { align-items: stretch; gap: 2px; }
   .caret { background: Highlight; }
-  .cand { padding: 0 4px; border-radius: 4px; }
+  .cand, .fix { padding: 0 4px; border-radius: 4px; }
   .cand.hl { background: Highlight; color: HighlightText; }
+  .fix.on { box-shadow: inset 0 0 0 1px Highlight; } /* 改上去了：画个框，不占地方，后面的不会挪 */
   .n { opacity: .55; margin-right: 3px; font-size: 13px; }
   .hl .n { opacity: .8; }
   .page { opacity: .5; font-size: 12px; margin-left: 2px; }
@@ -162,9 +167,17 @@
     if (range.end === units.length) shown.style.textAlign = 'right';
   }
 
-  /** 候选那一行最多 max 宽：放不下就把最长的几个从中间缩短。太短了认不出来，缩到头还放不下就宽一点。 */
+  /**
+   * 候选那一行最多 max 宽：放不下就把最长的几个从中间缩短，先缩候选，不够再缩可能转错的词。
+   * 太短了认不出来，缩到头还放不下就宽一点。
+   */
   function fitBar(bar, max, em) {
-    const cands = [...bar.querySelectorAll('.cand')];
+    for (const kind of ['.cand', '.fix']) shortenItems(bar, [...bar.querySelectorAll(kind)], max, em);
+  }
+
+  /** @param {HTMLElement[]} cands */
+  function shortenItems(bar, cands, max, em) {
+    if (!cands.length) return;
     const texts = cands.map((c) => c.querySelector('.t'));
     const widths = texts.map(widthOf);
     let caps;
@@ -175,7 +188,7 @@
         return max - before - parseFloat(getComputedStyle(c).paddingRight);
       });
     } else {
-      const used = bar.lastElementChild.getBoundingClientRect().right - cands[0].getBoundingClientRect().left;
+      const used = bar.lastElementChild.getBoundingClientRect().right - bar.firstElementChild.getBoundingClientRect().left;
       if (used <= max) return;
       caps = cands.map(() => capFor(widths, used - max));
     }
@@ -206,14 +219,14 @@
   window.remoteIme = {
     /** 玻璃换了深浅 @param {boolean} dark */
     look: setLook,
-    /** @param {{ candidates: object | null, orientation?: string, segment?: object, skin?: string, maxChars?: number, maxWidth?: number, minWidth?: number, glass?: boolean, dark?: boolean, id?: number }} p */
+    /** @param {{ candidates: object | null, changes?: object[], orientation?: string, segment?: object, skin?: string, maxChars?: number, maxWidth?: number, minWidth?: number, glass?: boolean, dark?: boolean, id?: number }} p */
     render(p) {
       onGlass = useSkin(p.skin, p.glass);
       setLook(p.dark);
       // 旧客户端不交 skin，也不认 margin：照旧不留空白，不然候选条会离光标远一截
       const margin = p.skin ? MARGIN : 0;
       wrap.style.padding = margin ? `${margin}px` : '';
-      const inner = (p.segment ? segmentHtml(p.segment) : '') + (p.candidates ? barHtml(p.candidates, p.orientation) : '');
+      const inner = (p.segment ? segmentHtml(p.segment) : '') + (p.candidates || p.changes?.length ? barHtml(p.candidates, p.orientation, p.changes) : '');
       wrap.innerHTML = inner ? `<div class="box">${inner}</div>` : '';
       if (!p.segment) segFrom = 0;
       if (inner) fit(wrap.firstChild, p);
@@ -223,10 +236,11 @@
       post(size);
       requestAnimationFrame(() => requestAnimationFrame(() => post({ type: 'shown', id: p.id ?? 0 })));
     },
-    /** 测试用：现在画着的候选（文字）和高亮的是第几个 */
+    /** 测试用：现在画着的候选（文字）、高亮的是第几个、可能转错的词 */
     snapshot() {
       const items = [...wrap.querySelectorAll('.cand')];
-      return { items: items.map((e) => e.lastChild?.textContent ?? ''), highlight: items.findIndex((e) => e.classList.contains('hl')) };
+      const text = (e) => e?.lastChild?.textContent ?? '';
+      return { items: items.map(text), highlight: items.findIndex((e) => e.classList.contains('hl')), fixes: [...wrap.querySelectorAll('.fix')].map(text), applied: [...wrap.querySelectorAll('.fix')].map((e) => e.classList.contains('on')) };
     },
   };
   // load 在皮肤都加载好以后才来，这时才能画

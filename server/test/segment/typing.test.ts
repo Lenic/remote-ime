@@ -1,7 +1,7 @@
 // 段中间的两种状态（docs/requirements.md 5.5，架构 2.3）：移动光标是选词，打字、删字、按 C-g 是输入，
 // 输入时和光标在段尾一样。空格只看有没有高亮的候选（5.3）。
 
-import type { SegmentOpName, SegmentState } from '../../src/segment/index.ts';
+import type { PlainOp, SegmentState } from '../../src/segment/index.ts';
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -10,7 +10,7 @@ import { Segment } from '../../src/segment/index.ts';
 
 import { cands, make, show, stateOf, type, view } from './fixtures.ts';
 
-const op = (s: Segment, ...ops: Exclude<SegmentOpName, 'pick'>[]): SegmentState => {
+const op = (s: Segment, ...ops: PlainOp['op'][]): SegmentState => {
   let st = s.state();
   for (const o of ops) st = stateOf(s.op({ op: o }));
   return st;
@@ -260,6 +260,8 @@ test('随机打字、移动、选、撤：选一次再撤回来总是原样', ()
   const rnd = (n: number) => Math.floor(((x = (x * 48271) % 2147483647) / 2147483647) * n);
   const keys = ['wo', 'xi', 'hr', 'ni', 'hk', 'vh', 'sj', 'ka', 'fz', 'tm', 'qi', 'x', 'h', 'n', ',', '7', ' ', 'zz'];
   const moves = ['left', 'right', 'wordLeft', 'start', 'end', 'deleteLeft', 'undoLock'] as const;
+  /** 候选条开没开着、有没有提示可能转错的词不比：撤销前按过一次 C-g 收起来了 */
+  const bare = { candidates: null, changes: undefined };
   let picks = 0;
   for (let round = 0; round < 400; round++) {
     const s = make().seg;
@@ -279,8 +281,8 @@ test('随机打字、移动、选、撤：选一次再撤回来总是原样', ()
       if (after.candidates) op(s, 'undoLock'); // 接着的那个词的候选，先收起
       assert.equal(s.state().candidates, null);
       const back = op(s, 'undoLock');
-      if (before.picking) assert.deepEqual({ ...back, candidates: null }, { ...before, candidates: null });
-      else assert.deepEqual(back, { ...before, candidates: null });
+      assert.deepEqual({ ...back, ...bare }, { ...before, ...bare });
+      if (!before.picking) assert.equal(back.candidates, null);
     }
   }
   assert.ok(picks > 500, String(picks));

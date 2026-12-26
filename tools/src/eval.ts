@@ -6,6 +6,7 @@
 //   pnpm eval --beam 3                 改解码参数做对照实验
 //   pnpm eval --context                每句用上一句当光标前文字（模拟连续输入）
 //   pnpm eval --skip-edit              只量准确率和段尾打字，不量段中间编辑
+//   pnpm eval --changes                只量可能转错的词：几个门槛（配置 fixGap）各能改对多少句、多打扰多少
 //   pnpm eval --json <文件>            把完整结果（含转错的句子）写成 JSON
 //
 // 评测语料第一次跑时下载到数据目录的 eval/ 下并校验 SHA-256。
@@ -24,12 +25,13 @@ import { UserLexicon, UserStore } from '../../server/src/learn/index.ts';
 
 import { defaultDataDir } from './data-dir.ts';
 import { loadEvalSet } from './eval/annotate.ts';
+import { changesAccuracy } from './eval/changes.ts';
 import { CORPUS_FILE, EVAL_DIR } from './eval/corpus.ts';
 import { levenshtein, normalize, pct, round, stats } from './eval/score.ts';
 import { fetchFiles } from './fetch.ts';
 
 const USAGE = `用法：pnpm eval [--data-dir <目录>] [--gram fd|buffer] [--cache-bytes <字节>] [--beam <n>]
-                 [--context] [--skip-edit] [--json <文件>]`;
+                 [--context] [--skip-edit] [--changes] [--json <文件>]`;
 
 const rssMB = () => Math.round(process.memoryUsage().rss / 1048576);
 
@@ -170,6 +172,7 @@ async function main(): Promise<void> {
       beam: { type: 'string' },
       context: { type: 'boolean', default: false },
       'skip-edit': { type: 'boolean', default: false },
+      changes: { type: 'boolean', default: false },
       json: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -198,6 +201,31 @@ async function main(): Promise<void> {
   });
   const loadMs = performance.now() - t;
   const rssLoaded = rssMB();
+
+  if (values.changes) {
+    const rows = [1, 1.5, 2, 2.5, 3, 4, 6, 10].map((gap) => changesAccuracy(engine, items, gap));
+    engine.close();
+    userStore.close();
+    const { wrong, right } = rows[0]!;
+    console.log(`评测 ${items.length} 句，打完时转错 ${wrong} 句、没错 ${right} 句`);
+    console.table(
+      rows.map((r) => ({
+        门槛: r.gap,
+        '改一处就对（句）': r.fixedBy1,
+        '最多改两处（句）': r.fixedBy2,
+        '接着改也对（句）': r.fixedLater,
+        '转错时提示（句）': r.wrongShown,
+        '没错也提示（句）': r.rightShown,
+        '每键有提示（%）': r.shownPct,
+        '每键提示变了（%）': r.changedPct,
+        '多宽（字）': r.width,
+        '宽 95%（字）': r.widthP95,
+        '最宽（字）': r.widthMax,
+      })),
+    );
+    if (values.json) await writeFile(values.json, JSON.stringify(rows, null, 1) + '\n');
+    return;
+  }
 
   t = performance.now();
   const acc = accuracy(engine, items, values.context);

@@ -1,7 +1,7 @@
 // 命令行模拟客户端的日志和查询结果的排版：每个操作一行，只写最关心的（段、光标、锁定、候选、上屏、延迟），
 // 查询结果几行。日志在画面里显示，也写进日志文件（logfile.ts），所以粘贴的内容里可能有的密码不能写进来：只写有几个字。
 
-import type { CandidateBar, SegmentState, Unit } from '../../../server/src/segment/index.ts';
+import type { CandidateBar, ChangeHint, SegmentState, Unit } from '../../../server/src/segment/index.ts';
 
 import { pasteLabel } from '../../../server/src/segment/index.ts';
 
@@ -40,16 +40,18 @@ export function segLine(state: SegmentState): string {
   return s + (state.lang === 'en' ? '  (英)' : '');
 }
 
-/** 候选条一行：页码，高亮的前面加 *。 */
-export function candLine(bar: CandidateBar | null): string {
-  if (!bar) return '';
-  const items = bar.items.map((c, i) => `${i === bar.highlight ? '*' : ''}${i + 1}.${c.text}`);
-  return `候选 ${bar.page + 1}/${bar.pages}: ${items.join(' ')}`;
+/** 候选条一行：页码，高亮的前面加 *；最后是可能转错的词，改上去了的前面加 *。 */
+export function candLine(bar: CandidateBar | null, changes?: readonly ChangeHint[]): string {
+  const items = bar?.items.map((c, i) => `${i === bar.highlight ? '*' : ''}${i + 1}.${c.text}`);
+  return [
+    ...(bar ? [`候选 ${bar.page + 1}/${bar.pages}: ${items!.join(' ')}`] : []),
+    ...(changes ? [changes.map((c, i) => `${c.applied ? '*' : ''}改${i + 1} ${c.text}`).join('  ')] : []),
+  ].join(' │ ');
 }
 
 /** 段状态的日志：段、候选。 */
 export function stateLine(state: SegmentState): string {
-  const cand = candLine(state.candidates);
+  const cand = candLine(state.candidates, state.changes);
   return cand ? `${segLine(state)}   ${cand}` : segLine(state);
 }
 

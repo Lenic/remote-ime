@@ -15,20 +15,26 @@ export function escapeHtml(t) {
 /**
  * 候选条的 HTML：页内序号从 1 开始，高亮的候选加 class hl；不止一页时最后写页码。
  * 候选的字在 data-t 里再放一份，给皮肤占加粗的宽度用（skins/macos.css）。
- * @param {{ items: { text: string, kind?: string }[], page: number, pages: number, highlight: number }} bar
+ * changes 是可能转错的词的改法（state.changes），画在最后，和候选之间画一条分隔线（class split）；改上去了的加 class on。
+ * bar 是 null 时只画 changes。
+ * @param {{ items: { text: string, kind?: string }[], page: number, pages: number, highlight: number } | null} bar
  * @param {'horizontal' | 'vertical'} [orientation]
+ * @param {{ text: string, applied?: boolean }[]} [changes]
  * @returns {string}
  */
-export function barHtml(bar, orientation = 'horizontal') {
-  const items = bar.items
+export function barHtml(bar, orientation = 'horizontal', changes = []) {
+  const text = (t) => `<span class="t" data-t="${escapeHtml(t)}">${escapeHtml(t)}</span>`;
+  const items = (bar?.items ?? [])
     .map(
       (it, i) =>
-        `<span class="cand${i === bar.highlight ? ' hl' : ''}"><span class="n">${i + 1}</span><span class="t" data-t="${escapeHtml(it.text)}">${escapeHtml(it.text)}</span></span>`,
+        `<span class="cand${i === bar.highlight ? ' hl' : ''}"><span class="n">${i + 1}</span>${text(it.text)}</span>`,
     )
     .join('');
-  const pager = bar.pages > 1 ? `<span class="page">${bar.page + 1}/${bar.pages}</span>` : '';
+  const pager = bar && bar.pages > 1 ? `<span class="page">${bar.page + 1}/${bar.pages}</span>` : '';
+  const split = items && changes.length ? '<span class="split"></span>' : '';
+  const fixes = changes.map((c) => `<span class="fix${c.applied ? ' on' : ''}">${text(c.text)}</span>`).join('');
   const dir = orientation === 'vertical' ? 'vertical' : 'horizontal';
-  return `<div class="bar ${dir}">${items}${pager}</div>`;
+  return `<div class="bar ${dir}">${items}${pager}${split}${fixes}</div>`;
 }
 
 /**

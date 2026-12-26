@@ -142,7 +142,7 @@
                ("h r" ,(lambda () (and (equal (ime-e2e--shown) "我喜欢") ime--shown-candidates))
                 ,(lambda ()
                    (funcall in-place)
-                   (should (string-prefix-p "我ˌ喜欢  [wo xi hr |]  1."
+                   (should (string-prefix-p "我ˌ喜欢  1."
                                             (substring-no-properties (overlay-get ime--overlay 'after-string))))
                    (should (equal ivy-text ""))))
                ("RET" ,(lambda () (and (not ime--seg) (equal ivy-text "我喜欢")))
