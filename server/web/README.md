@@ -137,7 +137,7 @@ pnpm dev      # 终端 2：开发服务器
 
 `bar.html` 只管排法（横排、竖排、段和候选分两行），颜色、圆角、间距、字重都在 `skins/<名字>.css` 里。加一套要动四处，都不碰客户端：
 
-1. 写 `skins/<名字>.css`，照着 `macos.css` 改最省事。要画的有：`.box` 外框，`.bar` 一排候选（竖排时加 `.vertical`），`.cand` 一个候选（高亮时加 `.hl`），`.n` 序号，`.t` 候选的字，`.page` 页码，`.seg` 普通模式里的段，`.caret` 段里的光标，`.more` 段太长时两头的 `…`。
+1. 写 `skins/<名字>.css`，照着 `macos.css` 改最省事。要画的有：`.box` 外框，`.bar` 一排候选（竖排时加 `.vertical`），`.cand` 一个候选（高亮时加 `.hl`），`.fix` 一处可能转错的词（改上去时加 `.on`，框的颜色写在 `--applied` 里，不写就和字同色），`.n` 序号，`.t` 候选的字，`.page` 页码，`.seg` 普通模式里的段，`.caret` 段里的光标，`.more` 段太长时两头的 `…`。
 2. 在 `bar.html` 里加一行 `<link>`。
 3. 在 `server/src/net/config.ts` 的 `BAR_SKINS` 里加上名字。
 4. 在 `settings/config.tsx` 的“候选条的皮肤”里加上中文名。

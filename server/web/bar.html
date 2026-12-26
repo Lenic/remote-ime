@@ -26,6 +26,8 @@
   /* 普通候选和可能转错的词之间的分隔线 */
   .split { align-self: center; width: 1px; height: 1.1em; background: currentColor; opacity: .25; }
   .vertical .split { align-self: stretch; width: auto; height: 1px; }
+  /* 改上去了：画个框，不占地方，后面的不会挪。哪个皮肤都要有，皮肤里只换颜色 */
+  .fix.on { box-shadow: inset 0 0 0 1.5px var(--applied, currentColor); }
   /*
     分开写，不写成 text-decoration: underline 2px：Safari 26.2 之前的 WebKit 不认，整条作废，一条线都不画。
     从字的基线往下 4px 画起，粗线的下边到 6px，不碰字，也不碰下面高亮的候选；字母伸到线上时线不断开。
@@ -55,7 +57,7 @@
   .caret { background: Highlight; }
   .cand, .fix { padding: 0 4px; border-radius: 4px; }
   .cand.hl { background: Highlight; color: HighlightText; }
-  .fix.on { box-shadow: inset 0 0 0 1px Highlight; } /* 改上去了：画个框，不占地方，后面的不会挪 */
+  .fix.on { --applied: Highlight; }
   .n { opacity: .55; margin-right: 3px; font-size: 13px; }
   .hl .n { opacity: .8; }
   .page { opacity: .5; font-size: 12px; margin-left: 2px; }

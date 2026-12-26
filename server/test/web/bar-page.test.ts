@@ -360,6 +360,9 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
       assert.equal(p.split[2]! - p.split[0]!, 1, skin);
       await draw({ skin, changes: [{ ...changes[0]!, applied: true }, changes[1]!] });
       assert.deepEqual(await parts(), p, `${skin}：改上去了，位置不变`);
+      const rings = await page.eval(`[...document.querySelectorAll('.fix')].map((e) => getComputedStyle(e).boxShadow)`);
+      assert.match(rings[0], /1\.5px inset$/, `${skin}：改上去了，画出框来`);
+      assert.equal(rings[1], 'none', skin);
       const vertical = (await draw({ skin, changes, orientation: 'vertical' }), await parts());
       assert.ok(vertical.split[3]! - vertical.split[1]! === 1 && vertical.fix[1]! >= vertical.split[3]!, skin);
       const alone = await draw({ skin, changes, candidates: null });
