@@ -22,8 +22,13 @@
   .bar { display: inline-flex; white-space: nowrap; }
   .bar.vertical { flex-direction: column; }
   .seg { white-space: pre; }
-  .seg .ul { text-decoration: underline 1px; text-underline-offset: 3px; }
-  .seg .lk { text-decoration: underline 3px; text-underline-offset: 3px; }
+  /*
+    分开写，不写成 text-decoration: underline 2px：Safari 26.2 之前的 WebKit 不认，整条作废，一条线都不画。
+    从字的基线往下 4px 画起，粗线的下边到 6px，不碰字，也不碰下面高亮的候选；字母伸到线上时线不断开。
+  */
+  .seg .ul, .seg .lk { text-decoration-line: underline; text-decoration-skip-ink: none; text-underline-offset: 4px; }
+  .seg .ul { text-decoration-thickness: 1px; }
+  .seg .lk { text-decoration-thickness: 2px; }
   .seg .sep, .seg .more { opacity: .6; }
   .caret { display: inline-block; width: 2px; height: 1.1em; margin: 0 -1px; vertical-align: text-bottom; }
 </style>

@@ -105,6 +105,16 @@ describe('网页', () => {
     assert.equal(bar.match(/data-skin="/g)?.length, BAR_SKINS.length);
   });
 
+  // 画出来的粗细由真的 WebKit 量：clients/macos/Tests/RemoteImeUITests/CandidatePanelTests.swift
+  test('下划线的粗细单独写：Safari 26.2 之前的 WebKit 不认写在 text-decoration 里的', async () => {
+    const skins = BAR_SKINS.filter((s) => s !== 'plain').map((s) => `skins/${s}.css`);
+    for (const f of ['bar.html', ...skins]) {
+      const css = (await (await fetch(`${base}/web/${f}`)).text()).replace(/\/\*[^]*?\*\//g, '');
+      assert.doesNotMatch(css, /text-decoration\s*:\s*\w+\s+[^;}]/, f);
+      if (f === 'bar.html') assert.equal(css.match(/text-decoration-thickness:/g)?.length, 2);
+    }
+  });
+
   describe('复制一份服务端来改，不动仓库里的文件', () => {
     const root = fileURLToPath(new URL('../../', import.meta.url));
     let dir: string;
