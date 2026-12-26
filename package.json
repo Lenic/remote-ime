@@ -1,6 +1,6 @@
 {
   "name": "remote-ime",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.29.0",
@@ -19,7 +19,8 @@
     "dev": "pnpm --filter @remote-ime/web dev",
     "cli": "pnpm --filter @remote-ime/tools cli",
     "bench": "pnpm --filter @remote-ime/tools bench",
-    "set-version": "node tools/src/version.ts"
+    "set-version": "node tools/src/version.ts",
+    "check-version": "node tools/src/version-check.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
