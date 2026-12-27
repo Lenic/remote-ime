@@ -376,6 +376,27 @@ const KEEP_TRYING: ReadonlySet<SegmentOp['op']> = new Set([
 /** 两处改法有没有碰到同一个字。 */
 const overlaps = (a: Fix, b: Fix) => a.words.some((x) => b.words.some((y) => x.start < y.end && y.start < x.end));
 
+/** 改上去以后，哪几个字和 text 不一样了：[项的下标, 换成的字]。 */
+const changedChars = (f: Fix, text: readonly string[]) =>
+  new Map(
+    f.words.flatMap((w) => [...w.text].map((ch, k) => [w.start + k, ch] as const)).filter(([i, ch]) => ch !== text[i]),
+  );
+
+/** list 里互不重叠的几处都改上去，是不是正好和只改 f 一样。 */
+function composedOf(list: readonly Fix[], f: Fix, text: readonly string[]): boolean {
+  const want = changedChars(f, text);
+  const parts = list
+    .map((fix) => ({ fix, chars: changedChars(fix, text) }))
+    .filter(({ chars }) => [...chars].every(([i, ch]) => want.get(i) === ch));
+  const covers = (from: number, used: Fix[], left: number): boolean =>
+    left === 0 ||
+    parts.some(
+      ({ fix, chars }, i) =>
+        i >= from && !used.some((u) => overlaps(u, fix)) && covers(i + 1, [...used, fix], left - chars.size),
+    );
+  return covers(0, [], want.size);
+}
+
 const HAN = /\p{Script=Han}/u;
 const ALNUM = /^[A-Za-z0-9]$/;
 /** 英文候选一共最多出几个（翻页看）。 */
@@ -1427,7 +1448,8 @@ export class Segment {
   }
 
   /**
-   * 句子里可能转错的词，最可疑的在前：把分数接近的备选整句拆成一处一处的改法，一样的合成一处。
+   * 句子里可能转错的词，最可疑的在前：把分数接近的备选整句拆成一处一处的改法，一样的合成一处，
+   * 前面几处一起改就能得到的不单列。
    * 段里有几个中文串时放在一起比；锁定的字已经定了，不会在里面。
    * 选词状态下正在选的那个词不算：它的候选已经列在眼前了。
    * 刚打的是英文、数字、空格时先不提示：接着按的数字多半就是数字（iPhone 6、16），按 Tab 是要补全。
@@ -1459,10 +1481,15 @@ export class Segment {
       const same = byLabel.get(ch.label) ?? [];
       if (same.every((o) => ch.end <= o.start || ch.start >= o.end)) byLabel.set(ch.label, [...same, ch]);
     }
-    const list = [...byLabel].slice(0, max).map(([label, places]): Fix => ({
-      text: places.length > 1 ? `${label} ×${places.length}` : label,
-      words: places.flatMap((ch) => ch.words),
-    }));
+    const list: Fix[] = [];
+    for (const [label, places] of byLabel) {
+      if (list.length === max) break;
+      const fix = {
+        text: places.length > 1 ? `${label} ×${places.length}` : label,
+        words: places.flatMap((ch) => ch.words),
+      };
+      if (!composedOf(list, fix, L.text)) list.push(fix);
+    }
     this.fixCache = { version: this.version, cursor: this.cursor, picking: this.picking, list };
     return list;
   }
