@@ -12,8 +12,16 @@ export interface Bar {
   highlight: number;
 }
 
+/** 一处可能转错的词的改法；digit 是按哪个数字，applied 是已经改上去了 */
+export interface Change {
+  digit: number;
+  text: string;
+  applied?: boolean;
+}
+
 export function escapeHtml(t: string): string;
 export function barHtml(bar: Bar, orientation?: 'horizontal' | 'vertical'): string;
+export function changesHtml(changes: Change[], orientation?: 'horizontal' | 'vertical'): string;
 
 export interface SegmentView {
   units: { text: string; locked?: boolean; sep?: boolean }[];

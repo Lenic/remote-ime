@@ -27,7 +27,7 @@ function english(s: string, before = ''): Segment {
 }
 
 describe('5.2 M-b 按词左移', () => {
-  test('一次到左边一个词的词首，到头不动；M-f 仍是一个字', () => {
+  test('一次到左边一个词的词首，到头不动；C-b 是一个字', () => {
     const { seg } = make();
     type(seg, 'woxihrnihk');
     assert.equal(view(seg), '我·喜欢·你好|');
@@ -101,6 +101,84 @@ describe('5.2 M-b 按词左移', () => {
     type(d, '"');
     d.op({ op: 'wordLeft' });
     assert.equal(view(d), '|“我');
+  });
+});
+
+describe('5.2 M-f 按词右移、M-d 删右边一个词、C-k 删到段尾', () => {
+  const mixed = () => {
+    const { seg } = make();
+    type(seg, 'nihkwo,xihr');
+    toggle(seg);
+    type(seg, ' ab-c - ');
+    toggle(seg);
+    type(seg, 'n');
+    seg.op({ op: 'start' });
+    return seg;
+  };
+  const steps = (seg: Segment, op: 'wordRight' | 'deleteWordRight', n: number) =>
+    Array.from({ length: n }, () => {
+      seg.op({ op });
+      return view(seg);
+    });
+
+  test('M-f 一次到下一个词的词首，跳过的和 M-b 一样，没有词了到段尾；到头不动', () => {
+    assert.deepEqual(steps(mixed(), 'wordRight', 6), [
+      '你好·|我，喜欢 ab-c - n',
+      '你好·我，|喜欢 ab-c - n',
+      '你好·我，喜欢 |ab-c - n',
+      '你好·我，喜欢 ab-c - |n',
+      '你好·我，喜欢 ab-c - n|',
+      '你好·我，喜欢 ab-c - n|',
+    ]);
+    const { seg } = make();
+    type(seg, 'nihk,');
+    seg.op({ op: 'start' });
+    seg.op({ op: 'right' });
+    assert.deepEqual(steps(seg, 'wordRight', 1), ['你好，|'], '后面只有标点');
+  });
+
+  test('停下来就是选词；从词中间按到下一个词', () => {
+    const { seg } = make();
+    type(seg, 'woxihrnihk');
+    seg.op({ op: 'start' });
+    seg.op({ op: 'wordRight' });
+    assert.equal(cands(seg)![0], '喜欢');
+    seg.op({ op: 'right' });
+    seg.op({ op: 'wordRight' });
+    assert.equal(view(seg), '我·喜欢·|你好');
+    assert.equal(cands(seg)![0], '你好');
+  });
+
+  test('M-d 从光标删到词尾，中间的标点空格一起删；删完了段就结束', () => {
+    const seg = mixed();
+    assert.deepEqual(steps(seg, 'deleteWordRight', 3), ['|我，喜欢 ab-c - n', '|，喜欢 ab-c - n', '| ab-c - n']);
+    const { seg: s } = make();
+    type(s, 'nihkwo');
+    s.op({ op: 'start' });
+    s.op({ op: 'right' });
+    s.op({ op: 'deleteWordRight' });
+    assert.equal(view(s), '你·|我', '在词中间只删后半个');
+    s.op({ op: 'deleteWordRight' });
+    assert.equal(view(s), '你|');
+    const before = s.state();
+    s.op({ op: 'deleteWordRight' });
+    assert.deepEqual(s.state(), before, '段尾不起作用');
+    s.op({ op: 'start' });
+    assert.equal(s.op({ op: 'deleteToEnd' }).type, 'cancelled');
+  });
+
+  test('C-k 删到段尾；锁定的词删掉一半，剩下的还锁着', () => {
+    const { seg } = make();
+    type(seg, 'wovhsjfgnihk');
+    seg.op({ op: 'start' });
+    seg.op({ op: 'right' });
+    seg.op({ op: 'space' });
+    seg.op({ op: 'left' });
+    seg.op({ op: 'deleteToEnd' });
+    assert.equal(view(seg), '我·[张三]|');
+    const before = seg.state();
+    seg.op({ op: 'deleteToEnd' });
+    assert.deepEqual(seg.state(), before, '段尾不起作用');
   });
 });
 

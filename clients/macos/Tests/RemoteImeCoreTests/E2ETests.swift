@@ -174,13 +174,36 @@ final class E2ETests: XCTestCase {
         press("C-g C-g")
         XCTAssertFalse(client.hasSegment)
 
-        // Tab 选高亮的下一个：边打边出的选第一个，左移后选第二个
-        press("n i TAB")
-        XCTAssertEqual(owner.shown, "你好")
-        press("x i M-b")
-        let second = client.segmentState?.candidates?.items[1].text ?? ""
+        // 可能转错的词写在候选下面：按数字或 Tab 改上去、改回来，刚改过一处的接着按不用等
+        press("n i h k x i")
+        XCTAssertEqual(client.segmentState?.changes?.prefix(2), [ChangeHint(digit: 6, text: "喜→西"), ChangeHint(digit: 7, text: "喜→系")])
+        pause()
+        press("7")
+        XCTAssertEqual(owner.shown, "你好系")
+        press("6")
+        XCTAssertEqual(owner.shown, "你好西")
         press("TAB")
-        XCTAssertEqual(owner.shown, "你好" + second)
+        XCTAssertEqual(owner.shown, "你好喜")
+        press("C-g C-g")
+        XCTAssertFalse(client.hasSegment)
+
+        // Tab：没有改法时不起作用；打英文时选第一个补全
+        press("w o x i h r TAB")
+        XCTAssertEqual(owner.shown, "我喜欢")
+        press("SPC w i TAB")
+        XCTAssertEqual(owner.shown, "我喜欢 window")
+        press("C-g C-g")
+        XCTAssertFalse(client.hasSegment)
+
+        // C-f C-b 按字、M-f M-b 按词；M-d 删右边一个词，C-k 删到段尾
+        press("w o x i h r n i h k M-b M-b M-f C-b")
+        XCTAssertEqual(client.segmentState?.cursor, 2)
+        press("C-f C-n")
+        XCTAssertEqual(client.segmentState?.candidates?.highlight, 1)
+        press("M-b M-d")
+        XCTAssertEqual(owner.shown, "我你好")
+        press("C-k")
+        XCTAssertEqual(owner.shown, "我")
         press("C-g C-g")
         XCTAssertFalse(client.hasSegment)
 

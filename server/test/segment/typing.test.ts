@@ -1,7 +1,7 @@
 // 段中间的两种状态（docs/requirements.md 5.5，架构 2.3）：移动光标是选词，打字、删字、按 C-g 是输入，
 // 输入时和光标在段尾一样。空格只看有没有高亮的候选（5.3）。
 
-import type { SegmentOpName, SegmentState } from '../../src/segment/index.ts';
+import type { PlainOp, SegmentState } from '../../src/segment/index.ts';
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -10,7 +10,7 @@ import { Segment } from '../../src/segment/index.ts';
 
 import { cands, make, show, stateOf, type, view } from './fixtures.ts';
 
-const op = (s: Segment, ...ops: Exclude<SegmentOpName, 'pick'>[]): SegmentState => {
+const op = (s: Segment, ...ops: PlainOp['op'][]): SegmentState => {
   let st = s.state();
   for (const o of ops) st = stateOf(s.op({ op: o }));
   return st;
@@ -106,10 +106,10 @@ describe('在段中间打字时选候选', () => {
     assert.deepEqual({ ...op(s, 'undoLock'), candidates: null }, { ...before, candidates: null });
   });
 
-  test('Tab 选第一个，C-f 再空格选高亮的；高亮着时空格不会多打一个', () => {
+  test('数字选第一个，C-n 再空格选高亮的；高亮着时空格不会多打一个', () => {
     const s = between('wo', 'nihk');
     type(s, 'xihr');
-    op(s, 'pickNext');
+    s.key('1');
     assert.equal(view(s), '我·[西环]·|你好');
     const t = between('wo', 'nihk');
     type(t, 'xihr');
@@ -156,8 +156,8 @@ describe('空格：有高亮就选，没有就是空格（2026-12-25 Lenic 定�
 describe('刚选完词时，收起下一个词的候选的 C-g 不算进“连按两次取消整段”', () => {
   const dismiss = (st: SegmentState) => st.candidates?.dismiss ?? false;
 
-  test('空格、数字、Tab 选完都不算；翻看候选以后还是', () => {
-    for (const pick of ['space', 'pickNext', 'pick'] as const) {
+  test('空格、数字选完都不算；翻看候选以后还是', () => {
+    for (const pick of ['space', 'pick'] as const) {
       const { seg: s } = make();
       type(s, 'woxihrni');
       assert.equal(dismiss(op(s, 'start')), false, '光标移过来的照旧算');
@@ -260,6 +260,8 @@ test('随机打字、移动、选、撤：选一次再撤回来总是原样', ()
   const rnd = (n: number) => Math.floor(((x = (x * 48271) % 2147483647) / 2147483647) * n);
   const keys = ['wo', 'xi', 'hr', 'ni', 'hk', 'vh', 'sj', 'ka', 'fz', 'tm', 'qi', 'x', 'h', 'n', ',', '7', ' ', 'zz'];
   const moves = ['left', 'right', 'wordLeft', 'start', 'end', 'deleteLeft', 'undoLock'] as const;
+  /** 候选条开没开着、有没有提示可能转错的词不比：撤销前按过一次 C-g 收起来了 */
+  const bare = { candidates: null, changes: undefined };
   let picks = 0;
   for (let round = 0; round < 400; round++) {
     const s = make().seg;
@@ -268,6 +270,8 @@ test('随机打字、移动、选、撤：选一次再撤回来总是原样', ()
       if (r.type !== 'state') break;
       const before = s.state();
       const bar = before.candidates;
+      // 7 可能改上去了一处：接着选别的会先选定它，退回来时它还锁着（changes.test.ts 里测）
+      if (before.changes?.some((c) => c.applied)) continue;
       if (!bar || bar.items.some((c) => c.kind === 'en') || rnd(2)) continue;
       const k = rnd(bar.items.length);
       s.key(String(k + 1));
@@ -279,8 +283,8 @@ test('随机打字、移动、选、撤：选一次再撤回来总是原样', ()
       if (after.candidates) op(s, 'undoLock'); // 接着的那个词的候选，先收起
       assert.equal(s.state().candidates, null);
       const back = op(s, 'undoLock');
-      if (before.picking) assert.deepEqual({ ...back, candidates: null }, { ...before, candidates: null });
-      else assert.deepEqual(back, { ...before, candidates: null });
+      assert.deepEqual({ ...back, ...bare }, { ...before, ...bare });
+      if (!before.picking) assert.equal(back.candidates, null);
     }
   }
   assert.ok(picks > 500, String(picks));

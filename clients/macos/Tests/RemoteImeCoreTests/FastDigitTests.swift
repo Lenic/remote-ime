@@ -21,7 +21,7 @@ final class FastDigitTests: XCTestCase {
         client.reconnect()
         t.open()
         t.reply(["type": "hello.ok", "seq": t.lastSeq, "version": 2, "server": ["name": "remote-ime", "version": "0.2.0"],
-                 "config": ["keymap": ["pickNext": ["TAB"]]] as [String: Any]])
+                 "config": ["keymap": ["accept": ["TAB"]]] as [String: Any]])
     }
 
     func press(_ name: String) { XCTAssertTrue(client.handle(key(name), owner: owner)) }
@@ -42,7 +42,7 @@ final class FastDigitTests: XCTestCase {
         typeNi()
         XCTAssertEqual(owner.bar, ["你好", "尼"])
         press("TAB")
-        XCTAssertEqual(t.last["op"] as? String, "pickNext")
+        XCTAssertEqual(t.last["op"] as? String, "accept")
         XCTAssertFalse(unseen)
     }
 
@@ -87,7 +87,7 @@ final class FastDigitTests: XCTestCase {
 
     /// 翻看候选的键后面，马上按数字也是选。
     func testDigitAfterBrowsingPicks() {
-        for name in ["M-n", "C-f"] {
+        for name in ["M-n", "C-n"] {
             typeNi()
             press(name)
             reply(ni, tail: ["你好", "尼"])

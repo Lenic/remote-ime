@@ -234,10 +234,10 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(config.segmentDisplay, "inline")
         XCTAssertEqual(config.notTerminals, [])
         XCTAssertEqual(config.keymap["commit"], ["RET", "C-m"])
-        XCTAssertEqual(config.keymap["left"], ["<left>"])
+        XCTAssertEqual(config.keymap["left"], ["C-b", "<left>"])
         XCTAssertEqual(config.keymap["wordLeft"], ["M-b"])
         XCTAssertEqual(config.keymap["toggleLang"], ["M-j"])
-        XCTAssertNil(config.keymap["pickNext"], "旧服务端不认这个操作：Tab 照旧不起作用")
+        XCTAssertNil(config.keymap["accept"], "旧服务端不认这个操作：Tab 照旧不起作用")
         XCTAssertEqual(config.separator, "ˌ")
         XCTAssertEqual(config.lockMarks, ["‹", "›"])
     }
@@ -306,6 +306,21 @@ final class BarPayloadTests: XCTestCase {
         config.barOrientation = "vertical"
         XCTAssertTrue(Display.barPayload(state, config: config)!.contains("\"vertical\""))
         XCTAssertNil(Display.barPayload(SegmentState(), config: config))
+    }
+
+    /// 可能转错的词原样交给页面；没有候选、只有它们时也要画。
+    func testChangesPayload() throws {
+        func changes(_ state: SegmentState) throws -> [[String: Any]]? {
+            let json = try XCTUnwrap(Display.barPayload(state, config: Config()))
+            let o = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+            return o["changes"] as? [[String: Any]]
+        }
+        let bar = CandidateBar(items: [CandidateItem(text: "你好")])
+        XCTAssertNil(try changes(SegmentState(candidates: bar)), "没有，或者旧服务端")
+        let list = try changes(SegmentState(changes: [ChangeHint(digit: 6, text: "时间→事件", applied: true), ChangeHint(digit: 7, text: "及是→几十")]))
+        XCTAssertEqual(list?.map { $0["text"] as? String }, ["时间→事件", "及是→几十"])
+        XCTAssertEqual(list?.map { $0["digit"] as? Int }, [6, 7])
+        XCTAssertEqual(list?.map { $0["applied"] as? Bool }, [true, false])
     }
 
     func testPageURL() {

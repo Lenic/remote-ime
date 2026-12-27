@@ -17,7 +17,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import { BAR_SKINS, BAR_VERSION, SETTINGS_PATH, settingsPage, WEB_PREFIX } from '../../src/net/index.ts';
-import { barHtml, capFor, escapeHtml, graphemes, segmentHtml, segmentWindow, shorten } from '../../web/bar-render.js';
+import {
+  barHtml,
+  capFor,
+  changesHtml,
+  escapeHtml,
+  graphemes,
+  segmentHtml,
+  segmentWindow,
+  shorten,
+} from '../../web/bar-render.js';
 
 import { startTestServer } from './fixtures.ts';
 
@@ -287,6 +296,19 @@ describe('候选条的画法', () => {
     assert.match(h, /^<div class="bar vertical">/);
     assert.match(h, /<span class="page">2\/3<\/span><\/div>$/);
     assert.doesNotMatch(barHtml(bar(2)), /class="page"/);
+  });
+
+  test('可能转错的词是另一块：前面写按哪个数字，改上去了的加 on；跟着横排竖排', () => {
+    const changes = [
+      { digit: 6, text: '时间→事件', applied: true },
+      { digit: 7, text: '及是→几十' },
+    ];
+    const inner =
+      '<span class="fix on"><span class="n">6</span><span class="t" data-t="时间→事件">时间→事件</span></span>' +
+      '<span class="fix"><span class="n">7</span><span class="t" data-t="及是→几十">及是→几十</span></span>';
+    assert.equal(changesHtml(changes), `<div class="bar horizontal fixes">${inner}</div>`);
+    assert.equal(changesHtml(changes, 'vertical'), `<div class="bar vertical fixes">${inner}</div>`);
+    assert.match(changesHtml([{ digit: 6, text: '<b>' }]), /&lt;b&gt;/);
   });
 
   test('候选里的文字转义', () => {

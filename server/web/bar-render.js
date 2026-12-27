@@ -13,22 +13,37 @@ export function escapeHtml(t) {
 }
 
 /**
- * 候选条的 HTML：页内序号从 1 开始，高亮的候选加 class hl；不止一页时最后写页码。
- * 候选的字在 data-t 里再放一份，给皮肤占加粗的宽度用（skins/macos.css）。
+ * 一个能按数字选的：序号和字。字在 data-t 里再放一份，给皮肤占加粗的宽度用（skins/macos.css）。
+ * @param {string} cls @param {number} n @param {string} text
+ */
+const numbered = (cls, n, text) =>
+  `<span class="${cls}"><span class="n">${n}</span><span class="t" data-t="${escapeHtml(text)}">${escapeHtml(text)}</span></span>`;
+
+/** @param {string} inner @param {string} [orientation] @param {string} [cls] */
+const barOf = (inner, orientation, cls = '') =>
+  `<div class="bar ${orientation === 'vertical' ? 'vertical' : 'horizontal'}${cls}">${inner}</div>`;
+
+/**
+ * 候选那一块的 HTML：页内序号从 1 开始，高亮的候选加 class hl；不止一页时最后写页码。
  * @param {{ items: { text: string, kind?: string }[], page: number, pages: number, highlight: number }} bar
  * @param {'horizontal' | 'vertical'} [orientation]
  * @returns {string}
  */
-export function barHtml(bar, orientation = 'horizontal') {
-  const items = bar.items
-    .map(
-      (it, i) =>
-        `<span class="cand${i === bar.highlight ? ' hl' : ''}"><span class="n">${i + 1}</span><span class="t" data-t="${escapeHtml(it.text)}">${escapeHtml(it.text)}</span></span>`,
-    )
-    .join('');
+export function barHtml(bar, orientation) {
+  const items = bar.items.map((it, i) => numbered(i === bar.highlight ? 'cand hl' : 'cand', i + 1, it.text)).join('');
   const pager = bar.pages > 1 ? `<span class="page">${bar.page + 1}/${bar.pages}</span>` : '';
-  const dir = orientation === 'vertical' ? 'vertical' : 'horizontal';
-  return `<div class="bar ${dir}">${items}${pager}</div>`;
+  return barOf(items + pager, orientation);
+}
+
+/**
+ * 可能转错的词那一块的 HTML（state.changes）：digit 是按哪个数字；改上去了的加 class on。
+ * @param {{ digit: number, text: string, applied?: boolean }[]} changes
+ * @param {'horizontal' | 'vertical'} [orientation]
+ * @returns {string}
+ */
+export function changesHtml(changes, orientation) {
+  const items = changes.map((c) => numbered(c.applied ? 'fix on' : 'fix', c.digit, c.text)).join('');
+  return barOf(items, orientation, ' fixes');
 }
 
 /**

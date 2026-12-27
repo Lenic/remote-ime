@@ -323,7 +323,7 @@ describe('5.4 锁定与撤销', () => {
     assert.ok(seg.isClosed);
   });
 
-  test('只用 M-f / M-b 走过、没选过的字不锁定，之后照常随整句改变', () => {
+  test('只用 C-f / C-b 走过、没选过的字不锁定，之后照常随整句改变', () => {
     const { seg } = make();
     type(seg, 'woxi');
     seg.op({ op: 'left' });

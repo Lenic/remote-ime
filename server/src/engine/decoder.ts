@@ -46,6 +46,9 @@ export const GUESS_WORDS = 30;
  */
 export const GUESS_GRAMMAR_WEIGHT = 0.3;
 
+/** 找备选整句时，每个位置留分数最高的几条部分句子。 */
+export const WIDE_BEAM = 16;
+
 /** 不合法两键原样显示时的分数：比任何词都低得多，有别的路就不走它。 */
 export const RAW_PAIR_WEIGHT = -100;
 
@@ -103,6 +106,15 @@ interface Line {
 type State = Map<string, Line>;
 type Tops = (i: number) => readonly Line[] | null;
 
+/** 词格里按整段文字去重的部分句子（alternatives 用）。 */
+interface WideLine extends Line {
+  prev: WideLine | null;
+  /** 从段开头到这里的文字 */
+  text: string;
+}
+
+const WIDE_START: WideLine = { prev: null, word: '', start: 0, end: 0, weight: 0, raw: false, text: '' };
+
 const START: Line = { prev: null, word: '', start: 0, end: 0, weight: 0, raw: false };
 
 const byScore = (a: Candidate, b: Candidate): number => b.score - a.score;
@@ -123,8 +135,11 @@ export class SentenceDecoder {
   /** tops[p]：到位置 p 的部分句子里分数最高的 beam 条；tops[0..valid] 已算好 */
   private tops: (readonly Line[] | null)[] = [[START]];
   private valid = 0;
+  /** wide[p]：到位置 p 的部分句子里分数最高的 WIDE_BEAM 条，文字各不相同；wide[0..length) 已算好 */
+  private wide: WideLine[][] = [[WIDE_START]];
   private version = 0;
   private cached: { version: number; result: Decoded } | null = null;
+  private cachedAlternatives: { version: number; maxGap: number; result: readonly Decoded[] } | null = null;
   private readonly edgeCache = new Map<string, readonly Entry[]>();
   private readonly gramCache = new Map<string, readonly [number, number]>();
 
@@ -153,6 +168,7 @@ export class SentenceDecoder {
     this.version++;
     if (from < this.valid) this.valid = from;
     this.tops.length = this.valid + 1;
+    if (this.wide.length > from + 1) this.wide.length = from + 1;
   }
 
   private checkPos(pos: number, max: number): void {
@@ -385,6 +401,61 @@ export class SentenceDecoder {
     let best: Line | null = null;
     for (const l of fin.values()) if (!best || l.weight > best.weight) best = l;
     return SentenceDecoder.toDecoded(best);
+  }
+
+  // ---------- 备选整句（docs/architecture.md 4.7） ----------
+
+  /**
+   * 到位置 j 的部分句子，文字相同的只留分数最高的那种分法，好的在前。
+   * 和 stateAt 不同：那边最后一个词相同的只留一条，前面有不同写法的都丢了，找不出“只有前面一个词不同”的整句。
+   */
+  private wideAt(j: number, rear: boolean): WideLine[] {
+    const best = new Map<string, WideLine>();
+    const put = (l: WideLine) => {
+      const cur = best.get(l.text);
+      if (!cur || cur.weight < l.weight) best.set(l.text, l);
+    };
+    for (let i = j - 1; i >= Math.max(0, j - this.lexicon.maxSyllables); i--) {
+      const lines = this.wide[i]!;
+      if (!lines.length) continue;
+      const common = { start: i, end: j };
+      if (this.isRaw(i, j, this.spans)) {
+        const word = this.codes[i]!;
+        for (const l of lines)
+          put({ ...common, prev: l, word, raw: true, weight: l.weight + RAW_PAIR_WEIGHT, text: l.text + word });
+        continue;
+      }
+      let entries = this.edges(i, j, this.spans);
+      if (rear && i === 0 && entries.some((e) => e.made)) entries = entries.filter((e) => e.made);
+      if (entries.length === 0) continue;
+      for (const l of lines) {
+        const ctx = this.contextOf(l, this.preceding);
+        for (const e of entries) {
+          const q = this.query(ctx, e.text);
+          const weight = l.weight + e.weight + (rear ? q[1] : q[0]) + this.bonus(l, e.text);
+          put({ ...common, prev: l, word: e.text, raw: false, weight, text: l.text + e.text });
+        }
+      }
+    }
+    return [...best.values()].sort((a, b) => b.weight - a.weight).slice(0, WIDE_BEAM);
+  }
+
+  /**
+   * 除了 decode() 的那一句，还有哪些整句分数也高：分数差在 maxGap 以内的，好的在前。锁定的字和它一样。
+   * 前面位置的结果留着，所以段尾加一个音节只多算两个位置。
+   */
+  alternatives(maxGap: number): readonly Decoded[] {
+    const n = this.codes.length;
+    if (n === 0) return [];
+    const c = this.cachedAlternatives;
+    if (c && c.version === this.version && c.maxGap === maxGap) return c.result;
+    const first = this.decode();
+    for (let j = this.wide.length; j < n; j++) this.wide[j] = this.wideAt(j, false);
+    const result = this.wideAt(n, true)
+      .filter((l) => l.text !== first.text && first.weight - l.weight <= maxGap)
+      .map((l) => SentenceDecoder.toDecoded(l));
+    this.cachedAlternatives = { version: this.version, maxGap, result };
+    return result;
   }
 
   // ---------- 候选条（docs/architecture.md 4.3） ----------

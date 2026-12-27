@@ -68,7 +68,7 @@ describe('5.1 显示', () => {
 });
 
 describe('5.2 段内按键：光标', () => {
-  test('M-f / M-b 右移 / 左移一个汉字，到头不动', () => {
+  test('C-f / C-b 右移 / 左移一个汉字，到头不动', () => {
     const { seg } = make();
     type(seg, 'woxihr');
     seg.op({ op: 'left' });
@@ -110,7 +110,7 @@ describe('5.2 段内按键：候选高亮和翻页', () => {
     return h;
   }
 
-  test('C-f / C-b 在候选之间移动高亮，走到页边接着翻页', () => {
+  test('C-n / C-p 在候选之间移动高亮，走到页边接着翻页', () => {
     const { seg } = atXi();
     assert.equal(seg.state().candidates!.highlight, 0);
     for (let i = 0; i < 4; i++) seg.op({ op: 'candNext' });
@@ -124,7 +124,7 @@ describe('5.2 段内按键：候选高亮和翻页', () => {
     assert.deepEqual([seg.state().candidates!.page, seg.state().candidates!.highlight], [0, 0]);
   });
 
-  test('C-f / C-b 不做文字选择：光标和文字都不变', () => {
+  test('C-n / C-p 不做文字选择：光标和文字都不变', () => {
     const { seg } = atXi();
     seg.op({ op: 'candNext' });
     assert.equal(view(seg), '我·|喜欢');
@@ -143,7 +143,7 @@ describe('5.2 段内按键：候选高亮和翻页', () => {
     assert.deepEqual(cands(seg), ['喜欢', '西环', '喜', '西', '系']);
   });
 
-  test('候选条没显示时 C-f、M-n 不起作用', () => {
+  test('候选条没显示时 C-n、M-n 不起作用', () => {
     const { seg } = make();
     type(seg, 'woxihr');
     seg.op({ op: 'undoLock' }); // 收起段尾的候选

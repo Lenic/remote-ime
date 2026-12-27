@@ -25,6 +25,7 @@ import { TableGrammar, tempDir, writeSysDict } from '../engine/fixtures.ts';
 /**
  * [全拼, 词, 词频]。双拼键：我 wo、喜/西/系/洗/戏/细 xi、欢/换 hr、你 ni、好 hk、
  * 咖/卡 ka、啡/费 fz、
+ * 不 bu、不行/不幸 bux;、巧/桥/乔 qc、
  * 张/章 vh、三 sj、风/丰 fg、天 tm、气/起 qi、行 x;、啊 oa。
  */
 export const WORDS: [string, string, number][] = [
@@ -65,6 +66,13 @@ export const WORDS: [string, string, number][] = [
   ['fei', '肥', 70],
   ['ka fei', '咖啡', 3000],
   ['ka fei', '卡费', 10],
+  ['bu', '不', 1000],
+  ['bu xing', '不行', 9000],
+  ['bu xing', '不幸', 8000],
+  ['bu xing qiao', '步行桥', 1],
+  ['qiao', '巧', 1000],
+  ['qiao', '桥', 900],
+  ['qiao', '乔', 200],
 ];
 
 /** [英文词, 词频]：词频照万象的真数据，同一个词可以有几种大小写。 */

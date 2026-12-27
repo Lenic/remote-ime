@@ -33,10 +33,11 @@
 (defconst ime-test--config
   '((autoSpace . t) (doubleCancelMs . 500) (contextChars . 5) (separator . "·")
     (heartbeatMs . 5000) (heartbeatMisses . 2) (keyTimeoutMs . 1000) (englishKey . "`")
-    (keymap . ((right . ["M-f" "<right>"]) (left . ["<left>"]) (wordLeft . ["M-b"]) (start . ["C-a"]) (end . ["C-e"])
-               (candNext . ["C-f" "<down>"]) (candPrev . ["C-b" "<up>"])
+    (keymap . ((right . ["C-f" "<right>"]) (left . ["C-b" "<left>"]) (wordRight . ["M-f"]) (wordLeft . ["M-b"]) (start . ["C-a"]) (end . ["C-e"])
+               (candNext . ["C-n" "<down>"]) (candPrev . ["C-p" "<up>"])
                (pageNext . ["M-n" "<next>"]) (pagePrev . ["M-p" "<prior>"])
-               (space . ["SPC"]) (pickNext . ["TAB"]) (deleteLeft . ["DEL"]) (deleteRight . ["C-d"]) (deleteWord . ["M-S-d"])
+               (space . ["SPC"]) (accept . ["TAB"]) (deleteLeft . ["DEL"]) (deleteRight . ["C-d"])
+               (deleteWordRight . ["M-d"]) (deleteToEnd . ["C-k"]) (deleteWord . ["M-S-d"])
                (undoLock . ["C-g" "<escape>"]) (commit . ["RET"]) (toggleLang . ["M-j"])
                (paste . ["C-v" "C-y" "M-v"]))))
   "服务端下发的配置（hello.ok 里的样子；contextChars 故意设小）。")
@@ -92,6 +93,7 @@
                                 (candidates . ,(or (alist-get 'candidates fields) :null))
                                 ,@(when (alist-get 'leader fields) `((leader . ,(alist-get 'leader fields))))
                                 ,@(when (alist-get 'picking fields) '((picking . t)))
+                                ,@(when (alist-get 'changes fields) `((changes . ,(alist-get 'changes fields))))
                                 (text . ,(or (alist-get 'text fields) "")))))))
 
 (defun ime-test--hz (text keys &rest more)
@@ -301,20 +303,21 @@
     (ime-test--login)
     (ime-test--type ?w)
     (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
-    (dolist (case '(("M-f" . "right") ("<right>" . "right") ("M-b" . "wordLeft") ("<left>" . "left") ("C-a" . "start")
-                    ("C-e" . "end") ("C-f" . "candNext") ("<up>" . "candPrev") ("M-n" . "pageNext")
+    (dolist (case '(("C-f" . "right") ("<right>" . "right") ("C-b" . "left") ("<left>" . "left")
+                    ("M-f" . "wordRight") ("M-b" . "wordLeft") ("C-a" . "start") ("C-e" . "end")
+                    ("M-d" . "deleteWordRight") ("C-k" . "deleteToEnd") ("C-n" . "candNext") ("<up>" . "candPrev") ("M-n" . "pageNext")
                     ("<prior>" . "pagePrev") ("SPC" . "space") ("DEL" . "deleteLeft")
                     ("<backspace>" . "deleteLeft") ("C-d" . "deleteRight") ("M-S-d" . "deleteWord")
                     ("M-D" . "deleteWord") ("<return>" . "commit") ("RET" . "commit")
                     ("M-j" . "toggleLang")
                     ;; 图形界面里是 <tab>，终端里就是 C-i
-                    ("TAB" . "pickNext") ("<tab>" . "pickNext") ("C-i" . "pickNext")))
+                    ("TAB" . "accept") ("<tab>" . "accept") ("C-i" . "accept")))
       (ime-test--key (car case))
       (should (equal (alist-get 'op (ime-test--last)) (cdr case)))
       (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1)))
     ;; 终端里的 Meta：ESC f
     (ime--seg-input (ime--keys-event (vector ?\e ?f)))
-    (should (equal (alist-get 'op (ime-test--last)) "right"))))
+    (should (equal (alist-get 'op (ime-test--last)) "wordRight"))))
 
 (ert-deftest ime-test-printable-keys-and-blocked-keys ()
   (ime-test--with
@@ -492,7 +495,7 @@
     (ime-test--key "M-f")
     (should (equal (alist-get 'type (ime-test--last)) "seg.resume"))
     (ime-test--state `(units . [,(ime-test--hz "张" "vh" '(lockId . 1)) ,(ime-test--hz "三" "sj")]) '(cursor . 1))
-    (should (equal (alist-get 'op (ime-test--last)) "right"))))
+    (should (equal (alist-get 'op (ime-test--last)) "wordRight"))))
 
 (ert-deftest ime-test-no-segment-error-resumes-once ()
   (ime-test--with
@@ -526,9 +529,9 @@
     (execute-kbd-macro "w")
     (should (equal (alist-get 'type (ime-test--last)) "seg.start"))
     (ime-test--state `(units . [,(ime-test--hz "我" "wo")]) '(cursor . 1))
-    (dolist (case '(("M-f" . "right") ("<backspace>" . "deleteLeft") ("M-D" . "deleteWord")
+    (dolist (case '(("M-f" . "wordRight") ("<backspace>" . "deleteLeft") ("M-D" . "deleteWord")
                     ("C-g" . "undoLock") ("<return>" . "commit") ("C-x" . nil) ("M-x" . nil)
-                    ("TAB" . "pickNext") ("<tab>" . "pickNext") ("<backtab>" . nil) ("<f5>" . nil)))
+                    ("TAB" . "accept") ("<tab>" . "accept") ("<backtab>" . nil) ("<f5>" . nil)))
       (let ((n (length ime-test--sent)))
         (setq ime-test--time (+ ime-test--time 10))
         (execute-kbd-macro (kbd (car case)))
@@ -576,50 +579,11 @@
               ((text . "喜") (kind . "char")) ((text . "西") (kind . "char"))])
     (page . 0) (pages . 2) (highlight . 1)))
 
-(ert-deftest ime-test-code-string ()
-  (should (equal (ime--code-string
-                  `((units . (,(ime-test--hz "我" "wo") ,(ime-test--hz "喜" "xi") ((kind . "pending") (text . "h"))))
-                    (cursor . 1)))
-                 "wo | xi h"))
-  (should (equal (ime--code-string `((units . (,(ime-test--hz "我" "wo"))) (cursor . 1))) "wo |"))
-  (should (equal (ime--code-string `((units . (,(ime-test--hz "我" "wo"))) (cursor . 0))) "| wo"))
-  ;; 连续的英文字符连在一起，标点照写
-  (should (equal (ime--code-string
-                  `((units . (((kind . "en") (text . "n")) ((kind . "en") (text . "o")) ((kind . "en") (text . "d"))
-                              ((kind . "en") (text . "e")) ((kind . "punct") (text . "，")) ,(ime-test--hz "我" "wo")))
-                    (cursor . 2)))
-                 "no | de ， wo")))
-
-(ert-deftest ime-test-code-string-window ()
-  "整个方括号最多 20 列，长了只留光标附近的，藏起来的那一边画 …。"
-  (cl-flet ((code (cursor &rest units) (ime--code-string `((units . ,units) (cursor . ,cursor))))
-            (en (text) (mapcar (lambda (ch) `((kind . "en") (text . ,(string ch)))) text)))
-    (let ((ten (cl-loop for i below 10 collect (ime-test--hz "我" (format "%c%c" (+ ?a i) (+ ?a i))))))
-      ;; 正好放得下就不藏
-      (should (equal (apply #'code 5 (seq-take ten 5)) "aa bb cc dd ee |"))
-      (should (equal (apply #'code 6 (seq-take ten 6)) "… bb cc dd ee ff |"))
-      (should (equal (apply #'code 10 ten) "… ff gg hh ii jj |"))
-      (should (equal (apply #'code 5 ten) "… dd ee | ff gg …"))
-      (should (equal (apply #'code 0 ten) "| aa bb cc dd ee …")))
-    ;; 很长的英文只画靠光标的一截
-    (should (equal (apply #'code 30 (en "abcdefghijklmnopqrstuvwxyzabcd")) "…pqrstuvwxyzabcd |"))
-    (should (equal (apply #'code 0 (en "abcdefghijklmnopqrstuvwxyz")) "| abcdefghijklmno…"))
-    (should (equal (apply #'code 20 (en "abcdefghijklmnopqrstuvwxyzabcdefghijklmn")) "…opqrst | uvwxyza…"))
-    (should (equal (apply #'code 13 (en "abcdefghijklmnopqrstuvwxyz")) "abcdefghijklm | n…"))
-    ;; 粘贴的内容只写占位，和内容多长没有关系
-    (should (equal (code 1 '((kind . "paste") (text . "很长的一段内容很长的一段内容") (shown . "[很长的一段...的一段内容]")))
-                   "[...] |"))
-    ;; 不管怎么排都不超过
-    (dotimes (n 40)
-      (let ((units (append (cl-loop for i below n collect (ime-test--hz "我" "wo")) (en "hello world foo") (en "x"))))
-        (dotimes (c (1+ (length units)))
-          (should (<= (string-width (format "[%s]" (apply #'code c units))) 20)))))))
-
 (ert-deftest ime-test-candidates-string ()
   (let ((ime--config ime-test--config))
     (let ((s (ime--candidates-string `((units . (,(ime-test--hz "我" "wo") ,(ime-test--hz "喜" "xi") ,(ime-test--hz "欢" "hr")))
                                        (cursor . 1) (candidates . ,ime-test--bar)))))
-      (should (equal (substring-no-properties s) "[wo | xi hr]  1.喜欢 2.西环 3.喜 4.西  1/2"))
+      (should (equal (substring-no-properties s) "1.喜欢 2.西环 3.喜 4.西  1/2"))
       ;; 高亮的是第 2 个
       (let ((i (string-search "2.西环" s)))
         (should (eq (get-text-property i 'face s) 'ime-candidate-highlight-face))
@@ -631,7 +595,7 @@
     (should (equal (substring-no-properties
                     (ime--candidates-string `((units . (,(ime-test--hz "我" "wo"))) (cursor . 0)
                                               (candidates . ,ime-test--bar))))
-                   "[| wo]\n1.喜欢\n2.西环\n3.喜\n4.西\n1/2"))))
+                   "1.喜欢\n2.西环\n3.喜\n4.西\n1/2"))))
 
 (ert-deftest ime-test-candidates-shown-and-hidden ()
   (ime-test--with-echo
@@ -644,11 +608,11 @@
     (ime-test--key "M-b")
     (ime-test--state-with-bar 1 ime-test--bar)
     (should (equal (substring-no-properties (current-message))
-                   "[wo | xi hr]  1.喜欢 2.西环 3.喜 4.西  1/2"))
+                   "1.喜欢 2.西环 3.喜 4.西  1/2"))
     ;; 按键清掉 echo area 后，命令结束时画回来
     (message nil)
     (ime--post-command)
-    (should (string-prefix-p "[wo | xi hr]" (current-message)))
+    (should (string-prefix-p "1.喜欢" (current-message)))
     ;; 回到段尾：候选消失
     (ime-test--key "C-e")
     (ime-test--state-with-bar 3 nil)
@@ -689,8 +653,89 @@
     (should (string-search "1.西环 2.换" ime--shown-candidates))
     ;; Tab 不用等
     (ime-test--key "TAB")
-    (should (equal (alist-get 'op (ime-test--last)) "pickNext"))
+    (should (equal (alist-get 'op (ime-test--last)) "accept"))
     (should-not (ime-test--unseen))))
+
+(defun ime-test--with-changes (changes &optional bar)
+  "段是“时间”，可能转错的词是 CHANGES，候选是 BAR。"
+  (ime-test--state `(units . [,(ime-test--hz "时" "ui") ,(ime-test--hz "间" "jm")]) '(cursor . 2) '(text . "时间")
+                   `(candidates . ,(or bar :null)) (when changes `(changes . ,changes))))
+
+(defconst ime-test--changes
+  [((digit . 6) (text . "时间→事件")) ((digit . 7) (text . "及是→几十")) ((digit . 8) (text . "间→见"))])
+
+(defun ime-test--message () (and (current-message) (substring-no-properties (current-message))))
+
+(ert-deftest ime-test-changes-shown ()
+  "可能转错的词画在候选后面，用竖线隔开，前面写数字，改上去了的画下划线；没有候选时只画它们；竖排时一行一个。"
+  (ime-test--with-echo
+    (ime-test--with
+      (ime-test--login)
+      (ime-test--type ?u)
+      (ime-test--with-changes [((digit . 6) (text . "时间→事件") (applied . t)) ((digit . 7) (text . "及是→几十"))]
+                              ime-test--tail-bar)
+      (should (string-suffix-p "  │ 6.时间→事件 7.及是→几十" (ime-test--message)))
+      (should (string-prefix-p "1.西环 2.换" (ime-test--message)))
+      (let ((s (current-message)))
+        (should (eq (get-text-property (string-search "时间→" s) 'face s) 'ime-candidate-applied-face))
+        (should-not (get-text-property (string-search "及是→" s) 'face s)))
+      ;; 字没变，只是改回来了：echo area 里的也要跟着重画
+      (ime--request '((type . "seg.key") (segId . "x") (key . "6")))
+      (ime-test--with-changes [((digit . 6) (text . "时间→事件")) ((digit . 7) (text . "及是→几十"))] ime-test--tail-bar)
+      (should-not (get-text-property (string-search "时间→" (current-message)) 'face (current-message)))
+      (setf (alist-get 'barOrientation ime--config) "vertical")
+      (should (string-suffix-p "\n──\n6.时间→事件\n7.及是→几十"
+                               (substring-no-properties (ime--candidates-string (plist-get ime--seg :state)))))
+      (setf (alist-get 'barOrientation ime--config) "horizontal")
+      (ime-test--key "n")
+      (ime-test--with-changes [((digit . 6) (text . "时间→事件"))])
+      (should (equal (ime-test--message) "6.时间→事件"))
+      (ime-test--key "n")
+      (ime-test--with-changes nil)
+      (should-not (current-message)))))
+
+(ert-deftest ime-test-changes-that-do-not-fit ()
+  "一行放不下就少画几处，不多占一行；没画出来的，按那个数字还是数字，一处都没画时 Tab 不起作用。"
+  (ime-test--with-echo
+    (ime-test--with
+      (ime-test--login)
+      (ime-test--type ?u)
+      (cl-letf* ((width 80)
+                 ((symbol-function 'window-width) (lambda (&rest _) width))
+                 (try (lambda (w bar)
+                        (setq width w)
+                        (ime-test--with-changes ime-test--changes bar)
+                        (prog1 (ime-test--message) (ime-test--key "n"))))
+                 (bar (progn (ime-test--with-changes nil ime-test--tail-bar)
+                             (prog1 (ime-test--message) (ime-test--key "n"))))
+                 (w0 (string-width bar)))
+        ;; 竖线占 3 列，每处改法连空格和数字：6.时间→事件 是 12 列或 13 列（看 → 算几列）
+        (let ((one (1+ (string-width "6.时间→事件"))))
+          (should (equal (funcall try 200 ime-test--tail-bar)
+                         (concat bar "  │ 6.时间→事件 7.及是→几十 8.间→见")))
+          (should (equal (funcall try (+ 1 w0 3 one one) ime-test--tail-bar)
+                         (concat bar "  │ 6.时间→事件 7.及是→几十")))
+          (should (equal (funcall try (+ w0 3 one one) ime-test--tail-bar) (concat bar "  │ 6.时间→事件")))
+          (should (equal (funcall try (+ w0 3 one) ime-test--tail-bar) bar))
+          ;; 没有候选时照样只占一行
+          (should (equal (funcall try 20 nil) "6.时间→事件")))
+        ;; 画出来的不带 hidden，没画出来的带
+        (setq width (+ 1 w0 3 (* 2 (1+ (string-width "6.时间→事件")))))
+        (dolist (case '(("7" . nil) ("8" . t) ("9" . nil) ("1" . nil)))
+          (ime-test--with-changes ime-test--changes ime-test--tail-bar)
+          (ime-test--key (car case))
+          (should (equal (alist-get 'key (ime-test--last)) (car case)))
+          (should (eq (alist-get 'hidden (ime-test--last)) (cdr case))))
+        (ime-test--with-changes ime-test--changes ime-test--tail-bar)
+        (ime-test--key "TAB")
+        (should (equal (alist-get 'op (ime-test--last)) "accept"))
+        (setq width (+ w0 2))
+        (ime-test--with-changes ime-test--changes ime-test--tail-bar)
+        (let ((n (length ime-test--sent)))
+          (ime-test--key "TAB")
+          (should (= (length ime-test--sent) n))
+          (ime-test--key "n")
+          (should (equal (alist-get 'key (ime-test--last)) "n")))))))
 
 (ert-deftest ime-test-fast-digit-is-typed ()
   (ime-test--with-typed
@@ -715,10 +760,10 @@
     (should-not (ime-test--unseen))))
 
 (ert-deftest ime-test-old-server-keeps-tab-blocked ()
-  "旧服务端的键位表里没有 pickNext：Tab 照旧不起作用。"
+  "旧服务端的键位表里没有 accept：Tab 照旧不起作用。"
   (let ((ime-test--config (copy-tree ime-test--config)))
     (setf (alist-get 'keymap ime-test--config)
-          (assq-delete-all 'pickNext (alist-get 'keymap ime-test--config)))
+          (assq-delete-all 'accept (alist-get 'keymap ime-test--config)))
     (ime-test--with
       (ime-test--login)
       (ime-test--type ?w)
@@ -731,7 +776,7 @@
 (ert-deftest ime-test-digit-after-browsing-picks ()
   "翻看候选的键后面，马上按数字也是选。"
   (ime-test--with-typed
-    (dolist (key '("M-n" "C-f"))
+    (dolist (key '("M-n" "C-n"))
       (ime-test--key "n")
       (ime-test--state-with-bar 3 ime-test--tail-bar)
       (ime-test--key key)
@@ -1749,7 +1794,7 @@
       (ime-test--mini-convert)
       (ime-test--state (list 'units (ime-test--hz "喜" "xi") (ime-test--hz "欢" "hr")) '(cursor . 2)
                        '(text . "喜欢") `(candidates . ,ime-test--mini-bar))
-      (should (equal (substring-no-properties (ime-test--seg-string)) "喜欢  [xi hr |]  1.喜欢 2.西环  1/2"))
+      (should (equal (substring-no-properties (ime-test--seg-string)) "喜欢  1.喜欢 2.西环  1/2"))
       (should (equal (get-text-property 2 'cursor (ime-test--seg-string)) 1))
       (should-not (equal (current-message) ime--shown-candidates))
       ;; 竖排的设置在这里不管用：每个候选占一行会把列表推下去
@@ -1773,7 +1818,7 @@
                      `(candidates . ,ime-test--mini-bar))
     (should (equal (ime-test--seg-string) "喜"))
     (should (= (overlay-start ime--bar-overlay) (save-excursion (goto-char (point-min)) (search-forward " abc") (point))))
-    (should (string-prefix-p "  [xi |]" (overlay-get ime--bar-overlay 'after-string)))
+    (should (string-prefix-p "  1.喜欢" (overlay-get ime--bar-overlay 'after-string)))
     (ime-test--key "RET")
     (ime-test--committed "喜")
     (should-not ime--bar-overlay)
@@ -1781,9 +1826,10 @@
 
 (ert-deftest ime-test-fit-line ()
   "放不下时在两个候选之间换行，不拆开候选。"
-  (should (equal (ime--fit-line '("[bm ji |]" "1.编辑" "2.边际" "1/2") 0 40) "  [bm ji |]  1.编辑 2.边际  1/2"))
-  (should (equal (ime--fit-line '("[bm ji |]" "1.编辑" "2.边际" "1/2") 5 25) "  [bm ji |]  1.编辑\n2.边际  1/2"))
-  (should (equal (ime--fit-line '("[bm ji |]" "1.编辑") 38 40) "\n[bm ji |]  1.编辑")))
+  (let ((parts '((1 . "1.编辑") (1 . "2.边际") (2 . "1/2") (2 . "│") (1 . "编辑→边际"))))
+    (should (equal (ime--fit-line parts 0 40) "  1.编辑 2.边际  1/2  │ 编辑→边际"))
+    (should (equal (ime--fit-line parts 5 25) "  1.编辑 2.边际  1/2\n│ 编辑→边际"))
+    (should (equal (ime--fit-line (list (car parts)) 38 40) "\n1.编辑"))))
 
 (ert-deftest ime-test-minibuffer-allows-wrapped-lines ()
   "ivy 限死了 minibuffer 的高度：候选折行时放宽，段结束后还原。"
@@ -1889,7 +1935,6 @@
                                 ((kind . "paste") (text . "第一行\n最后") (shown . "[第一行⏎最后]"))])
                      '(cursor . 1) '(text . "我第一行\n最后"))
     (should (equal (substring-no-properties (overlay-get ime--overlay 'before-string)) "我[第一行⏎最后]"))
-    (should (equal (ime--code-string (plist-get ime--seg :state)) "wo | [...]"))
     (ime--resume)
     (should (equal (elt (alist-get 'units (ime-test--last)) 1) '((kind . "paste") (text . "第一行\n最后"))))
     (ime--go-offline nil)

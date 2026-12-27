@@ -14,7 +14,7 @@
 import type { Core } from '../core.ts';
 import type { Scheme } from '../engine/index.ts';
 import type { Learner, LearnReceipt } from '../learn/learner.ts';
-import type { Lang, SegmentResult } from '../segment/index.ts';
+import type { Lang, PlainOp, SegmentResult } from '../segment/index.ts';
 
 import type { Config } from './config.ts';
 import type { ClientMessage, SegStartMsg, ServerMessage } from './protocol.ts';
@@ -132,13 +132,13 @@ export class Session {
         return { type: 'seg.state', seq: msg.seq, segId: msg.segId, state: seg.state() };
       }
       case 'seg.key':
-        return this.result(msg.seq, msg.segId, this.seg(msg.seq, msg.segId).key(msg.key, msg.unseen));
+        return this.result(msg.seq, msg.segId, this.seg(msg.seq, msg.segId).key(msg.key, msg.unseen, msg.hidden));
       case 'seg.op': {
         const seg = this.seg(msg.seq, msg.segId);
         const r =
-          msg.op === 'pick'
-            ? seg.op({ op: 'pick', index: msg.index! })
-            : seg.op({ op: msg.op } as Exclude<Parameters<Segment['op']>[0], { op: 'pick' }>);
+          msg.op === 'pick' || msg.op === 'toggleChange'
+            ? seg.op({ op: msg.op, index: msg.index! })
+            : seg.op({ op: msg.op } as PlainOp);
         return this.result(msg.seq, msg.segId, r);
       }
       case 'seg.paste':

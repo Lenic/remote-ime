@@ -12,6 +12,7 @@ import { Section } from './section.tsx';
 const OPS: readonly (readonly [op: keyof Keymap, label: string])[] = [
   ['right', '右移一个字'],
   ['left', '左移一个字'],
+  ['wordRight', '右移到下一个词的词首'],
   ['wordLeft', '左移到词首'],
   ['start', '到段首'],
   ['end', '到段尾'],
@@ -20,9 +21,11 @@ const OPS: readonly (readonly [op: keyof Keymap, label: string])[] = [
   ['pageNext', '下一页候选'],
   ['pagePrev', '上一页候选'],
   ['space', '选中高亮的候选，没有就是空格'],
-  ['pickNext', '选高亮的下一个候选，没有高亮就选第一个'],
+  ['accept', '换第一处可能转错的词；打英文时选第一个补全'],
   ['deleteLeft', '删光标前一个字'],
   ['deleteRight', '删光标后一个字'],
+  ['deleteWordRight', '从光标删到词尾'],
+  ['deleteToEnd', '从光标删到段尾'],
   ['deleteWord', '把光标所在的词从词库删掉；打英文时只删高亮的候选'],
   ['undoLock', '收起候选、撤销锁定，连按两次取消整段'],
   ['commit', '提交整段'],
@@ -122,7 +125,12 @@ export function DisplaySection(props: PageProps) {
         unit="个汉字"
         {...number('barMaxWidth')}
       />
-      <NumberField label="每页候选数" hint="大约三个词配两个单字" size={3} {...number('perPage')} />
+      <NumberField
+        label="每页候选数"
+        hint="大约三个词配两个单字。剩下的数字键留给可能转错的词：每页 5 个时是 6 到 9，每页 9 个就没有了"
+        size={3}
+        {...number('perPage')}
+      />
     </Section>
   );
 }
@@ -136,6 +144,12 @@ export function InputSection(props: PageProps) {
         label="打中文时出候选"
         hint="边打边出，数字键直接选，选中的词就固定下来；紧接着打字按的数字还是数字。关掉以后，光标移到前面时照样出"
         {...item('chineseCandidates')}
+      />
+      <NumberField
+        label="可能转错的词，提示得多还是少"
+        hint="整句还有分数很接近的转法时，候选下面写出不一样的词，比如“时间→事件”，最多四处，按前面的数字换上去，再按换回来。数字越大提示得越多，没用的也越多；0 是不提示"
+        size={3}
+        {...number('fixGap')}
       />
       <Toggle
         label="候选里带 emoji"
@@ -216,7 +230,7 @@ export function SegmentKeysSection(props: PageProps) {
           Shift；<code>SPC</code> 空格，<code>RET</code> 回车，<code>DEL</code> 退格，<code>TAB</code> 是 Tab，还有{' '}
           <code>{'<left>'}</code> <code>{'<right>'}</code> <code>{'<up>'}</code> <code>{'<down>'}</code>{' '}
           <code>{'<prior>'}</code>（上翻页）<code>{'<next>'}</code>（下翻页）<code>{'<escape>'}</code>
-          。数字键固定用来选候选。
+          。数字键固定用来选候选和换可能转错的词。
         </>
       }
     >

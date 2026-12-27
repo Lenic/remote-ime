@@ -171,8 +171,8 @@ final class ImeClientTests: XCTestCase {
         connect()
         press("n")
         t.reply(stateMsg(t.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
-        let cases: [(String, String)] = [("M-f", "right"), ("M-b", "wordLeft"), ("<left>", "left"), ("C-a", "start"),
-                                         ("C-f", "candNext"), ("M-n", "pageNext"), ("SPC", "space"), ("DEL", "deleteLeft"),
+        let cases: [(String, String)] = [("C-f", "right"), ("C-b", "left"), ("M-b", "wordLeft"), ("<left>", "left"), ("C-a", "start"),
+                                         ("C-n", "candNext"), ("M-n", "pageNext"), ("SPC", "space"), ("DEL", "deleteLeft"),
                                          ("C-d", "deleteRight")]
         for (k, op) in cases {
             press(k)
@@ -813,7 +813,7 @@ final class LangTests: XCTestCase {
         clock.advance(1)
         XCTAssertEqual(hints, [], "又变回中文了，不提示")
         // 停在英文后面：提示一次；同是英文时接着动不再提示，也不会把提示往后拖
-        press("M-f")
+        press("C-f")
         t.reply(stateMsg(t.lastSeq, "s1", units, cursor: 2, lang: "en"))
         clock.advance(0.08)
         press("x")

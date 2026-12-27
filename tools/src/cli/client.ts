@@ -646,9 +646,9 @@ export class ImeClient {
           seg.state.units.map(unitDetail).join(' ') || '（空）',
         ];
       case 'cand':
-        if (!seg?.state.candidates) return ['没有候选条'];
+        if (!seg?.state.candidates) return [candLine(null, seg?.state.changes) || '没有候选条'];
         return [
-          candLine(seg.state.candidates),
+          candLine(seg.state.candidates, seg.state.changes),
           `  ${seg.state.candidates.highlight < 0 ? '没有高亮' : `高亮第 ${seg.state.candidates.highlight + 1} 个`}，每页 ${this.config.perPage} 个`,
         ];
       case 'locks': {

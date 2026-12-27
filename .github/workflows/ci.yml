@@ -83,6 +83,25 @@ jobs:
       - name: ESLint 和 Prettier
         run: pnpm lint
 
+  versions:
+    # 改了服务端、macOS 或 Emacs 客户端，它的版本号就要跟着升，见 CONTRIBUTING.md 第 7 节
+    name: 版本号
+    runs-on: ubuntu-latest
+    steps:
+      # 检出的是“合并以后”的提交，它的上一个（HEAD^1）就是 main 现在的样子，所以只要两层历史
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      # 不用装依赖：只用 Node 自带的和 git
+      - name: 改了的项目都升了版本号
+        run: node tools/src/version-check.ts HEAD^1
+
   macos:
     # 两台：macOS 15 的 SDK 里没有液态玻璃，看旧系统上照样编得过、退回原来的样子；macOS 26 的有，测玻璃本身
     name: macOS 客户端（${{ matrix.os }}）
@@ -121,8 +140,8 @@ jobs:
           REMOTE_IME_GLASS_E2E: ${{ matrix.os == 'macos-26-intel' && '1' || '' }}
           REMOTE_IME_SCREENSHOT_DIR: ${{ runner.temp }}/macos-icons
 
-      # 在 Artifacts 里下载 macos-icons，就能看到系统画出来的图标
-      - name: 上传图标的图
+      # 在 Artifacts 里下载 macos-icons，就能看到系统画出来的图标，和两种模式打字时的样子（look-*.png）
+      - name: 上传图标和打字时的截图
         if: always()
         uses: actions/upload-artifact@v5
         with:

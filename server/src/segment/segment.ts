@@ -21,6 +21,7 @@
 import type { Candidate, SentenceDecoder } from '../engine/decoder.ts';
 import type { Scheme } from '../engine/scheme.ts';
 
+import { alternativesOf } from '../engine/changes.ts';
 import { hanziContext } from '../engine/context.ts';
 import { paginate, wordsPerPage, DEFAULT_PER_PAGE } from '../engine/pages.ts';
 import { MSPY } from '../engine/scheme.ts';
@@ -76,12 +77,24 @@ export interface CandidateBar {
   dismiss?: true;
 }
 
+/** 一处可能转错的词的改法（需求第 6 节“可能转错的词”），画在普通候选下面（Emacs、命令行是后面）。 */
+export interface ChangeHint {
+  /** 按哪个数字键改上去、改回来，画在前面：接在一页候选的后面，默认是 6 到 9 */
+  digit: number;
+  /** 写成“时间→事件”；同一个词在两处都要这样改时是“时间→事件 ×2” */
+  text: string;
+  /** 已经改上去了，再切换一次就改回来 */
+  applied?: true;
+}
+
 export interface SegmentState {
   units: Unit[];
   cursor: number;
   lang: Lang;
   /** 选词状态下是光标右边那个字的，输入状态下是光标左边正在打的词的；没有时为 null（候选条不显示） */
   candidates: CandidateBar | null;
+  /** 可能转错的词，最多四处，按各自的数字改上去或改回来；没有候选条时也可能有，这时候选条里只画它们 */
+  changes?: ChangeHint[];
   /**
    * 这一段现在按回车会上屏的文字：显示的文字加上自动加的中英间空格。
    * 客户端自己上屏时用它（断线时按回车、macOS 上段失去焦点），和服务端提交、学习用的是同一份。
@@ -109,6 +122,9 @@ export type SegmentResult =
 export type SegmentOp =
   | { op: 'right' }
   | { op: 'left' }
+  /** 到右边下一个词的词首 */
+  | { op: 'wordRight' }
+  /** 到左边那个词的词首 */
   | { op: 'wordLeft' }
   | { op: 'start' }
   | { op: 'end' }
@@ -119,10 +135,16 @@ export type SegmentOp =
   | { op: 'space' }
   /** 选当前页第 index 个候选，从 1 开始（数字键） */
   | { op: 'pick'; index: number }
-  /** 选高亮的下一个候选，没有高亮时选第一个（Tab） */
-  | { op: 'pickNext' }
+  /** 接受建议（Tab）：出着英文补全时选高亮的那个，没有高亮选第一个；否则和 toggleChange 1 一样 */
+  | { op: 'accept' }
+  /** 第 index 处可能转错的词（state 的 changes），从 1 开始：改上去，已经改了的改回来 */
+  | { op: 'toggleChange'; index: number }
   | { op: 'deleteLeft' }
   | { op: 'deleteRight' }
+  /** 删到右边那个词的词尾 */
+  | { op: 'deleteWordRight' }
+  /** 删到段尾 */
+  | { op: 'deleteToEnd' }
   | { op: 'deleteWord' }
   | { op: 'undoLock' }
   | { op: 'cancel' }
@@ -130,6 +152,9 @@ export type SegmentOp =
   | { op: 'toggleLang' };
 
 export type SegmentOpName = SegmentOp['op'];
+
+/** 除了 op 什么都不带的操作。 */
+export type PlainOp = Exclude<SegmentOp, { index: number }>;
 
 export interface SegmentOptions {
   /** 每页候选数，5 到 9，默认 5 */
@@ -146,9 +171,14 @@ export interface SegmentOptions {
   chineseCandidates: boolean;
   /** 中文候选里带 emoji，默认开 */
   emojiCandidates: boolean;
+  /** 备选整句的分数比现在这一句低多少以内，才拿来找可能转错的词（架构 4.7）；越大提示得越多，0 是不提示 */
+  fixGap: number;
   /** 粘贴的内容在段里前后加的一对符号 [左, 右]，只是显示，不上屏 */
   pasteMarks: readonly [string, string];
 }
+
+/** fixGap 的默认值，怎么定的见架构 4.7（用 pnpm eval --changes 量）。 */
+export const DEFAULT_FIX_GAP = 2;
 
 export const DEFAULT_SEGMENT_OPTIONS: Readonly<SegmentOptions> = {
   perPage: DEFAULT_PER_PAGE,
@@ -158,6 +188,7 @@ export const DEFAULT_SEGMENT_OPTIONS: Readonly<SegmentOptions> = {
   englishCandidates: true,
   chineseCandidates: true,
   emojiCandidates: true,
+  fixGap: DEFAULT_FIX_GAP,
   pasteMarks: DEFAULT_PASTE_MARKS,
 };
 
@@ -250,10 +281,11 @@ type Item = Syl | Pending | En | Punct | Emoji | Paste;
 
 /** 一次选择锁定：撤销时用来恢复选之前的样子。 */
 interface LockRecord {
-  id: number;
+  /** 这次锁的几个词；选候选时只有一个，改可能转错的词时可能有好几个 */
+  ids: number[];
   /** 这次选择改动的音节原来的锁定状态 */
   displaced: Map<Syl, { fixed?: string; lockId?: number; edited?: boolean }>;
-  /** 选之前的光标；undefined 表示不知道（重连重建的段），撤销时光标不动 */
+  /** 选之前的光标；undefined 表示不知道（重连重建的段）或没挪过（改可能转错的词），撤销时光标不动 */
   from?: CursorMark;
   /** 选了往后猜的词：多出来的音节，和它们用掉的没打完的键 */
   guessed?: { added: Syl[]; pending: Pending | undefined };
@@ -291,6 +323,14 @@ interface EmojiCandidate {
 
 type ChineseCandidate = Candidate | EmojiCandidate;
 
+/** 一处可能转错的词的改法；同一个词在几处都要这样改时合成一处，一起改。 */
+interface Fix {
+  /** 显示的样子，见 ChangeHint 的 text */
+  text: string;
+  /** 换上来的词，start、end 是项的下标 */
+  words: { text: string; start: number; end: number }[];
+}
+
 /**
  * 现在显示的候选条，不会同时有两种：
  *   pick   选词状态，光标右边那个字的中文候选，默认高亮第一个
@@ -320,6 +360,43 @@ interface Layout {
   word: ([number, number] | undefined)[];
 }
 
+/** 最多提示几处可能转错的词；一页候选占掉的数字键多时，剩几个数字就提示几处。 */
+const MAX_FIXES = 4;
+
+/** 改着可能转错的词时，这几个操作自己管要不要选定；别的先选定再做。 */
+const KEEP_TRYING: ReadonlySet<SegmentOp['op']> = new Set([
+  'toggleChange',
+  'undoLock',
+  'cancel',
+  'space',
+  'pick',
+  'accept',
+]);
+
+/** 两处改法有没有碰到同一个字。 */
+const overlaps = (a: Fix, b: Fix) => a.words.some((x) => b.words.some((y) => x.start < y.end && y.start < x.end));
+
+/** 改上去以后，哪几个字和 text 不一样了：[项的下标, 换成的字]。 */
+const changedChars = (f: Fix, text: readonly string[]) =>
+  new Map(
+    f.words.flatMap((w) => [...w.text].map((ch, k) => [w.start + k, ch] as const)).filter(([i, ch]) => ch !== text[i]),
+  );
+
+/** list 里互不重叠的几处都改上去，是不是正好和只改 f 一样。 */
+function composedOf(list: readonly Fix[], f: Fix, text: readonly string[]): boolean {
+  const want = changedChars(f, text);
+  const parts = list
+    .map((fix) => ({ fix, chars: changedChars(fix, text) }))
+    .filter(({ chars }) => [...chars].every(([i, ch]) => want.get(i) === ch));
+  const covers = (from: number, used: Fix[], left: number): boolean =>
+    left === 0 ||
+    parts.some(
+      ({ fix, chars }, i) =>
+        i >= from && !used.some((u) => overlaps(u, fix)) && covers(i + 1, [...used, fix], left - chars.size),
+    );
+  return covers(0, [], want.size);
+}
+
 const HAN = /\p{Script=Han}/u;
 const ALNUM = /^[A-Za-z0-9]$/;
 /** 英文候选一共最多出几个（翻页看）。 */
@@ -338,6 +415,9 @@ function codeKey(it: Item): string | null {
 function pasteItem(text: string, marks: SegmentOptions['pasteMarks']): Paste {
   return { kind: 'paste', text, shown: shownPaste(text, marks), han: hanziContext(text) };
 }
+
+/** 按词走时跳过的：标点、emoji、空格。 */
+const isGap = (it: Item) => it.kind === 'punct' || it.kind === 'emoji' || (it.kind === 'en' && it.ch === ' ');
 
 /** 这一项是不是英文字母或数字。 */
 function isAlnum(it: Item | undefined): boolean {
@@ -372,6 +452,15 @@ export class Segment {
   /** 刚选完一个候选时的 version：内容没再变、光标没再挪，现在显示的就是下一个词的候选；0 是没有 */
   private pickedAt = 0;
   /**
+   * 改上去、还没选定的改法：on 是 list 里的第几个，按改上去的先后。null 是一处都没改。
+   * 这时只是换了显示（units 里换），什么都没有锁定，候选条和 list 也都不变；做别的操作就是选定（settle）。
+   */
+  private trying: { list: Fix[]; on: number[] } | null = null;
+  /** 上一个键就是改上去或改回来：那一排还是原样，紧接着按别的数字也看得清，不算按得太快 */
+  private toggled = false;
+  /** 可能转错的词提示着没有：按 C-g 收起候选时一起收起，内容再变（只打了一半的键不算）、光标挪了再出 */
+  private fixesOpen = true;
+  /**
    * 正在打的这个英文词的候选：closed 是按 C-g 收起了，打完这个词才再出，这样能打 mp3；
    * idle 是刚选了一个、刚挪了光标，接着打字或删字就再出。
    */
@@ -388,6 +477,7 @@ export class Segment {
   private version = 0;
   private layoutCache: Layout | null = null;
   private candCache: { version: number; cursor: number; picking: boolean; pages: ChineseCandidate[][] } | null = null;
+  private fixCache: { version: number; cursor: number; picking: boolean; list: Fix[] } | null = null;
   private enCache: { version: number; cursor: number; pages: EnglishCandidate[][] } | null = null;
   private page = 0;
   /** 移动过的高亮在当前页第几个；null 是还没移动：选词状态是第一个，输入状态是没有高亮 */
@@ -421,6 +511,7 @@ export class Segment {
     const startLang = first ? (first.kind === 'en' ? 'en' : 'zh') : r.lang;
     const seg = new Segment(deps, { lang: startLang, context: r.context ?? '' }, opts);
     const ids = new Set<number>();
+    const shown = new Map<Item, string>();
     for (const u of r.units) {
       switch (u.kind) {
         case 'hanzi':
@@ -434,7 +525,7 @@ export class Segment {
             syl.lockId = u.lockId;
             if (u.edited) syl.edited = true;
             ids.add(u.lockId);
-          }
+          } else if (u.kind === 'hanzi' && Array.from(u.text).length === 1) shown.set(syl, u.text);
           seg.items.push(syl);
           break;
         }
@@ -462,7 +553,7 @@ export class Segment {
     if (!Number.isInteger(r.cursor) || r.cursor < 0 || r.cursor > seg.items.length)
       throw new RangeError(`光标 ${r.cursor} 超出 0..${seg.items.length}`);
     seg.cursor = r.cursor;
-    for (const id of [...ids].sort((a, b) => a - b)) seg.records.push({ id, displaced: new Map() });
+    for (const id of [...ids].sort((a, b) => a - b)) seg.records.push({ ids: [id], displaced: new Map() });
     seg.nextLockId = Math.max(0, ...ids) + 1;
     seg.lang = r.lang;
     // 副本里也没有逗号、冒号是在哪种状态下打的：在数字中间、那里按规则是中文，就当中文状态下打的
@@ -472,6 +563,8 @@ export class Segment {
     seg.picking = r.picking === true;
     seg.enBar = 'idle'; // 副本里没有候选是不是收起了：先不出，接着打字或删字再出
     seg.changed();
+    // 断线时有改上去、还没选定的改法：显示的和解码出来的不一样，照显示的留下，当作选定了
+    if (seg.items.some((it, i) => shown.has(it) && shown.get(it) !== seg.layout().text[i])) seg.lockShown(shown, []);
     return seg;
   }
 
@@ -494,11 +587,13 @@ export class Segment {
   state(): SegmentState {
     this.checkOpen();
     const units = this.units();
+    const changes = this.changeHints();
     return {
       units,
       cursor: this.cursor,
       lang: this.lang,
       candidates: this.candidateBar(),
+      ...(changes ? { changes } : {}),
       text: this.commitText(units),
       ...(units.length === 0 && this.lang === 'en' ? { leader: this.opts.englishKey } : {}),
       ...(this.picking ? { picking: true as const } : {}),
@@ -508,8 +603,9 @@ export class Segment {
   /**
    * 在光标处输入一个字符：字母、数字、标点、空格。
    * unseen：紧接着上一个打字的键按的，来不及看清边打边出的候选条（需求 5.3），这时数字就是数字。
+   * hidden：这个数字对应的改法客户端没有画出来（Emacs 一行里放不下），当作没有那一处。
    */
-  key(ch: string, unseen = false): SegmentResult {
+  key(ch: string, unseen = false, hidden = false): SegmentResult {
     this.checkOpen();
     if (Array.from(ch).length !== 1) throw new RangeError(`一次只输入一个字符：${JSON.stringify(ch)}`);
     this.converted = null;
@@ -517,8 +613,13 @@ export class Segment {
     if (/^[\p{Cc}]$/u.test(ch)) return this.result(); // Tab、回车等控制字符不起作用（回车是 commit 操作）
     // 看得见候选时数字就是选候选，不管现在是中文还是英文；边打边出的候选没有这么多个时照常输入
     const bar = /^[0-9]$/.test(ch) ? this.bar() : null;
-    const fast = unseen && !!bar && this.highlightOf(bar) < 0; // 有高亮的是在选词，按得再快也是选
+    // 有高亮的是在选词，按得再快也是选；刚改过一处的，候选和改法都没变，也看得清
+    const fast = unseen && !this.toggled && !(bar && this.highlightOf(bar) >= 0);
+    const fix = hidden ? -1 : (this.changeHints() ?? []).findIndex((c) => `${c.digit}` === ch);
+    if (fix >= 0 && !fast) return this.toggleChange(fix + 1);
+    this.toggled = false;
     if (bar && !fast && (bar.kind === 'pick' || bar.pages[this.page]![Number(ch) - 1])) return this.pick(Number(ch));
+    this.settle();
     if (this.lang === 'en') {
       this.insert({ kind: 'en', ch });
       return this.result();
@@ -553,6 +654,7 @@ export class Segment {
     );
     if (total > MAX_PASTE_CHARS) throw new RangeError(`一段里最多粘贴 ${MAX_PASTE_CHARS} 个字`);
     this.converted = null;
+    this.settle();
     this.insert(item);
     return this.result();
   }
@@ -560,11 +662,15 @@ export class Segment {
   op(o: SegmentOp): SegmentResult {
     this.checkOpen();
     if (o.op !== 'toggleLang') this.converted = null;
+    this.toggled = false;
+    if (!KEEP_TRYING.has(o.op)) this.settle();
     switch (o.op) {
       case 'right':
         return this.moveTo(this.cursor + 1);
       case 'left':
         return this.moveTo(this.cursor - 1);
+      case 'wordRight':
+        return this.moveTo(this.wordRightOf(this.cursor));
       case 'wordLeft':
         return this.moveTo(this.wordLeftOf(this.cursor));
       case 'start':
@@ -583,14 +689,20 @@ export class Segment {
         return this.space();
       case 'pick':
         return this.pick(o.index);
-      case 'pickNext':
-        return this.pickNext();
+      case 'accept':
+        return this.accept();
+      case 'toggleChange':
+        return this.toggleChange(o.index);
       case 'deleteLeft':
         // 段里什么都没有（只有引导符）：删掉引导符，段结束
         if (this.items.length === 0) return this.finishEmpty();
-        return this.deleteAt(this.cursor - 1);
+        return this.deleteItems(this.cursor - 1, this.cursor);
       case 'deleteRight':
-        return this.deleteAt(this.cursor);
+        return this.deleteItems(this.cursor, this.cursor + 1);
+      case 'deleteWordRight':
+        return this.deleteItems(this.cursor, this.wordEndAfter(this.cursor));
+      case 'deleteToEnd':
+        return this.deleteItems(this.cursor, this.items.length);
       case 'deleteWord':
         return this.deleteWord();
       case 'undoLock':
@@ -620,6 +732,7 @@ export class Segment {
     this.page = 0;
     this.highlight = null;
     if (this.cursor === this.items.length) this.picking = false; // 段尾没有右边的字可选
+    if (this.items[this.cursor - 1]?.kind !== 'pending') this.fixesOpen = true;
   }
 
   private result(): SegmentResult {
@@ -710,6 +823,7 @@ export class Segment {
     this.picking = p < this.items.length;
     this.enBar = 'idle';
     this.typedOpen = false;
+    this.fixesOpen = true;
     this.lang = this.langAt(p);
   }
 
@@ -741,18 +855,45 @@ export class Segment {
    * 标点、emoji、空格和只有半角符号的一串（“你-我”的 -）跳过，不停在它们前面（那里没有候选可改，设计选择）。
    */
   private wordLeftOf(pos: number): number {
-    const gap = (it: Item) => it.kind === 'punct' || it.kind === 'emoji' || (it.kind === 'en' && it.ch === ' ');
     let p = pos;
     for (;;) {
-      while (p > 0 && gap(this.items[p - 1]!)) p--;
+      while (p > 0 && isGap(this.items[p - 1]!)) p--;
       if (p === 0) return 0;
       const it = this.items[p - 1]!;
       if (it.kind === 'syl') return this.layout().word[p - 1]![0];
       if (it.kind === 'pending' || it.kind === 'paste') return p - 1;
       let start = p;
-      while (start > 0 && this.items[start - 1]!.kind === 'en' && !gap(this.items[start - 1]!)) start--;
+      while (start > 0 && this.items[start - 1]!.kind === 'en' && !isGap(this.items[start - 1]!)) start--;
       if (this.items.slice(start, p).some((x) => x.kind === 'en' && !SYMBOL.test(x.ch))) return start;
       p = start;
+    }
+  }
+
+  /** M-f：往右到下一个词的词首，后面没有词了就到段尾。跳过哪些和 M-b 一样，所以停的都是有候选可改的地方。 */
+  private wordRightOf(pos: number): number {
+    const next = this.skipGaps(pos)[0];
+    return next > pos ? next : this.skipGaps(this.wordEndAfter(pos))[0];
+  }
+
+  /** pos 右边那个词的词尾，中间的标点、空格一起跨过去；光标在词中间时就是这个词的词尾。M-d 删到这里，和 Emacs 一样。 */
+  private wordEndAfter(pos: number): number {
+    return this.skipGaps(pos)[1];
+  }
+
+  /** 从 pos 起往右，第一个不用跳过的词从哪到哪；没有就都是段尾。 */
+  private skipGaps(pos: number): [start: number, end: number] {
+    const n = this.items.length;
+    let p = pos;
+    for (;;) {
+      while (p < n && isGap(this.items[p]!)) p++;
+      const it = this.items[p];
+      if (!it) return [n, n];
+      if (it.kind === 'syl') return [p, this.layout().word[p]![1]];
+      if (it.kind === 'pending' || it.kind === 'paste') return [p, p + 1];
+      let end = p;
+      while (this.items[end]?.kind === 'en' && !isGap(this.items[end]!)) end++;
+      if (this.items.slice(p, end).some((x) => x.kind === 'en' && !SYMBOL.test(x.ch))) return [p, end];
+      p = end;
     }
   }
 
@@ -762,10 +903,11 @@ export class Segment {
     return { type: 'cancelled' };
   }
 
-  private deleteAt(pos: number): SegmentResult {
-    if (pos < 0 || pos >= this.items.length) return this.result();
-    this.items.splice(pos, 1);
-    if (pos < this.cursor) this.cursor--;
+  /** 删 [start, end) 这几项：光标左边的一项，或者从光标往右的几项。 */
+  private deleteItems(start: number, end: number): SegmentResult {
+    if (start < 0 || start >= Math.min(end, this.items.length)) return this.result();
+    this.items.splice(start, end - start);
+    if (start < this.cursor) this.cursor--;
     if (this.enBar === 'idle' || !isAlnum(this.items[this.cursor - 1])) this.enBar = 'open';
     this.picking = false; // 删字是在改，不是在选词
     this.changed();
@@ -780,6 +922,7 @@ export class Segment {
   private space(): SegmentResult {
     const h = this.candidateBar()?.highlight ?? -1;
     if (h >= 0) return this.pick(h + 1);
+    this.settle();
     const last = this.items[this.cursor - 1];
     if (this.cursor === this.items.length && last?.kind === 'en' && last.ch === ' ') return this.commit(true);
     this.lang = 'en';
@@ -951,6 +1094,7 @@ export class Segment {
 
   private units(): Unit[] {
     const L = this.layout();
+    const tried = this.triedText();
     const firstOfLock = new Set<number>();
     const out: Unit[] = [];
     this.items.forEach((it, i) => {
@@ -962,7 +1106,7 @@ export class Segment {
         });
         return;
       }
-      const u: Unit = { kind: L.raw[i] ? 'raw' : 'hanzi', text: L.text[i]!, keys: it.pair };
+      const u: Unit = { kind: L.raw[i] ? 'raw' : 'hanzi', text: tried.text.get(i) ?? L.text[i]!, keys: it.pair };
       if (it.fixed !== undefined && it.lockId !== undefined) {
         u.lockId = it.lockId;
         if (!firstOfLock.has(it.lockId)) {
@@ -971,7 +1115,7 @@ export class Segment {
         }
         if (it.edited) u.edited = true;
       }
-      if (L.wordStart[i] && this.items[i - 1]?.kind === 'syl') u.sep = true;
+      if ((tried.start.get(i) ?? L.wordStart[i]) && this.items[i - 1]?.kind === 'syl') u.sep = true;
       out.push(u);
     });
     return out;
@@ -1138,16 +1282,17 @@ export class Segment {
   /**
    * 现在按 C-g 算不算“连按两次取消整段”里的一下：true 是不算（需求 5.4）。
    * 中文候选几乎一直在，收起它的那一下平常要算，不然快速按两次就取消不了整段了；
-   * 刚选完词的不算（2026-12-25 Lenic 定）：这时多半是选错了，快按两下是要退回去，不是要丢掉整段。
+   * 刚选完词的不算（2026-12-25 Lenic 定）：这时多半是选错了，快按两下是要退回去，不是要丢掉整段；
+   * 有改上去、还没选定的改法时也不算，道理一样：这一下是改回来。
    */
   private dismissOnly(bar: Bar): boolean {
-    if (bar.kind === 'en') return true;
+    if (bar.kind === 'en' || this.trying) return true;
     return bar.kind === 'typed' ? this.highlight !== null : this.pickedAt === this.version;
   }
 
   /**
-   * C-f / C-b：在候选之间移动高亮，走到页边就翻到下一页 / 上一页的头 / 尾（设计选择）。
-   * 边打边出的候选从没有高亮开始，在第一个上再按 C-b 回到没有高亮。
+   * C-n / C-p：在候选之间移动高亮，走到页边就翻到下一页 / 上一页的头 / 尾（设计选择）。
+   * 边打边出的候选从没有高亮开始，在第一个上再按 C-p 回到没有高亮。
    */
   private moveHighlight(d: 1 | -1): SegmentResult {
     const bar = this.bar();
@@ -1213,6 +1358,7 @@ export class Segment {
   private pick(index: number): SegmentResult {
     const cand = this.bar()?.pages[this.page]?.[index - 1];
     if (!cand) return this.result(); // 候选条没显示或没有这一个：不起作用
+    this.settle(); // 改着的时候候选条没变过，cand 照样对得上
     if (cand.kind === 'en') return this.pickEnglish(cand);
     if (cand.kind === 'emoji') return this.pickEmoji(cand);
     const L = this.layout();
@@ -1222,7 +1368,7 @@ export class Segment {
     const e = run.start + cand.end;
     const chars = Array.from(cand.text);
     const id = this.nextLockId++;
-    const rec: LockRecord = { id, displaced: new Map(), from: this.cursorMark() };
+    const rec: LockRecord = { ids: [id], displaced: new Map(), from: this.cursorMark() };
     if (cand.rest) {
       const added = cand.rest.map((pair, i): Syl => ({
         kind: 'syl',
@@ -1279,27 +1425,165 @@ export class Segment {
     return this.result();
   }
 
-  /**
-   * Tab：选高亮的下一个，没有高亮时选第一个（需求 5.3），效果和按它的数字一样。
-   * 高亮的是这一页最后一个时选下一页的第一个，和 C-f 走到页边一样；后面没有了就不起作用。
-   */
-  private pickNext(): SegmentResult {
+  /** Tab：接受建议（需求 5.3）。出着英文补全时选高亮的，没有高亮选第一个；否则改第一处可能转错的词，没有就不起作用。 */
+  private accept(): SegmentResult {
     const bar = this.bar();
-    if (!bar) return this.result();
-    const next = this.highlightOf(bar) + 1;
-    if (next < bar.pages[this.page]!.length) return this.pick(next + 1);
-    if (this.page + 1 >= bar.pages.length) return this.result();
-    this.page++;
-    return this.pick(1);
+    return bar?.kind === 'en' ? this.pick(Math.max(this.highlightOf(bar), 0) + 1) : this.toggleChange(1);
+  }
+
+  // ---------- 可能转错的词（需求第 6 节，架构 4.7） ----------
+
+  /** 画在普通候选下面的那几处，按数字的先后。 */
+  private changeHints(): ChangeHint[] | undefined {
+    if (this.trying) {
+      const { list, on } = this.trying;
+      return list.map((f, i) => ({ ...this.hint(f, i), ...(on.includes(i) ? { applied: true as const } : {}) }));
+    }
+    const list = this.fixes();
+    return list.length ? list.map((f, i) => this.hint(f, i)) : undefined;
+  }
+
+  private hint(f: Fix, i: number): ChangeHint {
+    return { digit: this.opts.perPage + 1 + i, text: f.text };
+  }
+
+  /**
+   * 句子里可能转错的词，最可疑的在前：把分数接近的备选整句拆成一处一处的改法，一样的合成一处，
+   * 前面几处一起改就能得到的不单列。
+   * 段里有几个中文串时放在一起比；锁定的字已经定了，不会在里面。
+   * 选词状态下正在选的那个词不算：它的候选已经列在眼前了。
+   * 刚打的是英文、数字、空格时先不提示：接着按的数字多半就是数字（iPhone 6、16），按 Tab 是要补全。
+   */
+  private fixes(): Fix[] {
+    const max = Math.min(MAX_FIXES, 9 - this.opts.perPage);
+    if (!this.fixesOpen || this.opts.fixGap <= 0 || max <= 0) return [];
+    if (!this.picking && this.items[this.cursor - 1]?.kind === 'en') return [];
+    const c = this.fixCache;
+    if (c && c.version === this.version && c.cursor === this.cursor && c.picking === this.picking) return c.list;
+    const L = this.layout();
+    const picked = this.picking ? L.word[this.cursor] : undefined;
+    const found = L.runs
+      .flatMap((r) =>
+        alternativesOf(r.decoder, this.opts.fixGap).flatMap(({ changes, gap }) =>
+          changes.map((ch) => ({
+            gap,
+            label: `${ch.from}→${ch.text}`,
+            start: r.start + ch.start,
+            end: r.start + ch.end,
+            words: ch.words.map((w) => ({ text: w.text, start: r.start + w.start, end: r.start + w.end })),
+          })),
+        ),
+      )
+      .filter((ch) => !picked || ch.end <= picked[0] || ch.start >= picked[1])
+      .sort((a, b) => a.gap - b.gap);
+    const byLabel = new Map<string, typeof found>();
+    for (const ch of found) {
+      const same = byLabel.get(ch.label) ?? [];
+      if (same.every((o) => ch.end <= o.start || ch.start >= o.end)) byLabel.set(ch.label, [...same, ch]);
+    }
+    const list: Fix[] = [];
+    for (const [label, places] of byLabel) {
+      if (list.length === max) break;
+      const fix = {
+        text: places.length > 1 ? `${label} ×${places.length}` : label,
+        words: places.flatMap((ch) => ch.words),
+      };
+      if (!composedOf(list, fix, L.text)) list.push(fix);
+    }
+    this.fixCache = { version: this.version, cursor: this.cursor, picking: this.picking, list };
+    return list;
+  }
+
+  /**
+   * 第 index 处（从 1 开始）改上去，已经改了的改回来；几处可以都改，碰到同一个字的只留最后改的那个。
+   * 光标、中英文、候选条都不动，列出来的那几处也不变。
+   */
+  private toggleChange(index: number): SegmentResult {
+    const list = this.trying?.list ?? this.fixes();
+    const fix = list[index - 1];
+    if (!fix) return this.result();
+    const was = this.trying?.on ?? [];
+    const on = was.includes(index - 1)
+      ? was.filter((i) => i !== index - 1)
+      : [...was.filter((i) => !overlaps(list[i]!, fix)), index - 1];
+    this.trying = on.length ? { list, on } : null;
+    this.toggled = true;
+    return this.result();
+  }
+
+  /** 改上去的几处换掉了哪些字、那里的词从哪开始。 */
+  private triedText(): { text: Map<number, string>; start: Map<number, boolean> } {
+    const text = new Map<number, string>();
+    const start = new Map<number, boolean>();
+    for (const w of this.triedWords()) {
+      Array.from(w.text).forEach((ch, k) => {
+        text.set(w.start + k, ch);
+        start.set(w.start + k, k === 0);
+      });
+      start.set(w.end, true);
+    }
+    return { text, start };
+  }
+
+  /** 改上去的几处换上来的词。 */
+  private triedWords(): Fix['words'] {
+    return this.trying?.on.flatMap((i) => this.trying!.list[i]!.words) ?? [];
+  }
+
+  /** 选定改上去的几处：换过的词锁定。一处都没改时什么都不做。 */
+  private settle(): void {
+    if (!this.trying) return;
+    const words = this.triedWords();
+    const { text } = this.layout();
+    const tried = this.triedText().text;
+    const shown = new Map(this.items.flatMap((it, i) => (it.kind === 'syl' ? [[it, tried.get(i) ?? text[i]!]] : [])));
+    this.trying = null;
+    this.lockShown(shown, words);
+  }
+
+  /**
+   * 锁定 words 这几个词，记成一次选择。锁定以后解码器可能把别处也跟着改，
+   * 变了的也按 shown 锁住：看到的是哪一句，留下的就是哪一句。
+   */
+  private lockShown(shown: ReadonlyMap<Item, string>, words: Fix['words']): void {
+    const rec: LockRecord = { ids: [], displaced: new Map() };
+    this.records.push(rec);
+    for (let todo = words; ;) {
+      const before = this.layout().text;
+      for (const { start, end } of todo) {
+        const id = this.nextLockId++;
+        rec.ids.push(id);
+        for (let i = start; i < end; i++) {
+          const s = this.items[i] as Syl;
+          const ch = shown.get(s) ?? before[i]!;
+          if (!rec.displaced.has(s)) rec.displaced.set(s, { fixed: s.fixed, lockId: s.lockId, edited: s.edited });
+          s.edited = wasEdited(s, before[i]!, ch);
+          s.fixed = ch;
+          s.lockId = id;
+        }
+      }
+      if (todo.length) this.changed();
+      const L = this.layout();
+      const off = this.items.flatMap((it, i) => (shown.has(it) && shown.get(it) !== L.text[i] ? [L.word[i]!] : []));
+      if (!off.length) return;
+      todo = [...new Map(off.map(([start, end]) => [start, { text: '', start, end }])).values()];
+    }
   }
 
   // ---------- 撤销锁定（需求 5.4） ----------
 
   /**
    * C-g：候选条显示着时先收起它，变成输入状态；边打边出的有高亮时先取消高亮（算不算连按看 state 的 dismiss）。
-   * 没有候选条时撤销最近一次还在的锁定，那个词和光标恢复到选之前的样子。没有锁定时不起作用。
+   * 没有候选条时，撤销最近一次还在的锁定，那个词和光标恢复到选之前的样子。
+   * 没有锁定时只收起可能转错的词。
+   * 有改上去、还没选定的改法时，先改回最后改的那一处。
    */
   private undoLock(): SegmentResult {
+    if (this.trying) {
+      const on = this.trying.on.slice(0, -1);
+      this.trying = on.length ? { ...this.trying, on } : null;
+      return this.result();
+    }
     const bar = this.bar();
     if (bar) {
       if (bar.kind === 'pick') this.picking = false;
@@ -1308,21 +1592,23 @@ export class Segment {
         return this.result();
       } else if (bar.kind === 'en') this.enBar = 'closed';
       else this.typedOpen = false;
+      if (bar.kind !== 'en') this.fixesOpen = false;
       this.page = 0;
       this.highlight = null;
       return this.result();
     }
+    if (!this.records.length) this.fixesOpen = false;
     while (this.records.length) {
       const rec = this.records.pop()!;
       if ('after' in rec) {
         if (this.undoReplace(rec)) break;
         continue;
       }
-      const alive = this.items.some((it) => it.kind === 'syl' && it.lockId === rec.id);
+      const alive = this.items.some((it) => it.kind === 'syl' && rec.ids.includes(it.lockId!));
       if (!alive) continue;
       if (rec.guessed) this.undoGuess(rec.guessed, rec);
       for (const it of this.items) {
-        if (it.kind !== 'syl' || it.lockId !== rec.id) continue;
+        if (it.kind !== 'syl' || !rec.ids.includes(it.lockId!)) continue;
         const prev = rec.displaced.get(it);
         delete it.fixed;
         delete it.lockId;
@@ -1349,7 +1635,7 @@ export class Segment {
   }
 
   /** 拿掉往后猜的词多出来的音节，还给它用掉的那个键；后来改过或删掉的不管。 */
-  private undoGuess({ added, pending }: NonNullable<LockRecord['guessed']>, { id, from }: LockRecord): void {
+  private undoGuess({ added, pending }: NonNullable<LockRecord['guessed']>, { ids: [id], from }: LockRecord): void {
     const at = this.items.indexOf(added[0]!);
     const intact = at >= 0 && added.every((s, i) => this.items[at + i] === s && s.lockId === id);
     if (intact && pending && (this.items[at + added.length] ?? null) === from?.right) {

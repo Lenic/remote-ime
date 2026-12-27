@@ -260,29 +260,51 @@ describe('命令行模拟客户端', () => {
     }
   });
 
-  test('Tab 选高亮的下一个：没有高亮选第一个，左移后选第二个', async () => {
+  test('6 到 9、Tab：改上去、改回来，接着打字就锁定；紧接着打字按的是数字', async () => {
     const c = await connected();
     try {
-      await press(c, ...keys('ni'), 'TAB');
-      assert.equal(view(c), '[你][好]|');
-      await press(c, ...keys('xi'), '<left>');
-      const second = c.candidates!.items[1]!.text;
+      await press(c, ...keys('nihkxi'));
+      await pause(c);
+      await press(c, '7');
+      assert.equal(view(c), '你好·系|');
+      await press(c, '6');
+      assert.equal(view(c), '你好·西|', '接着按不用等');
       await press(c, 'TAB');
-      assert.ok(view(c)!.endsWith(`[${second}]|`), view(c)!);
+      assert.equal(view(c), '你好·喜|');
+      await press(c, 'TAB', ...keys('n6'), 'RET');
+      assert.equal(c.doc, '你好西n6');
     } finally {
       c.stop();
     }
   });
 
-  test('段里的键按服务端下发的键位表发：C-a、C-f、M-n、C-d、退格、别的快捷键不起作用', async () => {
+  test('Tab 在打英文时选第一个补全；没有改法时不起作用', async () => {
+    const c = await connected();
+    try {
+      await press(c, ...keys('woxihr'));
+      const before = c.seg!.state;
+      assert.equal(before.changes, undefined);
+      await press(c, 'TAB');
+      assert.deepEqual(c.seg!.state, before);
+      await press(c, ' ', ...keys('git'), 'TAB');
+      assert.equal(view(c), '我·喜欢 GitHub|');
+    } finally {
+      c.stop();
+    }
+  });
+
+  test('段里的键按服务端下发的键位表发：C-a、C-n、C-f、C-d、退格、别的快捷键不起作用', async () => {
     const c = await connected();
     try {
       await press(c, ...keys('nihkwo'));
       assert.equal(view(c), '你好·我|');
       await press(c, 'C-a');
       assert.equal(view(c), '|你好·我');
-      await press(c, 'C-f');
+      await press(c, 'C-n');
       assert.equal(c.seg!.state.candidates!.highlight, 1);
+      await press(c, 'C-f');
+      assert.equal(view(c), '你|好·我');
+      await press(c, 'C-b');
       await press(c, 'C-t', 'C-d');
       assert.equal(view(c), '|好·我');
       await press(c, 'C-e', 'DEL');
@@ -599,7 +621,7 @@ describe('命令行模拟客户端', () => {
       await pause(c);
       await press(c, '2');
       assert.equal(view(c), 'git GitLab|');
-      await press(c, ' ', ...keys('git'), 'C-f', 'C-g', 'C-g', '4');
+      await press(c, ' ', ...keys('git'), 'C-n', 'C-g', 'C-g', '4');
       assert.equal(view(c), 'git GitLab git4|');
       await press(c, 'C-g', 'C-g');
       assert.equal(c.seg, null, '候选收起以后照旧连按两次取消');
