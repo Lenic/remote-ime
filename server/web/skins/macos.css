@@ -10,6 +10,7 @@
   --text: #242424;
   --number: #6a6a6a;
   --divider: #d9d9d9;
+  --rule: #c4c4c4;
   --shadow: rgb(0 0 0 / 20%);
   --blue: #1e6bfc;
 }
@@ -21,6 +22,7 @@
     --text: #e0e0e0;
     --number: #a6a6a6;
     --divider: #484848;
+    --rule: #5c5c5c;
     --shadow: rgb(0 0 0 / 45%);
   }
 }
@@ -57,8 +59,8 @@
 .t { display: inline-grid; }
 .t::after { content: attr(data-t); height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 
-.split { height: 18px; background: var(--divider); opacity: 1; }
-.vertical .split { height: 1px; margin: 0 8px; }
+/* 两头缩进来，和字对齐；圆角在外框上，线不会伸进圆角里 */
+.rule { margin: 3px 8px; }
 
 .page {
   margin-left: 4px;

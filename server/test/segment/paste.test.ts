@@ -63,7 +63,7 @@ describe('粘贴', () => {
     assert.equal(st.lang, 'en');
   });
 
-  test('M-b 一次跳过整块，M-f、← 也一样；退格、C-d 一次删掉整块', () => {
+  test('M-b 一次跳过整块，C-f、← 也一样；退格、C-d 一次删掉整块', () => {
     const s = seg('ni');
     s.paste('one two。three');
     type(s, 'hk');

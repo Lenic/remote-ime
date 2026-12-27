@@ -57,10 +57,13 @@ test('候选一行：页码，高亮的加 *', () => {
   assert.equal(candLine(state.candidates), '候选 1/3: 1.天 *2.田');
   assert.equal(candLine(null), '');
   assert.equal(
-    candLine(state.candidates, [{ text: '甲→乙', applied: true }, { text: '丙→丁' }]),
-    '候选 1/3: 1.天 *2.田 │ *改1 甲→乙  改2 丙→丁',
+    candLine(state.candidates, [
+      { digit: 6, text: '甲→乙', applied: true },
+      { digit: 7, text: '丙→丁' },
+    ]),
+    '候选 1/3: 1.天 *2.田 │ *6.甲→乙 7.丙→丁',
   );
-  assert.equal(candLine(null, [{ text: '甲→乙' }]), '改1 甲→乙');
+  assert.equal(candLine(null, [{ digit: 6, text: '甲→乙' }]), '6.甲→乙');
   assert.equal(stateLine(state), '[张三]·[丰]·|天q   候选 1/3: 1.天 *2.田');
   assert.equal(stateLine({ ...state, candidates: null }), '[张三]·[丰]·|天q');
 });

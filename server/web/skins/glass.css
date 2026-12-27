@@ -13,6 +13,7 @@
   --text: light-dark(#1a1a1a, #fff);
   --number: light-dark(#3c3c3c, #eaeaea);
   --veil: light-dark(rgb(255 255 255 / 25%), rgb(0 0 0 / 40%));
+  --rule: light-dark(rgb(0 0 0 / 28%), rgb(255 255 255 / 34%));
   --divider: light-dark(rgb(0 0 0 / 18%), rgb(255 255 255 / 25%));
 }
 

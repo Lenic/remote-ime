@@ -26,13 +26,14 @@ import { MAX_CONTEXT_CHARS } from './protocol.ts';
  * 键位表：段内操作 → 按键，Emacs 的 kbd 写法（`M-f`、`C-g`、`<left>`、`M-S-d`）。
  * 一个操作可以有几个键；M- 在 macOS 普通应用里按配置 macosMeta 对应 ⌘ 或 ⌥。
  * toggleLang 是段里切换中英；macosToggleKey、emacsToggleKey 是没有段时的切换键，在段里也管用。
- * 数字键选候选、连按两次取消（cancel）是固定的，不在表里配：数字键原样用 seg.key 发，
+ * 数字键选候选和改法、连按两次取消（cancel）是固定的，不在表里配：数字键原样用 seg.key 发，
  * 服务端在出候选条时当选择；连按两次 undoLock 的键在 doubleCancelMs 内就发 cancel。
  */
 export type Keymap = Partial<
   Record<
     | 'right'
     | 'left'
+    | 'wordRight'
     | 'wordLeft'
     | 'start'
     | 'end'
@@ -41,9 +42,11 @@ export type Keymap = Partial<
     | 'pageNext'
     | 'pagePrev'
     | 'space'
-    | 'pickNext'
+    | 'accept'
     | 'deleteLeft'
     | 'deleteRight'
+    | 'deleteWordRight'
+    | 'deleteToEnd'
     | 'deleteWord'
     | 'undoLock'
     | 'commit'
@@ -53,21 +56,24 @@ export type Keymap = Partial<
   >
 >;
 
-/** 默认键位表，按需求 5.2；不带修饰键的 ← → ↑ ↓ PageUp PageDown 是备用键（架构第 2 节）。 */
+/** 默认键位表，按需求 5.2：C- 按字、M- 按词，C-n C-p 管候选，和 Emacs 的习惯一样（2026-12-27 Lenic 定）；不带修饰键的 ← → ↑ ↓ PageUp PageDown 是备用键（架构第 2 节）。 */
 export const DEFAULT_KEYMAP: Readonly<Required<Keymap>> = {
-  right: ['M-f', '<right>'],
-  left: ['<left>'],
+  right: ['C-f', '<right>'],
+  left: ['C-b', '<left>'],
+  wordRight: ['M-f'],
   wordLeft: ['M-b'],
   start: ['C-a'],
   end: ['C-e'],
-  candNext: ['C-f', '<down>'],
-  candPrev: ['C-b', '<up>'],
+  candNext: ['C-n', '<down>'],
+  candPrev: ['C-p', '<up>'],
   pageNext: ['M-n', '<next>'],
   pagePrev: ['M-p', '<prior>'],
   space: ['SPC'],
-  pickNext: ['TAB'],
+  accept: ['TAB'],
   deleteLeft: ['DEL'],
   deleteRight: ['C-d'],
+  deleteWordRight: ['M-d'],
+  deleteToEnd: ['C-k'],
   deleteWord: ['M-S-d'],
   undoLock: ['C-g', '<escape>'],
   commit: ['RET'],
@@ -122,7 +128,7 @@ export interface Config {
   contextChars: number;
   /** macOS 其他应用里 M- 对应的键 */
   macosMeta: 'command' | 'option';
-  /** 每页候选数，5 到 9 */
+  /** 每页候选数，5 到 9；剩下的数字键留给可能转错的词的改法 */
   perPage: number;
   /** 段内词间分隔符 */
   separator: string;
@@ -378,7 +384,7 @@ function checkKeymap(base: Keymap, patch: Keymap): void {
 const EMACS_NEEDS = new Set(['C-x', 'C-c', 'C-h', 'C-g', 'M-x', 'C-i', 'C-m', 'C-[', 'M-[', 'M-S-o']);
 
 /**
- * 存着的键位表里，有个键现在成了另一个操作的默认键（后来的版本加了操作，比如 pickNext 的 TAB）：
+ * 存着的键位表里，有个键现在成了另一个操作的默认键（后来的版本加了操作、换了默认键，比如 C-f 从移高亮换成移光标）：
  * 归你原来给的操作，新操作先不占这个键。不让的话两边撞键，整张表都会被当成不合法丢掉。
  * toggle 是换过的 Emacs 切换键，也一样让给它。
  */
@@ -390,6 +396,12 @@ function yieldNewDefaults(km: Keymap, toggle?: string): Keymap {
     if (!(op in km) && left.length < keys.length) out[op] = left;
   }
   return out;
+}
+
+/** 换了名字的操作：Tab 原来是选高亮的下一个候选（pickNext），2026-12-27 起是接受建议。自己给它定的键接着用。 */
+function renameOps(km: Keymap): Keymap {
+  const { pickNext, ...rest } = km as Keymap & { pickNext?: string[] };
+  return pickNext === undefined ? km : { accept: pickNext, ...rest };
 }
 
 /** 检查 Emacs 的切换键：写法、是不是 Emacs 离不开的、段里有没有别的用处；有问题抛 RangeError。 */
@@ -504,6 +516,7 @@ export class ConfigStore {
       for (const [k, stored] of Object.entries(p)) {
         if (RETIRED.has(k)) continue;
         let v: unknown = k === 'panelApps' && isPanelAppsChange(stored) ? applyPanelApps(stored) : stored;
+        if (k === 'keymap' && typeof v === 'object' && v !== null) v = renameOps(v);
         try {
           checkConfig({ [k]: v });
           if (k === 'keymap') checkKeymap({}, (v = yieldNewDefaults(v as Keymap, toggle)) as Keymap);

@@ -153,7 +153,7 @@ extension Display {
         ]
         if !config.barSkin.isEmpty { o["skin"] = config.barSkin }
         if let changes = state.changes {
-            o["changes"] = changes.map { ["text": $0.text, "applied": $0.applied == true] as [String: Any] }
+            o["changes"] = changes.map { ["digit": $0.digit, "text": $0.text, "applied": $0.applied == true] as [String: Any] }
         }
         if let bar = state.candidates, !bar.items.isEmpty {
             o["candidates"] = [

@@ -141,7 +141,9 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 (defconst ime--fast-digit 0.3
   "离上一个键不到这么久（秒）的数字算接着打字，不选候选：人来不及看清刚变的候选（需求 5.3）。三个客户端一样。")
 
-(defvar ime--last-key nil "段里上一个键的时间；翻看候选的键（C-f、M-n 这类）不算，记成 nil。")
+(defvar ime--last-key nil "段里上一个键的时间；翻看候选的键（C-n、M-n 这类）不算，记成 nil。")
+
+(defvar ime--changes-shown nil "可能转错的词现在画出来了前几处；没有提示时是 nil。")
 
 (defvar ime--last-undo-lock nil "上一次 C-g（undoLock）的时间，判断连按两次取消整段。")
 
@@ -187,10 +189,11 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
   '((doubleCancelMs . 500) (contextChars . 50) (separator . "ˌ") (pasteMarks "[" "]")
     (heartbeatMs . 5000) (heartbeatMisses . 2) (keyTimeoutMs . 1000)
     (englishKey . "`") (emacsToggleKey . "M-j") (barOrientation . "horizontal") (undoWindowMs . 2000)
-    (keymap . ((right "M-f" "<right>") (left "<left>") (wordLeft "M-b") (start "C-a") (end "C-e")
-               (candNext "C-f" "<down>") (candPrev "C-b" "<up>")
+    (keymap . ((right "C-f" "<right>") (left "C-b" "<left>") (wordRight "M-f") (wordLeft "M-b") (start "C-a") (end "C-e")
+               (candNext "C-n" "<down>") (candPrev "C-p" "<up>")
                (pageNext "M-n" "<next>") (pagePrev "M-p" "<prior>")
-               (space "SPC") (pickNext "TAB") (deleteLeft "DEL") (deleteRight "C-d") (deleteWord "M-S-d")
+               (space "SPC") (accept "TAB") (deleteLeft "DEL") (deleteRight "C-d") (deleteWordRight "M-d")
+               (deleteToEnd "C-k") (deleteWord "M-S-d")
                (undoLock "C-g" "<escape>") (commit "RET") (toggleLang "M-j")
                (paste "C-v" "C-y" "M-v"))))
   "还没收到服务端配置时用的默认值，和 server/src/net/config.ts 一致。")
@@ -493,10 +496,13 @@ TIME 是按 C-g / Esc 的时刻。
   (when ime--seg
     (let ((id (plist-get ime--seg :id)))
       (pcase input
+        ;; 改法一处也没画出来时，Tab 不起作用，免得改了看不见的
+        ((and `(op "accept") (guard (equal ime--changes-shown 0))) nil)
         (`(op ,name) (ime--seg-op id name))
         (`(key ,ch . ,unseen)
          (setq ime--last-undo-lock nil)
-         (ime--request `((type . "seg.key") (segId . ,id) (key . ,ch) ,@(when unseen '((unseen . t))))))
+         (ime--request `((type . "seg.key") (segId . ,id) (key . ,ch) ,@(when unseen '((unseen . t)))
+                         ,@(when (ime--hidden-change-p ch) '((hidden . t))))))
         (`(paste ,text) (ime--handle-paste id text))
         (`(undo ,at) (ime--handle-undo id at))))))
 
@@ -775,8 +781,9 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
 
 ;;;; minibuffer 里的候选（需求第 8 节“Emacs 里的中英文状态”最后一条，架构 1.1）
 ;;
-;; 格式：1.候选 2.候选 …  页码  │ 时间→事件  及是→几十。高亮的候选反色；竖线后面是可能转错的词
+;; 格式：1.候选 2.候选 …  页码  │ 6.时间→事件 7.及是→几十。高亮的候选反色；竖线后面是可能转错的词
 ;; （需求第 6 节），改上去了的画下划线。有没有这些都由服务端决定（state 里的 candidates、changes）。
+;; 改法不多占一行：多出一行会把整个窗口往上顶，每停一下都跳。放不下的不画，那几个数字就还是数字。
 
 (defface ime-candidate-highlight-face
   '((t (:inverse-video t)))
@@ -792,9 +799,8 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
 (defvar ime--candidates-frame nil "候选最近一次显示在哪个 Frame 的 echo area 里。")
 
 (defun ime--candidate-parts (state)
-  "候选条的各部分，每个是 (和前面空几格 . 文字)：候选、页码、竖线、可能转错的词；什么都没有时为 nil。"
+  "候选条的各部分，每个是 (和前面空几格 . 文字)：候选、页码；没有候选时为 nil。"
   (let* ((bar (alist-get 'candidates state))
-         (changes (append (alist-get 'changes state) nil))
          (hl (or (alist-get 'highlight bar) 0)))
     (append
      (cl-loop for item in (append (alist-get 'items bar) nil)
@@ -803,22 +809,48 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
                         (cons 1 (if (= i hl) (propertize s 'face 'ime-candidate-highlight-face) s))))
      (when bar
        (list (cons 2 (propertize (format "%d/%d" (1+ (or (alist-get 'page bar) 0)) (or (alist-get 'pages bar) 1))
-                                 'face 'shadow))))
-     (when (and bar changes)
-       (list (cons 2 (propertize "│" 'face 'shadow))))
-     (cl-loop for c in changes
-              for gap = 1 then 2
-              collect (let ((s (alist-get 'text c)))
-                        (cons gap (if (alist-get 'applied c) (propertize s 'face 'ime-candidate-applied-face) s)))))))
+                                 'face 'shadow)))))))
+
+(defun ime--parts-with-changes (state &optional lines)
+  "候选条的各部分，后面接上竖线和可能转错的词，格式同 `ime--candidate-parts'；什么都没有时为 nil。
+LINES 是算这些部分要占几行的函数：加上某一处会多占一行时，从它起都不画。不给就全画。"
+  (let* ((parts (ime--candidate-parts state))
+         (changes (append (alist-get 'changes state) nil))
+         (max-lines (and lines (if parts (funcall lines parts) 1))))
+    (setq ime--changes-shown (and changes 0))
+    (cl-loop for c in changes
+             for text = (alist-get 'text c)
+             for more = (append parts
+                                (when (and parts (= ime--changes-shown 0))
+                                  (list (cons 2 (propertize "│" 'face 'shadow))))
+                                (list (cons 1 (concat (format "%d." (alist-get 'digit c))
+                                                      (if (alist-get 'applied c)
+                                                          (propertize text 'face 'ime-candidate-applied-face)
+                                                        text)))))
+             while (or (null lines) (<= (funcall lines more) max-lines))
+             do (setq parts more ime--changes-shown (1+ ime--changes-shown)))
+    parts))
+
+(defun ime--hidden-change-p (ch)
+  "数字 CH 对应的那一处可能转错的词没有画出来。"
+  (and ime--changes-shown
+       (cl-loop for c in (nthcdr ime--changes-shown (append (alist-get 'changes (plist-get ime--seg :state)) nil))
+                thereis (equal ch (number-to-string (alist-get 'digit c))))))
+
+(defun ime--join-parts (parts)
+  "把候选条的各部分 PARTS 接成一行。"
+  (apply #'concat (cdar parts)
+         (mapcar (lambda (p) (concat (make-string (car p) ?\s) (cdr p))) (cdr parts))))
 
 (defun ime--candidates-string (state)
   "候选条在 echo area 里的样子；候选条不显示时为 nil。"
-  (let ((parts (ime--candidate-parts state)))
-    (cond
-     ((null parts) nil)
-     ((equal (ime--conf 'barOrientation) "vertical") (string-replace "│" "──" (mapconcat #'cdr parts "\n")))
-     (t (apply #'concat (cdar parts)
-               (mapcar (lambda (p) (concat (make-string (car p) ?\s) (cdr p))) (cdr parts)))))))
+  (if (equal (ime--conf 'barOrientation) "vertical")
+      (when-let* ((parts (ime--parts-with-changes state)))
+        (string-replace "│" "──" (mapconcat #'cdr parts "\n")))
+    (let ((width (1- (window-width (minibuffer-window)))))
+      (when-let* ((parts (ime--parts-with-changes
+                          state (lambda (ps) (ceiling (string-width (ime--join-parts ps)) width)))))
+        (ime--join-parts parts)))))
 
 (defun ime--fit-line (parts column width)
   "把候选条的各部分 PARTS 接在已经占了 COLUMN 列的一行后面，放不下 WIDTH 列就在两个候选之间换行。
@@ -851,8 +883,8 @@ ivy 把高度限死在它的列表那么高，不放宽的话 Emacs 会把最上
                   for s = (overlay-get o 'before-string)
                   when (stringp s) collect (string-width s))))
 
-(defun ime--draw-in-minibuffer (parts)
-  "段在 minibuffer 里：把段画在光标处，候选 PARTS（nil 是不显示）画在输入那一行的末尾（2026-12-23 Lenic 定）。
+(defun ime--draw-in-minibuffer (state)
+  "段在 minibuffer 里：把段画在光标处，STATE 里的候选（nil 是不显示）画在输入那一行的末尾（2026-12-23 Lenic 定）。
 下面的列表不动。都用 after-string：vertico、icomplete 的列表也是同一个地方的 after-string，
 优先级高的才排在前面。返回画出来的候选。"
   (when (overlayp ime--bar-overlay) (delete-overlay ime--bar-overlay))
@@ -863,10 +895,10 @@ ivy 把高度限死在它的列表那么高，不放宽的话 Emacs 会把最上
          (inhibit-field-text-motion t)
          (eol (save-excursion (goto-char marker) (line-end-position)))
          (bol (save-excursion (goto-char marker) (line-beginning-position)))
-         (bar (and parts
-                   (ime--fit-line parts
-                                  (+ (ime--line-width bol eol) (string-width seg))
-                                  (1- (window-width win))))))
+         (column (+ (ime--line-width bol eol) (string-width seg)))
+         (fit (lambda (ps) (ime--fit-line ps column (1- (window-width win)))))
+         (parts (and state (ime--parts-with-changes state (lambda (ps) (1+ (cl-count ?\n (funcall fit ps)))))))
+         (bar (and parts (funcall fit parts))))
     (cond
      ((= eol marker)
       ;; 后面没有字：接在同一个 overlay 里，前后次序才是定的。光标在段尾时要有个字给它停，不然会跑到候选后面
@@ -914,11 +946,11 @@ ivy 把高度限死在它的列表那么高，不放宽的话 Emacs 会把最上
 (defun ime--show-candidates ()
   "按副本显示或清掉候选：段在 minibuffer 里时画在输入那一行后面，其余在 echo area。"
   (let* ((inside (and (overlayp ime--overlay) (ime--seg-in-minibuffer-p)))
-         (parts (and ime--seg (ime--candidate-parts (plist-get ime--seg :state))))
-         (s (and parts (not inside) (ime--candidates-string (plist-get ime--seg :state)))))
+         (state (and ime--seg (plist-get ime--seg :state)))
+         (s (and state (not inside) (ime--candidates-string state))))
     (when inside
       (with-current-buffer (plist-get ime--seg :buffer)
-        (setq s (ime--draw-in-minibuffer parts))))
+        (setq s (ime--draw-in-minibuffer state))))
     (ime--clear-other-frame)
     (cond
      (inside (setq ime--shown-candidates s))

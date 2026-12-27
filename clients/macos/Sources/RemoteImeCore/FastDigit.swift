@@ -9,7 +9,7 @@ struct FastDigit {
     /// 三个客户端一样
     static let limit: TimeInterval = 0.3
 
-    /// 上一个键是什么时候按的；翻看候选的键（C-f 等）是冲着候选去的，不算，后面紧接着按的数字照样选
+    /// 上一个键是什么时候按的；翻看候选的键（C-n 等）是冲着候选去的，不算，后面紧接着按的数字照样选
     private var last: TimeInterval = -.infinity
 
     /// 按了一个键：browse 是翻看候选的。

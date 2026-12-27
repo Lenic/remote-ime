@@ -71,15 +71,17 @@ export function candidateLines(state: SegmentState, vertical: boolean): string[]
   const dim = (s: string) => `${style.dim}${s}${RESET}`;
   if (bar) parts.push(dim(`${bar.page + 1}/${bar.pages}`));
   if (bar && changes) parts.push(dim(vertical ? '──' : '│'));
-  for (const c of changes ?? []) parts.push(c.applied ? `${style.underline}${c.text}${RESET}` : c.text);
+  for (const { digit, text, applied } of changes ?? []) {
+    parts.push(`${digit}.${applied ? `${style.underline}${text}${RESET}` : text}`);
+  }
   return vertical || !parts.length ? parts : [parts.join('  ')];
 }
 
 export const HELP = [
   '中文打字母开段  ` 英文段  M-j 转光标前的字母和标点，段里切换中英  C-\\ 切换中英  C-o 切换应用  C-q 查询  C-c 退出',
   '没有段时是文档的键：←→ C-b/C-f  C-a/C-e Home/End  退格 C-d Delete  回车换行',
-  '段内：M-f →/← 右/左移一字  M-b 左移一词  C-a/C-e 段首段尾  C-f/C-b ↑↓ 高亮  M-n/M-p PgDn/PgUp 翻页  C-v/C-y 粘贴剪贴板，在终端里直接粘贴也行',
-  '      出着候选时数字选（紧接着打字按的是数字），Tab 选高亮的下一个（没有高亮选第一个）；有高亮时空格也选，没有高亮时空格就是空格  段尾空格后打英文，再按空格提交  回车提交  退格/C-d 删字  M-S-d 或 Shift+Delete 删词  C-g/Esc 收起候选，再按撤销锁定',
+  '段内：C-f/C-b →/← 移一字  M-f/M-b 移一词  C-a/C-e 段首段尾  C-n/C-p ↑↓ 高亮  M-n/M-p PgDn/PgUp 翻页  C-v/C-y 粘贴剪贴板，在终端里直接粘贴也行',
+  '      数字选候选、换可能转错的词（紧接着打字按的是数字），Tab 换第一处，打英文时选第一个补全；有高亮时空格也选，没有高亮时空格就是空格  段尾空格后打英文，再按空格提交  回车提交  退格/C-d 删字  M-d 删右边一个词  C-k 删到段尾  M-S-d 或 Shift+Delete 从词库删词  C-g/Esc 收起候选，再按撤销锁定',
   '      连按两次 C-g 取消整段；断线时只有回车（按显示的上屏）和 C-g（取消）；M- 要 Option 当 Meta',
 ];
 

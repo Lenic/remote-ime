@@ -152,16 +152,24 @@ describe('会话', () => {
     }
   });
 
-  test('可能转错的词：toggleChange 改上去、改回来，要带第几处；提示多少跟着 fixGap', () => {
+  test('可能转错的词：toggleChange 或者按数字改上去、改回来；没画出来的照打；提示多少跟着 fixGap', () => {
     const send = driver(make());
     send({ type: 'seg.start', segId: 'on' });
     const before = stateOf(typeKeys(send, 'on', 'nihkxi'));
-    assert.deepEqual(before.changes, [{ text: '喜→西' }, { text: '喜→系' }]);
+    assert.deepEqual(before.changes!.slice(0, 2), [
+      { digit: 6, text: '喜→西' },
+      { digit: 7, text: '喜→系' },
+    ]);
     const toggle = (index: number) => stateOf(send({ type: 'seg.op', segId: 'on', op: 'toggleChange', index }));
     const st = toggle(1);
     assert.equal(st.text, '你好西');
-    assert.deepEqual(st.changes, [{ text: '喜→西', applied: true }, { text: '喜→系' }]);
+    assert.deepEqual(st.changes![0], { digit: 6, text: '喜→西', applied: true });
     assert.deepEqual(toggle(1), before);
+    const key = (hidden = false) =>
+      stateOf(send({ type: 'seg.key', segId: 'on', key: '6', ...(hidden ? { hidden } : {}) }));
+    assert.deepEqual(key(), st);
+    assert.deepEqual(key(), before);
+    assert.equal(key(true).text, '你好喜 6');
     try {
       tc.config.set({ fixGap: 0 });
       send({ type: 'seg.start', segId: 'off' });

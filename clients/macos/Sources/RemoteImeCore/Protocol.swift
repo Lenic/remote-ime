@@ -74,12 +74,15 @@ public struct CandidateBar: Codable, Equatable, Sendable {
 
 /// 一处可能转错的词的改法（server/src/segment/segment.ts 的 ChangeHint）。
 public struct ChangeHint: Codable, Equatable, Sendable {
+    /// 按哪个数字键改上去、改回来，画在前面
+    public var digit: Int
     /// 如“时间→事件”
     public var text: String
     /// 已经改上去了
     public var applied: Bool?
 
-    public init(text: String, applied: Bool? = nil) {
+    public init(digit: Int, text: String, applied: Bool? = nil) {
+        self.digit = digit
         self.text = text
         self.applied = applied
     }
@@ -91,7 +94,7 @@ public struct SegmentState: Codable, Equatable, Sendable {
     public var cursor: Int
     public var lang: Lang
     public var candidates: CandidateBar?
-    /// 可能转错的词，最多两处；没有、旧服务端时是 nil。没有候选时也可能有，这时候选条里只画它们
+    /// 可能转错的词，最多四处；没有、旧服务端时是 nil。没有候选时也可能有，这时候选条里只画它们
     public var changes: [ChangeHint]?
     public var text: String
     /// 英文段的引导符（反引号）：段里还没有内容时画它，不是段的内容，不上屏
@@ -148,15 +151,15 @@ public struct Config: Decodable, Equatable, Sendable {
     /// 段内操作 → 按键（Emacs 的 kbd 写法）
     public var keymap: [String: [String]] = Config.defaultKeymap
 
-    /// 服务端没给的操作用这里的键。后来加的操作（pickNext、paste）不写：旧服务端不认，键位表里没有时那些键就还是不起作用
+    /// 服务端没给的操作用这里的键。后来加的操作（accept、wordRight、paste 等）不写：旧服务端不认，键位表里没有时那些键就还是不起作用
     public static let defaultKeymap: [String: [String]] = [
-        "right": ["M-f", "<right>"],
-        "left": ["<left>"],
+        "right": ["C-f", "<right>"],
+        "left": ["C-b", "<left>"],
         "wordLeft": ["M-b"],
         "start": ["C-a"],
         "end": ["C-e"],
-        "candNext": ["C-f", "<down>"],
-        "candPrev": ["C-b", "<up>"],
+        "candNext": ["C-n", "<down>"],
+        "candPrev": ["C-p", "<up>"],
         "pageNext": ["M-n", "<next>"],
         "pagePrev": ["M-p", "<prior>"],
         "space": ["SPC"],

@@ -106,10 +106,10 @@ describe('在段中间打字时选候选', () => {
     assert.deepEqual({ ...op(s, 'undoLock'), candidates: null }, { ...before, candidates: null });
   });
 
-  test('Tab 选第一个，C-f 再空格选高亮的；高亮着时空格不会多打一个', () => {
+  test('数字选第一个，C-n 再空格选高亮的；高亮着时空格不会多打一个', () => {
     const s = between('wo', 'nihk');
     type(s, 'xihr');
-    op(s, 'pickNext');
+    s.key('1');
     assert.equal(view(s), '我·[西环]·|你好');
     const t = between('wo', 'nihk');
     type(t, 'xihr');
@@ -156,8 +156,8 @@ describe('空格：有高亮就选，没有就是空格（2026-12-25 Lenic 定�
 describe('刚选完词时，收起下一个词的候选的 C-g 不算进“连按两次取消整段”', () => {
   const dismiss = (st: SegmentState) => st.candidates?.dismiss ?? false;
 
-  test('空格、数字、Tab 选完都不算；翻看候选以后还是', () => {
-    for (const pick of ['space', 'pickNext', 'pick'] as const) {
+  test('空格、数字选完都不算；翻看候选以后还是', () => {
+    for (const pick of ['space', 'pick'] as const) {
       const { seg: s } = make();
       type(s, 'woxihrni');
       assert.equal(dismiss(op(s, 'start')), false, '光标移过来的照旧算');
@@ -270,6 +270,8 @@ test('随机打字、移动、选、撤：选一次再撤回来总是原样', ()
       if (r.type !== 'state') break;
       const before = s.state();
       const bar = before.candidates;
+      // 7 可能改上去了一处：接着选别的会先选定它，退回来时它还锁着（changes.test.ts 里测）
+      if (before.changes?.some((c) => c.applied)) continue;
       if (!bar || bar.items.some((c) => c.kind === 'en') || rnd(2)) continue;
       const k = rnd(bar.items.length);
       s.key(String(k + 1));

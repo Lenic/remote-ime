@@ -158,7 +158,7 @@ describe('设置页的接口', () => {
     assert.ok(pushed.type === 'config');
     assert.equal(pushed.config.separator, '·');
     assert.deepEqual(pushed.config.keymap.commit, ['RET', 'C-j']);
-    assert.deepEqual(pushed.config.keymap.left, ['<left>'], '没改的操作不动');
+    assert.deepEqual(pushed.config.keymap.left, ['C-b', '<left>'], '没改的操作不动');
     assert.ok(ts.logs.includes('设置页改了配置：separator、keymap'));
     s.close();
   });
@@ -235,9 +235,9 @@ describe('设置页的接口', () => {
     assert.deepEqual(ts.config.get(), DEFAULT_CONFIG);
     const r = await call(port, 'PATCH', '/api/config', { emacsToggleKey: 'C-f' }, { cookie });
     assert.equal(r.status, 400);
-    assert.equal(r.body.conflict, 'candNext', 'Emacs 的切换键也不能和段里的操作撞');
+    assert.equal(r.body.conflict, 'right', 'Emacs 的切换键也不能和段里的操作撞');
     // 两个操作一起换就不算撞
-    assert.equal((await patch({ right: ['M-b'], wordLeft: ['M-f'] })).error, undefined);
+    assert.equal((await patch({ wordRight: ['M-b'], wordLeft: ['M-f'] })).error, undefined);
     assert.deepEqual((await patch({ pageNext: [] })).config.keymap.pageNext, [], '别的操作可以不留键');
   });
 

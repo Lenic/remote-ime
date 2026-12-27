@@ -1,5 +1,5 @@
 // 提示可能转错的词有多大用（docs/architecture.md 4.7）：每个门槛（配置 fixGap）各把评测句一个键一个键打一遍，
-// 看打完时改一处、改两处能对多少句，没错的句子里有多少也提示了，候选条里占多宽。
+// 看打完时改一处、两处、几处都行能对多少句，没错的句子里有多少也提示了，那一行多宽。
 
 import type { Engine } from '../../../server/src/engine/index.ts';
 
@@ -12,11 +12,12 @@ import { normalize, pct } from './score.ts';
 export interface ChangesResult {
   /** 门槛；0 是不提示 */
   gap: number;
-  /** 打完时转错的句子：一共几句，提示了的几句，改一处、最多改两处全对的几句 */
+  /** 打完时转错的句子：一共几句，提示了的几句，改一处、最多两处、几处都行全对的几句 */
   wrong: number;
   wrongShown: number;
   fixedBy1: number;
   fixedBy2: number;
+  fixed: number;
   /** 改了还不全对、选定以后接着提示的又能改对的几句 */
   fixedLater: number;
   /** 打完时没错的句子：一共几句，也提示了的几句 */
@@ -34,11 +35,23 @@ export interface ChangesResult {
 /** 几个汉字宽：汉字、箭头这类全角的算一个，别的算半个。 */
 const widthOf = (t: string) => [...t].reduce((n, ch) => n + (ch > '\u2000' ? 1 : 0.5), 0);
 
-/** 改哪几处：都不改、改一处、两处都改。 */
-const CHOICES = [[], [1], [2], [1, 2]];
+/** 改哪几处的所有选法，改得少的在前；碰到同一个字的不会都改上，和少改一处的一样。 */
+const CHOICES = Array.from({ length: 16 }, (_, bits) => [1, 2, 3, 4].filter((i) => bits & (1 << (i - 1)))).sort(
+  (a, b) => a.length - b.length,
+);
 
 export function changesAccuracy(engine: Engine, items: readonly Item[], gap: number): ChangesResult {
-  const r = { gap, wrong: 0, wrongShown: 0, fixedBy1: 0, fixedBy2: 0, fixedLater: 0, right: 0, rightShown: 0 };
+  const r = {
+    gap,
+    wrong: 0,
+    wrongShown: 0,
+    fixedBy1: 0,
+    fixedBy2: 0,
+    fixed: 0,
+    fixedLater: 0,
+    right: 0,
+    rightShown: 0,
+  };
   const deps = { createDecoder: () => engine.createDecoder() };
   const shownIn = (s: Segment) => (s.state().changes ?? []).map((c) => c.text);
   const widths: number[] = [];
@@ -87,7 +100,9 @@ export function changesAccuracy(engine: Engine, items: readonly Item[], gap: num
     };
     let b = best();
     if (b.left === 0) {
-      r[b.count === 1 ? 'fixedBy1' : 'fixedBy2']++;
+      r.fixed++;
+      if (b.count <= 2) r.fixedBy2++;
+      if (b.count === 1) r.fixedBy1++;
       continue;
     }
     while (b.count > 0 && b.left > 0) {
@@ -96,7 +111,6 @@ export function changesAccuracy(engine: Engine, items: readonly Item[], gap: num
     }
     if (b.left === 0) r.fixedLater++;
   }
-  r.fixedBy2 += r.fixedBy1;
   const share = (n: number) => Math.round((1000 * n) / keys) / 10;
   return {
     ...r,

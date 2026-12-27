@@ -289,12 +289,12 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     assert.deepEqual((await pushed()).keymap.commit, ['RET', 'C-j']);
     assert.equal(
       await page.eval(
-        `document.querySelector(${JSON.stringify(field('选高亮的下一个候选，没有高亮就选第一个'))}).value`,
+        `document.querySelector(${JSON.stringify(field('换第一处可能转错的词；打英文时选第一个补全'))}).value`,
       ),
       'TAB',
     );
-    await page.fill(field('选高亮的下一个候选，没有高亮就选第一个'), 'TAB C-o');
-    assert.deepEqual((await pushed()).keymap.pickNext, ['TAB', 'C-o']);
+    await page.fill(field('换第一处可能转错的词；打英文时选第一个补全'), 'TAB C-o');
+    assert.deepEqual((await pushed()).keymap.accept, ['TAB', 'C-o']);
     s.close();
   });
 
@@ -740,10 +740,10 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.fill(field('左移一个字'), 'b');
     await page.waitFor(`${textOf(alert('左移一个字'))}?.includes('要用来打字')`);
     await page.fill(field('Emacs'), 'C-f');
-    await page.waitFor(`${textOf(alert('Emacs'))} === '这个键已经用在“下一个候选”上了'`);
+    await page.waitFor(`${textOf(alert('Emacs'))} === '这个键已经用在“右移一个字”上了'`);
     assert.equal(ts.config.get().emacsToggleKey, 'M-j');
     assert.equal(ts.config.get().perPage, 5);
-    assert.deepEqual(ts.config.get().keymap.right, ['M-f', '<right>']);
+    assert.deepEqual(ts.config.get().keymap.right, ['C-f', '<right>']);
     await shots('errors');
     await openTab('常用');
     await page.fill(field('每页候选数'), '6');

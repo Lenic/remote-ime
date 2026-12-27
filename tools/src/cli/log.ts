@@ -45,7 +45,7 @@ export function candLine(bar: CandidateBar | null, changes?: readonly ChangeHint
   const items = bar?.items.map((c, i) => `${i === bar.highlight ? '*' : ''}${i + 1}.${c.text}`);
   return [
     ...(bar ? [`候选 ${bar.page + 1}/${bar.pages}: ${items!.join(' ')}`] : []),
-    ...(changes ? [changes.map((c, i) => `${c.applied ? '*' : ''}改${i + 1} ${c.text}`).join('  ')] : []),
+    ...(changes ? [changes.map((c) => `${c.applied ? '*' : ''}${c.digit}.${c.text}`).join(' ')] : []),
   ].join(' │ ');
 }
 

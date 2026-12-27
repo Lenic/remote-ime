@@ -191,23 +191,32 @@
     (ime-e2e--press "RET")
     (should (equal (buffer-string) "我喜换"))))
 
-(ert-deftest ime-e2e-tab-picks-next ()
-  "Tab：边打边出的选第一个，左移后选第二个（高亮的下一个）；不插制表符。"
+(ert-deftest ime-e2e-tab-accepts ()
+  "Tab：没有改法时不起作用，也不插制表符；打英文时选第一个补全。"
   (ime-e2e--with
-    (ime-e2e--press "n i TAB")
-    (should (equal (ime-e2e--shown) "你好"))
-    (ime-e2e--press "x i <left>")
-    (let ((items (alist-get 'items (alist-get 'candidates (plist-get ime--seg :state)))))
-      (ime-e2e--press "<tab>")
-      (should (equal (ime-e2e--shown) (concat "你好" (alist-get 'text (elt items 1))))))
+    (ime-e2e--press "w o x i h r TAB <tab>")
+    (should (equal (ime-e2e--shown) "我喜欢"))
+    (ime-e2e--press "SPC w i TAB")
+    (should (equal (ime-e2e--shown) "我喜欢 window"))
     (ime-e2e--press "RET")
-    (should-not (string-search "\t" (buffer-string)))))
+    (should (equal (buffer-string) "我喜欢 window"))))
 
-(ert-deftest ime-e2e-changes-shown ()
-  "可能转错的词写在候选后面。"
+(ert-deftest ime-e2e-changes ()
+  "可能转错的词写在候选后面，按数字或 Tab 改上去、改回来；没画出来的，数字照打。"
   (ime-e2e--with
     (ime-e2e--press "n i h k x i")
-    (should (string-suffix-p "│ 喜→西  喜→系" (substring-no-properties ime--shown-candidates)))
+    (should (string-search "│ 6.喜→西 7.喜→系" (substring-no-properties ime--shown-candidates)))
+    (ime-e2e--pause)
+    (ime-e2e--press "7")
+    (should (equal (ime-e2e--shown) "你好系"))
+    (ime-e2e--press "TAB")
+    (should (equal (ime-e2e--shown) "你好西"))
+    (ime-e2e--press "6")
+    (should (equal (ime-e2e--shown) "你好喜"))
+    (ime-e2e--pause)
+    (cl-letf (((symbol-function 'ime--hidden-change-p) (lambda (_) t)))
+      (ime-e2e--press "7"))
+    (should (equal (ime-e2e--shown) "你好喜 7"))
     (ime-e2e--press "RET")))
 
 (ert-deftest ime-e2e-auto-chinese-and-m-j ()
@@ -350,7 +359,7 @@
     (ime-e2e--pause)
     (ime-e2e--press "2")
     (should (equal (ime-e2e--shown) "git GitLab"))
-    (ime-e2e--press "SPC g i C-f C-g C-g 3")
+    (ime-e2e--press "SPC g i C-n C-g C-g 3")
     (should (equal (ime-e2e--shown) "git GitLab gi3"))
     ;; 连着打：数字就是数字
     (ime-e2e--press "SPC g i t 1")

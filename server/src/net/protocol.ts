@@ -69,10 +69,12 @@ export interface SegKeyMsg {
   segId: string;
   key: string;
   /**
-   * 紧接着上一个打字的键按的（0.3 秒内），人来不及看清边打边出的候选：数字照常输入，不选候选（需求 5.3）。
+   * 紧接着上一个打字的键按的（0.3 秒内），人来不及看清边打边出的候选和改法：数字照常输入，不选（需求 5.3）。
    * 只有客户端知道，所以随键一起发；只有数字键用得上。
    */
   unseen?: boolean;
+  /** 这个数字对应的改法（state.changes 的 digit）没画出来（Emacs 一行里放不下）：当作没有那一处 */
+  hidden?: boolean;
 }
 
 /** 段内操作；pick 带页内序号，toggleChange 带第几处可能转错的词（state.changes），都从 1 开始。 */
@@ -288,6 +290,7 @@ export type ServerMessage =
 export const SEGMENT_OPS: ReadonlySet<SegmentOpName> = new Set<SegmentOpName>([
   'right',
   'left',
+  'wordRight',
   'wordLeft',
   'start',
   'end',
@@ -297,10 +300,12 @@ export const SEGMENT_OPS: ReadonlySet<SegmentOpName> = new Set<SegmentOpName>([
   'pagePrev',
   'space',
   'pick',
-  'pickNext',
+  'accept',
   'toggleChange',
   'deleteLeft',
   'deleteRight',
+  'deleteWordRight',
+  'deleteToEnd',
   'deleteWord',
   'undoLock',
   'cancel',
@@ -383,6 +388,7 @@ export function parseClientMessage(raw: string): ClientMessage {
       needSegId();
       if (typeof v.key !== 'string' || Array.from(v.key).length !== 1) bad('key 应是一个字符');
       if (v.unseen !== undefined && typeof v.unseen !== 'boolean') bad('unseen 应是布尔值');
+      if (v.hidden !== undefined && typeof v.hidden !== 'boolean') bad('hidden 应是布尔值');
       break;
     case 'seg.op':
       needSegId();

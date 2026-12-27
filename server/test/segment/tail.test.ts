@@ -64,7 +64,7 @@ describe('段尾边打边出', () => {
     assert.ok(!cands(s)!.some((t) => t.startsWith('环')), '不越过锁定的词');
   });
 
-  test('C-f 移到候选上，空格选它；第一个上按 C-b 回到没有高亮；接着打字高亮就没了', () => {
+  test('C-n 移到候选上，空格选它；第一个上按 C-p 回到没有高亮；接着打字高亮就没了', () => {
     const s = seg('woxihr');
     assert.equal(op(s, 'candNext').candidates!.highlight, 0);
     assert.equal(op(s, 'candPrev').candidates!.highlight, -1);
@@ -332,7 +332,8 @@ test('随机打字、选、撤：选一次再撤一次总是回到原样', () =>
       if (type(s, keys[rnd(keys.length)]!).type !== 'state') break;
       const before = s.state();
       const bar = before.candidates;
-      if (!bar || rnd(2)) continue;
+      // 7 可能改上去了一处：接着选别的会先选定它，退回来时它还锁着（changes.test.ts 里测）
+      if (!bar || before.changes?.some((c) => c.applied) || rnd(2)) continue;
       const k = rnd(bar.items.length);
       const text = bar.items[k]!.text;
       s.key(String(k + 1));

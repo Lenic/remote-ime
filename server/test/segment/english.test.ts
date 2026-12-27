@@ -157,7 +157,7 @@ describe('英文候选的高亮、空格和回车', () => {
     });
   });
 
-  it('C-f 从第一个开始高亮，空格选中，不加空格，候选收起；再按空格是空格', () => {
+  it('C-n 从第一个开始高亮，空格选中，不加空格，候选收起；再按空格是空格', () => {
     const { seg } = en('git');
     seg.op({ op: 'candNext' });
     assert.equal(bar(seg)!.highlight, 0);
@@ -170,7 +170,7 @@ describe('英文候选的高亮、空格和回车', () => {
     assert.equal(view(seg), 'GitLab |');
   });
 
-  it('在第一个上按 C-b、按 C-g 都回到没有高亮；没有高亮时按 C-b 不动', () => {
+  it('在第一个上按 C-p、按 C-g 都回到没有高亮；没有高亮时按 C-p 不动', () => {
     for (const op of ['candPrev', 'undoLock'] as const) {
       const { seg } = en('git');
       seg.op({ op: 'candNext' });

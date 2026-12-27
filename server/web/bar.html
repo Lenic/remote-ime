@@ -6,7 +6,7 @@
 <!--
   候选条（docs/architecture.md 第 1 节）：macOS 客户端在浮动面板的 WKWebView 里加载一次后常驻。
   外壳调 remoteIme.render({ candidates, changes, orientation, segment, skin, maxChars, maxWidth, minWidth, glass, dark }) 交候选进来：
-  changes 是可能转错的词的改法，画在候选后面，没有候选时只画它们，旧客户端没有；
+  changes 是可能转错的词的改法，画在候选下面，没有候选时只画它们，旧客户端没有；
   segment 只有普通模式（终端等）有，段画在这里；maxChars 是一行最多几个汉字宽，maxWidth 是屏幕上最多放得下多宽，
   minWidth 是现在先别窄过这么多（外壳等停稳了再重画一次、不带它），这三个旧客户端都没有，就不限；glass 是外壳能在页面底下垫系统的液态玻璃；dark 是玻璃现在是深色的，它自己会变，变了外壳再调 remoteIme.look。
   页面画完后通过 webkit.messageHandlers.remoteIme 回报：ready（可以画了）、size（页面的宽高，外壳据此调面板大小；margin 是
@@ -23,9 +23,11 @@
   .bar { display: inline-flex; white-space: nowrap; }
   .bar.vertical { flex-direction: column; }
   .seg { white-space: pre; }
-  /* 普通候选和可能转错的词之间的分隔线 */
-  .split { align-self: center; width: 1px; height: 1.1em; background: currentColor; opacity: .25; }
-  .vertical .split { align-self: stretch; width: auto; height: 1px; }
+  /*
+    段、候选、可能转错的词，一块一块上下排，中间隔一条线（2026-12-27 Lenic 定）。哪个皮肤都要有，皮肤里换颜色和长短。
+    线不能碰到段里锁定的词的粗下划线（最低到基线下 6px）：上面至少空 3px。
+  */
+  .rule { height: 1px; margin: 3px 0; background: var(--rule, color-mix(in srgb, currentColor 25%, transparent)); }
   /* 改上去了：画个框，不占地方，后面的不会挪。哪个皮肤都要有，皮肤里只换颜色 */
   .fix.on { box-shadow: inset 0 0 0 1.5px var(--applied, currentColor); }
   /*
@@ -58,6 +60,7 @@
   .cand, .fix { padding: 0 4px; border-radius: 4px; }
   .cand.hl { background: Highlight; color: HighlightText; }
   .fix.on { --applied: Highlight; }
+  .rule { margin: 3px 4px; }
   .n { opacity: .55; margin-right: 3px; font-size: 13px; }
   .hl .n { opacity: .8; }
   .page { opacity: .5; font-size: 12px; margin-left: 2px; }
@@ -70,7 +73,7 @@
 <body>
 <div id="wrap"></div>
 <script type="module">
-  import { barHtml, capFor, graphemes, segmentHtml, segmentWindow, shorten } from './bar-render.js';
+  import { barHtml, capFor, changesHtml, graphemes, segmentHtml, segmentWindow, shorten } from './bar-render.js';
 
   const post = (m) => window.webkit?.messageHandlers?.remoteIme?.postMessage(m);
   const wrap = document.getElementById('wrap');
@@ -170,16 +173,11 @@
   }
 
   /**
-   * 候选那一行最多 max 宽：放不下就把最长的几个从中间缩短，先缩候选，不够再缩可能转错的词。
+   * 候选那一行、可能转错的词那一行各自最多 max 宽：放不下就把最长的几个从中间缩短。
    * 太短了认不出来，缩到头还放不下就宽一点。
    */
   function fitBar(bar, max, em) {
-    for (const kind of ['.cand', '.fix']) shortenItems(bar, [...bar.querySelectorAll(kind)], max, em);
-  }
-
-  /** @param {HTMLElement[]} cands */
-  function shortenItems(bar, cands, max, em) {
-    if (!cands.length) return;
+    const cands = [...bar.querySelectorAll('.cand, .fix')];
     const texts = cands.map((c) => c.querySelector('.t'));
     const widths = texts.map(widthOf);
     let caps;
@@ -209,9 +207,9 @@
     const room = (p.maxWidth ?? Infinity) - sides(box);
     const seg = box.querySelector('.seg');
     const segSides = seg ? sides(seg) : 0;
-    const bar = box.querySelector('.bar');
     if (seg && Math.min(chars, room - segSides) < Infinity) fitSegment(seg, p.segment, Math.min(chars, room - segSides), em);
-    if (bar && Math.min(chars, room) < Infinity) fitBar(bar, Math.min(chars, room), em);
+    const max = Math.min(chars, room);
+    if (max < Infinity) for (const bar of box.querySelectorAll('.bar')) fitBar(bar, max, em);
     if (p.minWidth) {
       box.style.boxSizing = 'border-box';
       box.style.minWidth = `${Math.min(p.minWidth, Math.min(chars + segSides, room) + sides(box))}px`;
@@ -228,7 +226,11 @@
       // 旧客户端不交 skin，也不认 margin：照旧不留空白，不然候选条会离光标远一截
       const margin = p.skin ? MARGIN : 0;
       wrap.style.padding = margin ? `${margin}px` : '';
-      const inner = (p.segment ? segmentHtml(p.segment) : '') + (p.candidates || p.changes?.length ? barHtml(p.candidates, p.orientation, p.changes) : '');
+      const inner = [
+        p.segment && segmentHtml(p.segment),
+        p.candidates && barHtml(p.candidates, p.orientation),
+        p.changes?.length && changesHtml(p.changes, p.orientation),
+      ].filter(Boolean).join('<div class="rule"></div>');
       wrap.innerHTML = inner ? `<div class="box">${inner}</div>` : '';
       if (!p.segment) segFrom = 0;
       if (inner) fit(wrap.firstChild, p);

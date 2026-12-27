@@ -213,6 +213,7 @@ async function main(): Promise<void> {
         门槛: r.gap,
         '改一处就对（句）': r.fixedBy1,
         '最多改两处（句）': r.fixedBy2,
+        '改几处都行（句）': r.fixed,
         '接着改也对（句）': r.fixedLater,
         '转错时提示（句）': r.wrongShown,
         '没错也提示（句）': r.rightShown,

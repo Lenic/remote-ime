@@ -132,7 +132,7 @@ export class Session {
         return { type: 'seg.state', seq: msg.seq, segId: msg.segId, state: seg.state() };
       }
       case 'seg.key':
-        return this.result(msg.seq, msg.segId, this.seg(msg.seq, msg.segId).key(msg.key, msg.unseen));
+        return this.result(msg.seq, msg.segId, this.seg(msg.seq, msg.segId).key(msg.key, msg.unseen, msg.hidden));
       case 'seg.op': {
         const seg = this.seg(msg.seq, msg.segId);
         const r =
