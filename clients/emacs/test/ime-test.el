@@ -230,6 +230,39 @@
 
 ;;;; 显示
 
+(defun ime-test--draw (cursor &rest units)
+  "UNITS 是 (文字 LOCK-ID SEP)，返回 (画出来的文字 . 光标在第几个字)，光标在段尾时是 nil。"
+  (let ((s (ime--segment-string
+            `((cursor . ,cursor)
+              (units . ,(mapcar (lambda (u) `((kind . "hanzi") (text . ,(nth 0 u))
+                                              ,@(when (nth 1 u) `((lockId . ,(nth 1 u))))
+                                              ,@(when (nth 2 u) '((sep . t)))))
+                                units))))))
+    (cons (substring-no-properties s) (text-property-any 0 (length s) 'cursor 1 s))))
+
+(ert-deftest ime-test-lock-marks ()
+  "锁定的词用一对符号括起来，画法和 macOS 的内嵌显示一样。"
+  (let ((ime--config '((separator . "·") (lockMarks "<" ">"))))
+    ;; 没锁定的只有分隔符
+    (should (equal (ime-test--draw 1 '("我") '("喜" nil t) '("欢")) '("我·喜欢" . 2)))
+    ;; 词在段尾：右符号照样画，挨着符号的分隔符不画
+    (should (equal (ime-test--draw 3 '("我") '("喜" 1 t) '("欢" 1)) '("我<喜欢>")))
+    ;; 光标在锁定的词前面：画在左符号上
+    (should (equal (ime-test--draw 1 '("我") '("喜" 1 t) '("欢" 1)) '("我<喜欢>" . 1)))
+    ;; 光标在锁定的词中间
+    (should (equal (ime-test--draw 2 '("我") '("喜" 1 t) '("欢" 1)) '("我<喜欢>" . 3)))
+    ;; 光标在锁定的词后面：画在右符号的右边
+    (should (equal (ime-test--draw 2 '("喜" 1) '("欢" 1) '("你" nil t)) '("<喜欢>你" . 4)))
+    ;; 两个锁定的词挨着，各括各的
+    (should (equal (ime-test--draw 1 '("我" 2) '("你" 1 t)) '("<我><你>" . 3)))
+    ;; 上屏的文字不带符号由服务端的 text 决定，这里只管画
+    (should (equal (ime-test--draw 0) '("")))))
+
+(ert-deftest ime-test-lock-marks-default ()
+  "旧的服务端没有 lockMarks 时用默认的一对。"
+  (let ((ime--config '((separator . "·"))))
+    (should (equal (car (ime-test--draw 1 '("我" 1))) "‹我›"))))
+
 (ert-deftest ime-test-overlay-display ()
   (ime-test--with
     (ime-test--login)
@@ -240,15 +273,13 @@
                                 ((kind . "pending") (text . "t"))])
                      '(cursor . 2) '(text . "张三风t"))
     (let ((s (overlay-get ime--overlay 'before-string)))
-      (should (equal (substring-no-properties s) "张三·风t"))
-      (should (eq (get-text-property 0 'face s) 'ime-segment-locked-face))
-      (should (eq (get-text-property 1 'face s) 'ime-segment-locked-face))
-      (should (eq (get-text-property 2 'face s) 'ime-separator-face))
-      (should (eq (get-text-property 3 'face s) 'ime-segment-face))
-      ;; 光标在“风”前面：画在分隔符右边，也就是“风”上
-      (should (equal (get-text-property 3 'cursor s) 1))
-      (should-not (get-text-property 2 'cursor s))
-      (should-not (get-text-property 4 'cursor s)))
+      (should (equal (substring-no-properties s) "‹张三›风t"))
+      (dotimes (i 4) (should (eq (get-text-property i 'face s) 'ime-segment-locked-face)))
+      (should (eq (get-text-property 4 'face s) 'ime-segment-face))
+      ;; 光标在“风”前面：画在右符号右边，也就是“风”上
+      (should (equal (get-text-property 4 'cursor s) 1))
+      (should-not (get-text-property 3 'cursor s))
+      (should-not (get-text-property 5 'cursor s)))
     (should (= (overlay-start ime--overlay) (point)))))
 
 (ert-deftest ime-test-cursor-at-end-has-no-cursor-property ()

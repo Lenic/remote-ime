@@ -132,7 +132,7 @@ export interface Config {
   perPage: number;
   /** 段内词间分隔符 */
   separator: string;
-  /** macOS：锁定的词前后加的一对符号 [左, 右]，各一个字符 */
+  /** Emacs 和 macOS 内嵌显示：锁定的词前后加的一对符号 [左, 右]，各一个字符 */
   lockMarks: [string, string];
   /** 粘贴进段里的内容前后加的一对符号 [左, 右]，各一个字符；只是显示，不上屏 */
   pasteMarks: [string, string];
