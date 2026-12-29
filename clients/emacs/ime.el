@@ -1,7 +1,7 @@
 ;;; ime.el --- remote-ime 的 Emacs 客户端（微软双拼整句）  -*- lexical-binding: t; -*-
 
 ;; Author: Lenic
-;; Version: 0.7.0
+;; Version: 0.8.0
 ;; Package-Requires: ((emacs "29.1") (websocket "1.15"))
 ;; Keywords: i18n, input method
 ;; URL: https://github.com/Lenic/remote-ime
@@ -13,7 +13,7 @@
 ;;
 ;;   截键  有段时这个 buffer 里所有键都截下（需求 5.2）；没有段时中文状态下的字母、反引号开启一段，
 ;;         汉字后面的标点当场换成全角插进 buffer（需求第 7 节），不开段、不等服务端
-;;   显示  段用 overlay 画在光标处，不改 buffer；没锁定的字细下划线，锁定的字粗下划线，词间画分隔符
+;;   显示  段用 overlay 画在光标处，不改 buffer；整段细下划线，锁定的词用一对符号括起来，词间画分隔符
 ;;   上屏  服务端回 seg.committed 时才把文字插进 buffer
 ;;         在 minibuffer 里（M-x、swiper 的搜索框）打字时，候选画在输入的那一行后面
 ;;   副本  最近一次收到的段状态；断线时 Enter 按它原样上屏，单按 C-g 丢掉，重连后 seg.resume 接着编辑
@@ -70,17 +70,15 @@
   "段里没锁定的字：细下划线。")
 
 (defface ime-segment-locked-face
-  (if (>= emacs-major-version 30)
-      '((t (:underline (:style double-line))))
-    '((t (:underline t :weight bold))))
-  "段里锁定的字：粗下划线。
-Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有双线，用下划线加粗字代替。")
+  '((t (:inherit ime-segment-face)))
+  "段里锁定的词和两边的符号（配置 lockMarks，默认 ‹›）：默认和没锁定的一样是细下划线，靠符号区分。
+不靠双线：终端类型是 xterm-256color 时（iTerm2 默认）Emacs 会把双线画成单线；也不靠粗字：看不清楚。")
 
 (defface ime-separator-face
   '((t (:inherit shadow)))
   "段里词与词之间的分隔符。")
 
-(defconst ime-version "0.7.0")
+(defconst ime-version "0.8.0")
 
 (defconst ime-protocol-version 2)
 
@@ -186,7 +184,7 @@ Emacs 的下划线没有粗细，Emacs 30 起默认用双线；Emacs 29 没有�
 ;;;; 配置的读法
 
 (defconst ime--default-config
-  '((doubleCancelMs . 500) (contextChars . 50) (separator . "ˌ") (pasteMarks "[" "]")
+  '((doubleCancelMs . 500) (contextChars . 50) (separator . "ˌ") (lockMarks "‹" "›") (pasteMarks "[" "]")
     (heartbeatMs . 5000) (heartbeatMisses . 2) (keyTimeoutMs . 1000)
     (englishKey . "`") (emacsToggleKey . "M-j") (barOrientation . "horizontal") (undoWindowMs . 2000)
     (keymap . ((right "C-f" "<right>") (left "C-b" "<left>") (wordRight "M-f") (wordLeft "M-b") (start "C-a") (end "C-e")
@@ -738,25 +736,37 @@ M-j 收进段的原文放回 buffer，除非 NO-RESTORE（buffer 正在关掉）
   (or (alist-get 'shown u) (alist-get 'text u)))
 
 (defun ime--segment-string (state)
-  "把段状态画成字符串：细/粗下划线、分隔符，光标所在的字带 `cursor' 属性。
+  "把段状态画成字符串：细下划线、分隔符，锁定的词用一对符号（配置 lockMarks）括起来，光标所在的字带 `cursor' 属性。
+画法和 macOS 的内嵌显示一样（Display.swift 的 brackets），改一边时看一眼另一边。
 段里还没有内容时画英文段的引导符（state 的 leader，反引号）：只是画出来，不算段的内容，不会上屏。"
   (let* ((units (alist-get 'units state))
          (cursor (or (alist-get 'cursor state) 0))
          (sep (ime--conf 'separator))
+         (marks (append (ime--conf 'lockMarks) nil))
          (parts nil)
+         (prev nil)   ; 前一个单元的 lockId
          (i 0))
-    (dolist (u units)
-      (when (alist-get 'sep u)
-        (push (propertize sep 'face 'ime-separator-face) parts))
-      (let ((s (propertize (copy-sequence (ime--unit-shown u))
-                           'face (if (alist-get 'lockId u) 'ime-segment-locked-face 'ime-segment-face))))
-        ;; 光标画在这个单元的第一个字上（和分隔符同一位置时画在分隔符右边，架构第 3 节）。
-        ;; 用整数 1 不用 t：光标后面还有正文时 t 不起作用（v1 实测）。
-        (when (= i cursor) (put-text-property 0 1 'cursor 1 s))
-        (push s parts))
-      (setq i (1+ i)))
-    (when (and (null units) (alist-get 'leader state))
-      (push (propertize (copy-sequence (alist-get 'leader state)) 'face 'ime-segment-face) parts))
+    (cl-flet ((add (s face) (push (propertize s 'face face) parts)))
+      (dolist (u units)
+        (let* ((lock (alist-get 'lockId u))
+               (closes (and prev (not (equal prev lock))))
+               (opens (and lock (not (equal prev lock))))
+               (at (progn
+                     (when closes (add (cadr marks) 'ime-segment-locked-face))
+                     ;; 挨着锁定的符号时不画分隔符：已经分开了，也省地方
+                     (when (and (alist-get 'sep u) (not closes) (not opens)) (add sep 'ime-separator-face))
+                     (length parts))))
+          (when opens (add (car marks) 'ime-segment-locked-face))
+          (add (ime--unit-shown u) (if lock 'ime-segment-locked-face 'ime-segment-face))
+          ;; 光标画在这个单元的第一个字上，前面有左符号时画在左符号上；
+          ;; 和分隔符、前一个词的右符号同一位置时画在它们右边（架构第 3 节）。
+          ;; 用整数 1 不用 t：光标后面还有正文时 t 不起作用（v1 实测）。
+          (when (= i cursor)
+            (put-text-property 0 1 'cursor 1 (nth (- (length parts) at 1) parts)))
+          (setq prev lock i (1+ i))))
+      (when prev (add (cadr marks) 'ime-segment-locked-face))
+      (when (and (null units) (alist-get 'leader state))
+        (add (alist-get 'leader state) 'ime-segment-face)))
     (apply #'concat (nreverse parts))))
 
 (defun ime--refresh ()

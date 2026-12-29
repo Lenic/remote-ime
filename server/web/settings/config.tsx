@@ -89,7 +89,7 @@ export function DisplaySection(props: PageProps) {
       <TextField label="词与词之间的分隔符" size={3} {...item('separator')} />
       <ParsedField
         label="锁定的词两边的符号"
-        hint={`macOS 内嵌显示时用，悬浮条里画粗下划线。效果：今天${config.separator}天气${left}很好${right}`}
+        hint={`Emacs 和 macOS 内嵌显示时用；macOS 的悬浮条里画粗下划线。效果：今天${config.separator}天气${left}很好${right}`}
         size={3}
         {...symbolPair}
         {...item('lockMarks')}
