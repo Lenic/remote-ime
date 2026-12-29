@@ -85,7 +85,7 @@ export function RerankSection({ config, defaults, limits, stamp, save, checkExpi
       />
       <NumberField
         label="每个字最多等它多久"
-        hint="到了时间还没挑完，就先出没挑过的，不会一直卡着；它挑好的留给下一个字用"
+        hint="到了时间还没挑完，就先出没挑过的，不会一直卡着；它挑好的留给下一个字用。不会超过“按键多久没回应算断开”的一半"
         unit="毫秒"
         value={config.rerankWaitMs}
         initial={defaults.rerankWaitMs}

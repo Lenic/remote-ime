@@ -133,7 +133,9 @@ export class Session {
     const seg = reply.type === 'seg.state' ? this.segs.get(reply.segId) : undefined;
     if (reply.type !== 'seg.state' || !seg || !reranker) return reply;
     let timer: NodeJS.Timeout | undefined;
-    const left = this.deps.config().rerankWaitMs - (performance.now() - started);
+    // 客户端等 keyTimeoutMs 还没收到回复就当断线，所以最多等到它的一半
+    const { rerankWaitMs, keyTimeoutMs } = this.deps.config();
+    const left = Math.min(rerankWaitMs, keyTimeoutMs / 2) - (performance.now() - started);
     const timeout = new Promise<'late'>((ok) => (timer = setTimeout(ok, Math.max(0, left), 'late')));
     let late = false;
     try {

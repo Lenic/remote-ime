@@ -105,6 +105,16 @@ describe('等小模型', () => {
     assert.equal(await type('c', 'xihr'), '喜欢');
   });
 
+  test('等的上限设得比客户端判断断线的时间还长：也只等到它的一半', async () => {
+    const m = new FakeScorer();
+    m.delay = null;
+    tc.config.set({ rerankWaitMs: 500, keyTimeoutMs: 200 });
+    const { send, type } = driver(m);
+    await send({ type: 'seg.start', segId: 'g', context: '前面' });
+    await type('g', 'xihr');
+    assert.ok(m.records.length && m.records.every((r) => r.late && r.ms >= 95 && r.ms < 190));
+  });
+
   test('上文：接上这个应用刚打的；关掉参考光标前的字，就都不给', async () => {
     const m = new FakeScorer();
     const { send, type } = driver(m);
