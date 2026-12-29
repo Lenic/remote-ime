@@ -4,6 +4,7 @@
 // 本机没有 Chrome 时跳过；CI 设 REMOTE_IME_BROWSER_E2E=1，这时缺了算失败。
 // 设 REMOTE_IME_SCREENSHOT_DIR 时把浅色、深色的页面截图存到那个目录。
 
+import type { ChildProcess } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 
 import type { TestServer } from '../net/fixtures.ts';
@@ -20,9 +21,11 @@ import { fileURLToPath } from 'node:url';
 import { Cloud } from '../../src/cloud/index.ts';
 import { UserStore } from '../../src/learn/store.ts';
 import { DEFAULT_PANEL_APPS, schemeOf, SETTINGS_PATH } from '../../src/net/index.ts';
+import { Reranker } from '../../src/rerank/index.ts';
 import { FakeR2, FAST, PASSPHRASE } from '../cloud/fake-r2.ts';
 import { tempDir } from '../engine/fixtures.ts';
 import { PASSWORD, startTestServer, TestSocket } from '../net/fixtures.ts';
+import { fakeModelDir, ReadyChild } from '../rerank/fixtures.ts';
 
 import { Chrome, chromePath } from './chrome.ts';
 
@@ -37,10 +40,15 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
   let ts: TestServer;
   let base: string;
   let page: Chrome;
+  const model = fakeModelDir();
+  const reranker = new Reranker({
+    dataDir: model.dir,
+    spawn: () => new ReadyChild() as unknown as ChildProcess,
+  });
 
   before(async () => {
     if (shotDir) mkdirSync(shotDir, { recursive: true });
-    ts = await startTestServer();
+    ts = await startTestServer({ reranker });
     const { store } = ts.core;
     store.putApp({ id: 'com.tencent.xinWeChat', mode: 'last', last: 'zh', name: '微信' });
     store.putApp({ id: 'com.microsoft.VSCode', mode: 'en', last: 'zh', name: 'Code' });
@@ -85,6 +93,7 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
   after(async () => {
     await page?.close();
     await ts?.stop();
+    model.cleanup();
   });
 
   const row = (label: string) => `[role=group][aria-label="${label}"]`;
@@ -206,6 +215,7 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await openTab('常用');
     await type('每页候选数', '99');
     await page.mouse(find('[role=tab]', '按键'));
+    await page.waitFor(`document.querySelector('[role=tab][aria-selected=true]').innerText === '按键'`);
     await page.waitFor(`!!${marked}`);
     assert.equal(ts.config.get().perPage, 8);
     await shots('unsaved');
@@ -375,6 +385,26 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     ts.config.set({ shuangpin: 'mspy', shuangpinLayout: '' });
     await page.eval('location.reload()');
     await page.waitFor(`!!document.querySelector('main') && !document.querySelector('${box}')`);
+  });
+
+  test('整句小模型：看得到占多少内存、每个字花多久；能从头数；关掉就不占内存', async () => {
+    await openTab('常用');
+    await page.waitFor(`${textOf(row('现在'))}?.includes('正在用，占内存 512 MB，启动时读了 0.4 秒')`);
+    const spent = row('打完一个字到显示，花了多久');
+    assert.match(await page.eval(textOf(spent)), /还没有数/);
+    for (const ms of [8.4, 12, 31]) reranker.record(ms, false);
+    reranker.record(100, true);
+    await click('button', '刷新');
+    const want = '最近 4 次：一半在 12 毫秒以内，95% 在 100 毫秒以内，最慢 100 毫秒；其中 1 次没等到';
+    await page.waitFor(`${textOf(spent)}.includes('${want}')`);
+    await shots('rerank');
+    await click('button', '从头数');
+    await page.waitFor(`${textOf(spent)}.includes('还没有数')`);
+    await click(toggle('用小模型挑'));
+    await page.waitFor(`${textOf(row('现在'))}.includes('关着，不占内存')`);
+    assert.equal(ts.config.get().rerank, false);
+    await click(toggle('用小模型挑'));
+    await page.waitFor(`${textOf(row('现在'))}.includes('正在用')`);
   });
 
   test('应用：设过或切换过的直接列出来，其余收着；改了马上存；删掉就不见了', async () => {

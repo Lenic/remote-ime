@@ -13,6 +13,7 @@ import type {
   ErrorReply,
   ImportCheck,
   ImportResult,
+  RerankReply,
   ShuangpinReply,
   SitesReply,
   WordsReply,
@@ -60,6 +61,10 @@ export const loadConfig = () => request<ConfigReply>('GET', '/api/config');
 export const saveConfig = (patch: ConfigPatch) => request<ConfigSaved>('PATCH', '/api/config', patch);
 
 export const loadShuangpin = () => request<ShuangpinReply>('GET', '/api/shuangpin');
+
+export const loadRerank = () => request<RerankReply>('GET', '/api/rerank');
+/** 每个键花多久从头数。 */
+export const resetRerank = () => request<RerankReply>('DELETE', '/api/rerank');
 
 export const loadApps = () => request<AppsReply>('GET', '/api/apps');
 export const saveAppMode = (id: string, mode: AppMode) => request('PATCH', '/api/apps', { id, mode });

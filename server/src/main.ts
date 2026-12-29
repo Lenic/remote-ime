@@ -27,6 +27,7 @@ import {
   startServer,
 } from './net/index.ts';
 import { promptHidden } from './prompt.ts';
+import { Reranker } from './rerank/index.ts';
 
 const USAGE = `用法：pnpm server [--data-dir <目录>] [--host <地址>] [--port <端口>] [--set-password]`;
 
@@ -79,7 +80,9 @@ async function main(): Promise<void> {
       console.error('密码已设定（user.db 里只存哈希）');
     }
     const config = new ConfigStore(core.store);
-    const server = await startServer({ core, config, host: values.host, port });
+    // 在旁边慢慢开，不耽误启动；没装、开不起来都只记一行
+    const reranker = new Reranker({ dataDir, log: (line) => console.error(`[remote-ime] ${line}`) });
+    const server = await startServer({ core, config, reranker, host: values.host, port });
     const at = `${server.host.includes(':') ? `[${server.host}]` : server.host}:${server.port}`;
     console.error(
       `[remote-ime] 已启动：ws://${at}，数据目录 ${dataDir}，加载 ${Math.round(performance.now() - t)} 毫秒`,

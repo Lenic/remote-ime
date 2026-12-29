@@ -8,13 +8,13 @@
 
 这是演示动画，不是录屏；里面的字和候选都是服务端真的算出来的。
 
-- **整句准，出字快**：公开评测 [rime-schema-compare](https://github.com/gaboolic/rime-schema-compare/blob/main/report/2026-12-14.md) 的 311 句里，79.42% 整句一字不错；量下来 95% 的按键不到 1 毫秒就算完（[实测报告](docs/step0-report.md)）。
+- **整句准，出字快**：公开评测 [rime-schema-compare](https://github.com/gaboolic/rime-schema-compare/blob/main/report/2026-12-14.md) 的 311 句里，91.6% 整句一字不错；关掉挑整句的小模型是 79.4%。小模型在自己电脑上跑，每个字最多等它 0.1 秒（[怎么量的](docs/architecture.md#48-让小模型再挑一遍2026-12-29)）。
 - **改错省事**：手不用离开主键盘，光标移回去就出候选。选过的字锁住不变，不会被后面的字带跑。
 - **一处学会，到处能用**：输入逻辑和词库都在同一个服务端，Emacs 里学到的词，别的应用里马上能打。
 - **中英文少切换**：Emacs 看光标前是不是汉字，macOS 记住每个应用、每个网站上次用的是中文还是英文。
 - **打字不联网**：全在自己电脑上算，服务端只接受本机连接。只有你自己开了 R2 备份，才会上传加密过的词库。
 
-**先看合不合适**：只支持双拼（内置七种方案，也能自己写布局），不支持全拼；现在只有 Emacs 和 macOS 能用；没有安装包，要自己编译，并且开着一个服务端。
+**先看合不合适**：只支持双拼（内置七种方案，也能自己写布局），不支持全拼；现在只有 Emacs 和 macOS 能用；没有安装包，要自己编译，并且开着一个服务端。整句小模型约占 500 MB 内存，内存紧可以在设置页关掉。
 
 ## 目录
 
@@ -38,7 +38,7 @@ cd remote-ime
 fnm use          # 换到仓库指定的 Node 版本
 corepack enable
 pnpm install
-pnpm data        # 下载约 440 MB 的词库和语法模型，再建库；只用跑一次
+pnpm data        # 下载约 620 MB 的词库、语法模型和整句小模型，再建库；只用跑一次
 pnpm server      # 启动；第一次会让你设一个密码，客户端连接时要用
 ```
 
@@ -99,7 +99,7 @@ pnpm server      # 启动；第一次会让你设一个密码，客户端连接�
 
 | 标签页 | 能改什么 |
 | --- | --- |
-| 常用 | [双拼方案](docs/shuangpin.md)、没上屏的字显示在哪、候选条的样子、自动加空格、哪些标点直接上屏 |
+| 常用 | [双拼方案](docs/shuangpin.md)、要不要让小模型再挑一遍整句、没上屏的字显示在哪、候选条的样子、自动加空格、哪些标点直接上屏 |
 | 按键 | 切换中英文的键、打字时用的各个按键 |
 | 应用和网站 | 每个应用、每个网站进去时是中文、英文还是记住上次；哪些应用把没上屏的字放进悬浮条 |
 | 词库和备份 | 查看、删除学到的词，恢复删掉的词；导出和导入；加密备份到自己的 Cloudflare R2，几台电脑合并词库（[开通步骤](docs/r2-setup.md)，这一项还没有在两台电脑上实际用过） |
@@ -130,6 +130,7 @@ macOS 上先点开输入法菜单，前两行写着连没连上、键盘拦截�
 **用的时候**
 
 - **想打数字，却选了候选**：接着上一个键马上打，就是数字；停过一下的，先按 `C-g` 收起候选。[更多](docs/faq.md#76-按数字有时选了候选有时打出数字)
+- **打字慢，或者占内存多**：在设置页“常用”里看“让小模型再挑一遍”花了多久、占多少，不合适就关掉。[更多](docs/faq.md#79-整句小模型慢占内存或者想关掉)
 - **换电脑，学到的词怎么带走**：在设置页导出，到新电脑上导入；导入会整个换掉那台上的词库，换之前自动备份一份。[更多](docs/faq.md#91-学到的词怎么带到另一台电脑)
 
 这里没有的，看[完整的常见问题](docs/faq.md)。
@@ -164,15 +165,17 @@ pnpm cli         # 不装客户端，在终端里打字试
 
 本仓库的代码以 MIT 协议发布，版权归 Lenic 所有，全文见 [LICENSE](LICENSE)。下面这些来自别人，各自照原来的许可证。
 
-### 4.1 词库和语法模型
+### 4.1 词库和模型
 
-都来自[万象拼音](https://github.com/amzxyz/rime_wanxiang)，作者 amzxyz。它们不在本仓库里，`pnpm data` 从万象的仓库下载并校验，许可证全文一起放进数据目录；设置页底部也写明了来源。
+除了整句小模型，都来自[万象拼音](https://github.com/amzxyz/rime_wanxiang)，作者 amzxyz。它们不在本仓库里，`pnpm data` 从万象的仓库下载并校验，许可证全文一起放进数据目录；设置页底部也写明了来源。
 
 | 数据 | 许可证 | 改动 |
 | --- | --- | --- |
 | 中文词库、英文词表 | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | 转成 SQLite：去掉声调，去重，跳过读音不合法的条目，“嗯”的读音记成 en |
 | emoji 词表 | 同上 | 去掉不是 emoji 的符号，以及单字对应的“字画在框里”的 emoji；统一成彩色的写法 |
 | [语法模型](https://github.com/amzxyz/rime-wanxiang-data) | 发布它的仓库用的也是 CC BY 4.0 | 没有改动 |
+
+整句小模型来自[言泉输入法](https://github.com/shenmin/cassotis-ime)，GPL-3.0，同样不在本仓库里，由 `pnpm data` 从它的仓库下载并校验，许可证全文一起放进数据目录。装的时候在你的电脑上改成 [ONNX Runtime](https://onnxruntime.ai) 能直接跑的样子，权重没有动；跑它的代码是我们自己写的，没有用言泉的代码。
 
 ### 4.2 代码
 
@@ -184,7 +187,7 @@ pnpm cli         # 不装客户端，在终端里打字试
 
 运行时用到的依赖由 `pnpm install` 下载，不在本仓库里：
 
-- **MIT**：[React](https://react.dev)、[Base UI](https://base-ui.com)、[Tailwind CSS](https://tailwindcss.com)、[tw-animate-css](https://github.com/Wombosvideo/tw-animate-css)、[cn](https://github.com/shadcn-ui/cn)、[Vite](https://vite.dev)、[ws](https://github.com/websockets/ws)
+- **MIT**：[React](https://react.dev)、[Base UI](https://base-ui.com)、[Tailwind CSS](https://tailwindcss.com)、[tw-animate-css](https://github.com/Wombosvideo/tw-animate-css)、[cn](https://github.com/shadcn-ui/cn)、[Vite](https://vite.dev)、[ws](https://github.com/websockets/ws)、[onnxruntime-node](https://github.com/microsoft/onnxruntime)
 - **Apache 2.0**：[RxJS](https://rxjs.dev)、[class-variance-authority](https://github.com/joe-bell/cva)
 - **ISC**：[Lucide](https://lucide.dev) 图标
 
@@ -205,6 +208,7 @@ pnpm cli         # 不装客户端，在终端里打字试
 
 ### 5.2 接下来
 
+- [ ] 整句小模型试用以后，看速度和内存再定：去不去掉 384 MB 的语法模型，换不换更小的模型（中途加的）
 - [ ] R2 备份和词库合并在两台 Mac 上真的用一遍（等 Lenic 开通 R2）
 
 ### 5.3 以后
@@ -291,3 +295,4 @@ pnpm cli         # 不装客户端，在终端里打字试
 - [x] 悬浮条的段、候选、可能转错的词之间画分隔线（#86）
 - [x] Emacs 的候选前面不再显示编码（#86）
 - [x] 服务端、macOS、Emacs 各有各的版本号，改了哪个就升哪个，漏了自动检查会失败（#86）
+- [x] 让本机的小模型从十几种整句里再挑一遍，能在设置页关掉（试验版，#88）

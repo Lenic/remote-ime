@@ -6,19 +6,24 @@
 //   app         macOS 的前台应用（app.focus），没有就是 ''
 //   lastCommits 每个应用上次提交的那段文字和时间，只在内存里、过 lastCommitTtlMs 就不用（读不到光标前文字时当上下文）
 //   lastLearn   最近一次提交的学习回执，给上屏后退格撤回学习用
+//   recent      每个应用里最近的 180 个字，只给整句小模型看（rerank/recent.ts）
+//
+// 开着整句小模型时，handle() 先照引擎的结果回，refine() 再等模型挑一遍，等到了、或者到了时间上限才发给客户端。
 //
 // 段用开段时的双拼方案，换了方案从下一段起才用新的。断线时开着的段用哪个方案记在 dropped 里（各连接共用），重连后接着用。
 //
-// 不记上屏文字：上面两样只在内存里，连接断开就没了，也不写日志。粘贴进段里的内容连内存里也不留，上屏后只剩占位。
+// 不记上屏文字：上面几样只在内存里，连接断开就没了，也不写日志。粘贴进段里的内容连内存里也不留，上屏后只剩占位。
 
 import type { Core } from '../core.ts';
 import type { Scheme } from '../engine/index.ts';
 import type { Learner, LearnReceipt } from '../learn/learner.ts';
+import type { Scorer } from '../rerank/index.ts';
 import type { Lang, PlainOp, SegmentResult } from '../segment/index.ts';
 
 import type { Config } from './config.ts';
 import type { ClientMessage, SegStartMsg, ServerMessage } from './protocol.ts';
 
+import { RecentText } from '../rerank/index.ts';
 import { committedContext, openQuotes, Segment, SegmentClosedError } from '../segment/index.ts';
 
 import { schemeOf, segmentOptions } from './config.ts';
@@ -31,6 +36,8 @@ export interface SessionDeps {
   config: () => Config;
   /** 断线时还开着的段用的双拼方案：segId → 方案，各连接共用一份 */
   dropped?: Map<string, Scheme>;
+  /** 整句小模型；不给就没有 */
+  reranker?: Scorer;
   /** 毫秒时间，测试用 */
   now?: () => number;
 }
@@ -63,6 +70,7 @@ export class Session {
   /** 浏览器里现在的网站；不是浏览器时没有 */
   private site: string | undefined;
   private readonly lastCommits = new Map<string, LastCommit>();
+  private readonly recent = new RecentText();
   private lastLearn: { segId: string; receipt: LearnReceipt; learner: Learner } | null = null;
 
   constructor(deps: SessionDeps) {
@@ -105,6 +113,56 @@ export class Session {
     this.segs.clear();
     this.lastLearn = null;
     this.lastCommits.clear();
+    this.recent.clear();
+  }
+
+  /** 要不要接着 refine()：回的是段的内容，而且这一段还有要问模型的。 */
+  needsModel(reply: ServerMessage): boolean {
+    if (reply.type !== 'seg.state') return false;
+    const seg = this.segs.get(reply.segId);
+    if (!this.reranker) seg?.dropJudge();
+    return !!seg?.ask();
+  }
+
+  /**
+   * 让模型把这一段再挑一遍，回换过的内容。最多等 rerankWaitMs：客户端收到回复以前不发下一个键，等太久打字就卡。
+   * 到时间还没算完就先出现在的，算完的结果留给下一个键。started 是收到这条消息的时间（performance.now()）。
+   */
+  async refine(reply: ServerMessage, started: number): Promise<ServerMessage> {
+    const { reranker } = this;
+    const seg = reply.type === 'seg.state' ? this.segs.get(reply.segId) : undefined;
+    if (reply.type !== 'seg.state' || !seg || !reranker) return reply;
+    let timer: NodeJS.Timeout | undefined;
+    // 客户端等 keyTimeoutMs 还没收到回复就当断线，所以最多等到它的一半
+    const { rerankWaitMs, keyTimeoutMs } = this.deps.config();
+    const left = Math.min(rerankWaitMs, keyTimeoutMs / 2) - (performance.now() - started);
+    const timeout = new Promise<'late'>((ok) => (timer = setTimeout(ok, Math.max(0, left), 'late')));
+    let late = false;
+    try {
+      for (let q = seg.ask(); q && !late; q = seg.ask()) {
+        const asked = q;
+        const scores = reranker.score(q.context, q.texts);
+        const got = await Promise.race([scores, timeout]);
+        if (got === 'late') {
+          late = true;
+          void scores.then((s) => s && seg.answerLate(asked, s));
+        } else if (got) seg.answer(q, got);
+        else break;
+      }
+      seg.giveUp();
+      return { ...reply, state: seg.state() };
+    } catch (err) {
+      console.error('[remote-ime] 让整句小模型挑的时候出错，照没挑过的来：', err instanceof Error ? err.stack : err);
+      return reply;
+    } finally {
+      clearTimeout(timer);
+      reranker.record(performance.now() - started, late);
+    }
+  }
+
+  private get reranker(): Scorer | undefined {
+    const { reranker, config } = this.deps;
+    return reranker?.ready && config().rerank ? reranker : undefined;
   }
 
   private dispatch(msg: ClientMessage): ServerMessage {
@@ -122,7 +180,12 @@ export class Session {
         const scheme = this.deps.dropped?.get(msg.segId) ?? schemeOf(config);
         let seg: Segment;
         try {
-          seg = Segment.resume(core.typing(scheme).segmentDeps, resumeOf(msg), segmentOptions(config));
+          const r = resumeOf(msg);
+          seg = Segment.resume(
+            core.typing(scheme).segmentDeps,
+            { ...r, ...this.longContext(r.context === undefined ? {} : { context: r.context }, config) },
+            segmentOptions(config),
+          );
         } catch (err) {
           if (err instanceof RangeError) throw new ProtocolError('bad_resume', err.message, msg.seq, msg.segId);
           throw err;
@@ -221,6 +284,7 @@ export class Session {
         ...(msg.lang ? { lang: msg.lang } : {}),
         context: this.contextFor(msg, config),
         openQuotes: this.quotesFor(msg, config),
+        ...this.longContext(msg, config),
         ...(msg.keys ? { keys: msg.keys } : {}),
         ...(msg.text ? { text: msg.text } : {}),
       },
@@ -237,6 +301,27 @@ export class Session {
     if (!last) return '';
     const kept = Array.from(last.text).slice(0, msg.lastCommit).join('');
     return lastChars(last.context + kept, config.contextChars);
+  }
+
+  /** 给小模型看的上文，开段时就让它先算；没在用模型时不给，段就全照引擎的来。不参考光标前的字时也不用以前的。 */
+  private longContext(msg: Pick<SegStartMsg, 'context' | 'lastCommit'>, config: Config): { longContext?: string } {
+    const { reranker } = this;
+    if (!reranker) return {};
+    const kept = msg.lastCommit && this.lastCommit(config) ? msg.lastCommit : undefined;
+    const longContext =
+      config.contextChars > 0
+        ? this.recent.before(this.place, {
+            ...(msg.context === undefined ? {} : { context: msg.context }),
+            ...(kept ? { kept } : {}),
+          })
+        : '';
+    reranker.warm(longContext);
+    return { longContext };
+  }
+
+  /** 记最近文字时算哪里的：应用，浏览器里再分网站。 */
+  private get place(): string {
+    return this.site === undefined ? this.app : `${this.app} ${this.site}`;
   }
 
   private lastCommit(config: Config): LastCommit | undefined {
@@ -300,6 +385,7 @@ export class Session {
           context: r.units.every((u) => u.kind === 'punct') ? seg.context : '',
           quotes: seg.openQuotes,
         });
+        if (seg.longContext !== undefined) this.recent.add(this.place, seg.longContext, r.units, autoSpace);
         return { type: 'seg.committed', seq, segId, text: r.text };
       }
     }

@@ -18,15 +18,19 @@
 //
 // 全部是普通的同步函数，不用 RxJS；连接层（第 6 个 PR）把协议消息转成这里的 key / op。
 
+import type { Alternative } from '../engine/changes.ts';
 import type { Candidate, SentenceDecoder } from '../engine/decoder.ts';
 import type { Scheme } from '../engine/scheme.ts';
 
-import { alternativesOf } from '../engine/changes.ts';
+import type { Question, Ranked } from './judge.ts';
+
+import { alternativesOf, changesBetween } from '../engine/changes.ts';
 import { hanziContext } from '../engine/context.ts';
 import { paginate, wordsPerPage, DEFAULT_PER_PAGE } from '../engine/pages.ts';
 import { MSPY } from '../engine/scheme.ts';
 import { splitKeys } from '../engine/shuangpin.ts';
 
+import { closestTo, FIX_GAP_SCALE, Judge, SENTENCES } from './judge.ts';
 import { cleanPaste, DEFAULT_PASTE_MARKS, MAX_PASTE_CHARS, shownPaste } from './paste.ts';
 import {
   convertSymbol,
@@ -225,6 +229,11 @@ export interface SegmentStart {
   lang?: Lang;
   /** 段左侧的上下文：光标前文字，读不到时是上次提交的那段 */
   context?: string;
+  /**
+   * 让小模型再挑一遍（judge.ts）：段左侧的上文，比 context 长；不给就不问模型，全照引擎的。
+   * 给了的，每次操作以后要接着 ask()，把模型的回答用 answer() 告诉这一段。
+   */
+  longContext?: string;
   /** 段前面同一行里还没闭合的左引号（punct.ts 的 openQuotes）；不给就从 context 里数 */
   openQuotes?: string;
   /** 初始编码：按中文双拼键处理；分号只当音节的第二个键，不在第二位就原样留下 */
@@ -238,6 +247,8 @@ export interface SegmentResume {
   lang: Lang;
   cursor: number;
   context?: string;
+  /** 和 SegmentStart 的一样；服务端自己给，不是客户端发来的 */
+  longContext?: string;
   units: Pick<Unit, 'kind' | 'text' | 'keys' | 'lockId' | 'edited'>[];
   /** 副本里的 picking，照样发回 */
   picking?: true;
@@ -251,6 +262,8 @@ interface Syl {
   fixed?: string;
   lockId?: number;
   edited?: boolean;
+  /** 问模型时：上次给你看的是哪个字，见 judge.ts 的 closestTo */
+  seen?: string;
 }
 interface Pending {
   kind: 'pending';
@@ -345,6 +358,8 @@ interface Run {
   start: number;
   end: number;
   decoder: SentenceDecoder;
+  /** 模型挑过的：各种转法排好了，第一个就是显示的；'engine' 是照引擎的来，不问模型 */
+  ranked?: Ranked[] | 'engine';
 }
 
 /** 解码后的排版：每一项显示什么、在哪个串的第几个音节、是不是词首。 */
@@ -358,6 +373,8 @@ interface Layout {
   where: ([number, number] | undefined)[];
   /** 项所在的词（解码结果里的词）在项下标上的范围 */
   word: ([number, number] | undefined)[];
+  /** 还要问模型的；先显示的是凑合的 */
+  question?: Question;
 }
 
 /** 最多提示几处可能转错的词；一页候选占掉的数字键多时，剩几个数字就提示几处。 */
@@ -467,8 +484,14 @@ export class Segment {
   private enBar: 'open' | 'closed' | 'idle' = 'open';
   /** 边打边出的中文候选开着没有：打完一个音节就开，按 C-g、挪光标、撤销锁定就收起，再打完一个音节才再开 */
   private typedOpen = false;
+  /** 问过模型的结果；null 是不问模型 */
+  private judge: Judge | null;
+  /** 正在提交：看到的是哪一句，上屏的就是哪一句，哪怕模型刚刚又挑了别的 */
+  private committing = false;
   /** 段左侧的上下文 */
   readonly context: string;
+  /** 给小模型看的上文，见 SegmentStart */
+  readonly longContext: string | undefined;
   /** 段前面同一行里还没闭合的左引号：段里的引号出左边还是右边要接着它算 */
   readonly openQuotes: string;
   private records: (LockRecord | ReplacePick)[] = [];
@@ -491,6 +514,8 @@ export class Segment {
     this.opts = { ...DEFAULT_SEGMENT_OPTIONS, ...opts };
     paginate([], this.opts.perPage); // 检查每页个数
     this.context = start.context ?? '';
+    this.longContext = start.longContext;
+    this.judge = start.longContext === undefined ? null : new Judge(start.longContext);
     this.openQuotes = start.openQuotes ?? openQuotes(this.context);
     this.lang = 'zh';
     for (const ch of start.keys ?? '') {
@@ -509,7 +534,12 @@ export class Segment {
     // 副本里没有段是怎么开始的：第一个单元是英文就当英文开始的（只影响光标在段首时）
     const first = r.units[0];
     const startLang = first ? (first.kind === 'en' ? 'en' : 'zh') : r.lang;
-    const seg = new Segment(deps, { lang: startLang, context: r.context ?? '' }, opts);
+    const { longContext } = r;
+    const seg = new Segment(
+      deps,
+      { lang: startLang, context: r.context ?? '', ...(longContext === undefined ? {} : { longContext }) },
+      opts,
+    );
     const ids = new Set<number>();
     const shown = new Map<Item, string>();
     for (const u of r.units) {
@@ -525,7 +555,10 @@ export class Segment {
             syl.lockId = u.lockId;
             if (u.edited) syl.edited = true;
             ids.add(u.lockId);
-          } else if (u.kind === 'hanzi' && Array.from(u.text).length === 1) shown.set(syl, u.text);
+          } else if (u.kind === 'hanzi' && Array.from(u.text).length === 1) {
+            shown.set(syl, u.text);
+            syl.seen = u.text;
+          }
           seg.items.push(syl);
           break;
         }
@@ -598,6 +631,52 @@ export class Segment {
       ...(units.length === 0 && this.lang === 'en' ? { leader: this.opts.englishKey } : {}),
       ...(this.picking ? { picking: true as const } : {}),
     };
+  }
+
+  // ---------- 小模型（架构 4.8） ----------
+
+  /** 每次操作以后问一下：有没有要让模型打分的；没有就是 null。答完一个可能还有下一个。 */
+  ask(): Question | null {
+    // 正在试改法时显示的不动，等选定了再说
+    return !this.judge || this.closed || this.trying ? null : (this.layout().question ?? null);
+  }
+
+  /** 模型答了，显示的跟着换。 */
+  answer(q: Question, scores: readonly number[]): void {
+    this.judge?.add(q, scores);
+    this.relayout();
+  }
+
+  /** 等不及了：就用现在显示的，这一次不再问。 */
+  giveUp(): void {
+    if (!this.judge) return;
+    const L = this.layout();
+    delete L.question;
+    this.saw(L);
+  }
+
+  /** giveUp() 以后才答的：显示的已经给你看了，不换；接着打字时再用上。 */
+  answerLate(q: Question, scores: readonly number[]): void {
+    this.judge?.add(q, scores);
+  }
+
+  /** 这一段接下来不问模型了（开关关了、模型停了）。 */
+  dropJudge(): void {
+    if (!this.judge) return;
+    this.judge = null;
+    this.relayout();
+  }
+
+  private relayout(): void {
+    this.layoutCache = null;
+    this.candCache = null;
+    this.fixCache = null;
+  }
+
+  private saw(L: Layout): void {
+    this.items.forEach((it, i) => {
+      if (it.kind === 'syl') it.seen = L.text[i]!;
+    });
   }
 
   /**
@@ -1023,11 +1102,15 @@ export class Segment {
     const word: ([number, number] | undefined)[] = new Array(n).fill(undefined);
     const runs: Run[] = [];
     let before = this.context;
+    /** 给模型看的上文：带标点，不带粘贴的内容和没打完的键 */
+    let read = this.judge?.context ?? '';
+    let question: Question | undefined;
     for (let i = 0; i < n;) {
       const it = this.items[i]!;
       if (it.kind !== 'syl') {
         text[i] = it.kind === 'pending' ? it.key : it.kind === 'emoji' || it.kind === 'paste' ? it.text : it.ch;
         before += it.kind === 'paste' ? it.han : text[i];
+        if (it.kind !== 'paste' && it.kind !== 'pending') read += text[i];
         i++;
         continue;
       }
@@ -1035,7 +1118,12 @@ export class Segment {
       while (j < n && this.items[j]!.kind === 'syl') j++;
       const r = runs.length;
       const decoder = (this.decoders[r] ??= this.deps.createDecoder());
-      this.syncDecoder(decoder, this.items.slice(i, j) as Syl[], before);
+      const syls = this.items.slice(i, j) as Syl[];
+      this.syncDecoder(decoder, syls, before);
+      if (!this.judge) decoder.prefer(null);
+      const ranked = this.judge ? this.choose(this.judge, decoder, syls, read) : 'engine';
+      const asking = typeof ranked === 'object' && 'texts' in ranked;
+      if (asking) question ??= ranked;
       const dec = decoder.decode();
       for (const w of dec.words) {
         for (let k = w.start; k < w.end; k++) {
@@ -1047,13 +1135,41 @@ export class Segment {
           wordStart[idx] = k === w.start;
         }
       }
-      runs.push({ start: i, end: j, decoder });
-      for (let k = i; k < j; k++) before += text[k];
+      runs.push({ start: i, end: j, decoder, ...(asking ? {} : { ranked }) });
+      for (let k = i; k < j; k++) {
+        before += text[k];
+        read += text[k];
+      }
       i = j;
     }
     this.decoders.length = runs.length;
     this.layoutCache = { version: this.version, runs, text, raw, wordStart, where, word };
+    if (question) this.layoutCache.question = question;
+    else if (this.judge) this.saw(this.layoutCache);
     return this.layoutCache;
+  }
+
+  /** 这一串显示哪一句：模型打过分的按两边加起来的分数挑，返回排好的；没打过的先凑合一句，返回要问的。 */
+  private choose(
+    judge: Judge,
+    decoder: SentenceDecoder,
+    syls: readonly Syl[],
+    context: string,
+  ): Ranked[] | 'engine' | Question {
+    decoder.prefer(null);
+    // 只有一个词，这一行前面又没有字：模型没有依据，会把“缓存”挑成“还存”，不如词频准
+    if (/(^|\n)\s*$/.test(context) && decoder.decode().words.length === 1) return 'engine';
+    const sentences = decoder.sentences(SENTENCES);
+    if (sentences.length < 2) return [];
+    const ranked = this.committing ? null : judge.rank(context, sentences, (d) => decoder.ownUse(d));
+    decoder.prefer(
+      ranked?.[0]!.sentence ??
+        closestTo(
+          syls.map((s) => s.seen),
+          sentences,
+        ),
+    );
+    return ranked ?? { context, texts: sentences.map((d) => d.text) };
   }
 
   /** 让解码器的编码、锁定和上下文和这一串一致；尽量只做增量改动，保住解码器里的缓存。 */
@@ -1464,7 +1580,7 @@ export class Segment {
     const picked = this.picking ? L.word[this.cursor] : undefined;
     const found = L.runs
       .flatMap((r) =>
-        alternativesOf(r.decoder, this.opts.fixGap).flatMap(({ changes, gap }) =>
+        this.alternatives(r).flatMap(({ changes, gap }) =>
           changes.map((ch) => ({
             gap,
             label: `${ch.from}→${ch.text}`,
@@ -1492,6 +1608,19 @@ export class Segment {
     }
     this.fixCache = { version: this.version, cursor: this.cursor, picking: this.picking, list };
     return list;
+  }
+
+  /** 一串里分数接近的备选整句；问模型的，按两边加起来的分数比，还没答的先不提示。 */
+  private alternatives(r: Run): Alternative[] {
+    const { fixGap } = this.opts;
+    if (r.ranked === 'engine') return alternativesOf(r.decoder, fixGap);
+    const [first, ...others] = r.ranked ?? [];
+    return others
+      .map(({ sentence, score }) => ({
+        changes: changesBetween(first!.sentence, sentence),
+        gap: (first!.score - score) / FIX_GAP_SCALE,
+      }))
+      .filter((a) => a.gap <= fixGap && a.changes.length > 0);
   }
 
   /**
@@ -1705,6 +1834,7 @@ export class Segment {
 
   /** 提交整段。dropSpace：段尾按空格提交，最后那个空格不上屏；别的提交（回车、结束标点）照显示的上屏。 */
   private commit(dropSpace = false): SegmentResult {
+    this.committing = true;
     const units = this.units();
     if (dropSpace) units.pop();
     this.closed = true;

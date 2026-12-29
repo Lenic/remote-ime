@@ -4,7 +4,8 @@
 //   - 去掉隐藏的系统词（M-S-d 删掉的）；
 //   - 给学到过的词加分（次数越多越高，随时间衰减）；
 //   - 加上自造词；
-//   - 提供词间搭配加分 pairBonus，解码时叠在语法模型分数上。
+//   - 提供词间搭配加分 pairBonus，解码时叠在语法模型分数上；
+//   - 告诉整句小模型哪些少见的词你自己常用（ownUse），免得它换成常见的同音词。
 //
 // 用户数据为空时，lookup 原样返回系统词库的结果，所以评测结果和没有用户词库时一样。
 
@@ -26,6 +27,14 @@ export const MADE_WORD_FREQ = 10000;
 export const USER_WORD_BONUS = 1.5;
 /** 搭配加分：USER_PAIR_BONUS × ln(1 + 次数) × 衰减，叠在语法模型分数上。 */
 export const USER_PAIR_BONUS = 1.5;
+/**
+ * ownUse() 的参数：学过一次，就当你用这个词的概率是 e^-8，约三千字里一次；和词库里一般人的比，高出来的才算。
+ * 所以只管平常少见的词（落盘、埋点、自造词），“可以”“现在”这类学多少次都是 0。
+ */
+export const OWN_USE_LOG_PROB = -8;
+/** 学到这么多次以后不再加；词库里没有的、特别少见的，最多当成概率 e^-14。 */
+export const OWN_USE_MAX_COUNT = 3;
+export const OWN_USE_MIN_LOG_PROB = -14;
 /** 衰减的半衰期：多久没再用，加分减半。 */
 export const BONUS_HALF_LIFE_DAYS = 60;
 
@@ -34,8 +43,12 @@ const DAY = 86400;
 /** 学到的次数换成加分：越多越高，离上次越久越低。 */
 export function learnedBonus(weight: number, count: number, last: number, now: number): number {
   if (count <= 0) return 0;
-  const age = Math.max(0, now - last) / DAY;
-  return weight * Math.log1p(count) * 0.5 ** (age / BONUS_HALF_LIFE_DAYS);
+  return weight * Math.log1p(count) * halved(last, now);
+}
+
+/** 离上次用过了多久，折成几分之几。 */
+function halved(last: number, now: number): number {
+  return 0.5 ** (Math.max(0, now - last) / DAY / BONUS_HALF_LIFE_DAYS);
 }
 
 export interface UserLexiconOptions {
@@ -51,6 +64,7 @@ export class UserLexicon implements Lexicon {
   private readonly now: () => number;
   private readonly cache = new Map<string, readonly Entry[]>();
   private readonly completeCache = new Map<string, readonly Completion[]>();
+  private readonly ownUseCache = new Map<string, number>();
   private cacheVersion = -1;
   private cacheHour = -1;
 
@@ -82,6 +96,7 @@ export class UserLexicon implements Lexicon {
     if (this.cacheVersion === this.store.version && this.cacheHour === hour) return;
     this.cache.clear();
     this.completeCache.clear();
+    this.ownUseCache.clear();
     this.cacheVersion = this.store.version;
     this.cacheHour = hour;
   }
@@ -187,6 +202,28 @@ export class UserLexicon implements Lexicon {
       }
     }
     return [...best.values()].sort((a, b) => b.weight - a.weight).slice(0, limit);
+  }
+
+  /** 只看两个字以上的词：单字到处都有，学过说明不了什么。 */
+  ownUse(pairs: readonly string[], word: string): number {
+    if (pairs.length < 2) return 0;
+    this.freshen();
+    const key = `${pairs.join('')} ${word}`;
+    let out = this.ownUseCache.get(key);
+    if (out === undefined) {
+      out = Math.max(0, ...(readingsOf(pairs, this.sys.pairs) ?? []).map((r) => this.ownUseAt(r, pairs, word)));
+      this.ownUseCache.set(key, out);
+      if (this.ownUseCache.size > 4096) this.ownUseCache.delete(this.ownUseCache.keys().next().value!);
+    }
+    return out;
+  }
+
+  private ownUseAt(reading: string, pairs: readonly string[], word: string): number {
+    const w = this.store.word(reading, word);
+    if (!w || w.count <= 0) return 0;
+    const count = Math.min(w.count, OWN_USE_MAX_COUNT) * halved(w.last, this.cacheHour);
+    const usual = Math.max(OWN_USE_MIN_LOG_PROB, ...this.sys.readingsOfWord(pairs, word).map((s) => s.weight));
+    return Math.max(0, Math.log(count) + OWN_USE_LOG_PROB - usual);
   }
 
   pairBonus(prev: string, word: string): number {

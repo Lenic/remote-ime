@@ -10,7 +10,15 @@ import { SentenceDecoder } from '../../src/engine/decoder.ts';
 import { splitKeys } from '../../src/engine/shuangpin.ts';
 import { entryWeight } from '../../src/engine/sysdict.ts';
 import { analyze } from '../../src/learn/learner.ts';
-import { BONUS_HALF_LIFE_DAYS, learnedBonus, MADE_WORD_FREQ, USER_WORD_BONUS } from '../../src/learn/lexicon.ts';
+import {
+  BONUS_HALF_LIFE_DAYS,
+  learnedBonus,
+  MADE_WORD_FREQ,
+  OWN_USE_LOG_PROB,
+  OWN_USE_MAX_COUNT,
+  OWN_USE_MIN_LOG_PROB,
+  USER_WORD_BONUS,
+} from '../../src/learn/lexicon.ts';
 import { TableGrammar } from '../engine/fixtures.ts';
 import { cands, stateOf, type, view } from '../segment/fixtures.ts';
 
@@ -73,6 +81,53 @@ describe('需求第 10 节 词频', () => {
     const later = at('西');
     const base = dict.lookup(['xi'], 8).find((e) => e.text === '西')!.weight;
     assert.ok(Math.abs(later - base - (fresh - base) / 2) < 1e-9);
+  });
+});
+
+describe('架构 4.8 告诉小模型哪些少见的词你自己常用', () => {
+  const own = (h: ReturnType<typeof make>, keys: string, text: string) => h.lexicon.ownUse(splitKeys(keys).pairs, text);
+  const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} ≠ ${b}`);
+
+  test('学过的少见词才有：越少见越多，学到三次封顶；没学过的、常见的、单字都是 0', () => {
+    const h = make();
+    assert.equal(own(h, 'xihr', '西环'), 0);
+    h.commit('xihr', (s) => pickText(s, 0, '西环'));
+    const usual = entryWeight(10);
+    near(own(h, 'xihr', '西环'), OWN_USE_LOG_PROB - Math.max(usual, OWN_USE_MIN_LOG_PROB));
+    for (let i = 0; i < 5; i++) h.commit('xihr', (s) => pickText(s, 0, '西环'));
+    near(own(h, 'xihr', '西环'), Math.log(OWN_USE_MAX_COUNT) + OWN_USE_LOG_PROB - OWN_USE_MIN_LOG_PROB);
+    assert.equal(own(h, 'xihr', '喜欢'), 0, '没学过');
+    h.commit('xi', (s) => pickText(s, 0, '西'));
+    assert.equal(own(h, 'xi', '西'), 0, '单字');
+  });
+
+  test('自造词最多当成很少见；很久没用就慢慢没有了', () => {
+    const h = make();
+    h.commit('vhsjfg', (s) => pickText(s, 2, '丰'));
+    near(own(h, 'vhsjfg', '张三丰'), OWN_USE_LOG_PROB - OWN_USE_MIN_LOG_PROB);
+    h.clock.days(BONUS_HALF_LIFE_DAYS);
+    near(own(h, 'vhsjfg', '张三丰'), Math.log(0.5) + OWN_USE_LOG_PROB - OWN_USE_MIN_LOG_PROB);
+    h.clock.days(BONUS_HALF_LIFE_DAYS * 20);
+    assert.equal(own(h, 'vhsjfg', '张三丰'), 0);
+  });
+
+  test('模型更喜欢常见的同音词时：学过的少见词照样留得住，差得太多才换', () => {
+    // 模型给“喜欢”多打 gap 分（自然对数）
+    const after = (h: ReturnType<typeof make>, gap: number) => {
+      const seg = h.seg({ longContext: '前面' });
+      type(seg, 'xihr');
+      for (let q = seg.ask(); q; q = seg.ask())
+        seg.answer(
+          q,
+          q.texts.map((t) => (t === '喜欢' ? 0 : -gap)),
+        );
+      return stateOf(seg.op({ op: 'end' })).text;
+    };
+    const h = make();
+    assert.equal(after(h, 3), '喜欢');
+    for (let i = 0; i < 3; i++) h.commit('xihr', (s) => pickText(s, 0, '西环'));
+    assert.equal(after(h, 3), '西环');
+    assert.equal(after(h, 12), '喜欢');
   });
 });
 

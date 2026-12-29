@@ -6,7 +6,8 @@
 //   空闲超时：客户端每 heartbeatMs 发一次 ping，超过 heartbeatMs × (heartbeatMisses + 1) 什么都没收到就断开
 //   配置推送：ConfigStore 改了以后推给所有已登录的连接；设置页改了某个应用、某个网站的中英设置，推给它正在前台的连接
 //
-// 段状态机、引擎和学习是同步的，消息一到就算完回复，所以同一个连接上的回复和请求顺序一致。
+// 段状态机、引擎和学习是同步的，消息一到就算完回复；只有整句小模型要等（Session.refine，有时间上限）。
+// concatMap 等前一条回完才处理下一条，所以同一个连接上的回复和请求顺序一致。
 // 日志只记连接、登录、断开，不记任何按键和上屏文字。
 
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
@@ -15,6 +16,7 @@ import type { RawData, WebSocket } from 'ws';
 
 import type { Core } from '../core.ts';
 import type { Scheme } from '../engine/index.ts';
+import type { Reranker } from '../rerank/index.ts';
 
 import type { Config, ConfigStore } from './config.ts';
 import type { HelloErrCode, HelloMsg, ServerMessage } from './protocol.ts';
@@ -69,6 +71,8 @@ export const CLOSE_CODES = {
 export interface ServerOptions {
   core: Core;
   config: ConfigStore;
+  /** 整句小模型；不给就没有，设置页里写着没有 */
+  reranker?: Reranker;
   host?: string;
   /** 0 表示随便挑一个空闲端口（测试用） */
   port?: number;
@@ -107,12 +111,21 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
     password: () => passwordHash(core.store),
     ...(opts.now ? { now: opts.now } : {}),
   });
+  const reranking = opts.reranker
+    ? config.changes
+        .pipe(
+          map((c) => c.rerank),
+          distinctUntilChanged(),
+        )
+        .subscribe((on) => opts.reranker!.setEnabled(on))
+    : null;
   const appChanges = new Subject<{ app: string } | { site: string }>();
   const api = {
     store: core.store,
     config,
     backupDir: core.backupDir,
     cloud: () => core.cloud,
+    ...(opts.reranker ? { reranker: opts.reranker } : {}),
     ...(opts.now ? { now: opts.now } : {}),
     changed: (what: { app: string } | { site: string }) => appChanges.next(what),
     lockout,
@@ -216,6 +229,7 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
         core,
         config: () => config.get(),
         dropped,
+        ...(opts.reranker ? { reranker: opts.reranker } : {}),
         ...(opts.now ? { now: opts.now } : {}),
       });
       conn.session = session;
@@ -234,7 +248,9 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
             concatMap((d) => {
               if (d === null) return of(new ProtocolError('bad_message', '只收文字帧').toMessage());
               try {
-                return of(session.handle(parseClientMessage(d.toString())));
+                const started = performance.now();
+                const reply = session.handle(parseClientMessage(d.toString()));
+                return session.needsModel(reply) ? session.refine(reply, started) : of(reply);
               } catch (err) {
                 if (err instanceof ProtocolError) return of(err.toMessage());
                 throw err;
@@ -312,6 +328,8 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
     },
     close: () =>
       new Promise<void>((ok) => {
+        reranking?.unsubscribe();
+        opts.reranker?.close();
         for (const c of live) c.ws.close(CLOSE_CODES.shutdown, 'shutdown');
         wss.close();
         http.close(() => ok());

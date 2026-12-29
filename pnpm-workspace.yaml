@@ -2,3 +2,8 @@ packages:
   - server
   - server/web
   - tools
+
+# 装的时候要跑脚本的依赖，准不准跑（pnpm 默认不准，没写在这里的装依赖时会报错）
+allowBuilds:
+  # 只是去下 NVIDIA 显卡用的文件，用不着；本机要用的已经在包里了
+  onnxruntime-node: false

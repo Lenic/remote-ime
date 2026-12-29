@@ -1,18 +1,21 @@
-// 一条命令从零准备数据：下载固定版本的万象数据、校验 SHA-256，再建系统词库。
+// 一条命令从零准备数据：下载固定版本的万象数据、校验 SHA-256，建系统词库，再装给整句再挑一遍的小模型。
 //
-//   pnpm data                      下载 + 建库（数据目录默认 ~/.config/remote-ime/）
-//   pnpm data fetch                只下载
+//   pnpm data                      下载 + 建库 + 装小模型（数据目录默认 ~/.config/remote-ime/）
+//   pnpm data fetch                只下载万象数据
 //   pnpm data build                只建库（先校验已下载的文件）
+//   pnpm data model                只装小模型
 //   pnpm data --data-dir <目录>    换数据目录
 //
 // 数据目录里的样子：
 //   wanxiang/<版本>/   万象原始文件：词表、emoji 词表、语法模型、LICENSE
 //   sysdict.db         系统词库（中文词、音节、英文词、emoji、meta）
+//   charlm/            小模型（tools/src/charlm/）；装不上时别的照常能用
 
 import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { buildSysDict } from './build.ts';
+import { installCharLm } from './charlm/index.ts';
 import { defaultDataDir } from './data-dir.ts';
 import { checkFiles, fetchFiles } from './fetch.ts';
 import {
@@ -28,8 +31,8 @@ import {
 
 export const SYSDICT_FILE = 'sysdict.db';
 
-const USAGE = `用法：pnpm data [fetch|build] [--data-dir <目录>]
-  不带子命令：下载并建库；fetch：只下载；build：只建库
+const USAGE = `用法：pnpm data [fetch|build|model] [--data-dir <目录>]
+  不带子命令：全都做；fetch：只下载万象数据；build：只建库；model：只装给整句再挑一遍的小模型
   --data-dir  数据目录，默认 ${defaultDataDir()}`;
 
 async function main(): Promise<void> {
@@ -45,7 +48,7 @@ async function main(): Promise<void> {
     return;
   }
   const command = positionals[0] ?? 'all';
-  if (!['all', 'fetch', 'build'].includes(command) || positionals.length > 1) {
+  if (!['all', 'fetch', 'build', 'model'].includes(command) || positionals.length > 1) {
     console.error(USAGE);
     process.exitCode = 2;
     return;
@@ -55,6 +58,8 @@ async function main(): Promise<void> {
   const sourceDir = join(dataDir, WANXIANG_DIR);
   const log = (msg: string) => console.log(msg);
   console.log(`数据目录：${dataDir}`);
+
+  if (command === 'model') return installModel(dataDir, log);
 
   if (command !== 'build') {
     const t0 = performance.now();
@@ -70,11 +75,7 @@ async function main(): Promise<void> {
     } catch (err) {
       console.error(err instanceof Error ? err.message : String(err));
       console.error('已经下好的文件留着，再跑一次 pnpm data 只下剩下的。');
-      if ((process.env.HTTPS_PROXY || process.env.https_proxy) && !process.env.NODE_USE_ENV_PROXY) {
-        console.error(
-          '提示：设置了 HTTPS_PROXY，但 Node 自带的 fetch 默认不走代理；加上 NODE_USE_ENV_PROXY=1 再跑一次。',
-        );
-      }
+      proxyHint();
       process.exitCode = 1;
       return;
     }
@@ -115,6 +116,27 @@ async function main(): Promise<void> {
     if (stats.lostChars.length > 0) {
       console.log(`注意：这些字在词表里，但读音都不是正常的拼音，打不出来：${stats.lostChars.join('')}`);
     }
+  }
+
+  if (command === 'all') await installModel(dataDir, log);
+}
+
+/** 装小模型。装不上只说一声，不算失败：词库已经好了，服务端没有它也照常能用。 */
+async function installModel(dataDir: string, log: (msg: string) => void): Promise<void> {
+  const t0 = performance.now();
+  try {
+    const did = await installCharLm(dataDir, { log });
+    console.log(did === 'kept' ? '小模型已经装好' : `小模型装好了，${seconds(t0)}`);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    console.error('小模型没装上，别的都好了：服务端照常能用，只是不给整句再挑一遍。以后跑 pnpm data model 再装。');
+    proxyHint();
+  }
+}
+
+function proxyHint(): void {
+  if ((process.env.HTTPS_PROXY || process.env.https_proxy) && !process.env.NODE_USE_ENV_PROXY) {
+    console.error('提示：设置了 HTTPS_PROXY，但 Node 自带的 fetch 默认不走代理；加上 NODE_USE_ENV_PROXY=1 再跑一次。');
   }
 }
 
