@@ -7,6 +7,7 @@
 //   pnpm eval --context                每句用上一句当光标前文字（模拟连续输入）
 //   pnpm eval --skip-edit              只量准确率和段尾打字，不量段中间编辑
 //   pnpm eval --changes                只量可能转错的词：几个门槛（配置 fixGap）各能改对多少句、多打扰多少
+//   pnpm eval --rerank                 只量让小模型再挑一遍：多对几句、每个字花多久、占多少内存（先跑过 pnpm data model）
 //   pnpm eval --json <文件>            把完整结果（含转错的句子）写成 JSON
 //
 // 评测语料第一次跑时下载到数据目录的 eval/ 下并校验 SHA-256。
@@ -22,16 +23,18 @@ import { parseArgs } from 'node:util';
 
 import { openEngine, paginate } from '../../server/src/engine/index.ts';
 import { UserLexicon, UserStore } from '../../server/src/learn/index.ts';
+import { Reranker } from '../../server/src/rerank/index.ts';
 
 import { defaultDataDir } from './data-dir.ts';
 import { loadEvalSet } from './eval/annotate.ts';
 import { changesAccuracy } from './eval/changes.ts';
 import { CORPUS_FILE, EVAL_DIR } from './eval/corpus.ts';
+import { rerankAccuracy } from './eval/rerank.ts';
 import { levenshtein, normalize, pct, round, stats } from './eval/score.ts';
 import { fetchFiles } from './fetch.ts';
 
 const USAGE = `用法：pnpm eval [--data-dir <目录>] [--gram fd|buffer] [--cache-bytes <字节>] [--beam <n>]
-                 [--context] [--skip-edit] [--changes] [--json <文件>]`;
+                 [--context] [--skip-edit] [--changes] [--rerank] [--json <文件>]`;
 
 const rssMB = () => Math.round(process.memoryUsage().rss / 1048576);
 
@@ -163,6 +166,18 @@ function editBench(engine: Engine, items: readonly Item[]) {
   };
 }
 
+/** 开小模型，等它读完；开不起来就说原因。 */
+async function openReranker(dataDir: string): Promise<Reranker> {
+  const reranker = new Reranker({ dataDir, log: (line) => console.log(line) });
+  reranker.setEnabled(true);
+  for (;;) {
+    const { state, reason } = await reranker.status();
+    if (state === 'ready') return reranker;
+    if (state !== 'starting') throw new Error(`小模型开不起来${reason ? `：${reason}` : ''}`);
+    await new Promise((ok) => setTimeout(ok, 50));
+  }
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -173,6 +188,7 @@ async function main(): Promise<void> {
       context: { type: 'boolean', default: false },
       'skip-edit': { type: 'boolean', default: false },
       changes: { type: 'boolean', default: false },
+      rerank: { type: 'boolean', default: false },
       json: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -225,6 +241,28 @@ async function main(): Promise<void> {
       })),
     );
     if (values.json) await writeFile(values.json, JSON.stringify(rows, null, 1) + '\n');
+    return;
+  }
+
+  if (values.rerank) {
+    const reranker = await openReranker(dataDir);
+    try {
+      const x = await rerankAccuracy(engine, reranker, items);
+      const share = (n: number) => `${n} 句（${round((100 * n) / x.sentences)}%）`;
+      const ms = x.keyMs;
+      console.log(`评测 ${x.sentences} 句，整句全对：不用小模型 ${share(x.before)}，用了 ${share(x.after)}`);
+      console.log(`从错变对 ${x.fixed} 句，从对变错 ${x.broken} 句`);
+      console.log(
+        `6 到 9 的改法：还错的 ${x.sentences - x.after} 句里提示了 ${x.wrongShown} 句，改一处就全对 ${x.fixedBy1} 句；没错的 ${x.after} 句里也提示了 ${x.rightShown} 句`,
+      );
+      console.log(`打完一个字到能显示（毫秒）：中位 ${ms.median}，95% 分位 ${ms.p95}，最大 ${ms.max}`);
+      console.log(`小模型的进程占内存最多 ${Math.round(x.memory / 1048576)} MB`);
+      if (values.json) await writeFile(values.json, JSON.stringify(x, null, 1) + '\n');
+    } finally {
+      reranker.close();
+      engine.close();
+      userStore.close();
+    }
     return;
   }
 

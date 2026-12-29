@@ -47,6 +47,11 @@ export interface Lexicon {
    */
   pairBonus?(prev: string, word: string): number;
   /**
+   * 这个词你自己用得比一般人多多少（概率的自然对数之差）；没学过、本来就常见的是 0。
+   * 只给整句小模型的分数补上（docs/architecture.md 4.8），引擎自己不用。
+   */
+  ownUse?(pairs: readonly string[], word: string): number;
+  /**
    * 以这几个音节开头、比它们长的词，分数从高到低，最多 limit 条（打字时往后猜，docs/architecture.md 4.3）。
    * 不实现就不往后猜。
    */

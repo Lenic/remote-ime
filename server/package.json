@@ -14,5 +14,8 @@
   },
   "devDependencies": {
     "@types/ws": "^8.18.2"
+  },
+  "optionalDependencies": {
+    "onnxruntime-node": "^1.31.1"
   }
 }

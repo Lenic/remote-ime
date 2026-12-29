@@ -132,6 +132,14 @@ describe('设置页的接口', () => {
     assert.equal((await call(port, 'GET', '/api/config', undefined, { cookie })).status, 200, '别的会话不受影响');
   });
 
+  test('整句小模型：没登录看不到；没有就是 null', async () => {
+    assert.equal((await call(port, 'GET', '/api/rerank')).status, 401);
+    for (const method of ['GET', 'DELETE']) {
+      const r = await call(port, method, '/api/rerank', undefined, { cookie });
+      assert.deepEqual([r.status, r.body], [200, { status: null }]);
+    }
+  });
+
   test('读配置：现在的值、默认值、数字的范围', async () => {
     ts.config.set({ perPage: 7 });
     const r = await call(port, 'GET', '/api/config', undefined, { cookie: `a=1; ${cookie}; b=2` });

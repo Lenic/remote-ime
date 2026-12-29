@@ -6,6 +6,7 @@ import type { CloudView, DeviceBackups } from '../cloud/index.ts';
 import type { BuiltinScheme } from '../engine/index.ts';
 import type { AppRow } from '../learn/store.ts';
 import type { WordPage } from '../learn/words.ts';
+import type { RerankStatus } from '../rerank/index.ts';
 
 import type { Config, CONFIG_LIMITS, Keymap } from './config.ts';
 
@@ -31,6 +32,11 @@ export interface ShuangpinReply {
     missing: readonly string[];
     shared: readonly (readonly [code: string, syllables: readonly string[]])[];
   } | null;
+}
+
+/** GET、DELETE /api/rerank；这个服务端没有带小模型时是 null */
+export interface RerankReply {
+  status: RerankStatus | null;
 }
 
 /** GET /api/apps */

@@ -139,7 +139,9 @@ export class SentenceDecoder {
   private wide: WideLine[][] = [[WIDE_START]];
   private version = 0;
   private cached: { version: number; result: Decoded } | null = null;
-  private cachedAlternatives: { version: number; maxGap: number; result: readonly Decoded[] } | null = null;
+  private cachedWide: { version: number; result: readonly Decoded[] } | null = null;
+  /** 从 sentences() 里另挑的一句；内容一变就不算了 */
+  private preferred: { version: number; result: Decoded } | null = null;
   private readonly edgeCache = new Map<string, readonly Entry[]>();
   private readonly gramCache = new Map<string, readonly [number, number]>();
 
@@ -308,7 +310,7 @@ export class SentenceDecoder {
     return this.lexicon.pairBonus ? this.lexicon.pairBonus(SentenceDecoder.prevWord(line), word) : 0;
   }
 
-  private static best(state: State, k: number): Line[] {
+  private static topOf(state: State, k: number): Line[] {
     return [...state.values()].sort((a, b) => b.weight - a.weight).slice(0, k);
   }
 
@@ -364,7 +366,7 @@ export class SentenceDecoder {
     const tops: Tops = (i) => this.tops[i] ?? null;
     for (let j = this.valid + 1; j <= n; j++) {
       const st = this.stateAt(j, 0, tops, this.preceding, false, this.spans);
-      this.tops[j] = st.size ? SentenceDecoder.best(st, this.opts.beam) : null;
+      this.tops[j] = st.size ? SentenceDecoder.topOf(st, this.opts.beam) : null;
     }
     this.valid = n;
   }
@@ -384,8 +386,18 @@ export class SentenceDecoder {
     return { text: units.join(''), units, words, weight: line ? line.weight : 0 };
   }
 
-  /** 整段最好的一句。没改动时直接返回上次的结果。 */
+  /** 整段转成的一句：分数最高的，或者 prefer() 指定的。没改动时直接返回上次的结果。 */
   decode(): Decoded {
+    return this.preferred?.version === this.version ? this.preferred.result : this.best();
+  }
+
+  /** 从 sentences() 里另挑一句当 decode() 的结果，候选也照它出；编码、锁定、上下文一变就失效。null 是不挑了。 */
+  prefer(sentence: Decoded | null): void {
+    this.preferred = sentence && { version: this.version, result: sentence };
+  }
+
+  /** 分数最高的一句。 */
+  private best(): Decoded {
     if (this.cached && this.cached.version === this.version) return this.cached.result;
     const result = this.decodeUncached();
     this.cached = { version: this.version, result };
@@ -441,20 +453,40 @@ export class SentenceDecoder {
   }
 
   /**
-   * 除了 decode() 的那一句，还有哪些整句分数也高：分数差在 maxGap 以内的，好的在前。锁定的字和它一样。
+   * 除了 decode() 的那一句，还有哪些整句分数也高：比它低不过 maxGap 的，好的在前。锁定的字和它一样。
    * 前面位置的结果留着，所以段尾加一个音节只多算两个位置。
    */
   alternatives(maxGap: number): readonly Decoded[] {
+    const first = this.decode();
+    return this.wideAll().filter((d) => d.text !== first.text && first.weight - d.weight <= maxGap);
+  }
+
+  /** 分数最高的 limit 种整句，文字各不相同，好的在前；最好的那句一定在里面。 */
+  sentences(limit: number): readonly Decoded[] {
+    if (this.codes.length === 0) return [];
+    const best = this.best();
+    const others = this.wideAll().filter((d) => d.text !== best.text);
+    return [best, ...others.slice(0, limit - 1)].sort((a, b) => b.weight - a.weight);
+  }
+
+  /** 一句里的词你自己用得比一般人多多少，加起来（Lexicon.ownUse）。 */
+  ownUse(sentence: Decoded): number {
+    const { lexicon } = this;
+    if (!lexicon.ownUse) return 0;
+    return sentence.words.reduce(
+      (sum, { start, end }) =>
+        sum + lexicon.ownUse!(this.codes.slice(start, end), sentence.units.slice(start, end).join('')),
+      0,
+    );
+  }
+
+  private wideAll(): readonly Decoded[] {
     const n = this.codes.length;
     if (n === 0) return [];
-    const c = this.cachedAlternatives;
-    if (c && c.version === this.version && c.maxGap === maxGap) return c.result;
-    const first = this.decode();
+    if (this.cachedWide?.version === this.version) return this.cachedWide.result;
     for (let j = this.wide.length; j < n; j++) this.wide[j] = this.wideAt(j, false);
-    const result = this.wideAt(n, true)
-      .filter((l) => l.text !== first.text && first.weight - l.weight <= maxGap)
-      .map((l) => SentenceDecoder.toDecoded(l));
-    this.cachedAlternatives = { version: this.version, maxGap, result };
+    const result = this.wideAt(n, true).map((l) => SentenceDecoder.toDecoded(l));
+    this.cachedWide = { version: this.version, result };
     return result;
   }
 
@@ -484,7 +516,7 @@ export class SentenceDecoder {
     const tops: Tops = (i) => local[i] ?? null;
     for (let j = from + 1; j <= to; j++) {
       const st = this.stateAt(j, from, tops, ctx, rearAtEnd && j === to, spans);
-      local[j] = st.size ? SentenceDecoder.best(st, this.opts.beam) : null;
+      local[j] = st.size ? SentenceDecoder.topOf(st, this.opts.beam) : null;
     }
     const end = local[to];
     return end && end.length ? end[0]!.weight : -1e9;

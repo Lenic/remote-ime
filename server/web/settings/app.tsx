@@ -159,7 +159,9 @@ export function App() {
             </p>
             <p>
               词库、语法模型和英文词表来自 <Link href="https://github.com/amzxyz/rime_wanxiang">万象拼音</Link>（作者
-              amzxyz），授权 <Link href="https://creativecommons.org/licenses/by/4.0/deed.zh-hans">CC BY 4.0</Link>。
+              amzxyz），授权 <Link href="https://creativecommons.org/licenses/by/4.0/deed.zh-hans">CC BY 4.0</Link>
+              。整句小模型来自 <Link href="https://github.com/shenmin/cassotis-ime">言泉输入法</Link>，授权{' '}
+              <Link href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0</Link>。
             </p>
           </footer>
         </>

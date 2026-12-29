@@ -6,6 +6,7 @@
 //   seg.op({ op: 'left' });              // 光标左移，出候选条
 //   seg.op({ op: 'commit' });            // { type: 'committed', text: '我', units: [...] }
 
+export { MODEL_WEIGHT, SENTENCES, type Question } from './judge.ts';
 export {
   committedContext,
   committedText,

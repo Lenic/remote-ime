@@ -5,6 +5,8 @@
 //   GET    /api/config                 { config, defaults, limits, server }
 //   PATCH  /api/config   局部配置       改几项，存进 user.db 并推给所有客户端；回 { config }
 //   GET    /api/shuangpin              { builtin, custom }：内置双拼方案的布局，自己写的那份有没有打不出来的音节
+//   GET    /api/rerank                 { status }：整句小模型开没开起来、占多少内存、每个键花多久；只有数字，没有文字
+//   DELETE /api/rerank                 每个键花多久从头数；回的和 GET 一样
 //   GET    /api/apps                   { apps, terminals }：记过的应用，自带的终端名单（bundle id → 名字）
 //   PATCH  /api/apps     { id, mode }  改一个应用进入时的中英设置；回 { app }
 //   DELETE /api/apps     { id }        忘掉一个应用
@@ -37,6 +39,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Cloud } from '../cloud/index.ts';
 import type { ImportData } from '../learn/backup.ts';
 import type { AppMode, HiddenWord, UserStore } from '../learn/store.ts';
+import type { Reranker } from '../rerank/index.ts';
 
 import type {
   AppsReply,
@@ -48,6 +51,7 @@ import type {
   ErrorReply,
   ImportCheck,
   ImportResult,
+  RerankReply,
   ShuangpinReply,
   SitesReply,
   Tally,
@@ -130,6 +134,8 @@ export interface ApiDeps {
   backupDir: string;
   /** R2 上的备份；用到时才取 */
   cloud: () => Cloud;
+  /** 整句小模型；没有就不给 */
+  reranker?: Reranker;
   /** 改了或删了一个应用、一个网站的设置：告诉它正在前台的客户端 */
   changed: (what: { app: string } | { site: string }) => void;
   /** 和 WebSocket 登录共用一份：两边加起来输错太多次就锁 */
@@ -273,6 +279,11 @@ async function route(
         custom: own && { name: own.name, missing: own.missing, shared: own.shared },
       });
     }
+    case 'DELETE /api/rerank':
+      deps.reranker?.resetTiming();
+      return send<RerankReply>(res, 200, { status: (await deps.reranker?.status()) ?? null });
+    case 'GET /api/rerank':
+      return send<RerankReply>(res, 200, { status: (await deps.reranker?.status()) ?? null });
     case 'GET /api/apps':
       return send<AppsReply>(res, 200, { apps: store.apps(), terminals: BUILTIN_TERMINALS });
     case 'PATCH /api/apps': {
