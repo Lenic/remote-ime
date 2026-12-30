@@ -1,15 +1,19 @@
 // 连接层（docs/architecture.md 第 3 节）：协议、配置、密码、每个连接的会话和 WebSocket 服务器。
 
 export {
-  checkPassword,
   hashPassword,
+  hasLongPassword,
   hasPassword,
   Lockout,
   MIN_PASSWORD_LENGTH,
+  MIN_REMOTE_PASSWORD_LENGTH,
+  passwordHash,
+  PasswordGate,
   setPassword,
   verifyPassword,
 } from './auth.ts';
 export { SESSION_TTL_MS, WebSessions } from './api.ts';
+export { createCertificate, loadCertificate, type Certificate } from './cert.ts';
 export {
   BAR_SKINS,
   canonicalKey,
@@ -25,11 +29,13 @@ export {
   type Config,
 } from './config.ts';
 export { checkHost, isLoopback } from './origin.ts';
+export { connectPinned } from './pinned.ts';
 export * from './protocol.ts';
 export {
   CLOSE_CODES,
   DEFAULT_HOST,
   DEFAULT_PORT,
+  DEFAULT_REMOTE_PORT,
   SERVER_VERSION,
   startServer,
   type ImeServer,

@@ -17,6 +17,15 @@ export interface ConfigReply {
   /** 数字配置项的范围 [最小, 最大] */
   limits: Readonly<Record<keyof typeof CONFIG_LIMITS, readonly [number, number]>>;
   server: { name: string; version: string };
+  remote: RemoteInfo | null;
+}
+
+/** 局域网连接：别的设备填哪个地址、核对哪个指纹 */
+export interface RemoteInfo {
+  /** wss://192.168.1.5:17323 这样的，这台电脑有几个 IP 就有几个 */
+  urls: string[];
+  /** 证书的 SHA-256 指纹 */
+  fingerprint: string;
 }
 
 /** PATCH /api/config */

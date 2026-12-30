@@ -2,7 +2,7 @@
 //
 //   POST   /api/session  { password }  登录，发会话 cookie；密码和客户端用的是同一个
 //   DELETE /api/session                退出
-//   GET    /api/config                 { config, defaults, limits, server }
+//   GET    /api/config                 { config, defaults, limits, server, remote }；remote 是局域网连接的地址和指纹，没开是 null
 //   PATCH  /api/config   局部配置       改几项，存进 user.db 并推给所有客户端；回 { config }
 //   GET    /api/shuangpin              { builtin, custom }：内置双拼方案的布局，自己写的那份有没有打不出来的音节
 //   GET    /api/rerank                 { status }：整句小模型开没开起来、占多少内存、每个键花多久；只有数字，没有文字
@@ -51,13 +51,14 @@ import type {
   ErrorReply,
   ImportCheck,
   ImportResult,
+  RemoteInfo,
   RerankReply,
   ShuangpinReply,
   SitesReply,
   Tally,
   WordsReply,
 } from './api-types.ts';
-import type { Lockout } from './auth.ts';
+import type { PasswordGate } from './auth.ts';
 import type { ConfigPatch, ConfigStore } from './config.ts';
 
 import { randomBytes } from 'node:crypto';
@@ -75,9 +76,9 @@ import { exportUserData, importUserData, parseExport } from '../learn/backup.ts'
 import { APP_MODES } from '../learn/store.ts';
 import { forgetWords, listWords, restoreWords, WORD_KINDS, WORD_SORTS } from '../learn/words.ts';
 
-import { checkPassword } from './auth.ts';
+import { hasLongPassword, MIN_REMOTE_PASSWORD_LENGTH, passwordHash } from './auth.ts';
 import { BUILTIN_TERMINALS, CONFIG_LIMITS, DEFAULT_CONFIG, KeyConflictError } from './config.ts';
-import { checkSameOrigin } from './origin.ts';
+import { checkSameOrigin, isEncrypted, sourceOf } from './origin.ts';
 import { isSite } from './protocol.ts';
 
 const API_PREFIX = '/api/';
@@ -139,10 +140,12 @@ export interface ApiDeps {
   /** 改了或删了一个应用、一个网站的设置：告诉它正在前台的客户端 */
   changed: (what: { app: string } | { site: string }) => void;
   /** 和 WebSocket 登录共用一份：两边加起来输错太多次就锁 */
-  lockout: Lockout;
+  gate: PasswordGate;
   sessions: WebSessions;
   log: (line: string) => void;
   server: { name: string; version: string };
+  /** 局域网连接的地址和证书指纹；没开是 null */
+  remote: () => RemoteInfo | null;
   /** 毫秒时间，测试用 */
   now?: () => number;
 }
@@ -166,9 +169,9 @@ function sessionId(req: IncomingMessage): string | undefined {
     ?.slice(name.length);
 }
 
-/** HttpOnly：页面里的脚本读不到；SameSite=Strict：别的网站发来的请求不带。现在只有本机的 http，加了 TLS 后再加 Secure。 */
+/** HttpOnly：页面里的脚本读不到；SameSite=Strict：别的网站发来的请求不带；加密的入口再加 Secure：只走加密的连接。 */
 function setCookie(req: IncomingMessage, value: string, maxAgeSec: number): string {
-  return `${cookieName(req)}=${value}; Path=${API_PREFIX}; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}`;
+  return `${cookieName(req)}=${value}; Path=${API_PREFIX}; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}${isEncrypted(req) ? '; Secure' : ''}`;
 }
 
 async function readJson(
@@ -247,7 +250,7 @@ async function route(
 
   if (what === 'POST /api/session') {
     const { password } = await readJson(req);
-    login(req, typeof password === 'string' ? password : '', deps);
+    await login(req, typeof password === 'string' ? password : '', deps);
     return send(res, 200, {}, { 'set-cookie': setCookie(req, sessions.create(), SESSION_TTL_MS / 1000) });
   }
 
@@ -264,6 +267,7 @@ async function route(
         defaults: DEFAULT_CONFIG,
         limits: CONFIG_LIMITS,
         server: deps.server,
+        remote: deps.remote(),
       });
     case 'PATCH /api/config': {
       const patch = (await readJson(req)) as ConfigPatch;
@@ -489,15 +493,14 @@ function checkMode(mode: unknown): AppMode {
 }
 
 /** 核对密码；不对就抛错，错太多次锁住这个来源。 */
-function login(req: IncomingMessage, password: string, { store, lockout, log }: ApiDeps): void {
-  const source = req.socket.remoteAddress ?? '?';
-  const tooMany = () => new HttpError(429, '密码输错次数太多，请一分钟后再试');
-  if (lockout.isLocked(source)) throw tooMany();
-  if (!checkPassword(store, password)) {
-    const locked = lockout.fail(source);
-    log(`设置页（${source}）密码错误${locked ? '，这个来源暂时锁定' : ''}`);
-    throw locked ? tooMany() : new HttpError(401, '密码不对');
-  }
-  lockout.succeed(source);
+async function login(req: IncomingMessage, password: string, { store, gate, log }: ApiDeps): Promise<void> {
+  const source = sourceOf(req);
+  if (isEncrypted(req) && !hasLongPassword(store))
+    throw new HttpError(403, `从别的设备登录，密码要至少 ${MIN_REMOTE_PASSWORD_LENGTH} 个字符，先换一个长的`);
+  const result = await gate.check(source, password, passwordHash(store));
+  if (result === 'wrong' || result === 'now-locked')
+    log(`设置页（${source}）密码错误${result === 'now-locked' ? '，这个来源暂时锁定' : ''}`);
+  if (result === 'wrong') throw new HttpError(401, '密码不对');
+  if (result !== 'ok') throw new HttpError(429, '密码输错次数太多，请一分钟后再试');
   log(`设置页（${source}）已登录`);
 }

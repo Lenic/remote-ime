@@ -10,6 +10,7 @@ import { AppsSection, PanelAppsSection, SitesSection } from './apps.tsx';
 import { CloudSection } from './cloud.tsx';
 import { ConnectionSection, DisplaySection, InputSection, SegmentKeysSection, ToggleKeySection } from './config.tsx';
 import { TabScope } from './fields.tsx';
+import { RemoteSection } from './remote.tsx';
 import { RerankSection } from './rerank.tsx';
 import { ShuangpinSection } from './shuangpin.tsx';
 import { TransferSection } from './transfer.tsx';
@@ -29,7 +30,7 @@ const TABS: readonly [TabSpec, ...TabSpec[]] = [
   { id: 'keys', label: '按键', sections: [ToggleKeySection, SegmentKeysSection] },
   { id: 'apps', label: '应用和网站', sections: [AppsSection, SitesSection, PanelAppsSection] },
   { id: 'words', label: '词库和备份', sections: [WordsSection, CloudSection, TransferSection] },
-  { id: 'advanced', label: '高级', sections: [ConnectionSection] },
+  { id: 'advanced', label: '高级', sections: [ConnectionSection, RemoteSection] },
 ];
 
 /** 网址里写的是哪个 Tab；没写、写错了就是第一个。 */

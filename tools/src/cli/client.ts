@@ -24,6 +24,7 @@ import type { ClientMessage, Config, QueryKind, ServerMessage } from '../../../s
 import type { CandidateBar, Lang, SegmentOpName, SegmentState } from '../../../server/src/segment/index.ts';
 
 import {
+  connectPinned,
   DEFAULT_CONFIG,
   MAX_START_TEXT,
   PROTOCOL_VERSION,
@@ -89,6 +90,8 @@ type Outgoing = ClientMessage extends infer M ? (M extends { seq: number } ? Omi
 export interface ClientOptions {
   url: string;
   password: string;
+  /** 加密连接时服务端证书的指纹；给了就只认它 */
+  fingerprint?: string;
   /** 读不到光标前文字的模拟：不发 context，改发 lastCommit，让服务端用上次提交的那段 */
   noContext?: boolean;
   /** 模拟的应用（macOS 的 bundle id，浏览器里的网站写成 bundle id@域名）；给了就发 app.focus / app.lang，每个应用一份文档 */
@@ -252,7 +255,12 @@ export class ImeClient {
     if (this.stopped) return;
     this.link = 'connecting';
     this.changed();
-    const ws = new WebSocket(this.opts.url);
+    const { url, fingerprint } = this.opts;
+    const ws = fingerprint
+      ? connectPinned(url, fingerprint, (actual) =>
+          this.fatal(`证书指纹对不上，没有发密码。连到的是 ${actual || '（没有）'}`),
+        )
+      : new WebSocket(url);
     this.ws = ws;
     ws.onopen = () => {
       this.sendRaw({
@@ -273,7 +281,9 @@ export class ImeClient {
       this.receive(m);
     };
     ws.onclose = () => {
-      if (ws === this.ws) this.goOffline('连接断开');
+      if (ws !== this.ws) return;
+      const unknown = url.startsWith('wss:') && !fingerprint && this.link === 'connecting';
+      this.goOffline(unknown ? '连不上（服务端用自己生成的证书的话，要加 --fingerprint）' : '连接断开');
     };
     ws.onerror = () => {
       // close 跟着就来
@@ -288,6 +298,14 @@ export class ImeClient {
     const ws = this.ws;
     this.ws = null;
     ws?.close();
+  }
+
+  /** 没法自动恢复的错误：说明原因，不再重连。 */
+  private fatal(message: string): void {
+    this.notice = `登录失败：${message}`;
+    this.stop();
+    this.changed();
+    this.opts.onFatal?.(message);
   }
 
   private clearTimers(): void {
@@ -415,12 +433,8 @@ export class ImeClient {
         this.drain();
         return;
       case 'hello.err':
-        this.stopped = true;
-        this.notice = `登录失败：${m.message}`;
         this.log(`登录失败 ${m.code}：${m.message}`);
-        this.changed();
-        this.opts.onFatal?.(m.message);
-        this.stop();
+        this.fatal(m.message);
         return;
       case 'pong':
         this.pingOutstanding = false;

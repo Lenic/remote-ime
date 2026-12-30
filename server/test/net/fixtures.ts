@@ -80,8 +80,9 @@ export class TestSocket {
   readonly opened: Promise<void>;
   readonly closed: Promise<{ code: number; reason: string }>;
 
-  constructor(url: string) {
-    this.ws = new WebSocket(url);
+  /** 给地址就用自带的 WebSocket 连；加密的那种自己建好了给进来 */
+  constructor(to: string | WebSocket) {
+    this.ws = typeof to === 'string' ? new WebSocket(to) : to;
     this.opened = new Promise((ok, fail) => {
       this.ws.addEventListener('open', () => ok(), { once: true });
       this.ws.addEventListener('error', () => fail(new Error('连不上')), { once: true });

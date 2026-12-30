@@ -9,7 +9,7 @@ import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { startServer } from '../../../server/src/net/index.ts';
+import { loadCertificate, setPassword, startServer } from '../../../server/src/net/index.ts';
 import { openTestCore, PASSWORD } from '../../../server/test/net/fixtures.ts';
 
 const cli = fileURLToPath(new URL('../../src/cli.ts', import.meta.url));
@@ -76,5 +76,34 @@ test('--help 列出全部参数、--keys 的写法、按键和查询，不连服
     'learned',
   ]) {
     assert.ok(stdout.includes(s), `说明里没有 ${s}`);
+  }
+});
+
+test('--fingerprint：核对证书的指纹再登录；对不上就不连，退出码 1', async () => {
+  const other = openTestCore();
+  const password = 'long-enough-password';
+  setPassword(other.core.store, password);
+  const certificate = loadCertificate(dir);
+  const lan = await startServer({ ...other, port: 0, remote: { port: 0, certificate }, log: () => {} });
+  const { urls, port } = lan.remote!;
+  const go = (fingerprint: string) =>
+    promisify(execFile)(
+      process.execPath,
+      [
+        cli,
+        ...['--url', urls[0] ?? `wss://127.0.0.1:${port}`, '--fingerprint', fingerprint],
+        ...['--no-log-file', '--keys', 'nihk RET'],
+      ],
+      { env: { ...process.env, REMOTE_IME_PASSWORD: password }, timeout: 20_000 },
+    );
+  try {
+    assert.match((await go(certificate.fingerprint)).stdout, /^文档："你好"$/m);
+    await assert.rejects(
+      go('AB'.repeat(32)),
+      (err: { code?: number; stderr?: string }) => err.code === 1 && /证书指纹对不上/.test(err.stderr ?? ''),
+    );
+  } finally {
+    await lan.close();
+    other.close();
   }
 });
