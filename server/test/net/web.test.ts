@@ -26,6 +26,7 @@ import {
   segmentHtml,
   segmentWindow,
   shorten,
+  splitUnits,
 } from '../../web/bar-render.js';
 
 import { startTestServer } from './fixtures.ts';
@@ -404,6 +405,28 @@ describe('太宽时怎么缩（纯函数）', () => {
         from = start;
       }
     }
+  });
+
+  test('粘贴的一块拆成一个字一个：锁定照旧，分隔符只画在头一个前面，光标还在原来的地方', () => {
+    const units = [{ text: '我' }, { text: '[粘👨‍👩‍👧]', locked: true, sep: true }, { text: '们', sep: true }];
+    const split = splitUnits({ units, cursor: 2, separator: '·' });
+    assert.deepEqual(
+      split.units.map((u) => [u.text, !!u.locked, !!u.sep]),
+      [
+        ['我', false, false],
+        ['[', true, true],
+        ['粘', true, false],
+        ['👨‍👩‍👧', true, false],
+        [']', true, false],
+        ['们', false, true],
+      ],
+    );
+    assert.equal(split.separator, '·');
+    assert.deepEqual(
+      [0, 1, 2, 3].map((cursor) => splitUnits({ units, cursor }).cursor),
+      [0, 1, 5, 6],
+    );
+    assert.deepEqual(splitUnits({ units: [], cursor: 0 }), { units: [], cursor: 0 });
   });
 
   test('中间省略：开头多留一个字，emoji 不切开', () => {

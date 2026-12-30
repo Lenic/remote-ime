@@ -41,6 +41,7 @@ export function segmentWindow(
   cursor: number,
   o: { max: number; more: number; margin: number; from?: number },
 ): Range;
+export function splitUnits(seg: SegmentView): SegmentView;
 export function graphemes(text: string): string[];
 export function shorten(chars: string[], keep: number): string;
 export function capFor(widths: number[], excess: number): number;

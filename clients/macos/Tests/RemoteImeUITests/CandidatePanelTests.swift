@@ -273,6 +273,18 @@ final class BarFollowTests: XCTestCase {
             panel.evaluate("document.querySelector('.seg').textContent") { r, _ in shown = r as? String }
             wait("取文字") { shown != nil }
             XCTAssertTrue(shown!.hasPrefix("…") && shown!.hasSuffix("公园散步"), shown!)
+            // 露出来的正好占满一行：… 顶着左边，光标在最右边（系统自带的字体里也是）
+            var gaps: [Double]?
+            panel.evaluate("""
+                (() => {
+                  const seg = document.querySelector('.seg'), pad = getComputedStyle(seg), r = seg.getBoundingClientRect();
+                  return [seg.firstElementChild.getBoundingClientRect().left - r.left - parseFloat(pad.paddingLeft),
+                          r.right - parseFloat(pad.paddingRight) - seg.querySelector('.caret').getBoundingClientRect().right];
+                })()
+                """) { r, _ in gaps = r as? [Double] }
+            wait("量两边的空") { gaps != nil }
+            XCTAssertEqual(gaps![0], 0, accuracy: 0.5)
+            XCTAssertEqual(gaps![1], 0, accuracy: 2)
             XCTAssertLessThanOrEqual(bar.maxX, screen.maxX - 8)
             XCTAssertGreaterThanOrEqual(bar.minX, screen.minX + 8)
             if chars == 40 { XCTAssertEqual(bar.width, 640 + 18 + 6, accuracy: 1) }
