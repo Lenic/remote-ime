@@ -16,7 +16,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { PairTable } from './shuangpin.ts';
 
 /** sysdict.db 的表结构版本，和 tools/src/build.ts 的 SCHEMA_VERSION 一致。 */
-export const SYSDICT_SCHEMA_VERSION = 1;
+const SYSDICT_SCHEMA_VERSION = 1;
 
 export interface Entry {
   text: string;
@@ -42,7 +42,7 @@ export interface Lexicon {
   readonly maxSyllables: number;
   readonly pairs: PairTable;
   /**
-   * 词间搭配加分：prev 后面紧跟 word 时加的分（docs/architecture.md 第 5 节），叠在语法模型分数上。
+   * 词间搭配加分：prev 后面紧跟 word 时加的分（docs/architecture.md 第 5 节）。
    * prev 是空串表示前面没有词（段开头）。系统词库没有这一项，等于 0。
    */
   pairBonus?(prev: string, word: string): number;

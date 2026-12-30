@@ -1,5 +1,5 @@
 // 密码（docs/architecture.md 第 7 节）：单用户一个密码，服务端第一次启动时设定，user.db 只存 scrypt 哈希，
-// 比较时用定长比较（沿用 v1 的 server.js）。连续输错会暂时拒绝这个来源的连接（设计选择）。
+// 比较时用定长比较。连续输错会暂时拒绝这个来源的连接（设计选择）。
 
 import type { UserStore } from '../learn/store.ts';
 
@@ -11,7 +11,7 @@ const KEY_LEN = 32;
 /** 密码最短几个字符。 */
 export const MIN_PASSWORD_LENGTH = 4;
 
-/** 生成存进库里的哈希：`盐:哈希`，都是十六进制（和 v1 同一格式）。 */
+/** 生成存进库里的哈希：`盐:哈希`，都是十六进制。 */
 export function hashPassword(password: string): string {
   const salt = randomBytes(16).toString('hex');
   return `${salt}:${scryptSync(password, salt, KEY_LEN).toString('hex')}`;

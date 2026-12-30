@@ -11,7 +11,7 @@
 
 import type { IncomingMessage } from 'node:http';
 
-/** 只在本机的地址。别的地址要 TLS（第 4 步），现在不让监听。 */
+/** 只在本机的地址。别的地址要 TLS，现在不让监听。 */
 export function isLoopback(host: string): boolean {
   return host === 'localhost' || host === '::1' || /^127\.\d+\.\d+\.\d+$/.test(host);
 }

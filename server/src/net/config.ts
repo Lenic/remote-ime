@@ -109,9 +109,7 @@ export interface Config {
   emojiCandidates: boolean;
   /** 提示可能转错的词：备选整句的分数低多少以内才算，越大提示得越多，0 是不提示 */
   fixGap: number;
-  /** 引擎转出几种整句以后，让小模型（rerank/）再挑一遍；没装模型时开着也没用 */
-  rerank: boolean;
-  /** 每个键最多等小模型多久（毫秒），到了就先出没挑过的 */
+  /** 每个键最多等整句小模型（rerank/）多久（毫秒），到了就先出没挑过的 */
   rerankWaitMs: number;
   /** 候选条方向 */
   barOrientation: 'horizontal' | 'vertical';
@@ -216,7 +214,6 @@ export const DEFAULT_CONFIG: Readonly<Config> = {
   chineseCandidates: true,
   emojiCandidates: true,
   fixGap: DEFAULT_FIX_GAP,
-  rerank: true,
   rerankWaitMs: 100,
   barOrientation: 'horizontal',
   barSkin: 'macos',
@@ -274,7 +271,6 @@ const CHECKS: { [K in keyof Config]: (v: unknown) => boolean } = {
   chineseCandidates: (v) => typeof v === 'boolean',
   emojiCandidates: (v) => typeof v === 'boolean',
   fixGap: inLimits('fixGap'),
-  rerank: (v) => typeof v === 'boolean',
   rerankWaitMs: inLimits('rerankWaitMs'),
   barOrientation: (v) => v === 'horizontal' || v === 'vertical',
   barSkin: (v) => (BAR_SKINS as readonly unknown[]).includes(v),
@@ -462,10 +458,13 @@ export function schemeOf({ shuangpin, shuangpinLayout: text }: Config): Scheme {
 }
 
 /** 去掉了的配置项：user.db 和以前的导出文件里还会有，不用报“不合法”。 */
-const RETIRED = new Set(['candidateDelayMs']); // 停下打字多久才出候选，2026-12-25 改成不等
+const RETIRED = new Set([
+  'candidateDelayMs', // 停下打字多久才出候选：现在不等
+  'rerank', // 用不用整句小模型：现在总是用
+]);
 
 /** 局部配置叠在默认值上；键位表按操作叠（只改了一个操作的键，别的操作仍是默认）。 */
-export function mergeConfig(patch: ConfigPatch): Config {
+function mergeConfig(patch: ConfigPatch): Config {
   return {
     ...structuredClone(DEFAULT_CONFIG),
     ...structuredClone(patch),

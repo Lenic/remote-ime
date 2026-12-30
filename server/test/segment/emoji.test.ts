@@ -8,7 +8,6 @@ import { describe, test } from 'node:test';
 import { SentenceDecoder } from '../../src/engine/decoder.ts';
 import { analyze } from '../../src/learn/learner.ts';
 import { Segment } from '../../src/segment/index.ts';
-import { TableGrammar } from '../engine/fixtures.ts';
 
 import { cands, dict, make, stateOf, type, view } from './fixtures.ts';
 
@@ -90,7 +89,7 @@ describe('出在哪', () => {
     };
     const t = new Segment({
       ...deps,
-      createDecoder: () => new SentenceDecoder(lexicon, new TableGrammar()),
+      createDecoder: () => new SentenceDecoder(lexicon),
       emoji: (w) => (w === texts[16] ? ['🎲'] : w === texts[17] ? ['🪨'] : []),
     });
     type(t, 'xi');

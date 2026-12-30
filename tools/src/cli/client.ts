@@ -47,13 +47,13 @@ import {
 } from './log.ts';
 
 /** 切换中英文的键：终端里没法单按 Shift，用 Emacs 的 C-\ 代替。 */
-export const TOGGLE_KEY = 'C-\\';
+const TOGGLE_KEY = 'C-\\';
 
 /**
  * 终端里的备用键（服务端键位表里没有这个键时才用）：没把 Option 当 Meta 的终端发不出 M-S-d，
  * 用 Shift+Delete 删词（Shift 表示“上方”，和 M-S-d 一样）。
  */
-export const LOCAL_KEYS: Readonly<Record<string, SegmentOpName>> = { 'S-<delete>': 'deleteWord' };
+const LOCAL_KEYS: Readonly<Record<string, SegmentOpName>> = { 'S-<delete>': 'deleteWord' };
 
 /** 内部排队用的动作（不是按键；parseKeys 不会产生 << 开头的名字）。 */
 const SWITCH_APP = '<<switch-app>>';
@@ -68,10 +68,10 @@ export const FAST_DIGIT_MS = 300;
 const BROWSE_OPS: ReadonlySet<SegmentOpName> = new Set<SegmentOpName>(['candNext', 'candPrev', 'pageNext', 'pagePrev']);
 
 /** 客户端这边答的查询（不用问服务端）。 */
-export const LOCAL_QUERIES = ['seg', 'cand', 'locks', 'ctx', 'config', 'link', 'apps', 'help'] as const;
+const LOCAL_QUERIES = ['seg', 'cand', 'locks', 'ctx', 'config', 'link', 'apps', 'help'] as const;
 
 /** 日志最多留几行。 */
-export const MAX_LOGS = 500;
+const MAX_LOGS = 500;
 
 export const QUERY_HELP = [
   '查询（C-q 后输入，回车执行）：',

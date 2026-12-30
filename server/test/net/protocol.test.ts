@@ -309,7 +309,7 @@ describe('配置', () => {
     assert.throws(() => checkConfig({ segmentDisplay: 'float' as never }), /segmentDisplay/);
     checkConfig({ segmentDisplay: 'panel', barMaxWidth: 20 });
     for (const bad of [19, 101, 40.5]) assert.throws(() => checkConfig({ barMaxWidth: bad }), /barMaxWidth/);
-    cs.set({ panelApps: ['com.example.term'] }); // 设置页（第 4 步）改应用名单
+    cs.set({ panelApps: ['com.example.term'] }); // 设置页改应用名单
     assert.deepEqual(cs.get().panelApps, ['com.example.term']);
     cs.reset();
     assert.equal(store.setting('config'), undefined);
@@ -320,11 +320,11 @@ describe('配置', () => {
 
   test('去掉了的配置项：以前存着的不报错、不算没用上，下次保存时丢掉', () => {
     const store = new UserStore(':memory:');
-    store.setSetting('config', JSON.stringify({ perPage: 7, candidateDelayMs: 300 }));
+    store.setSetting('config', JSON.stringify({ perPage: 7, candidateDelayMs: 300, rerank: false }));
     const cs = new ConfigStore(store);
     assert.deepEqual(cs.reload(), []);
     assert.equal(cs.get().perPage, 7);
-    assert.ok(!('candidateDelayMs' in cs.get()));
+    assert.ok(!('candidateDelayMs' in cs.get()) && !('rerank' in cs.get()));
     assert.throws(() => cs.set({ candidateDelayMs: 0 } as never), /不认识的配置项/);
     cs.set({ perPage: 8 });
     assert.deepEqual(JSON.parse(store.setting('config')!), { perPage: 8 });

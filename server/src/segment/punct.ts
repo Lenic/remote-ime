@@ -64,7 +64,7 @@ export function spaceAroundSymbol(ch: string): boolean {
 export const DEFAULT_END_PUNCT: readonly string[] = ['。', '？', '！', '……'];
 
 /** 成对的标点：左半边 → 右半边。段里有没配对的左半边时，结束标点不提交（架构 4.4）。 */
-export const PAIRS: Readonly<Record<string, string>> = {
+const PAIRS: Readonly<Record<string, string>> = {
   '“': '”',
   '‘': '’',
   '（': '）',

@@ -20,7 +20,7 @@ import { SysDict } from '../../src/engine/sysdict.ts';
 import { Learner } from '../../src/learn/learner.ts';
 import { UserStore } from '../../src/learn/store.ts';
 import { Segment } from '../../src/segment/index.ts';
-import { TableGrammar, tempDir, writeSysDict } from '../engine/fixtures.ts';
+import { PairedLexicon, tempDir, writeSysDict } from '../engine/fixtures.ts';
 
 /**
  * [全拼, 词, 词频]。双拼键：我 wo、喜/西/系/洗/戏/细 xi、欢/换 hr、你 ni、好 hk、
@@ -130,7 +130,7 @@ after(() => {
   cleanup();
 });
 
-/** 在系统词库外面加一层隐藏表，模拟第 5 个 PR 的 M-S-d。 */
+/** 在系统词库外面加一层隐藏表，模拟 M-S-d。 */
 export class HidingLexicon implements Lexicon {
   readonly hidden = new Set<string>();
   private readonly inner: Lexicon;
@@ -169,15 +169,16 @@ export interface Harness {
 export function make(
   start: SegmentStart = {},
   opts: Partial<SegmentOptions> = {},
+  /** 搭配加分：“前一个词|词” */
   table: Record<string, number> = {},
 ): Harness {
   const lexicon = new HidingLexicon(dict);
-  const grammar = new TableGrammar(table);
+  const paired = new PairedLexicon(lexicon, table);
   const deleted: DeletedWord[] = [];
   const store = new UserStore(':memory:');
   const learner = new Learner(dict, store, { now: () => 1_766_000_000 });
   const deps: SegmentDeps = {
-    createDecoder: () => new SentenceDecoder(lexicon, grammar),
+    createDecoder: () => new SentenceDecoder(paired),
     deleteWord: (w) => {
       deleted.push(w);
       lexicon.hidden.add(w.text);

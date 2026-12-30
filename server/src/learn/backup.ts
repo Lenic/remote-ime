@@ -17,7 +17,7 @@ import { EN_PINYIN } from './english.ts';
 import { APP_MODES } from './store.ts';
 
 /** 备份默认保留几天（architecture 第 9 节）。 */
-export const DEFAULT_BACKUP_KEEP_DAYS = 30;
+const DEFAULT_BACKUP_KEEP_DAYS = 30;
 
 /** R2 上有最近的备份时，本机留最近几份每日备份（2026-12-23 Lenic 定）。 */
 export const LOCAL_KEEP_WITH_CLOUD = 3;
@@ -26,8 +26,8 @@ export const LOCAL_KEEP_WITH_CLOUD = 3;
 export type Retention = { days: number } | { count: number };
 
 /** 导出文件的格式版本。1 只有 words、pairs、hidden；2 加上 apps、config 和可选的 sites。 */
-export const EXPORT_FORMAT = 'remote-ime-user';
-export const EXPORT_VERSION = 2;
+const EXPORT_FORMAT = 'remote-ime-user';
+const EXPORT_VERSION = 2;
 
 const BACKUP_NAME = /^user-(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.db$/;
 
@@ -42,7 +42,7 @@ export function backupFile(dir: string, date: string, n = 0): string {
 }
 
 /** 今天的每日备份做过没有。 */
-export function hasBackup(dir: string, date: string): boolean {
+function hasBackup(dir: string, date: string): boolean {
   return existsSync(backupFile(dir, date));
 }
 

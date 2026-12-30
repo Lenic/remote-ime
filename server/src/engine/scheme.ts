@@ -11,7 +11,7 @@ export const BUILTIN_SCHEMES = ['mspy', 'flypy', 'ziranma', 'sogou', 'abc', 'zig
 export type BuiltinScheme = (typeof BUILTIN_SCHEMES)[number];
 
 /** 布局文件最长多少个字符：内置的都不到一千。 */
-export const MAX_LAYOUT_CHARS = 8192;
+const MAX_LAYOUT_CHARS = 8192;
 
 const INITIALS = 'zh ch sh b p m f d t n l g k h j q x r z c s y w'.split(' ');
 

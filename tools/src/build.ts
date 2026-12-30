@@ -5,10 +5,10 @@
 //   syllable(pinyin)           词库里出现过的音节，引擎据此建双拼两键到音节的表
 //   english(text, lower, freq) 英文词，保留大小写；lower 用来做不分大小写的前缀查询
 //   emoji(word, emoji)         词 → 它的 emoji，空格分隔，好的在前（emoji.ts）。后加的表，旧库没有时服务端只是不出 emoji
-//   meta(key, value)           版本、来源、授权、语法模型的位置、条数
+//   meta(key, value)           版本、来源、授权、条数
 //
 // 不改原始数据，只做去声调、去重和过滤：音节数和字数对不上、或有不合法音节的条目跳过
-// （比如“卡拉OK”读 kǎ lā o k）。和第 0 步原型一致，“A股”读 a gǔ 这种字数对得上的照收。
+// （比如“卡拉OK”读 kǎ lā o k）。“A股”读 a gǔ 这种字数对得上的照收。
 // 汉字的读音是 n、ng 时记成 en，不然“嗯”打不出来（pinyin.ts）。
 
 import { readFileSync, renameSync, rmSync } from 'node:fs';
@@ -34,7 +34,7 @@ export interface BuildInput {
   emojiFile?: string;
   /** 输出的 SQLite 文件；先写到 `.part`，建好再改名 */
   outFile: string;
-  /** 额外写进 meta 表的键值（来源、版本、语法模型位置等） */
+  /** 额外写进 meta 表的键值（来源、版本等） */
   meta?: Record<string, string>;
 }
 

@@ -22,7 +22,7 @@ import {
 import { UserLexicon } from '../../src/learn/lexicon.ts';
 import { startPersistence } from '../../src/learn/persist.ts';
 import { USERDB_SCHEMA_VERSION, UserStore } from '../../src/learn/store.ts';
-import { TableGrammar, tempDir } from '../engine/fixtures.ts';
+import { tempDir } from '../engine/fixtures.ts';
 import { type } from '../segment/fixtures.ts';
 
 import { dict, make, pairs, pickText, rows } from './fixtures.ts';
@@ -129,7 +129,7 @@ describe('架构第 8 节 user.db', () => {
     });
   });
 
-  test('第 5 个 PR 建的版本 1 的库：打开时补上 setting 和 app 两张表，数据不动', () => {
+  test('版本 1 的库：打开时补上 setting 和 app 两张表，数据不动', () => {
     withDir((dir) => {
       const path = join(dir, 'user.db');
       const db = new DatabaseSync(path);
@@ -221,8 +221,8 @@ describe('架构第 8 节 user.db', () => {
     }
     assert.equal(lex.maxSyllables, dict.maxSyllables);
     assert.equal(lex.pairBonus('我', '喜欢'), 0);
-    const a = new SentenceDecoder(lex, new TableGrammar());
-    const b = new SentenceDecoder(dict, new TableGrammar());
+    const a = new SentenceDecoder(lex);
+    const b = new SentenceDecoder(dict);
     for (const p of splitKeys('woxihrvhsjfgtmqi').pairs) {
       a.push(p);
       b.push(p);

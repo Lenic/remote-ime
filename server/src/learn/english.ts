@@ -16,12 +16,12 @@ import { learnedBonus, unixNow } from './lexicon.ts';
 export const EN_PINYIN = '@en';
 
 /** 打过的词加分：EN_WORD_BONUS × ln(1 + 次数) × 衰减。比中文的大：词表的词频差得远，常用的词几次就该排到前面。 */
-export const EN_WORD_BONUS = 4;
+const EN_WORD_BONUS = 4;
 /** 自造词的基础分相当于词频多少。 */
-export const EN_MADE_FREQ = 100;
+const EN_MADE_FREQ = 100;
 
 /** 自造词最长几个字符。 */
-export const MAX_EN_WORD_CHARS = 30;
+const MAX_EN_WORD_CHARS = 30;
 
 /** 自造词：字母开头，中间可以有 . _ - ' + # 连着字母数字，结尾可以是 + #（C++、C#）。 */
 const EN_WORD = /^[A-Za-z][A-Za-z0-9]*(?:[._'+#-][A-Za-z0-9]+)*[+#]*$/;
@@ -34,7 +34,7 @@ const DOMAIN = /\.(?:com|org|net|edu|gov|io|dev|app|ai|co|cn|jp|info)$/;
  * www. 开头、常见域名结尾、中间隔着两个点（file.tar.gz；U.S.A. 这种单个字母的不算）、v1.2.3、a1b2c3d。
  * 只有一个点的（Node.js、README.md）照记：分不清是名字还是文件名，记错了用 M-S-d 删。
  */
-export function isAddressLike(word: string): boolean {
+function isAddressLike(word: string): boolean {
   return (
     /^www\./i.test(word) ||
     DOMAIN.test(word) ||

@@ -25,8 +25,8 @@ import { EN_PINYIN, EnglishLexicon, englishWordIn } from './english.ts';
 import { unixNow } from './lexicon.ts';
 
 /** 新词的字数范围（已定，architecture 第 5 节）。 */
-export const MIN_NEW_WORD_CHARS = 2;
-export const MAX_NEW_WORD_CHARS = 6;
+const MIN_NEW_WORD_CHARS = 2;
+const MAX_NEW_WORD_CHARS = 6;
 
 /** 提交的段里的一个词：一串连续的汉字单元。 */
 export interface LearnWord {
@@ -83,7 +83,7 @@ function isHanzi(u: Unit): boolean {
 }
 
 /** 段里的英文，按空格和别的单元切开。 */
-export function englishTokens(units: readonly Unit[]): string[] {
+function englishTokens(units: readonly Unit[]): string[] {
   return units
     .map((u) => (u.kind === 'en' ? u.text : ' '))
     .join('')

@@ -177,7 +177,7 @@ describe('5.3 空格、数字、回车', () => {
 
 describe('5.4 锁定与撤销', () => {
   test('锁定的字以后重新转换时永远不变', () => {
-    const { seg } = make({}, {}, { '我|喜': 50 });
+    const { seg } = make({}, {}, { '我|喜': 56 });
     type(seg, 'woxi');
     assert.equal(seg.state().text, '我喜');
     seg.op({ op: 'left' });
@@ -334,7 +334,7 @@ describe('5.4 锁定与撤销', () => {
   });
 });
 
-describe('提交时带上锁定信息（第 5 个 PR 学习用）', () => {
+describe('提交时带上锁定信息，学习用', () => {
   test('units 里有每个字的锁定词和改过的字', () => {
     const { seg } = make();
     type(seg, 'woxihr');

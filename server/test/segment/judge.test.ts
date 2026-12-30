@@ -29,7 +29,7 @@ function settle(seg: Segment, model: (q: Question) => number[]): Question[] {
 const open = (longContext = '上文', opts: Parameters<typeof make>[1] = {}) => make({ longContext }, opts).seg;
 
 describe('让小模型挑整句', () => {
-  test('没给上文就不问，和以前一样', () => {
+  test('没有小模型时不问，照引擎的', () => {
     const { seg } = make();
     type(seg, 'xihr');
     assert.equal(seg.ask(), null);
@@ -139,7 +139,7 @@ describe('让小模型挑整句', () => {
     assert.equal(view(seg), '[喜欢]·卡费|');
   });
 
-  test('中途不用模型了：回到引擎的，不再问', () => {
+  test('模型中途停了：回到引擎的，不再问', () => {
     const seg = open();
     type(seg, 'xihr');
     settle(seg, likes('西环'));
@@ -157,5 +157,85 @@ describe('让小模型挑整句', () => {
     const seg = Segment.resume(deps, { lang: 'zh', cursor: 2, units, longContext: '上文' });
     assert.equal(view(seg), '西环|');
     assert.ok(seg.ask());
+  });
+});
+
+describe('让小模型排候选', () => {
+  /** 打好 woxihr，光标移到“喜欢”前面，要的都答了。 */
+  const back = (model: (q: Question) => number[]) => {
+    const seg = open();
+    type(seg, 'woxihr');
+    settle(seg, likes('喜欢'));
+    seg.op({ op: 'wordLeft' });
+    return { seg, asked: settle(seg, model) };
+  };
+
+  test('光标移回去：给的是前面的字加上每个候选，词和单字各排各的；还没答时照引擎的顺序', () => {
+    const { seg, asked } = back(likes('喜欢'));
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0]!.context, '上文');
+    assert.ok(['我喜欢', '我西环', '我喜', '我细'].every((t) => asked[0]!.texts.includes(t)));
+    assert.equal(view(seg), '我·|喜欢');
+    assert.deepEqual(cands(back(likes('西环', '细')).seg), ['西环', '喜欢', '细', '喜', '西']);
+  });
+
+  test('没等到就定住照引擎的，晚到的不换眼前的顺序；挪开再回来才用上', () => {
+    const seg = open();
+    type(seg, 'woxihr');
+    settle(seg, likes('喜欢'));
+    seg.op({ op: 'wordLeft' });
+    const plain = cands(seg);
+    const q = seg.ask()!;
+    seg.giveUp();
+    assert.equal(seg.ask(), null);
+    seg.answerLate(q, likes('西环', '细')(q));
+    assert.deepEqual(cands(seg), plain);
+    seg.op({ op: 'candNext' });
+    assert.deepEqual(cands(seg), plain, '移动高亮也不换');
+    seg.op({ op: 'start' });
+    settle(seg, likes('我'));
+    seg.op({ op: 'wordRight' });
+    assert.equal(cands(seg)![0], '西环');
+  });
+
+  test('打字时：和挑整句合成一次问；排的是光标左边的候选', () => {
+    const seg = open();
+    type(seg, 'xi');
+    const q = seg.ask()!;
+    assert.equal(q.context, '上文');
+    assert.ok(q.texts.includes('喜') && q.texts.includes('细'));
+    seg.answer(
+      q,
+      likes('喜')(q).map((s, i) => (q.texts[i] === '细' ? s + 4 : s)),
+    );
+    assert.equal(seg.ask(), null, '不用再问一次');
+    assert.equal(view(seg), '喜|');
+    assert.equal(cands(seg)!.filter((t) => Array.from(t).length === 1)[0], '细');
+  });
+
+  test('答完以后前面换了几个字：候选用一起问时的分数，不再问一次', () => {
+    const seg = open();
+    type(seg, 'xihr');
+    settle(seg, likes('喜欢'));
+    type(seg, 'ka');
+    const q = seg.ask()!;
+    seg.answer(q, likes('西环', '咖')(q));
+    assert.match(view(seg), /^西环/);
+    assert.equal(seg.ask(), null);
+  });
+
+  test('往后猜的词也由它挑', () => {
+    const seg = open();
+    type(seg, 'bu');
+    settle(seg, likes('不幸'));
+    assert.equal(cands(seg)![0], '不幸');
+  });
+
+  test('光标在段首、这一行前面又没有字：没有依据，不问，照引擎的', () => {
+    const seg = open('上一条消息。\n');
+    type(seg, 'xihr');
+    seg.op({ op: 'start' });
+    assert.equal(seg.ask(), null);
+    assert.equal(cands(seg)![0], '喜欢');
   });
 });

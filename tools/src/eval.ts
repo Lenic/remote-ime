@@ -1,13 +1,11 @@
-// 引擎评测：311 句整句准确率、每键延迟、段中间编辑的延迟（docs/step0-report.md 的通过标准）。
+// 评测：311 句整句准确率、每键延迟、段中间编辑的延迟；先只用引擎，再加上小模型，和服务端一样。
 //
 //   pnpm eval                          评测（数据目录默认 ~/.config/remote-ime/，先跑过 pnpm data）
 //   pnpm eval --data-dir <目录>        换数据目录
-//   pnpm eval --gram buffer            语法模型整份读入（默认 fd：按需读、32 MB 页缓存）
+//   pnpm eval --engine                 只量引擎自己，不开小模型
+//   pnpm eval --skip-edit              不量段中间编辑的延迟
 //   pnpm eval --beam 3                 改解码参数做对照实验
-//   pnpm eval --context                每句用上一句当光标前文字（模拟连续输入）
-//   pnpm eval --skip-edit              只量准确率和段尾打字，不量段中间编辑
 //   pnpm eval --changes                只量可能转错的词：几个门槛（配置 fixGap）各能改对多少句、多打扰多少
-//   pnpm eval --rerank                 只量让小模型再挑一遍：多对几句、每个字花多久、占多少内存（先跑过 pnpm data model）
 //   pnpm eval --json <文件>            把完整结果（含转错的句子）写成 JSON
 //
 // 评测语料第一次跑时下载到数据目录的 eval/ 下并校验 SHA-256。
@@ -15,6 +13,7 @@
 import type { Candidate, Engine, SentenceDecoder } from '../../server/src/engine/index.ts';
 
 import type { Item } from './eval/annotate.ts';
+import type { ChangesResult } from './eval/changes.ts';
 import type { Stats } from './eval/score.ts';
 
 import { writeFile } from 'node:fs/promises';
@@ -33,23 +32,20 @@ import { rerankAccuracy } from './eval/rerank.ts';
 import { levenshtein, normalize, pct, round, stats } from './eval/score.ts';
 import { fetchFiles } from './fetch.ts';
 
-const USAGE = `用法：pnpm eval [--data-dir <目录>] [--gram fd|buffer] [--cache-bytes <字节>] [--beam <n>]
-                 [--context] [--skip-edit] [--changes] [--rerank] [--json <文件>]`;
+const USAGE = '用法：pnpm eval [--data-dir <目录>] [--engine] [--skip-edit] [--beam <n>] [--changes] [--json <文件>]';
 
 const rssMB = () => Math.round(process.memoryUsage().rss / 1048576);
 
 /** 一个键一个键地打进去，量整句准确率和每键延迟。 */
-function accuracy(engine: Engine, items: readonly Item[], useContext: boolean) {
+function accuracy(engine: Engine, items: readonly Item[]) {
   let exact = 0;
   let edits = 0;
   let goldLen = 0;
   const keyMs: number[] = [];
   const pairMs: number[] = [];
   const wrong: { gold: string; got: string }[] = [];
-  let prevGold = '';
   for (const item of items) {
     const dec = engine.createDecoder();
-    if (useContext) dec.setContext(prevGold);
     for (const pair of item.pairs) {
       // 第一个键：只显示字母，段的解码结果不变（仍要回一份状态）
       let t = performance.now();
@@ -69,7 +65,6 @@ function accuracy(engine: Engine, items: readonly Item[], useContext: boolean) {
     else wrong.push({ gold: item.gold, got });
     edits += levenshtein(p, g);
     goldLen += Array.from(g).length;
-    prevGold = item.gold;
   }
   return {
     exact,
@@ -169,26 +164,86 @@ function editBench(engine: Engine, items: readonly Item[]) {
 /** 开小模型，等它读完；开不起来就说原因。 */
 async function openReranker(dataDir: string): Promise<Reranker> {
   const reranker = new Reranker({ dataDir, log: (line) => console.log(line) });
-  reranker.setEnabled(true);
+  reranker.start();
   for (;;) {
     const { state, reason } = await reranker.status();
     if (state === 'ready') return reranker;
-    if (state !== 'starting') throw new Error(`小模型开不起来${reason ? `：${reason}` : ''}`);
+    if (state !== 'starting')
+      throw new Error(reason ? `小模型开不起来：${reason}` : '小模型还没装，或者加 --engine 只量引擎');
     await new Promise((ok) => setTimeout(ok, 50));
   }
+}
+
+const showMs = (s: Stats) => `中位 ${s.median}，95% 分位 ${s.p95}，最大 ${s.max}`;
+
+/** 只用引擎：准确率、每键延迟、段中间编辑的延迟。 */
+function engineReport(engine: Engine, items: readonly Item[], skipEdit: boolean) {
+  const acc = accuracy(engine, items);
+  const rssAfterTyping = rssMB();
+  const edit = skipEdit ? null : editBench(engine, items);
+  console.log(`只用引擎：整句全对 ${acc.exact} 句（${acc.sentenceAccuracy}%），逐字 ${acc.charAccuracy}%`);
+  console.log(`  段尾打字，每个音节第二个键（毫秒）：${showMs(acc.perPairKeyMs)}`);
+  if (edit) {
+    console.log(
+      `  光标左移出候选条（毫秒）：${showMs(edit.candidatesOnCursorMoveMs)}；最坏 ${edit.worstCandidateCase.syllables} 个音节、光标在第 ${edit.worstCandidateCase.cursor} 个前`,
+    );
+    console.log(`  段中间锁定后重算（毫秒）：${showMs(edit.redecodeAfterLockMs)}`);
+    console.log(`  段中间删字后重算（毫秒）：${showMs(edit.redecodeAfterDeleteMs)}`);
+    console.log(`  段中间插键后重算（毫秒）：${showMs(edit.redecodeAfterInsertMs)}`);
+    const f = edit.fixWithFirstPage;
+    console.log(
+      `  转错的句子里，靠第一页候选能改对 ${f.fixable} 句（选 ${f.locksMedian} 次，最多 ${f.locksMax} 次），改不对 ${f.notFixable} 句`,
+    );
+  }
+  return { ...acc, edit, rssMB: { afterTyping: rssAfterTyping, afterEdit: rssMB() } };
+}
+
+/** 加上小模型，和服务端一样。 */
+async function modelReport(engine: Engine, reranker: Reranker, items: readonly Item[]) {
+  const x = await rerankAccuracy(engine, reranker, items);
+  const share = (n: number) => `${n} 句（${round((100 * n) / x.sentences)}%）`;
+  console.log(`加上小模型：整句全对 ${share(x.after)}；比只用引擎从错变对 ${x.fixed} 句，从对变错 ${x.broken} 句`);
+  console.log(
+    `  6 到 9 的改法：还错的 ${x.sentences - x.after} 句里提示了 ${x.wrongShown} 句，改一处就全对 ${x.fixedBy1} 句；没错的 ${x.after} 句里也提示了 ${x.rightShown} 句`,
+  );
+  console.log(`  打完一个字到能显示（毫秒）：${showMs(x.keyMs)}`);
+  console.log(`  小模型的进程占内存最多 ${Math.round(x.memory / 1048576)} MB`);
+  return x;
+}
+
+/** 几个门槛各量一遍改法的提示。 */
+async function changesReport(engine: Engine, reranker: Reranker | null, items: readonly Item[]) {
+  const rows: ChangesResult[] = [];
+  for (const gap of [1, 1.5, 2, 2.5, 3, 4, 6]) rows.push(await changesAccuracy(engine, reranker, items, gap));
+  const { wrong, right } = rows[0]!;
+  console.log(`打完时转错 ${wrong} 句、没错 ${right} 句`);
+  console.table(
+    rows.map((r) => ({
+      门槛: r.gap,
+      '改一处就对（句）': r.fixedBy1,
+      '最多改两处（句）': r.fixedBy2,
+      '改几处都行（句）': r.fixed,
+      '接着改也对（句）': r.fixedLater,
+      '转错时提示（句）': r.wrongShown,
+      '没错也提示（句）': r.rightShown,
+      '每键有提示（%）': r.shownPct,
+      '每键提示变了（%）': r.changedPct,
+      '多宽（字）': r.width,
+      '宽 95%（字）': r.widthP95,
+      '最宽（字）': r.widthMax,
+    })),
+  );
+  return rows;
 }
 
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
       'data-dir': { type: 'string' },
-      gram: { type: 'string', default: 'fd' },
-      'cache-bytes': { type: 'string' },
-      beam: { type: 'string' },
-      context: { type: 'boolean', default: false },
+      engine: { type: 'boolean', default: false },
       'skip-edit': { type: 'boolean', default: false },
+      beam: { type: 'string' },
       changes: { type: 'boolean', default: false },
-      rerank: { type: 'boolean', default: false },
       json: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -197,127 +252,43 @@ async function main(): Promise<void> {
     console.log(USAGE);
     return;
   }
-  if (values.gram !== 'fd' && values.gram !== 'buffer') {
-    console.error(USAGE);
-    process.exitCode = 2;
-    return;
-  }
   const dataDir = resolve(values['data-dir'] ?? defaultDataDir());
   await fetchFiles([CORPUS_FILE], join(dataDir, EVAL_DIR));
   const { items, sentences, unencodable } = await loadEvalSet(dataDir);
 
   const rssBefore = rssMB();
-  let t = performance.now();
+  const t = performance.now();
   // 和服务端一样，解码器查叠了用户词库的那一层；用户词库是内存里的空库，所以结果和只用系统词库一样
   const userStore = new UserStore(':memory:');
   const engine = openEngine(dataDir, {
-    gram: { load: values.gram, ...(values['cache-bytes'] ? { cacheBytes: Number(values['cache-bytes']) } : {}) },
     decoder: values.beam ? { beam: Number(values.beam) } : {},
     lexicon: (dict) => new UserLexicon(dict, userStore),
   });
   const loadMs = performance.now() - t;
   const rssLoaded = rssMB();
+  const reranker = values.engine ? null : await openReranker(dataDir);
 
-  if (values.changes) {
-    const rows = [1, 1.5, 2, 2.5, 3, 4, 6, 10].map((gap) => changesAccuracy(engine, items, gap));
+  try {
+    console.log(`评测句 ${sentences} 句，注音失败 ${unencodable} 句，评测 ${items.length} 句`);
+    console.log(
+      `引擎加载 ${Math.round(loadMs)} 毫秒，常驻内存 ${rssLoaded} MB（加载前 ${rssBefore} MB，评测工具自己也占一些）`,
+    );
+    const result = values.changes
+      ? await changesReport(engine, reranker, items)
+      : {
+          node: process.version,
+          evaluated: items.length,
+          engine: engineReport(engine, items, values['skip-edit']),
+          ...(reranker ? { model: await modelReport(engine, reranker, items) } : {}),
+        };
+    if (values.json) {
+      await writeFile(values.json, JSON.stringify(result, null, 1) + '\n');
+      console.log(`完整结果：${values.json}`);
+    }
+  } finally {
+    reranker?.close();
     engine.close();
     userStore.close();
-    const { wrong, right } = rows[0]!;
-    console.log(`评测 ${items.length} 句，打完时转错 ${wrong} 句、没错 ${right} 句`);
-    console.table(
-      rows.map((r) => ({
-        门槛: r.gap,
-        '改一处就对（句）': r.fixedBy1,
-        '最多改两处（句）': r.fixedBy2,
-        '改几处都行（句）': r.fixed,
-        '接着改也对（句）': r.fixedLater,
-        '转错时提示（句）': r.wrongShown,
-        '没错也提示（句）': r.rightShown,
-        '每键有提示（%）': r.shownPct,
-        '每键提示变了（%）': r.changedPct,
-        '多宽（字）': r.width,
-        '宽 95%（字）': r.widthP95,
-        '最宽（字）': r.widthMax,
-      })),
-    );
-    if (values.json) await writeFile(values.json, JSON.stringify(rows, null, 1) + '\n');
-    return;
-  }
-
-  if (values.rerank) {
-    const reranker = await openReranker(dataDir);
-    try {
-      const x = await rerankAccuracy(engine, reranker, items);
-      const share = (n: number) => `${n} 句（${round((100 * n) / x.sentences)}%）`;
-      const ms = x.keyMs;
-      console.log(`评测 ${x.sentences} 句，整句全对：不用小模型 ${share(x.before)}，用了 ${share(x.after)}`);
-      console.log(`从错变对 ${x.fixed} 句，从对变错 ${x.broken} 句`);
-      console.log(
-        `6 到 9 的改法：还错的 ${x.sentences - x.after} 句里提示了 ${x.wrongShown} 句，改一处就全对 ${x.fixedBy1} 句；没错的 ${x.after} 句里也提示了 ${x.rightShown} 句`,
-      );
-      console.log(`打完一个字到能显示（毫秒）：中位 ${ms.median}，95% 分位 ${ms.p95}，最大 ${ms.max}`);
-      console.log(`小模型的进程占内存最多 ${Math.round(x.memory / 1048576)} MB`);
-      if (values.json) await writeFile(values.json, JSON.stringify(x, null, 1) + '\n');
-    } finally {
-      reranker.close();
-      engine.close();
-      userStore.close();
-    }
-    return;
-  }
-
-  t = performance.now();
-  const acc = accuracy(engine, items, values.context);
-  const accMs = performance.now() - t;
-  const rssAfterTyping = rssMB();
-  const edit = values['skip-edit'] ? null : editBench(engine, items);
-  const rssAfterEdit = rssMB();
-  engine.close();
-  userStore.close();
-
-  const config = {
-    gram: values.gram,
-    cacheBytes: values['cache-bytes'] ?? null,
-    beam: values.beam ?? null,
-    context: values.context,
-  };
-  const result = {
-    node: process.version,
-    config,
-    sentences,
-    unencodable,
-    evaluated: items.length,
-    ...acc,
-    edit,
-    loadMs: Math.round(loadMs),
-    typingTotalMs: Math.round(accMs),
-    rssMB: { beforeLoad: rssBefore, afterLoad: rssLoaded, afterTyping: rssAfterTyping, afterEdit: rssAfterEdit },
-  };
-
-  console.log(
-    `评测句 ${sentences} 句，注音失败 ${unencodable} 句，评测 ${items.length} 句（${JSON.stringify(config)}）`,
-  );
-  console.log(`整句准确率 ${acc.sentenceAccuracy}%（${acc.exact} 句全对），逐字 ${acc.charAccuracy}%`);
-  const ms = (s: Stats) => `中位 ${s.median}，95% 分位 ${s.p95}，最大 ${s.max}`;
-  console.log(`段尾打字，每个音节第二个键（毫秒）：${ms(acc.perPairKeyMs)}`);
-  if (edit) {
-    console.log(
-      `光标左移出候选条（毫秒）：${ms(edit.candidatesOnCursorMoveMs)}；最坏 ${edit.worstCandidateCase.syllables} 个音节、光标在第 ${edit.worstCandidateCase.cursor} 个前`,
-    );
-    console.log(`段中间锁定后重算（毫秒）：${ms(edit.redecodeAfterLockMs)}`);
-    console.log(`段中间删字后重算（毫秒）：${ms(edit.redecodeAfterDeleteMs)}`);
-    console.log(`段中间插键后重算（毫秒）：${ms(edit.redecodeAfterInsertMs)}`);
-    const f = edit.fixWithFirstPage;
-    console.log(
-      `转错的句子里，靠第一页候选能改对 ${f.fixable} 句（选 ${f.locksMedian} 次，最多 ${f.locksMax} 次），改不对 ${f.notFixable} 句`,
-    );
-  }
-  console.log(
-    `加载 ${result.loadMs} 毫秒；常驻内存 ${rssLoaded} MB（打完 ${rssAfterTyping} MB，量完编辑 ${rssAfterEdit} MB）`,
-  );
-  if (values.json) {
-    await writeFile(values.json, JSON.stringify(result, null, 1) + '\n');
-    console.log(`完整结果：${values.json}`);
   }
 }
 

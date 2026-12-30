@@ -119,7 +119,8 @@ describe('可能转错的词：改上去、改回来', () => {
   test('前面几处一起改就能得到的不单列，位置让给下一处；只改得到一部分的照列', () => {
     /** 让“不行·巧”比“步行桥”高的分数；数字越小“步行桥”越占先。 */
     const at = (keys: string, v: number) => {
-      const table = { '行|巧': v, '行|桥': v, '幸|巧': v, '幸|桥': v };
+      const bonus = v + 6;
+      const table = { '不行|巧': bonus, '不行|桥': bonus, '不幸|巧': bonus, '不幸|桥': bonus };
       const { seg: s } = make({}, { fixGap: 4 }, table);
       type(s, keys);
       return s;
@@ -129,7 +130,7 @@ describe('可能转错的词：改上去、改回来', () => {
     assert.deepEqual(shown(s), ['巧→桥', '不行→不幸', '不行巧→步行桥'], '没有“不行巧→不幸桥”');
     assert.equal(toggle(s, 1, 2).text, '我不幸桥');
     // 两处都一样：×2 的也算
-    assert.deepEqual(shown(at('wobux;qcwobux;qc', 3)), ['巧→桥 ×2', '不行→不幸 ×2']);
+    assert.deepEqual(shown(at('wobux;qcwobux;qc', 3)), ['巧→桥 ×2', '不行→不幸 ×2', '不行巧→步行桥 ×2']);
     // “不行→不幸 ×2”会连后面那个也改掉，只改前面这处就得单列
     const some = at('wobux;qcwobux;', 3);
     assert.deepEqual(shown(some), ['巧→桥', '不行→不幸 ×2', '不行巧→不幸桥', '不行巧→步行桥']);

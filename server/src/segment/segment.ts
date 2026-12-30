@@ -9,28 +9,27 @@
 //   emoji  选 emoji 候选换上来的，几个码点也算一项
 //   粘贴   粘进来的一整块，不管多长、有没有标点都是一项（paste.ts）
 //
-// 连续的音节是一个“中文串”，每个中文串由一个引擎的解码器整句解码；串的左侧上下文是
-// 段左侧的上下文加上段里它前面的文字（只留汉字）。标点、英文、emoji 和粘贴的内容把段切成几串，不参与解码。
+// 连续的音节是一个“中文串”，每个中文串由一个引擎的解码器整句解码，再由小模型从几种转法里挑
+// （judge.ts）。标点、英文、emoji 和粘贴的内容把段切成几串，不参与解码；小模型看得到它们。
 //
 // 锁定记在音节上：fixed 是固定成的字，lockId 是哪一次选择锁的（越大越晚）。
 // 同一个 lockId 的连续几个字在引擎里是一个锁定段，也就是一个词；
 // 锁定词的分组、首字标记和 C-g 撤销都在这里管，引擎只知道哪些音节固定成什么字。
 //
-// 全部是普通的同步函数，不用 RxJS；连接层（第 6 个 PR）把协议消息转成这里的 key / op。
+// 全部是普通的同步函数，不用 RxJS；连接层（net/session.ts）把协议消息转成这里的 key / op。
 
 import type { Alternative } from '../engine/changes.ts';
-import type { Candidate, SentenceDecoder } from '../engine/decoder.ts';
+import type { Candidate, Decoded, SentenceDecoder } from '../engine/decoder.ts';
 import type { Scheme } from '../engine/scheme.ts';
 
 import type { Question, Ranked } from './judge.ts';
 
 import { alternativesOf, changesBetween } from '../engine/changes.ts';
-import { hanziContext } from '../engine/context.ts';
 import { paginate, wordsPerPage, DEFAULT_PER_PAGE } from '../engine/pages.ts';
 import { MSPY } from '../engine/scheme.ts';
 import { splitKeys } from '../engine/shuangpin.ts';
 
-import { closestTo, FIX_GAP_SCALE, Judge, SENTENCES } from './judge.ts';
+import { closestTo, FIX_GAP_SCALE, Judge, JUDGED_CANDIDATES, PICK_WEIGHT, POOL, TYPED_WEIGHT } from './judge.ts';
 import { cleanPaste, DEFAULT_PASTE_MARKS, MAX_PASTE_CHARS, shownPaste } from './paste.ts';
 import {
   convertSymbol,
@@ -63,7 +62,7 @@ export interface Unit {
   lockId?: number;
   /** 锁定词的首字（锁定标记画在这里） */
   lockStart?: true;
-  /** 锁定的字和锁定前显示的不一样，也就是你改过的字（第 5 个 PR 学新词用） */
+  /** 锁定的字和锁定前显示的不一样，也就是你改过的字，学新词用 */
   edited?: true;
   /** 在这个单元前面画词间分隔符 */
   sep?: true;
@@ -184,7 +183,7 @@ export interface SegmentOptions {
 /** fixGap 的默认值，怎么定的见架构 4.7（用 pnpm eval --changes 量）。 */
 export const DEFAULT_FIX_GAP = 2;
 
-export const DEFAULT_SEGMENT_OPTIONS: Readonly<SegmentOptions> = {
+const DEFAULT_SEGMENT_OPTIONS: Readonly<SegmentOptions> = {
   perPage: DEFAULT_PER_PAGE,
   autoSpace: true,
   endPunct: DEFAULT_END_PUNCT,
@@ -209,7 +208,7 @@ export interface SegmentDeps {
   /** 双拼方案，要和解码器用的一样；默认微软 */
   scheme?: Scheme;
   /**
-   * M-S-d：把词从词库删除（第 5 个 PR 接上用户词库和隐藏表）。
+   * M-S-d 把词从词库删除：用户词库里的删掉，系统词藏起来。
    * 返回后词库里应该已经没有这个词，段里的解码器随即丢掉查词缓存重算。
    */
   deleteWord?(word: DeletedWord): void;
@@ -227,10 +226,10 @@ export interface SegmentDeps {
 export interface SegmentStart {
   /** 起始语言，默认中文；反引号开启的英文段传 'en' */
   lang?: Lang;
-  /** 段左侧的上下文：光标前文字，读不到时是上次提交的那段 */
+  /** 光标前的文字，读不到时是上次提交的那段：看同一行里有没有还没配对的引号、括号；转换不看它 */
   context?: string;
   /**
-   * 让小模型再挑一遍（judge.ts）：段左侧的上文，比 context 长；不给就不问模型，全照引擎的。
+   * 给小模型看的上文（judge.ts），比 context 长；不给就不问模型，全照引擎的。
    * 给了的，每次操作以后要接着 ask()，把模型的回答用 answer() 告诉这一段。
    */
   longContext?: string;
@@ -287,8 +286,6 @@ interface Paste {
   kind: 'paste';
   text: string;
   shown: string;
-  /** 里面最后几十个汉字，给右边的字当上下文；先挑出来，免得每次解码都从头扫一遍全文 */
-  han: string;
 }
 type Item = Syl | Pending | En | Punct | Emoji | Paste;
 
@@ -358,8 +355,17 @@ interface Run {
   start: number;
   end: number;
   decoder: SentenceDecoder;
+  /** 给模型看的上文，到这一串为止；不问模型时用不着 */
+  read: string;
   /** 模型挑过的：各种转法排好了，第一个就是显示的；'engine' 是照引擎的来，不问模型 */
   ranked?: Ranked[] | 'engine';
+}
+
+/** 光标处的中文候选，好的在前；question 是顺序还要问模型的，先给的是引擎的顺序。 */
+interface Found {
+  run?: Run;
+  list: readonly Candidate[];
+  question?: Question;
 }
 
 /** 解码后的排版：每一项显示什么、在哪个串的第几个音节、是不是词首。 */
@@ -415,6 +421,8 @@ function composedOf(list: readonly Fix[], f: Fix, text: readonly string[]): bool
 }
 
 const HAN = /\p{Script=Han}/u;
+/** 这一行光标前面没有字。 */
+const nothingBefore = (text: string) => /(^|\n)\s*$/.test(text);
 const ALNUM = /^[A-Za-z0-9]$/;
 /** 英文候选一共最多出几个（翻页看）。 */
 const MAX_EN_CANDIDATES = 45;
@@ -430,7 +438,7 @@ function codeKey(it: Item): string | null {
 }
 
 function pasteItem(text: string, marks: SegmentOptions['pasteMarks']): Paste {
-  return { kind: 'paste', text, shown: shownPaste(text, marks), han: hanziContext(text) };
+  return { kind: 'paste', text, shown: shownPaste(text, marks) };
 }
 
 /** 按词走时跳过的：标点、emoji、空格。 */
@@ -488,8 +496,8 @@ export class Segment {
   private judge: Judge | null;
   /** 正在提交：看到的是哪一句，上屏的就是哪一句，哪怕模型刚刚又挑了别的 */
   private committing = false;
-  /** 段左侧的上下文 */
-  readonly context: string;
+  /** 光标前的文字，见 SegmentStart */
+  private readonly context: string;
   /** 给小模型看的上文，见 SegmentStart */
   readonly longContext: string | undefined;
   /** 段前面同一行里还没闭合的左引号：段里的引号出左边还是右边要接着它算 */
@@ -499,7 +507,16 @@ export class Segment {
   private decoders: SentenceDecoder[] = [];
   private version = 0;
   private layoutCache: Layout | null = null;
-  private candCache: { version: number; cursor: number; picking: boolean; pages: ChineseCandidate[][] } | null = null;
+  private candCache: {
+    version: number;
+    cursor: number;
+    picking: boolean;
+    pages: ChineseCandidate[][];
+    /** 候选的顺序还要问模型的 */
+    question?: Question;
+  } | null = null;
+  /** 候选和整句一起问的时候，前面显示的是哪些字 */
+  private askedWith: { version: number; text: readonly string[] } | null = null;
   private fixCache: { version: number; cursor: number; picking: boolean; list: Fix[] } | null = null;
   private enCache: { version: number; cursor: number; pages: EnglishCandidate[][] } | null = null;
   private page = 0;
@@ -638,7 +655,15 @@ export class Segment {
   /** 每次操作以后问一下：有没有要让模型打分的；没有就是 null。答完一个可能还有下一个。 */
   ask(): Question | null {
     // 正在试改法时显示的不动，等选定了再说
-    return !this.judge || this.closed || this.trying ? null : (this.layout().question ?? null);
+    if (!this.judge || this.closed || this.trying) return null;
+    const { question } = this.layout();
+    this.candidatePages();
+    const order = this.candCache?.question;
+    if (!question) return order ?? null;
+    // 整句和候选的顺序一起问，省一趟
+    if (order?.context !== question.context) return question;
+    this.askedWith = { version: this.version, text: this.layout().text };
+    return { ...question, texts: [...question.texts, ...order.texts] };
   }
 
   /** 模型答了，显示的跟着换。 */
@@ -653,6 +678,9 @@ export class Segment {
     const L = this.layout();
     delete L.question;
     this.saw(L);
+    // 候选也定下来：给你看过的顺序不再变，不然按数字会选错
+    this.candidatePages();
+    if (this.candCache) delete this.candCache.question;
   }
 
   /** giveUp() 以后才答的：显示的已经给你看了，不换；接着打字时再用上。 */
@@ -660,7 +688,7 @@ export class Segment {
     this.judge?.add(q, scores);
   }
 
-  /** 这一段接下来不问模型了（开关关了、模型停了）。 */
+  /** 这一段接下来不问模型了（模型停了）。 */
   dropJudge(): void {
     if (!this.judge) return;
     this.judge = null;
@@ -1101,7 +1129,6 @@ export class Segment {
     const where: ([number, number] | undefined)[] = new Array(n).fill(undefined);
     const word: ([number, number] | undefined)[] = new Array(n).fill(undefined);
     const runs: Run[] = [];
-    let before = this.context;
     /** 给模型看的上文：带标点，不带粘贴的内容和没打完的键 */
     let read = this.judge?.context ?? '';
     let question: Question | undefined;
@@ -1109,7 +1136,6 @@ export class Segment {
       const it = this.items[i]!;
       if (it.kind !== 'syl') {
         text[i] = it.kind === 'pending' ? it.key : it.kind === 'emoji' || it.kind === 'paste' ? it.text : it.ch;
-        before += it.kind === 'paste' ? it.han : text[i];
         if (it.kind !== 'paste' && it.kind !== 'pending') read += text[i];
         i++;
         continue;
@@ -1119,7 +1145,7 @@ export class Segment {
       const r = runs.length;
       const decoder = (this.decoders[r] ??= this.deps.createDecoder());
       const syls = this.items.slice(i, j) as Syl[];
-      this.syncDecoder(decoder, syls, before);
+      this.syncDecoder(decoder, syls);
       if (!this.judge) decoder.prefer(null);
       const ranked = this.judge ? this.choose(this.judge, decoder, syls, read) : 'engine';
       const asking = typeof ranked === 'object' && 'texts' in ranked;
@@ -1135,11 +1161,8 @@ export class Segment {
           wordStart[idx] = k === w.start;
         }
       }
-      runs.push({ start: i, end: j, decoder, ...(asking ? {} : { ranked }) });
-      for (let k = i; k < j; k++) {
-        before += text[k];
-        read += text[k];
-      }
+      runs.push({ start: i, end: j, decoder, read, ...(asking ? {} : { ranked }) });
+      read += text.slice(i, j).join('');
       i = j;
     }
     this.decoders.length = runs.length;
@@ -1158,10 +1181,12 @@ export class Segment {
   ): Ranked[] | 'engine' | Question {
     decoder.prefer(null);
     // 只有一个词，这一行前面又没有字：模型没有依据，会把“缓存”挑成“还存”，不如词频准
-    if (/(^|\n)\s*$/.test(context) && decoder.decode().words.length === 1) return 'engine';
-    const sentences = decoder.sentences(SENTENCES);
-    if (sentences.length < 2) return [];
-    const ranked = this.committing ? null : judge.rank(context, sentences, (d) => decoder.ownUse(d));
+    if (nothingBefore(context) && decoder.decode().words.length === 1) return 'engine';
+    const all = decoder.sentences(POOL);
+    if (all.length < 2) return [];
+    const own = (d: Decoded) => decoder.ownUse(d);
+    const sentences = judge.shortlist(context, all, own);
+    const ranked = this.committing ? null : judge.rank(context, sentences, own);
     decoder.prefer(
       ranked?.[0]!.sentence ??
         closestTo(
@@ -1172,9 +1197,8 @@ export class Segment {
     return ranked ?? { context, texts: sentences.map((d) => d.text) };
   }
 
-  /** 让解码器的编码、锁定和上下文和这一串一致；尽量只做增量改动，保住解码器里的缓存。 */
-  private syncDecoder(dec: SentenceDecoder, syls: readonly Syl[], context: string): void {
-    dec.setContext(context);
+  /** 让解码器的编码、锁定和这一串一致；尽量只做增量改动，保住解码器里的缓存。 */
+  private syncDecoder(dec: SentenceDecoder, syls: readonly Syl[]): void {
     const want = syls.map((s) => s.pair);
     const have = dec.pairs;
     let p = 0;
@@ -1249,20 +1273,84 @@ export class Segment {
     if (c && c.version === this.version && c.cursor === this.cursor && c.picking === this.picking)
       return c.pages.length ? c.pages : null;
     const L = this.layout();
-    let found: Candidate[] = [];
-    let run: Run | undefined;
-    if (this.picking) {
-      const w = L.where[this.cursor];
-      run = w && L.runs[w[0]]!;
-      if (run) found = run.decoder.candidates(w![1]);
-    } else {
-      const typed = this.typedRun(L);
-      run = typed.run;
-      if (run) found = run.decoder.typedCandidates(typed.end - run.start, wordsPerPage(this.opts.perPage));
-    }
-    const pages = run ? this.withEmoji(found, this.emojiFor(L, run, found)) : [];
+    const { run, list, question } = this.picking ? this.pickCandidates(L) : this.typedCandidates(L);
+    const pages = run ? this.withEmoji(list, this.emojiFor(L, run, list)) : [];
     this.candCache = { version: this.version, cursor: this.cursor, picking: this.picking, pages };
+    if (question) this.candCache.question = question;
     return pages.length ? pages : null;
+  }
+
+  /** 选词状态的候选：光标右边的，第一个是最长的词。 */
+  private pickCandidates(L: Layout): Found {
+    const w = L.where[this.cursor];
+    const run = w && L.runs[w[0]];
+    if (!run) return { list: [] };
+    const list = run.decoder.candidates(w[1]);
+    // 光标在段首、前面又没有字：模型没有依据
+    if (nothingBefore(run.read) && w[1] === 0) return { run, list };
+    const size = (c: Candidate) => c.end - c.start;
+    const groups = [list.filter((c) => size(c) > 1), list.filter((c) => size(c) === 1)];
+    const ranked = this.rankCandidates(L, run, groups, PICK_WEIGHT);
+    if (!ranked) return { run, list };
+    if ('texts' in ranked) return { run, list, question: ranked };
+    const all = ranked.flat();
+    const longest = Math.max(...all.map(size));
+    const first = all.find((c) => size(c) === longest)!;
+    const rest = all.filter((c) => c !== first).map((c): Candidate => ({ ...c, kind: size(c) > 1 ? 'word' : 'char' }));
+    return { run, list: [{ ...first, kind: 'longest' }, ...rest] };
+  }
+
+  /** 边打边出的候选：光标左边的；词不够时用往后猜的补满第一页的词位。 */
+  private typedCandidates(L: Layout): Found {
+    const typed = this.typedRun(L);
+    const { run } = typed;
+    if (!run) return { list: [] };
+    const slots = wordsPerPage(this.opts.perPage);
+    const at = typed.end - run.start;
+    const plain = () => run.decoder.typedCandidates(at, slots);
+    if (!this.judge) return { run, list: plain() };
+    const list = run.decoder.typedCandidates(at, slots, JUDGED_CANDIDATES);
+    const of = (kind: Candidate['kind']) => list.filter((c) => c.kind === kind);
+    const words = of('word');
+    const ranked = this.rankCandidates(L, run, [words, of('guess'), of('char')], TYPED_WEIGHT);
+    if (!ranked) return { run, list: plain() };
+    if ('texts' in ranked) return { run, list: plain(), question: ranked };
+    const [best, guesses, chars] = ranked;
+    return { run, list: [...best!, ...guesses!.slice(0, Math.max(0, slots - words.length)), ...chars!] };
+  }
+
+  /**
+   * 让模型排候选：每一组里引擎排在前面的 JUDGED_CANDIDATES 个加上模型的分数重新排，其余的跟在后面。
+   * 还没答的返回要问的；不该问的是 null，照引擎的。
+   */
+  private rankCandidates(
+    L: Layout,
+    run: Run,
+    groups: readonly (readonly Candidate[])[],
+    weight: number,
+  ): Candidate[][] | Question | null {
+    // 整句没问模型的（单独一个词、前面又没有字），候选也不问，道理一样
+    if (!this.judge || run.ranked === 'engine') return null;
+    const heads = groups.map((g) => g.slice(0, JUDGED_CANDIDATES));
+    const asked = heads.flat();
+    if (asked.length < 2) return null;
+    const after = (text: readonly string[]) => ({
+      context: run.read,
+      texts: asked.map((c) => text.slice(run.start, run.start + c.start).join('') + c.text),
+    });
+    const question = after(L.text);
+    const own = (c: Candidate) => run.decoder.wordOwnUse(c);
+    // 和整句一起问的，答完前面可能换了几个字：候选之间谁更顺差不多，就用那时的，不为它再问一次
+    const { askedWith } = this;
+    const scored =
+      this.judge.rescore(question, asked, weight, own) ??
+      (askedWith?.version === this.version ? this.judge.rescore(after(askedWith.text), asked, weight, own) : null);
+    if (!scored) return question;
+    let at = 0;
+    return groups.map((g, i) => [
+      ...scored.slice(at, (at += heads[i]!.length)).sort((a, b) => b.score - a.score),
+      ...g.slice(JUDGED_CANDIDATES),
+    ]);
   }
 
   /**

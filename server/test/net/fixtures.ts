@@ -1,4 +1,4 @@
-// 连接层测试用的小数据：一个小系统词库和语法模型、内存里的 user.db、设好的密码，和一个能收发的测试客户端。
+// 连接层测试用的小数据：一个小系统词库、内存里的 user.db、设好的密码，和一个能收发的测试客户端。
 
 import type { Core } from '../../src/core.ts';
 import type { ImeServer, ServerMessage, ServerOptions } from '../../src/net/index.ts';
@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { openCore } from '../../src/core.ts';
 import { ConfigStore, setPassword, startServer } from '../../src/net/index.ts';
 import { FAST } from '../cloud/fake-r2.ts';
-import { tempDir, writeGram, writeSysDict } from '../engine/fixtures.ts';
+import { tempDir, writeSysDict } from '../engine/fixtures.ts';
 import { WORDS } from '../learn/fixtures.ts';
 import { EMOJI, ENGLISH } from '../segment/fixtures.ts';
 
@@ -28,9 +28,7 @@ export function openTestCore(): TestCore {
     english: ENGLISH,
     emoji: EMOJI,
     maxSyllables: 3,
-    gramFile: 'test.gram',
   });
-  writeGram(join(t.dir, 'test.gram'), { 我喜欢: 0 });
   const core = openCore({
     dataDir: t.dir,
     userDb: ':memory:',
