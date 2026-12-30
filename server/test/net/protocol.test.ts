@@ -8,12 +8,12 @@ import { describe, test } from 'node:test';
 import { UserStore } from '../../src/learn/store.ts';
 import {
   checkConfig,
-  checkPassword,
   ConfigStore,
   DEFAULT_CONFIG,
   DEFAULT_KEYMAP,
   DEFAULT_PANEL_APPS,
   hashPassword,
+  hasLongPassword,
   hasPassword,
   KeyConflictError,
   Lockout,
@@ -21,6 +21,8 @@ import {
   MAX_CONTEXT_CHARS,
   MAX_MESSAGE_BYTES,
   parseClientMessage,
+  passwordHash,
+  PasswordGate,
   ProtocolError,
   resumeOf,
   setPassword,
@@ -163,27 +165,64 @@ test('粘满了的段，重连时一条消息放得下', () => {
 });
 
 describe('密码', () => {
-  test('scrypt 哈希和 v1 同一格式，定长比较', () => {
+  test('scrypt 哈希和 v1 同一格式，定长比较', async () => {
     const h = hashPassword('hunter22');
     assert.match(h, /^[0-9a-f]{32}:[0-9a-f]{64}$/);
     assert.notEqual(hashPassword('hunter22'), h); // 每次的盐不一样
-    assert.ok(verifyPassword('hunter22', h));
-    assert.ok(!verifyPassword('hunter23', h));
-    assert.ok(!verifyPassword('', h));
-    assert.ok(!verifyPassword('x', 'garbage'));
+    assert.ok(await verifyPassword('hunter22', h));
+    assert.ok(!(await verifyPassword('hunter23', h)));
+    assert.ok(!(await verifyPassword('', h)));
+    assert.ok(!(await verifyPassword('x', 'garbage')));
   });
 
-  test('user.db 里只存哈希；没设密码时谁都进不来', () => {
+  test('user.db 里只存哈希；没设密码时谁都进不来', async () => {
     const store = new UserStore(':memory:');
     assert.ok(!hasPassword(store));
-    assert.ok(!checkPassword(store, ''));
+    const gate = new PasswordGate(new Lockout());
+    const check = (password: string) => gate.check('a', password, passwordHash(store));
+    assert.equal(await check(''), 'wrong');
     assert.throws(() => setPassword(store, 'abc'), /至少 4 个字符/);
     setPassword(store, '密码一二');
     assert.ok(hasPassword(store));
     assert.ok(!store.setting('password_hash')!.includes('密码'));
-    assert.ok(checkPassword(store, '密码一二'));
-    assert.ok(!checkPassword(store, '密码一三'));
+    assert.equal(await check('密码一二'), 'ok');
+    assert.equal(await check('密码一三'), 'wrong');
     store.close();
+  });
+
+  test('记得住密码够不够 12 个字符；以前的版本设的、改短了的都算不够', () => {
+    const store = new UserStore(':memory:');
+    setPassword(store, '一二三四五六七八九十一二');
+    assert.ok(hasLongPassword(store));
+    // 旧版本不认识这个记号，只换掉哈希
+    store.setSetting('password_hash', hashPassword('abcd'));
+    assert.ok(!hasLongPassword(store));
+    setPassword(store, 'x'.repeat(12));
+    assert.ok(hasLongPassword(store));
+    setPassword(store, 'x'.repeat(11));
+    assert.ok(!hasLongPassword(store));
+    store.close();
+  });
+
+  test('一起发来很多个：一个一个核对，锁了以后排着的不再核对；别的来源不受影响', async () => {
+    const stored = hashPassword('right-one');
+    const gate = new PasswordGate(new Lockout());
+    const many = await Promise.all(Array.from({ length: 30 }, () => gate.check('a', 'wrong', stored)));
+    assert.equal(many.filter((r) => r === 'wrong').length, 4);
+    assert.equal(many.filter((r) => r === 'now-locked').length, 1);
+    assert.equal(many.filter((r) => r === 'locked').length, 25);
+    assert.equal(await gate.check('b', 'right-one', stored), 'ok');
+    assert.equal(await gate.check('a', 'right-one', stored), 'locked');
+  });
+
+  test('核对密码时别的事照做，不会卡住打字', async () => {
+    const stored = hashPassword('right-one');
+    const gate = new PasswordGate(new Lockout({ maxFailures: 100 }));
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 1);
+    await Promise.all(Array.from({ length: 10 }, () => gate.check('a', 'wrong', stored)));
+    clearInterval(timer);
+    assert.ok(ticks >= 10, `${ticks}`); // 在主线程上算的话是 0
   });
 
   test('一分钟内错 5 次，这个来源锁一分钟；输对清零', () => {

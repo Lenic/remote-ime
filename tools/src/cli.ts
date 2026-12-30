@@ -3,6 +3,8 @@
 //
 //   pnpm cli                         连 ws://127.0.0.1:17321，提示输入密码
 //   pnpm cli --url ws://主机:端口    换地址
+//   pnpm cli --url wss://IP:17323 --fingerprint <指纹>
+//                                    连开了局域网连接的服务端；指纹看它的启动日志，对不上就不连
 //   pnpm cli --no-context            模拟读不到光标前文字：开段时改发 lastCommit，让服务端用上次提交的那段
 //   pnpm cli --app A --app B         模拟 macOS 的几个应用：每个应用一份文档，C-o 切换，发 app.focus / app.lang
 //   pnpm cli --keys "vhsjfg M-b 1 RET" [--query "word vhsjfg"]
@@ -27,7 +29,7 @@ import { expandKeys, InputSplitter, PASTE_OFF, PASTE_ON, printable } from './cli
 import { defaultLogFile, LogFile } from './cli/logfile.ts';
 import { HELP, renderScreen } from './cli/render.ts';
 
-const USAGE = `用法：pnpm cli [--url ws://127.0.0.1:17321] [--no-context] [--app <bundle id>]...
+const USAGE = `用法：pnpm cli [--url ws://127.0.0.1:17321] [--fingerprint <指纹>] [--no-context] [--app <bundle id>]...
               [--log-file <文件> | --no-log-file] [--keys "<按键>" [--query "<查询>"]...]`;
 
 /** pnpm cli --help 的全文：参数、按键、查询、日志。 */
@@ -40,6 +42,7 @@ export function helpText(): string {
     '',
     '参数：',
     `  --url <地址>         服务端地址，默认 ws://${DEFAULT_HOST}:${DEFAULT_PORT}`,
+    '  --fingerprint <指纹> 服务端用自己生成的证书时（--url 是 wss:// 开头的）给它的指纹，对不上就不连',
     '  --no-context         模拟读不到光标前文字：开段时不发光标前的文字，改发 lastCommit',
     '  --app <bundle id>    模拟 macOS 的一个应用，可以给几次；每个应用一份文档，C-o 切换，按应用记中英',
     '                       浏览器里的网站写成 <bundle id>@<域名>，按域名记',
@@ -69,6 +72,7 @@ const QUERY_KEY = 'C-q';
 
 interface Values {
   url: string;
+  fingerprint?: string;
   'no-context': boolean;
   app: string[];
   keys?: string;
@@ -113,6 +117,7 @@ async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
       url: { type: 'string', default: `ws://${DEFAULT_HOST}:${DEFAULT_PORT}` },
+      fingerprint: { type: 'string' },
       'no-context': { type: 'boolean', default: false },
       app: { type: 'string', multiple: true, default: [] },
       keys: { type: 'string' },
@@ -171,6 +176,7 @@ function interactive(url: string, password: string, values: Values): void {
   const client: ImeClient = new ImeClient({
     url,
     password,
+    ...(values.fingerprint ? { fingerprint: values.fingerprint } : {}),
     noContext: values['no-context'],
     apps: values.app,
     readClipboard,
@@ -263,6 +269,7 @@ async function runBatch(url: string, password: string, values: Values): Promise<
   const client = new ImeClient({
     url,
     password,
+    ...(values.fingerprint ? { fingerprint: values.fingerprint } : {}),
     noContext: values['no-context'],
     apps: values.app,
     readClipboard,

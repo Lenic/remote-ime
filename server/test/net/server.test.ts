@@ -213,7 +213,7 @@ describe('WebSocket 服务器：配置推送、空闲断开、消息上限、日
     assert.ok(!isLoopback('0.0.0.0') && !isLoopback('192.168.1.2'));
     const tc = openTestCore();
     try {
-      await assert.rejects(startServer({ core: tc.core, config: tc.config, host: '0.0.0.0', port: 0 }), /TLS/);
+      await assert.rejects(startServer({ core: tc.core, config: tc.config, host: '0.0.0.0', port: 0 }), /--remote/);
     } finally {
       tc.close();
     }

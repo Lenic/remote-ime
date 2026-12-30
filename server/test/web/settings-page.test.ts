@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 
 import { Cloud } from '../../src/cloud/index.ts';
 import { UserStore } from '../../src/learn/store.ts';
-import { DEFAULT_PANEL_APPS, schemeOf, SETTINGS_PATH } from '../../src/net/index.ts';
+import { DEFAULT_PANEL_APPS, loadCertificate, schemeOf, setPassword, SETTINGS_PATH } from '../../src/net/index.ts';
 import { Reranker } from '../../src/rerank/index.ts';
 import { FakeR2, FAST, PASSPHRASE } from '../cloud/fake-r2.ts';
 import { tempDir } from '../engine/fixtures.ts';
@@ -937,6 +937,41 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await click('header button', '退出登录');
     await page.waitFor(`!!document.querySelector('input[type=password]')`);
     assert.deepEqual(page.errors, []);
+  });
+
+  test('局域网连接：没开时说怎么开；开了显示地址和指纹，从那个地址打开也能用', async () => {
+    const section = '[aria-label="局域网连接"]';
+    await page.goto(`${base}${SETTINGS_PATH}#advanced`);
+    await page.waitFor(`!!document.querySelector('input[type=password]')`);
+    await page.fill('input[type=password]', PASSWORD);
+    await page.waitFor(`${textOf(section)}?.includes('pnpm server --remote')`);
+
+    const data = tempDir();
+    const certificate = loadCertificate(data.dir);
+    const lan = await startTestServer({ remote: { port: 0, certificate } });
+    try {
+      const password = 'long-enough-password';
+      setPassword(lan.core.store, password);
+      const { urls, port } = lan.server.remote!;
+      const at = (urls[0] ?? `wss://127.0.0.1:${port}`).replace('wss:', 'https:');
+      // 自己生成的证书，浏览器会先警告一次；这里当成已经点了“继续访问”
+      await page.send('Security.setIgnoreCertificateErrors', { ignore: true });
+      await page.goto(`${at}${SETTINGS_PATH}#advanced`);
+      await page.waitFor(`!!document.querySelector('input[type=password]')`);
+      await page.fill('input[type=password]', password);
+      await page.waitFor(`${textOf(section)}?.includes(${JSON.stringify(certificate.fingerprint)})`);
+      for (const url of urls) assert.ok((await page.eval(textOf(section))).includes(url), url);
+      await shots('remote');
+      await openTab('常用');
+      await page.fill(field('每页候选数'), '7');
+      await saved('每页候选数');
+      assert.equal(lan.config.get().perPage, 7);
+      assert.deepEqual(page.errors, []);
+    } finally {
+      await page.send('Security.setIgnoreCertificateErrors', { ignore: false });
+      await lan.stop();
+      data.cleanup();
+    }
   });
 
   test('改页面用的开发服务器（pnpm dev）：只在本机，接得上真的服务端，别的网页照样打不进来', async () => {
