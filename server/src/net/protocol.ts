@@ -11,7 +11,7 @@ import type { Lang, SegmentOpName, SegmentResume, SegmentState } from '../segmen
 
 import type { Config } from './config.ts';
 
-/** 协议主版本：和 v1 不兼容，记为 2。 */
+/** 协议主版本。不兼容的改动才加一。 */
 export const PROTOCOL_VERSION = 2;
 
 /** 单条消息上限（字节），超过就断开连接。 */
@@ -287,7 +287,7 @@ export type ServerMessage =
 
 // ---------- 检查收到的消息 ----------
 
-export const SEGMENT_OPS: ReadonlySet<SegmentOpName> = new Set<SegmentOpName>([
+const SEGMENT_OPS: ReadonlySet<SegmentOpName> = new Set<SegmentOpName>([
   'right',
   'left',
   'wordRight',

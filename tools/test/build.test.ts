@@ -20,7 +20,7 @@ function build(outName: string) {
     enTable: 'en',
     emojiFile: 'emoji.txt',
     outFile,
-    meta: { wanxiang_commit: 'test', gram_file: 'wanxiang/test/x.gram' },
+    meta: { wanxiang_commit: 'test', license_file: 'wanxiang/test/LICENSE' },
   });
   return { outFile, stats, db: new DatabaseSync(outFile, { readOnly: true }) };
 }
@@ -127,7 +127,7 @@ test('meta 记下表结构版本、来源和条数', () => {
   );
   assert.equal(meta.schema_version, String(SCHEMA_VERSION));
   assert.equal(meta.wanxiang_commit, 'test');
-  assert.equal(meta.gram_file, 'wanxiang/test/x.gram');
+  assert.equal(meta.license_file, 'wanxiang/test/LICENSE');
   assert.equal(meta.zh_tables, 'zi,jichu,mingren');
   assert.equal(meta.en_table, 'en');
   assert.equal(meta.word_count, '19');

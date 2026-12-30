@@ -13,7 +13,7 @@
 import type { HiddenWord, UserPair, UserWord } from './store.ts';
 
 export const RECORD_FORMAT = 'remote-ime-learn';
-export const RECORD_VERSION = 1;
+const RECORD_VERSION = 1;
 
 /** 隐藏或恢复一个系统词；at 是什么时候（Unix 秒）。 */
 export interface HiddenMark extends HiddenWord {

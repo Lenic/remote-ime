@@ -157,15 +157,6 @@ describe('粘贴', () => {
     assert.equal(view(s), '[你]foo|喜欢');
   });
 
-  test('粘进来的汉字当右边的字的上下文，里面的标点英文不算', () => {
-    const table = { '天|起': 20 };
-    const plain = make({}, {}, table).seg;
-    assert.equal(stateOf(type(plain, 'qi')).text, '气');
-    const { seg: s } = make({}, {}, table);
-    s.paste('今天 foo。');
-    assert.equal(stateOf(type(s, 'qi')).text, '今天 foo。起');
-  });
-
   test('转成中文时不越过它：左边的字母不跟着转，它也原样', () => {
     const s = seg('', { lang: 'en' });
     type(s, 'ni');

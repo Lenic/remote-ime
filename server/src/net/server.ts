@@ -48,17 +48,17 @@ import { Session } from './session.ts';
 import { BAR_VERSION, serveWeb } from './web.ts';
 
 /** 服务端的名字和版本，随 hello.ok 下发。版本就是整个项目的版本号（CONTRIBUTING.md 第 7 节）。 */
-export const SERVER_NAME = 'remote-ime';
+const SERVER_NAME = 'remote-ime';
 export const SERVER_VERSION: string = pkg.version;
 
-/** 默认端口：WebSocket 和网页共用，沿用 v1 的默认值（docs/architecture.md 第 9 节）。 */
+/** 默认端口：WebSocket 和网页共用（docs/architecture.md 第 9 节）。 */
 export const DEFAULT_PORT = 17321;
 
 /** 默认监听地址：只在本机（docs/architecture.md 第 7、9 节）。 */
 export const DEFAULT_HOST = '127.0.0.1';
 
 /** 连上后多久内要发 hello。 */
-export const HELLO_TIMEOUT_MS = 5000;
+const HELLO_TIMEOUT_MS = 5000;
 
 /** WebSocket 关闭码（4000 起是应用自己定的）。 */
 export const CLOSE_CODES = {
@@ -71,7 +71,7 @@ export const CLOSE_CODES = {
 export interface ServerOptions {
   core: Core;
   config: ConfigStore;
-  /** 整句小模型；不给就没有，设置页里写着没有 */
+  /** 整句小模型，还没开的：这里开，关服务端时也由这里关；不给就只用引擎 */
   reranker?: Reranker;
   host?: string;
   /** 0 表示随便挑一个空闲端口（测试用） */
@@ -100,7 +100,7 @@ const send = (ws: WebSocket, m: ServerMessage) => {
 export async function startServer(opts: ServerOptions): Promise<ImeServer> {
   const host = opts.host ?? DEFAULT_HOST;
   if (!isLoopback(host)) {
-    throw new Error(`现在只能监听本机地址（127.0.0.1、::1、localhost）：监听 ${host} 要先有 TLS，放在第 4 步`);
+    throw new Error(`现在只能监听本机地址（127.0.0.1、::1、localhost）：监听 ${host} 要先有 TLS，还没做`);
   }
   const log = opts.log ?? ((line) => console.error(`[remote-ime] ${line}`));
   const lockout = opts.lockout ?? new Lockout();
@@ -111,14 +111,7 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
     password: () => passwordHash(core.store),
     ...(opts.now ? { now: opts.now } : {}),
   });
-  const reranking = opts.reranker
-    ? config.changes
-        .pipe(
-          map((c) => c.rerank),
-          distinctUntilChanged(),
-        )
-        .subscribe((on) => opts.reranker!.setEnabled(on))
-    : null;
+  opts.reranker?.start();
   const appChanges = new Subject<{ app: string } | { site: string }>();
   const api = {
     store: core.store,
@@ -328,7 +321,6 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
     },
     close: () =>
       new Promise<void>((ok) => {
-        reranking?.unsubscribe();
         opts.reranker?.close();
         for (const c of live) c.ws.close(CLOSE_CODES.shutdown, 'shutdown');
         wss.close();

@@ -81,9 +81,9 @@ describe('打分', () => {
     const lm = new CharLm(r);
     const ctx = [5, 6, 7];
     close(await lm.score(ctx, [[10, 11, 12], [10, 11, 13]]), [plain(ctx, [10, 11, 12]), plain(ctx, [10, 11, 13])]); // prettier-ignore
-    assert.equal(r.computed, 1 + 3 + 4); // 开头的记号、上文、10 11 12 13
+    assert.equal(r.computed, 1 + 3 + 2); // 开头的记号、上文、10 11；最后一个字不用算
     close(await lm.score(ctx, [[10, 11, 12, 14]]), [plain(ctx, [10, 11, 12, 14])]);
-    assert.equal(r.computed, 9);
+    assert.equal(r.computed, 7); // 接上了 14，才算 12
     close(await lm.score(ctx, [[10, 11, 13]]), [plain(ctx, [10, 11, 13])]);
     assert.equal(r.runs, 2, '都算过了，不用再跑');
   });
@@ -94,9 +94,9 @@ describe('打分', () => {
     await lm.warm([5, 6, 7]);
     assert.equal(r.computed, 4);
     await lm.score([5, 6, 7], [[10, 11]]);
-    assert.equal(r.computed, 6);
+    assert.equal(r.computed, 5);
     close(await lm.score([5, 6, 7, 10, 11, 3], [[20]]), [plain([5, 6, 7, 10, 11, 3], [20])]);
-    assert.equal(r.computed, 8);
+    assert.equal(r.computed, 7);
   });
 
   test('换来换去、清掉用不着的以后，还是和从头算的一样', async () => {

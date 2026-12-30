@@ -9,16 +9,7 @@
 //   s3.ts        和 R2 说话
 //   files.ts     数据目录里的小 JSON 文件
 
-export {
-  Cloud,
-  CloudError,
-  HEALTHY_DAYS,
-  type CloudOptions,
-  type CloudStatus,
-  type CloudView,
-  type DeviceBackups,
-} from './cloud.ts';
-export { MAX_DEVICE_NAME, type Device } from './device.ts';
+export { Cloud, CloudError, type CloudOptions, type CloudView, type DeviceBackups } from './cloud.ts';
 export { S3Error } from './s3.ts';
 export { SealError } from './crypt.ts';
 export { CLOUD_KEEP_LIMITS, DEFAULT_CLOUD_KEEP, MIN_PASSPHRASE_LENGTH, type CloudInput } from './settings.ts';

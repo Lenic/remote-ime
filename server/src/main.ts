@@ -1,4 +1,4 @@
-// 启动服务端（pnpm server）：打开数据目录里的系统词库、语法模型和 user.db，在一个端口上提供 WebSocket。
+// 启动服务端（pnpm server）：打开数据目录里的系统词库和 user.db，在一个端口上提供 WebSocket。
 //
 //   pnpm server                        默认数据目录 ~/.config/remote-ime/，监听 127.0.0.1:17321
 //   pnpm server --data-dir <目录>      换数据目录（先跑过 pnpm data）

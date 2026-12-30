@@ -125,7 +125,7 @@ async function main(): Promise<void> {
   try {
     const hello = await c.request({ type: 'hello', version: 2, client: { name: 'bench' }, password });
     if (hello.reply.type !== 'hello.ok') throw new Error(`登录失败：${JSON.stringify(hello.reply)}`);
-    // 先打一遍热身（语法模型进系统文件缓存、JIT），第二遍才记数
+    // 先打一遍热身（词库进系统文件缓存、JIT），第二遍才记数
     await run(c, items);
     const t = performance.now();
     const r = await run(c, items);

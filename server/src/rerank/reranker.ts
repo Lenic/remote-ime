@@ -1,5 +1,5 @@
-// 给整句再挑一遍的小模型，服务端这一头（docs/architecture.md 4.8）：管那个单独的进程（worker.ts），
-// 开、关、崩了再开；没装好、开不起来都只是没有它，打字照常。
+// 整句小模型，服务端这一头（docs/architecture.md 4.8）：管那个单独的进程（worker.ts），开、关、崩了再开；
+// 没装好、开不起来时照样能打字，只按词频转换。
 //
 // 顺便数一数每个键花了多久，给设置页看。只记数字，不记打了什么。
 
@@ -13,7 +13,7 @@ import { join } from 'node:path';
 
 import { CHARLM_DIR, CHARLM_FILES } from './files.ts';
 
-/** off 关着；missing 没装模型；starting 正在读；ready 能用；failed 开不起来 */
+/** off 还没开，或者已经关了；missing 没装模型；starting 正在读；ready 能用；failed 开不起来 */
 export type RerankState = 'off' | 'missing' | 'starting' | 'ready' | 'failed';
 
 export interface RerankStatus {
@@ -39,7 +39,7 @@ export interface RerankTiming {
 }
 
 export interface Scorer {
-  /** 能不能用：不能用时别问，照没有它的样子办 */
+  /** 能不能用：不能用时别问，照引擎的来 */
   readonly ready: boolean;
   /** 接在 context 后面，texts 各有多顺，越大越好；后面又有新的来问、或者出错了，就是 null */
   score(context: string, texts: readonly string[]): Promise<readonly number[] | null>;
@@ -99,22 +99,11 @@ export class Reranker implements Scorer {
     return this.state === 'ready';
   }
 
-  /** 按设置里的开关来。关了再开会从头试一遍，刚装好模型时也用不着重启服务端。 */
-  setEnabled(on: boolean): void {
-    if (!on) {
-      if (this.state !== 'off') this.stop('off');
-      return;
-    }
-    if (this.child) return;
-    this.retries = 0;
-    this.start();
-  }
-
-  private start(): void {
-    clearTimeout(this.retry);
+  /** 开那个进程，不等它读完模型。 */
+  start(): void {
     if (!existsSync(join(this.dir, CHARLM_FILES.info))) {
       this.state = 'missing';
-      this.log('整句小模型还没装：跑一次 pnpm data model，再重启服务端；现在照没有它的样子转换');
+      this.log('整句小模型还没装，现在只按词频转换，错得多：跑一次 pnpm data model，再重启服务端');
       return;
     }
     this.state = 'starting';
@@ -126,7 +115,7 @@ export class Reranker implements Scorer {
     child.on('exit', (code, signal) => this.lost(child, `进程退出了（${signal ?? code}）`));
   }
 
-  /** 关掉服务端时也调它。 */
+  /** 关掉服务端时调它。 */
   close(): void {
     this.stop('off');
   }
@@ -150,7 +139,7 @@ export class Reranker implements Scorer {
     this.reason ??= why;
     this.stop('failed');
     const again = was === 'ready' && this.retries < MAX_RETRIES;
-    this.log(`整句小模型停了：${this.reason}${again ? '，过几秒再开' : ''}；现在照没有它的样子转换`);
+    this.log(`整句小模型停了：${this.reason}${again ? '，过几秒再开' : ''}；现在只按词频转换`);
     if (!again) return;
     this.retries++;
     this.retry = setTimeout(() => this.start(), RETRY_MS);

@@ -8,15 +8,14 @@ import { describe, test } from 'node:test';
 import { openCore } from '../../src/core.ts';
 import { Segment } from '../../src/segment/index.ts';
 import { FakeR2, FAST, PASSPHRASE } from '../cloud/fake-r2.ts';
-import { tempDir, writeGram, writeSysDict } from '../engine/fixtures.ts';
+import { tempDir, writeSysDict } from '../engine/fixtures.ts';
 import { stateOf, type, view } from '../segment/fixtures.ts';
 
 import { pickText, WORDS } from './fixtures.ts';
 
 function dataDir(): { dir: string; cleanup: () => void } {
   const t = tempDir();
-  writeSysDict(join(t.dir, 'sysdict.db'), { words: WORDS, maxSyllables: 3, gramFile: 'test.gram' });
-  writeGram(join(t.dir, 'test.gram'), { 我喜欢: 0 });
+  writeSysDict(join(t.dir, 'sysdict.db'), { words: WORDS, maxSyllables: 3 });
   return t;
 }
 

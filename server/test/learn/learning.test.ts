@@ -1,8 +1,6 @@
 // 需求第 10 节（学习与词库）、架构第 5 节和 4.3 里学习的规则，逐条一个测试：
 // 词频、搭配、新词、M-S-d 删词和学回来、上屏后退格撤回学习。
 
-import type { Entry, Lexicon } from '../../src/engine/sysdict.ts';
-
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
@@ -19,7 +17,7 @@ import {
   OWN_USE_MIN_LOG_PROB,
   USER_WORD_BONUS,
 } from '../../src/learn/lexicon.ts';
-import { TableGrammar } from '../engine/fixtures.ts';
+import { PairedLexicon } from '../engine/fixtures.ts';
 import { cands, stateOf, type, view } from '../segment/fixtures.ts';
 
 import { dict, make, moveTo, pairs, pickText, rows } from './fixtures.ts';
@@ -158,27 +156,16 @@ describe('需求第 10 节 词间搭配', () => {
     assert.deepEqual(pairs(h.store), [['我', '喜欢', 1]]);
   });
 
-  test('解码时把搭配加分叠在语法分数上：整句和候选都会变', () => {
-    // 用一个只加搭配分的词库外壳，单独看搭配加分的作用
-    class PairLexicon implements Lexicon {
-      readonly pairs = dict.pairs;
-      readonly maxSyllables = dict.maxSyllables;
-      lookup(p: readonly string[], limit: number): readonly Entry[] {
-        return dict.lookup(p, limit);
-      }
-      pairBonus(prev: string, word: string): number {
-        return prev === '我' && word === '西' ? 5 : 0;
-      }
-    }
-    const dec = new SentenceDecoder(new PairLexicon(), new TableGrammar());
+  test('解码时加上搭配加分：整句和候选都会变', () => {
+    const lex = new PairedLexicon(dict, { '我|西': 5 });
+    const dec = new SentenceDecoder(lex);
     for (const p of splitKeys('woxi').pairs) dec.push(p);
     assert.equal(dec.decode().text, '我西');
     assert.equal(dec.candidates(1)[0]!.text, '西');
     // 段开头没有前一个词，不加分
-    const dec2 = new SentenceDecoder(new PairLexicon(), new TableGrammar());
-    dec2.setContext('我');
-    dec2.push('xi');
-    assert.equal(dec2.decode().text, '喜');
+    const alone = new SentenceDecoder(lex);
+    alone.push('xi');
+    assert.equal(alone.decode().text, '喜');
   });
 
   test('学到的搭配让整句改变：“我”后面常跟“西”', () => {
@@ -213,7 +200,7 @@ describe('需求第 10 节 造新词', () => {
     h.store.putWord({ pinyin: 'zhang san feng', text: '张三风', count: 1000, last: h.clock.now(), made: false });
     h.commit('wovhsjfg', (s) => pickText(s, 3, '丰'));
     const words = (keys: string) => {
-      const d = new SentenceDecoder(h.lexicon, h.grammar);
+      const d = new SentenceDecoder(h.lexicon);
       for (const p of splitKeys(keys).pairs) d.push(p);
       return d.decode().words.map((w) => w.text);
     };

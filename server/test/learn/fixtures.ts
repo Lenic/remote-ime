@@ -13,7 +13,7 @@ import { Learner } from '../../src/learn/learner.ts';
 import { UserLexicon } from '../../src/learn/lexicon.ts';
 import { UserStore } from '../../src/learn/store.ts';
 import { Segment } from '../../src/segment/index.ts';
-import { TableGrammar, tempDir, writeSysDict } from '../engine/fixtures.ts';
+import { tempDir, writeSysDict } from '../engine/fixtures.ts';
 import { stateOf, type } from '../segment/fixtures.ts';
 
 /**
@@ -75,7 +75,6 @@ export interface Harness {
   learner: Learner;
   clock: Clock;
   deps: SegmentDeps;
-  grammar: TableGrammar;
   /** 开一段 */
   seg(start?: SegmentStart): Segment;
   /** 开一段、按 keys 打字、提交并学习，返回回执 */
@@ -84,13 +83,12 @@ export interface Harness {
   decode(keys: string): string;
 }
 
-export function make(store = new UserStore(':memory:'), table: Record<string, number> = {}): Harness {
+export function make(store = new UserStore(':memory:')): Harness {
   const clock = new Clock();
-  const grammar = new TableGrammar(table);
   const lexicon = new UserLexicon(dict, store, { now: clock.now });
   const learner = new Learner(dict, store, { now: clock.now });
   const deps: SegmentDeps = {
-    createDecoder: () => new SentenceDecoder(lexicon, grammar),
+    createDecoder: () => new SentenceDecoder(lexicon),
     deleteWord: (w) => learner.deleteWord(w),
   };
   const h: Harness = {
@@ -99,7 +97,6 @@ export function make(store = new UserStore(':memory:'), table: Record<string, nu
     learner,
     clock,
     deps,
-    grammar,
     seg: (start = {}) => new Segment(deps, start),
     commit(keys, edit) {
       const seg = h.seg();

@@ -11,8 +11,8 @@ import { join } from 'node:path';
 
 import { readPrivate, writePrivate } from './files.ts';
 
-export const DEVICE_FILE = 'device.json';
-export const MAX_DEVICE_NAME = 40;
+const DEVICE_FILE = 'device.json';
+const MAX_DEVICE_NAME = 40;
 
 export interface Device {
   readonly id: string;
@@ -23,7 +23,7 @@ export const isUuid = (v: unknown): v is string =>
   typeof v === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v);
 
 /** 操作系统给这台机器的编号，重装应用、改名、换网络都不变；拿不到是 null。 */
-export function machineId(): string | null {
+function machineId(): string | null {
   try {
     if (process.platform === 'darwin') {
       const out = spawnSync('/usr/sbin/ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], {

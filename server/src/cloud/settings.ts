@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { SALT_BYTES } from './crypt.ts';
 import { readPrivate, writePrivate } from './files.ts';
 
-export const CLOUD_FILE = 'cloud.json';
+const CLOUD_FILE = 'cloud.json';
 
 /** R2 上每台电脑默认留几份每日备份，和能填的范围。 */
 export const DEFAULT_CLOUD_KEEP = 30;

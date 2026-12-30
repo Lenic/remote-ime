@@ -7,8 +7,8 @@
 //   hidden  M-S-d 删掉的系统词（读音 + 词）和什么时候删的
 //   mark    删掉的词、学回来的系统词，各在什么时候：别的电脑也要跟着删、跟着恢复
 //   peer    别的电脑学到的那几份（docs/architecture.md 8.3）；word、pair、hidden、mark 只记这台自己的
-//   setting 服务端设置：密码的 scrypt 哈希、配置（第 6 个 PR 加，直接写库，不走批量写回）
-//   app     每个应用进入时的中英设置和上次的状态（第 6 个 PR 加，直接写库）
+//   setting 服务端设置：密码的 scrypt 哈希、配置（直接写库，不走批量写回）
+//   app     每个应用进入时的中英设置和上次的状态（直接写库）
 //   site    浏览器里每个网站的，和 app 一样；只记切换过的，切回英文就删掉
 //
 // 查到的次数是几台电脑加起来的（合并的规则在 merge.ts）；没有别的电脑时就是这台自己的。
@@ -191,7 +191,7 @@ export class UserStore {
           .prepare("INSERT INTO meta (key, value) VALUES ('schema_version', ?)")
           .run(String(USERDB_SCHEMA_VERSION));
       else if (v.value === '1') {
-        // 第 5 个 PR 建的库：只多了 setting 和 app 两张表，上面已经建好
+        // 版本 1 的库：这一版只多了 setting 和 app 两张表，上面已经建好
         this.db.prepare("UPDATE meta SET value = ? WHERE key = 'schema_version'").run(String(USERDB_SCHEMA_VERSION));
       } else if (v.value !== String(USERDB_SCHEMA_VERSION)) {
         throw new Error(`用户数据 ${path} 的表结构版本是 ${v.value}，这个版本的服务端只认 ${USERDB_SCHEMA_VERSION}`);

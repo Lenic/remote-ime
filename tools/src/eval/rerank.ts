@@ -1,8 +1,8 @@
-// 让小模型再挑一遍有多大用、要多久（docs/architecture.md 4.8）：和服务端一样，把评测句一个键一个键打进段里，
+// 小模型有多大用、要多久（docs/architecture.md 4.8）：和服务端一样，把评测句一个键一个键打进段里，
 // 每个键都等它挑完，看打完时整句对不对、6 到 9 的改法提示得怎么样、每个字花多久。
 
 import type { Engine } from '../../../server/src/engine/index.ts';
-import type { Reranker } from '../../../server/src/rerank/index.ts';
+import type { Reranker, Scorer } from '../../../server/src/rerank/index.ts';
 
 import type { Item } from './annotate.ts';
 import type { Stats } from './score.ts';
@@ -26,6 +26,15 @@ export interface RerankResult {
   keyMs: Stats;
   /** 小模型的进程最多占多少内存（字节） */
   memory: number;
+}
+
+/** 等小模型把这一段挑完。 */
+export async function settle(seg: Segment, model: Scorer | null): Promise<void> {
+  for (let q = model && seg.ask(); q; q = seg.ask()) {
+    const scores = await model!.score(q.context, q.texts);
+    if (!scores) throw new Error('小模型停了');
+    seg.answer(q, scores);
+  }
 }
 
 export async function rerankAccuracy(
@@ -53,11 +62,7 @@ export async function rerankAccuracy(
       seg.key(pair[0]!);
       const t = performance.now();
       seg.key(pair[1]!);
-      for (let q = seg.ask(); q; q = seg.ask()) {
-        const scores = await reranker.score(q.context, q.texts);
-        if (!scores) throw new Error('小模型停了');
-        seg.answer(q, scores);
-      }
+      await settle(seg, reranker);
       seg.state();
       keyMs.push(performance.now() - t);
     }

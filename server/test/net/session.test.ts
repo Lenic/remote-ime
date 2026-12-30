@@ -256,7 +256,7 @@ describe('会话', () => {
     tc.config.set({ contextChars: 2 });
     try {
       const send = driver(make());
-      // 上下文只影响打分，这里看不出取了几个字；直接确认能开段、不报错
+      // 这里看不出取了几个字，只确认能开段、不报错
       assert.equal(
         stateOf(send({ type: 'seg.start', segId: 'c', context: '很长的一段光标前文字', keys: 'wo' })).text,
         '我',
@@ -333,18 +333,6 @@ describe('会话', () => {
     const r = driver(s);
     r({ type: 'seg.start', segId: 'x', context: '别处的文字'.repeat(10) });
     assert.equal((r({ type: 'seg.key', segId: 'x', key: '"' }) as { text: string }).text, '“');
-  });
-
-  test('读不到光标前文字：单独打了一个标点，前面那段还当上下文', () => {
-    const s = make();
-    const write = writer(s, () => null);
-    write('nihk');
-    write(',');
-    const ctx = (s as unknown as { contextFor(m: unknown, c: unknown): string }).contextFor(
-      { lastCommit: 1 },
-      tc.config.get(),
-    );
-    assert.equal(ctx, '你好，');
   });
 
   test('进入应用时的中英状态：第一次是英文，之后记住上次；设成默认中文或英文时照设置', () => {

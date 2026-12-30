@@ -1,4 +1,4 @@
-// 会话怎么等小模型（server/src/net/session.ts 的 refine）：等多久、等不到怎么办、给它看哪些上文、开关。
+// 会话怎么等小模型（server/src/net/session.ts 的 refine）：等多久、等不到怎么办、给它看哪些上文、停了怎么办。
 
 import type { ClientMessage, ServerMessage } from '../../src/net/index.ts';
 import type { Scorer } from '../../src/rerank/index.ts';
@@ -138,7 +138,7 @@ describe('等小模型', () => {
     assert.equal(await say('7', { context: '你好' }), '');
   });
 
-  test('没开、还没读完：不问，和以前一样；中途关掉，正在打的那段也不再问', async () => {
+  test('还没读完：不问，照引擎的；中途停了，正在打的那段也不再问', async () => {
     const m = new FakeScorer();
     m.best = OTHER;
     m.ready = false;
@@ -148,7 +148,7 @@ describe('等小模型', () => {
     m.ready = true;
     await send({ type: 'seg.start', segId: 'e', context: '前面' });
     assert.equal(await type('e', 'xihr'), OTHER);
-    tc.config.set({ rerank: false });
+    m.ready = false;
     m.asked = [];
     await type('e', 'w');
     assert.equal(await type('e', 'o'), '喜欢我');
@@ -178,10 +178,9 @@ test('服务端：没装模型也照常启动、照常打字，设置页看得�
     const r = await c.request({ type: 'seg.key', segId: 'a', key: 'r' });
     assert.equal(r.type === 'seg.state' && r.state.text, '喜欢');
     assert.equal((await reranker.status()).state, 'missing');
-    ts.config.set({ rerank: false });
-    assert.equal((await reranker.status()).state, 'off');
     c.close();
   } finally {
     await ts.stop();
   }
+  assert.equal((await reranker.status()).state, 'off');
 });

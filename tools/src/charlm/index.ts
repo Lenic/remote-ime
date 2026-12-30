@@ -1,7 +1,7 @@
-// 给整句再挑一遍的小模型（docs/architecture.md 4.8）：固定的版本、下载、改成能用的样子。
+// 整句小模型（docs/architecture.md 4.8）：固定的版本、下载、改成能用的样子。
 //
 // 来自言泉输入法 https://github.com/shenmin/cassotis-ime ，GPL-3.0。模型不进我们的仓库，由 pnpm data 从那边下载。
-// 升级时只改这里的提交号、SHA-256 和大小，再跑一遍评测（pnpm eval --rerank）。
+// 升级时只改这里的提交号、SHA-256 和大小，再跑一遍评测（pnpm eval）。
 
 import type { DataFile } from '../wanxiang.ts';
 
@@ -17,8 +17,8 @@ import { fetchFiles, sha256File } from '../fetch.ts';
 
 import { REWRITE_VERSION, rewriteModel } from './rewrite.ts';
 
-export const CHARLM_REPO = 'https://github.com/shenmin/cassotis-ime';
-export const CHARLM_COMMIT = 'c961046e4ce050bcca56537adcaa53f5a558f957';
+const CHARLM_REPO = 'https://github.com/shenmin/cassotis-ime';
+const CHARLM_COMMIT = 'c961046e4ce050bcca56537adcaa53f5a558f957';
 
 const RAW = `https://raw.githubusercontent.com/shenmin/cassotis-ime/${CHARLM_COMMIT}`;
 

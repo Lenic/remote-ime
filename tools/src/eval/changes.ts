@@ -1,12 +1,15 @@
 // 提示可能转错的词有多大用（docs/architecture.md 4.7）：每个门槛（配置 fixGap）各把评测句一个键一个键打一遍，
 // 看打完时改一处、两处、几处都行能对多少句，没错的句子里有多少也提示了，那一行多宽。
+// 给了小模型就和服务端一样每个键都等它挑完；不给是模型没装时的样子。
 
 import type { Engine } from '../../../server/src/engine/index.ts';
+import type { Scorer } from '../../../server/src/rerank/index.ts';
 
 import type { Item } from './annotate.ts';
 
 import { Segment } from '../../../server/src/segment/index.ts';
 
+import { settle } from './rerank.ts';
 import { normalize, pct } from './score.ts';
 
 export interface ChangesResult {
@@ -40,7 +43,12 @@ const CHOICES = Array.from({ length: 16 }, (_, bits) => [1, 2, 3, 4].filter((i) 
   (a, b) => a.length - b.length,
 );
 
-export function changesAccuracy(engine: Engine, items: readonly Item[], gap: number): ChangesResult {
+export async function changesAccuracy(
+  engine: Engine,
+  model: Scorer | null,
+  items: readonly Item[],
+  gap: number,
+): Promise<ChangesResult> {
   const r = {
     gap,
     wrong: 0,
@@ -58,16 +66,19 @@ export function changesAccuracy(engine: Engine, items: readonly Item[], gap: num
   let keys = 0;
   let shown = 0;
   let changed = 0;
+  let previous = '';
   for (const item of items) {
     const gold = normalize(item.gold);
     const errors = (s: Segment) => {
       const text = normalize(s.state().text);
       return [...gold].filter((ch, i) => ch !== text[i]).length;
     };
-    const seg = new Segment(deps, {}, { fixGap: gap });
+    const seg = new Segment(deps, model ? { longContext: previous && `${previous}\n` } : {}, { fixGap: gap });
+    previous = item.gold;
     let last = '';
     for (const ch of item.pairs.join('')) {
       seg.key(ch);
+      await settle(seg, model);
       const text = shownIn(seg).join('  ');
       keys++;
       if (text) {
@@ -107,6 +118,7 @@ export function changesAccuracy(engine: Engine, items: readonly Item[], gap: num
     }
     while (b.count > 0 && b.left > 0) {
       seg.op({ op: 'candNext' }); // 选定，不动内容
+      await settle(seg, model);
       b = best();
     }
     if (b.left === 0) r.fixedLater++;

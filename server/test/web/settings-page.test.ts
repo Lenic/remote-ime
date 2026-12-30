@@ -387,7 +387,7 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await page.waitFor(`!!document.querySelector('main') && !document.querySelector('${box}')`);
   });
 
-  test('整句小模型：看得到占多少内存、每个字花多久；能从头数；关掉就不占内存', async () => {
+  test('整句小模型：看得到占多少内存、每个字花多久；能从头数', async () => {
     await openTab('常用');
     await page.waitFor(`${textOf(row('现在'))}?.includes('正在用，占内存 512 MB，启动时读了 0.4 秒')`);
     const spent = row('打完一个字到显示，花了多久');
@@ -400,11 +400,6 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
     await shots('rerank');
     await click('button', '从头数');
     await page.waitFor(`${textOf(spent)}.includes('还没有数')`);
-    await click(toggle('用小模型挑'));
-    await page.waitFor(`${textOf(row('现在'))}.includes('关着，不占内存')`);
-    assert.equal(ts.config.get().rerank, false);
-    await click(toggle('用小模型挑'));
-    await page.waitFor(`${textOf(row('现在'))}.includes('正在用')`);
   });
 
   test('应用：设过或切换过的直接列出来，其余收着；改了马上存；删掉就不见了', async () => {

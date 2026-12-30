@@ -10,9 +10,9 @@ import { dirname, join } from 'node:path';
 import { defaultDataDir } from '../../../server/src/data-dir.ts';
 
 /** 单个日志文件写到多大就轮换（字节）。 */
-export const DEFAULT_LOG_MAX_BYTES = 5 * 1024 * 1024;
+const DEFAULT_LOG_MAX_BYTES = 5 * 1024 * 1024;
 /** 轮换后最多留几个旧文件。 */
-export const DEFAULT_LOG_KEEP = 3;
+const DEFAULT_LOG_KEEP = 3;
 
 /** 默认日志文件：数据目录下的 logs/cli.log。 */
 export function defaultLogFile(home?: string): string {

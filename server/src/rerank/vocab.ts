@@ -2,7 +2,7 @@
 
 /** 开头的记号，和字表里没有的字。 */
 export const BOS = 0;
-export const UNKNOWN = 1;
+const UNKNOWN = 1;
 
 const HEADER_BYTES = 20;
 const COUNT_AT = 8;

@@ -34,7 +34,7 @@ export interface ShuangpinReply {
   } | null;
 }
 
-/** GET、DELETE /api/rerank；这个服务端没有带小模型时是 null */
+/** GET、DELETE /api/rerank；这个服务端没有带小模型时是 null（只有测试里这样） */
 export interface RerankReply {
   status: RerankStatus | null;
 }

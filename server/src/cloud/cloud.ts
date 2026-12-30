@@ -33,14 +33,14 @@ import { S3, S3Error } from './s3.ts';
 import { checkKeep, deleteSettings, mergeSettings, readSettings, writeSettings } from './settings.ts';
 import { syncOnce } from './sync.ts';
 
-export const CLOUD_STATE_FILE = 'cloud-state.json';
+const CLOUD_STATE_FILE = 'cloud-state.json';
 
 /** 启动后等多久才第一次看，和之后多久看一次：今天还没备份就备份，再和别的电脑合并一次。失败了也是等下一次。 */
 const FIRST_CHECK_MS = 10_000;
 const CHECK_EVERY_MS = 10 * 60_000;
 
 /** 最近一次传成功在几天以内，才算 R2 上有靠得住的备份（本机据此只留 3 份）。 */
-export const HEALTHY_DAYS = 3;
+const HEALTHY_DAYS = 3;
 
 /** 解压后的上限，和导入文件一样。 */
 const MAX_BACKUP_BYTES = 64 * 1024 * 1024;

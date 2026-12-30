@@ -80,7 +80,7 @@ import { BUILTIN_TERMINALS, CONFIG_LIMITS, DEFAULT_CONFIG, KeyConflictError } fr
 import { checkSameOrigin } from './origin.ts';
 import { isSite } from './protocol.ts';
 
-export const API_PREFIX = '/api/';
+const API_PREFIX = '/api/';
 
 /** 登录一次管多久。会话只在内存里，服务端重启也要重新登录。 */
 export const SESSION_TTL_MS = 7 * 24 * 3600_000;

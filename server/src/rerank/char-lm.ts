@@ -1,8 +1,9 @@
 // 小模型怎么给几句话打分（docs/architecture.md 4.8）。模型一次读几个字，说出每个字后面各个字出现的概率；
 // 一句话的分数是它每个字的概率（取对数）加起来，越像平常会写的话越高。
 //
-// 同一段编码的十几种转法，前面多半一样，再打一个字又只多一两个字。所以把算过的字排成一棵树，
+// 同一段编码的二十种转法，前面多半一样，再打一个字又只多一两个字。所以把算过的字排成一棵树，
 // 从“开头”起，接在同一个字后面的共用前面的结果；每次只让模型算树上还没有的字，算过的留着给下次。
+// 一句的最后一个字不用算：它自己的概率在前一个字那里，等后面再接上字才用得着它。
 // 上文也是这棵树的开头一段：上一段刚打完的字就在树上，下一段接着用。
 
 import { BOS } from './vocab.ts';
@@ -75,7 +76,7 @@ export class CharLm {
     const ctx = over > 0 ? context.slice(Math.ceil(over / 32) * 32) : context;
     let paths = this.grow(ctx, texts);
     // 要用的概率以前没留（上文变短了）：少见，全部重来
-    if (paths.some((p) => p.some((n, i) => n.slot < this.count && !n.next && i >= ctx.length && i < p.length - 1))) {
+    if (paths.some((p) => p.some((n, i) => n.slot < this.count && !n.next && i >= ctx.length))) {
       this.reset();
       paths = this.grow(ctx, texts);
     }
@@ -112,7 +113,7 @@ export class CharLm {
     this.used = [];
   }
 
-  /** 每句在树上的一条路，从开头的记号起；没有的字先接上去，还没算（slot 不小于 count）。 */
+  /** 每句在树上的一条路，从开头的记号到倒数第二个字；没有的字先接上去，还没算（slot 不小于 count）。 */
   private grow(ctx: readonly number[], texts: readonly (readonly number[])[]): Node[][] {
     if (this.root && ctx.length && !this.root.children.has(ctx[0]!)) this.reset(); // 换了上文，以前的都用不上
     let next = this.count;
@@ -136,7 +137,7 @@ export class CharLm {
       return path;
     };
     const head = [this.root, ...walk(this.root, ctx)];
-    return (texts.length ? texts : [[]]).map((t) => [...head, ...walk(head.at(-1)!, t)]);
+    return (texts.length ? texts : [[]]).map((t) => [...head, ...walk(head.at(-1)!, t.slice(0, -1))]);
   }
 
   private async compute(fresh: readonly Node[], contextLength: number): Promise<void> {

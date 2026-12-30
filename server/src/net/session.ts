@@ -8,7 +8,7 @@
 //   lastLearn   最近一次提交的学习回执，给上屏后退格撤回学习用
 //   recent      每个应用里最近的 180 个字，只给整句小模型看（rerank/recent.ts）
 //
-// 开着整句小模型时，handle() 先照引擎的结果回，refine() 再等模型挑一遍，等到了、或者到了时间上限才发给客户端。
+// handle() 先照引擎的结果回；整句小模型能用时，refine() 再等它挑，等到了、或者到了时间上限才发给客户端。
 //
 // 段用开段时的双拼方案，换了方案从下一段起才用新的。断线时开着的段用哪个方案记在 dropped 里（各连接共用），重连后接着用。
 //
@@ -36,7 +36,7 @@ export interface SessionDeps {
   config: () => Config;
   /** 断线时还开着的段用的双拼方案：segId → 方案，各连接共用一份 */
   dropped?: Map<string, Scheme>;
-  /** 整句小模型；不给就没有 */
+  /** 整句小模型；不给就只用引擎 */
   reranker?: Scorer;
   /** 毫秒时间，测试用 */
   now?: () => number;
@@ -56,8 +56,6 @@ export function lastChars(s: string, n: number): string {
 interface LastCommit {
   text: string;
   at: number;
-  /** 只提交了一个标点时，标点前面的上下文：不然读不到光标前文字的应用里，打完逗号就只剩一个逗号了 */
-  context: string;
   /** 这一段前面还没闭合的左引号 */
   quotes: string;
 }
@@ -125,7 +123,7 @@ export class Session {
   }
 
   /**
-   * 让模型把这一段再挑一遍，回换过的内容。最多等 rerankWaitMs：客户端收到回复以前不发下一个键，等太久打字就卡。
+   * 让模型挑这一段的整句、排候选，回换过的内容。最多等 rerankWaitMs：客户端收到回复以前不发下一个键，等太久打字就卡。
    * 到时间还没算完就先出现在的，算完的结果留给下一个键。started 是收到这条消息的时间（performance.now()）。
    */
   async refine(reply: ServerMessage, started: number): Promise<ServerMessage> {
@@ -160,9 +158,10 @@ export class Session {
     }
   }
 
+  /** 能用的整句小模型；没装、还没读完、停了是没有。 */
   private get reranker(): Scorer | undefined {
-    const { reranker, config } = this.deps;
-    return reranker?.ready && config().rerank ? reranker : undefined;
+    const { reranker } = this.deps;
+    return reranker?.ready ? reranker : undefined;
   }
 
   private dispatch(msg: ClientMessage): ServerMessage {
@@ -294,16 +293,15 @@ export class Session {
     return { type: 'seg.state', seq: msg.seq, segId: msg.segId, state: seg.state() };
   }
 
-  /** 段左侧的上下文：客户端读到的光标前文字；读不到时用这个应用上次提交的那段里还在光标前的部分。 */
+  /** 光标前的文字，看引号用：客户端读到的；读不到时用这个应用上次提交的那段里还在光标前的部分。 */
   private contextFor(msg: SegStartMsg, config: Config): string {
     if (msg.context !== undefined) return lastChars(msg.context, config.contextChars);
     const last = msg.lastCommit ? this.lastCommit(config) : undefined;
     if (!last) return '';
-    const kept = Array.from(last.text).slice(0, msg.lastCommit).join('');
-    return lastChars(last.context + kept, config.contextChars);
+    return lastChars(Array.from(last.text).slice(0, msg.lastCommit).join(''), config.contextChars);
   }
 
-  /** 给小模型看的上文，开段时就让它先算；没在用模型时不给，段就全照引擎的来。不参考光标前的字时也不用以前的。 */
+  /** 给小模型看的上文，开段时就让它先算；模型不能用时不给，段就全照引擎的来。不参考光标前的字时也不用以前的。 */
   private longContext(msg: Pick<SegStartMsg, 'context' | 'lastCommit'>, config: Config): { longContext?: string } {
     const { reranker } = this;
     if (!reranker) return {};
@@ -382,7 +380,6 @@ export class Session {
         this.lastCommits.set(this.app, {
           text: committedContext(r.units, autoSpace),
           at: this.now(),
-          context: r.units.every((u) => u.kind === 'punct') ? seg.context : '',
           quotes: seg.openQuotes,
         });
         if (seg.longContext !== undefined) this.recent.add(this.place, seg.longContext, r.units, autoSpace);

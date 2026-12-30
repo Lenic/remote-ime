@@ -27,11 +27,11 @@ export interface PersistOptions {
   onError?: (err: unknown, what: 'flush' | 'backup') => void;
 }
 
-export const DEFAULT_FLUSH_DELAY_MS = 1000;
-export const DEFAULT_BACKUP_CHECK_MS = 60 * 60 * 1000;
+const DEFAULT_FLUSH_DELAY_MS = 1000;
+const DEFAULT_BACKUP_CHECK_MS = 60 * 60 * 1000;
 
 /** store 的改动变成一个流。 */
-export function storeChanges(store: UserStore): Observable<void> {
+function storeChanges(store: UserStore): Observable<void> {
   return new Observable<void>((sub) => store.onChange(() => sub.next()));
 }
 

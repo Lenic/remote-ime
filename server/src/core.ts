@@ -1,5 +1,5 @@
 // 服务端核心：引擎 + 用户词库 + 学习，接成段状态机要的依赖（docs/architecture.md 第 1、5 节）。
-// 连接层（第 6 个 PR）只需要 openCore() 一次，每段用 core.segmentDeps 开 Segment，
+// 连接层（net/）只需要 openCore() 一次，每段用 core.segmentDeps 开 Segment，
 // 提交时调用 core.learn()，上屏后按退格时调用 core.undoLearn()。
 //
 //   const core = openCore({ dataDir });
@@ -28,8 +28,8 @@ import { startPersistence } from './learn/persist.ts';
 import { UserStore } from './learn/store.ts';
 
 /** 数据目录里用户数据的文件名和备份目录（architecture 第 8 节）。 */
-export const USERDB_FILE = 'user.db';
-export const BACKUP_DIR = 'backups';
+const USERDB_FILE = 'user.db';
+const BACKUP_DIR = 'backups';
 
 export interface CoreOptions {
   dataDir: string;
@@ -44,7 +44,7 @@ export interface CoreOptions {
   now?: () => number;
 }
 
-/** 按一个双拼方案打字要用的几样。词库、语法模型和 user.db 是同一份，学到的词哪个方案都能用。 */
+/** 按一个双拼方案打字要用的几样。词库和 user.db 是同一份，学到的词哪个方案都能用。 */
 export interface Typing {
   readonly dict: SysDict;
   readonly lexicon: UserLexicon;

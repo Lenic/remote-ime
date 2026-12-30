@@ -7,7 +7,7 @@ import { paginate } from '../../src/engine/pages.ts';
 import { splitKeys } from '../../src/engine/shuangpin.ts';
 import { SysDict } from '../../src/engine/sysdict.ts';
 
-import { TableGrammar, tempDir, writeSysDict } from './fixtures.ts';
+import { PairedLexicon, tempDir, writeSysDict } from './fixtures.ts';
 
 const { dir, cleanup } = tempDir();
 const dbPath = join(dir, 'sysdict.db');
@@ -19,13 +19,13 @@ after(() => {
 });
 
 function decoder(keys: string, table: Record<string, number> = {}, opts = {}): SentenceDecoder {
-  const d = new SentenceDecoder(dict, new TableGrammar(table), opts);
+  const d = new SentenceDecoder(new PairedLexicon(dict, table), opts);
   for (const p of splitKeys(keys).pairs) d.push(p);
   return d;
 }
 
 describe('整句解码', () => {
-  test('词库分数加语法分数，取最好的一句', () => {
+  test('词库分数加起来，每个词再扣一点，取最好的一句', () => {
     const r = decoder('woxihr').decode();
     assert.equal(r.text, '我喜欢');
     assert.deepEqual(r.units, ['我', '喜', '欢']);
@@ -35,8 +35,8 @@ describe('整句解码', () => {
     ]);
   });
 
-  test('语法模型的搭配能改变结果', () => {
-    assert.equal(decoder('woxihr', { '我|西环': 20 }).decode().text, '我西环');
+  test('学到的搭配能改变结果', () => {
+    assert.equal(decoder('woxihr', { '我|西环': 26 }).decode().text, '我西环');
   });
 
   test('整段正好是词库里的一个词时直接用它；打得长一点、短一点照旧', () => {
@@ -51,20 +51,10 @@ describe('整句解码', () => {
 
   test('整段是一个词也只是多一条路：拆开的分数更高时照样拆开', () => {
     assert.deepEqual(
-      decoder('xihr', { '喜|换': 30 })
+      decoder('xihr', { '喜|换': 36 })
         .decode()
         .words.map((w) => w.text),
       ['喜', '换'],
-    );
-  });
-
-  test('整段是一个词时也看左边：同音词里选搭得上的', () => {
-    const d = decoder('xihr', { '去|西环': 20 });
-    assert.equal(d.decode().text, '喜欢');
-    d.setContext('去');
-    assert.deepEqual(
-      d.decode().words.map((w) => w.text),
-      ['西环'],
     );
   });
 
@@ -98,23 +88,15 @@ describe('整句解码', () => {
     assert.deepEqual(decoder('').decode(), { text: '', units: [], words: [], weight: 0 });
   });
 
-  test('左侧上下文只用汉字，影响第一个词', () => {
-    assert.equal(decoder('qi').decode().text, '气');
-    const d = decoder('qi', { '天|起': 20 });
-    d.setContext('今天, OK');
-    assert.equal(d.context, '今天');
-    assert.equal(d.decode().text, '起');
-  });
-
-  test('不合法的两键原样显示字母，不当上下文', () => {
-    const g = new TableGrammar();
-    const d = new SentenceDecoder(dict, g);
+  test('不合法的两键原样显示字母，也不算前一个词', () => {
+    const lex = new PairedLexicon(dict);
+    const d = new SentenceDecoder(lex);
     for (const p of ['wo', 'zz', 'xi', 'hr']) d.push(p);
     const r = d.decode();
     assert.deepEqual(r.units, ['我', 'zz', '喜', '欢']);
     assert.deepEqual(r.words[1], { text: 'zz', start: 1, end: 2, raw: true });
-    assert.ok(g.calls.some(([ctx, w]) => ctx === '我' && w === '喜欢'));
-    assert.ok(!g.calls.some(([ctx]) => ctx.includes('zz')));
+    assert.ok(lex.calls.some(([prev, w]) => prev === '' && w === '喜欢'));
+    assert.ok(!lex.calls.some(([prev]) => prev.includes('zz')));
   });
 });
 
@@ -194,7 +176,7 @@ describe('增量重算', () => {
   // 一串随机编辑之后，增量算出来的结果要和从头重建的一样
   test('随机编辑后和从头解码一致', () => {
     const pool = ['wo', 'xi', 'hr', 'ni', 'hk', 'lo', 'vh', 'uj', 'fg', 'tm', 'qi', 'zz'];
-    const table = { '我|喜欢': 3, '你|好': 2, '天|气': 4, '张|三': 1 };
+    const table = { '我|喜欢': 9, '你|好': 8, '天|气': 10, '张|三': 7 };
     let seed = 12345;
     const rand = (n: number) => {
       // mulberry32：每一位都够随机。原来的线性同余取余数时只有低位在转，几种编辑总是按同样的顺序来，漏过了锁定段的错
@@ -203,10 +185,10 @@ describe('增量重算', () => {
       t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
       return ((t ^ (t >>> 14)) >>> 0) % n;
     };
-    const d = new SentenceDecoder(dict, new TableGrammar(table));
+    const d = new SentenceDecoder(new PairedLexicon(dict, table));
     for (let step = 0; step < 2000; step++) {
       const n = d.pairs.length;
-      const op = rand(7);
+      const op = rand(6);
       if (op <= 1 || n === 0) d.push(pool[rand(pool.length)]!);
       else if (op === 2) d.insert(rand(n + 1), pool[rand(pool.length)]!);
       else if (op === 3) d.remove(rand(n));
@@ -215,10 +197,8 @@ describe('增量重算', () => {
         const w = cur.words[rand(cur.words.length)]!;
         if (!w.raw) d.lock({ start: w.start, end: w.end, text: w.text });
       } else if (op === 5 && d.locks.length) d.unlock(d.locks[rand(d.locks.length)]!.start);
-      else if (op === 6) d.setContext(['', '今天', '我'][rand(3)]!);
       if (d.pairs.length > 12) d.pop();
-      const fresh = new SentenceDecoder(dict, new TableGrammar(table));
-      fresh.setContext(d.context);
+      const fresh = new SentenceDecoder(new PairedLexicon(dict, table));
       for (const p of d.pairs) fresh.push(p);
       for (const l of d.locks) fresh.lock(l);
       assert.deepEqual(d.decode(), fresh.decode(), `第 ${step} 步`);
@@ -226,17 +206,17 @@ describe('增量重算', () => {
   });
 
   test('段尾加键只算新的位置', () => {
-    const g = new TableGrammar();
-    const d = new SentenceDecoder(dict, g);
+    const lex = new PairedLexicon(dict);
+    const d = new SentenceDecoder(lex);
     for (const p of ['wo', 'xi', 'hr']) d.push(p);
     d.decode();
-    const before = g.calls.length;
+    const before = lex.calls.length;
     d.decode();
-    assert.equal(g.calls.length, before, '没改动时不重算');
+    assert.equal(lex.calls.length, before, '没改动时不重算');
     d.push('ni');
     d.decode();
-    // 新位置只有以 ni 结尾的边要查语法分数；前面的位置不重查
-    assert.ok(g.calls.slice(before).every(([, w]) => w === '你'));
+    // 新位置只有以 ni 结尾的边要打分；前面的位置不重算
+    assert.ok(lex.calls.slice(before).every(([, w]) => w === '你'));
   });
 });
 
@@ -256,16 +236,9 @@ describe('候选', () => {
     for (let i = 2; i < c.length - 1; i++) assert.ok(c[i]!.score >= c[i + 1]!.score);
   });
 
-  test('候选只看左侧：左边的字作为上下文参与打分', () => {
-    const c = decoder('woxihr', { '我|西': 30 }).candidates(1);
+  test('候选只看左侧：和左边的词搭得上的加分', () => {
+    const c = decoder('woxihr', { '我|西': 36 }).candidates(1);
     assert.equal(c.find((x) => x.kind === 'char')!.text, '西');
-  });
-
-  test('光标在段首时用段左侧的上下文打分', () => {
-    const d = decoder('qi', { '天|起': 20 });
-    assert.equal(d.candidates(0)[0]!.text, '气');
-    d.setContext('今天');
-    assert.equal(d.candidates(0)[0]!.text, '起');
   });
 
   test('候选范围不越过下一个锁定词', () => {
@@ -323,13 +296,6 @@ describe('打字时光标左边的候选', () => {
     assert.ok(Math.abs(d.decode().weight - c[0]!.score) < 1e-9);
   });
 
-  test('左边的文字影响排序', () => {
-    const d = decoder('qi', { '天|起': 20 });
-    d.setContext('今天');
-    assert.equal(d.decode().text, '起');
-    assert.deepEqual(texts(d), ['气']);
-  });
-
   test('词不够时往后猜，够了就不猜；猜的词带着没打的音节', () => {
     const c = typed(decoder('ni'));
     assert.deepEqual(c, [{ text: '你好', start: 0, end: 2, rest: ['hk'], kind: 'guess', score: c[0]!.score }]);
@@ -378,7 +344,7 @@ describe('同音字、同音词很多时', () => {
   const many = new SysDict(path);
   after(() => many.close());
   const typed = (keys: string, table: Record<string, number> = {}) => {
-    const d = new SentenceDecoder(many, new TableGrammar(table));
+    const d = new SentenceDecoder(new PairedLexicon(many, table));
     for (const p of splitKeys(keys).pairs) d.push(p);
     return d;
   };
@@ -409,21 +375,21 @@ describe('同音字、同音词很多时', () => {
     assert.equal(of(two.typedCandidates(two.pairs.length, 3), 'char').length, chars.length); // 显示着的“事”不在这些字里
   });
 
-  test('词频靠后的字，和左边搭得上就排到前面', () => {
+  test('词频靠后的字，和左边的词搭得上就排到前面', () => {
     const rare = chars[50]!;
-    const d = typed('kkuikk', { [`考|${rare}`]: 20 });
+    const d = typed('kkuikk', { [`考|${rare}`]: 26 });
     assert.equal(of(d.candidates(1), 'longest', 'char')[0], rare);
-    const tail = typed('kkui', { [`考|${rare}`]: 20 });
+    const tail = typed('kkui', { [`考|${rare}`]: 26 });
     assert.equal(tail.decode().text, `考${chars[0]}`, '整句每条边仍只看 8 个同音字');
     assert.equal(of(tail.typedCandidates(tail.pairs.length, 3), 'char')[0], rare);
   });
 
   test('排在前面的才算右边的编码：其余的字不增加整段解码的次数', () => {
-    const g = new TableGrammar();
-    const d = new SentenceDecoder(many, g);
+    const lex = new PairedLexicon(many);
+    const d = new SentenceDecoder(lex);
     for (const p of ['ui', 'kk']) d.push(p);
     d.candidates(0);
-    const right = new Set(g.calls.filter(([, w]) => w === '考').map(([ctx]) => ctx));
+    const right = new Set(lex.calls.filter(([, w]) => w === '考').map(([prev]) => prev));
     assert.equal(right.size, FULL_SCORE_CHARS);
   });
 });

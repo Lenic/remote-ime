@@ -9,7 +9,7 @@ import { after, describe, test } from 'node:test';
 import { openCore } from '../../src/core.ts';
 import { builtinScheme, parseLayout } from '../../src/engine/index.ts';
 import { Segment } from '../../src/segment/index.ts';
-import { tempDir, writeGram, writeSysDict } from '../engine/fixtures.ts';
+import { tempDir, writeSysDict } from '../engine/fixtures.ts';
 import { cands, stateOf, type, view } from '../segment/fixtures.ts';
 
 import { pickText, WORDS } from './fixtures.ts';
@@ -18,9 +18,7 @@ const t = tempDir();
 writeSysDict(join(t.dir, 'sysdict.db'), {
   words: [...WORDS, ['xing', '行', 100], ['che', '车', 100], ['ai', '爱', 100], ['xi ai', '喜爱', 50]],
   maxSyllables: 3,
-  gramFile: 'test.gram',
 });
-writeGram(join(t.dir, 'test.gram'), { 我喜欢: 0 });
 const core = openCore({ dataDir: t.dir, userDb: ':memory:', persist: false });
 after(() => {
   core.close();

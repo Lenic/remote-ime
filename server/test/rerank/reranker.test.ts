@@ -1,4 +1,4 @@
-// 管小模型那个进程的一头（server/src/rerank/reranker.ts）：开关、没装、崩了、只算最新的、数花了多久。
+// 管小模型那个进程的一头（server/src/rerank/reranker.ts）：开、关、没装、崩了、只算最新的、数花了多久。
 
 import type { ChildProcess } from 'node:child_process';
 
@@ -33,16 +33,16 @@ function make(dir = dataDir) {
 /** 开好了的。 */
 function opened() {
   const m = make();
-  m.r.setEnabled(true);
+  m.r.start();
   m.children[0]!.say({ type: 'ready', ms: 300 });
   return { ...m, child: m.children[0]! };
 }
 
-describe('小模型的开关', () => {
+describe('开和关', () => {
   test('没装模型：说一声怎么装，不启动进程，问了就是没有', async () => {
     const t = tempDir();
     const { r, children, logs } = make(t.dir);
-    r.setEnabled(true);
+    r.start();
     assert.equal((await r.status()).state, 'missing');
     assert.equal(children.length, 0);
     assert.match(logs.join(), /pnpm data model/);
@@ -50,35 +50,32 @@ describe('小模型的开关', () => {
     t.cleanup();
   });
 
-  test('读完才能用；关掉就结束进程，再开重新来', async () => {
+  test('读完才能用；关掉就结束进程', async () => {
     const { r, children } = make();
     assert.equal((await r.status()).state, 'off');
-    r.setEnabled(true);
+    r.start();
     assert.equal((await r.status()).state, 'starting');
     assert.equal(await r.score('', ['我']), null, '还没读完，不等它');
     children[0]!.say({ type: 'ready', ms: 300 });
     assert.equal(r.ready, true);
     const asked = r.score('', ['我', '窝']);
-    r.setEnabled(false);
+    r.close();
     assert.equal(await asked, null);
     assert.equal(children[0]!.killed, true);
     assert.equal((await r.status()).state, 'off');
-    r.setEnabled(true);
-    assert.equal(children.length, 2);
   });
 
   test('打不开：记下原因，不反复试；用着用着崩了：过几秒再开', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const { r, children, logs } = make();
-    r.setEnabled(true);
+    r.start();
     children[0]!.say({ type: 'failed', message: '没有适合这台电脑的文件' });
     assert.deepEqual([(await r.status()).state, (await r.status()).reason], ['failed', '没有适合这台电脑的文件']);
     t.mock.timers.tick(60_000);
     assert.equal(children.length, 1);
     assert.match(logs.join(), /没有适合这台电脑的文件/);
 
-    r.setEnabled(false);
-    r.setEnabled(true);
+    r.start();
     children[1]!.say({ type: 'ready', ms: 1 });
     const asked = r.score('', ['我']);
     children[1]!.emit('exit', null, 'SIGSEGV');
@@ -106,7 +103,7 @@ describe('小模型的开关', () => {
     mkdirSync(join(t.dir, CHARLM_DIR));
     for (const f of Object.values(CHARLM_FILES)) writeFileSync(join(t.dir, CHARLM_DIR, f), '坏的');
     const r = new Reranker({ dataDir: t.dir });
-    r.setEnabled(true);
+    r.start();
     while ((await r.status()).state === 'starting') await new Promise((ok) => setTimeout(ok, 20));
     assert.deepEqual([(await r.status()).state, (await r.status()).reason], ['failed', '小模型的字表不完整']);
     r.close();

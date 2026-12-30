@@ -301,8 +301,8 @@ describe('5.5 光标在段中间时', () => {
     assert.equal(seg.state().text, '我喜欢');
   });
 
-  test('候选只看光标左边的上下文', () => {
-    const { seg } = make({}, {}, { '我|西': 30 });
+  test('候选只看光标左边的词', () => {
+    const { seg } = make({}, {}, { '我|西': 36 });
     type(seg, 'woxihr');
     seg.op({ op: 'left' });
     seg.op({ op: 'left' });
@@ -312,22 +312,7 @@ describe('5.5 光标在段中间时', () => {
   });
 });
 
-describe('上下文', () => {
-  test('段左侧的上下文影响第一个词', () => {
-    const plain = make({}, {}, { '天|起': 20 });
-    type(plain.seg, 'qi');
-    assert.equal(plain.seg.state().text, '气');
-    const ctx = make({ context: '今天' }, {}, { '天|起': 20 });
-    type(ctx.seg, 'qi');
-    assert.equal(ctx.seg.state().text, '起');
-  });
-
-  test('标点后面的字用标点前面的汉字当上下文', () => {
-    const { seg } = make({}, {}, { '天|起': 20 });
-    type(seg, 'tm,qi');
-    assert.equal(seg.state().text, '天，起');
-  });
-
+describe('初始编码', () => {
   test('M-j 的初始编码直接转成段里的字', () => {
     const { seg } = make({ keys: 'woxihr' });
     assert.equal(view(seg), '我·喜欢|');

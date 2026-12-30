@@ -9,7 +9,7 @@ import { SentenceDecoder } from '../../src/engine/decoder.ts';
 import { splitKeys } from '../../src/engine/shuangpin.ts';
 import { SysDict } from '../../src/engine/sysdict.ts';
 
-import { TableGrammar, tempDir, writeSysDict } from './fixtures.ts';
+import { tempDir, writeSysDict } from './fixtures.ts';
 
 const { dir, cleanup } = tempDir();
 const dbPath = join(dir, 'sysdict.db');
@@ -39,8 +39,8 @@ after(() => {
   cleanup();
 });
 
-function decoder(keys: string, table: Record<string, number> = {}): SentenceDecoder {
-  const d = new SentenceDecoder(dict, new TableGrammar(table));
+function decoder(keys: string): SentenceDecoder {
+  const d = new SentenceDecoder(dict);
   for (const p of splitKeys(keys).pairs) d.push(p);
   return d;
 }
@@ -83,13 +83,11 @@ describe('备选整句', () => {
     d.push('qi');
     d.alternatives(1000);
     d.remove(0);
-    d.setContext('你');
     d.lock({ start: 0, end: 2, text: '西环' });
     d.alternatives(1000);
     d.unlock(0);
     d.insert(2, 'wo');
     const fresh = decoder('xihrwotmqi');
-    fresh.setContext('你');
     assert.deepEqual(texts(d), texts(fresh));
   });
 

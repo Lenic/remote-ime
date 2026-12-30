@@ -4,7 +4,7 @@
 //   - 去掉隐藏的系统词（M-S-d 删掉的）；
 //   - 给学到过的词加分（次数越多越高，随时间衰减）；
 //   - 加上自造词；
-//   - 提供词间搭配加分 pairBonus，解码时叠在语法模型分数上；
+//   - 提供词间搭配加分 pairBonus；
 //   - 告诉整句小模型哪些少见的词你自己常用（ownUse），免得它换成常见的同音词。
 //
 // 用户数据为空时，lookup 原样返回系统词库的结果，所以评测结果和没有用户词库时一样。
@@ -25,8 +25,8 @@ import { entryWeight, readingsOf } from '../engine/sysdict.ts';
 export const MADE_WORD_FREQ = 10000;
 /** 学到的词加分：USER_WORD_BONUS × ln(1 + 次数) × 衰减。学 1 次约 +1.0，3 次约 +2.1，10 次约 +3.6。 */
 export const USER_WORD_BONUS = 1.5;
-/** 搭配加分：USER_PAIR_BONUS × ln(1 + 次数) × 衰减，叠在语法模型分数上。 */
-export const USER_PAIR_BONUS = 1.5;
+/** 搭配加分：USER_PAIR_BONUS × ln(1 + 次数) × 衰减。 */
+const USER_PAIR_BONUS = 1.5;
 /**
  * ownUse() 的参数：学过一次，就当你用这个词的概率是 e^-8，约三千字里一次；和词库里一般人的比，高出来的才算。
  * 所以只管平常少见的词（落盘、埋点、自造词），“可以”“现在”这类学多少次都是 0。
