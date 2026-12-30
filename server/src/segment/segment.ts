@@ -19,7 +19,7 @@
 // 全部是普通的同步函数，不用 RxJS；连接层（net/session.ts）把协议消息转成这里的 key / op。
 
 import type { Alternative } from '../engine/changes.ts';
-import type { Candidate, SentenceDecoder } from '../engine/decoder.ts';
+import type { Candidate, Decoded, SentenceDecoder } from '../engine/decoder.ts';
 import type { Scheme } from '../engine/scheme.ts';
 
 import type { Question, Ranked } from './judge.ts';
@@ -29,7 +29,7 @@ import { paginate, wordsPerPage, DEFAULT_PER_PAGE } from '../engine/pages.ts';
 import { MSPY } from '../engine/scheme.ts';
 import { splitKeys } from '../engine/shuangpin.ts';
 
-import { closestTo, FIX_GAP_SCALE, Judge, JUDGED_CANDIDATES, PICK_WEIGHT, SENTENCES, TYPED_WEIGHT } from './judge.ts';
+import { closestTo, FIX_GAP_SCALE, Judge, JUDGED_CANDIDATES, PICK_WEIGHT, POOL, TYPED_WEIGHT } from './judge.ts';
 import { cleanPaste, DEFAULT_PASTE_MARKS, MAX_PASTE_CHARS, shownPaste } from './paste.ts';
 import {
   convertSymbol,
@@ -515,6 +515,8 @@ export class Segment {
     /** 候选的顺序还要问模型的 */
     question?: Question;
   } | null = null;
+  /** 候选和整句一起问的时候，前面显示的是哪些字 */
+  private askedWith: { version: number; text: readonly string[] } | null = null;
   private fixCache: { version: number; cursor: number; picking: boolean; list: Fix[] } | null = null;
   private enCache: { version: number; cursor: number; pages: EnglishCandidate[][] } | null = null;
   private page = 0;
@@ -658,8 +660,10 @@ export class Segment {
     this.candidatePages();
     const order = this.candCache?.question;
     if (!question) return order ?? null;
-    // 整句和候选的顺序一起问，省一趟。候选按现在凑合的那句问；换了别的句子，前面的字不一样了，再补着问
-    return order?.context === question.context ? { ...question, texts: [...question.texts, ...order.texts] } : question;
+    // 整句和候选的顺序一起问，省一趟
+    if (order?.context !== question.context) return question;
+    this.askedWith = { version: this.version, text: this.layout().text };
+    return { ...question, texts: [...question.texts, ...order.texts] };
   }
 
   /** 模型答了，显示的跟着换。 */
@@ -1178,9 +1182,11 @@ export class Segment {
     decoder.prefer(null);
     // 只有一个词，这一行前面又没有字：模型没有依据，会把“缓存”挑成“还存”，不如词频准
     if (nothingBefore(context) && decoder.decode().words.length === 1) return 'engine';
-    const sentences = decoder.sentences(SENTENCES);
-    if (sentences.length < 2) return [];
-    const ranked = this.committing ? null : judge.rank(context, sentences, (d) => decoder.ownUse(d));
+    const all = decoder.sentences(POOL);
+    if (all.length < 2) return [];
+    const own = (d: Decoded) => decoder.ownUse(d);
+    const sentences = judge.shortlist(context, all, own);
+    const ranked = this.committing ? null : judge.rank(context, sentences, own);
     decoder.prefer(
       ranked?.[0]!.sentence ??
         closestTo(
@@ -1328,9 +1334,17 @@ export class Segment {
     const heads = groups.map((g) => g.slice(0, JUDGED_CANDIDATES));
     const asked = heads.flat();
     if (asked.length < 2) return null;
-    const before = (c: Candidate) => L.text.slice(run.start, run.start + c.start).join('');
-    const question = { context: run.read, texts: asked.map((c) => before(c) + c.text) };
-    const scored = this.judge.rescore(question, asked, weight, (c) => run.decoder.wordOwnUse(c));
+    const after = (text: readonly string[]) => ({
+      context: run.read,
+      texts: asked.map((c) => text.slice(run.start, run.start + c.start).join('') + c.text),
+    });
+    const question = after(L.text);
+    const own = (c: Candidate) => run.decoder.wordOwnUse(c);
+    // 和整句一起问的，答完前面可能换了几个字：候选之间谁更顺差不多，就用那时的，不为它再问一次
+    const { askedWith } = this;
+    const scored =
+      this.judge.rescore(question, asked, weight, own) ??
+      (askedWith?.version === this.version ? this.judge.rescore(after(askedWith.text), asked, weight, own) : null);
     if (!scored) return question;
     let at = 0;
     return groups.map((g, i) => [

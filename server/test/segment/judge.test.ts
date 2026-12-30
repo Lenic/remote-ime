@@ -213,6 +213,17 @@ describe('让小模型排候选', () => {
     assert.equal(cands(seg)!.filter((t) => Array.from(t).length === 1)[0], '细');
   });
 
+  test('答完以后前面换了几个字：候选用一起问时的分数，不再问一次', () => {
+    const seg = open();
+    type(seg, 'xihr');
+    settle(seg, likes('喜欢'));
+    type(seg, 'ka');
+    const q = seg.ask()!;
+    seg.answer(q, likes('西环', '咖')(q));
+    assert.match(view(seg), /^西环/);
+    assert.equal(seg.ask(), null);
+  });
+
   test('往后猜的词也由它挑', () => {
     const seg = open();
     type(seg, 'bu');

@@ -7,8 +7,14 @@
 
 import type { Candidate, Decoded } from '../engine/decoder.ts';
 
-/** 让小模型从几种转法里挑。 */
+/** 引擎给出几种转法，先凭已经知道的筛一遍。 */
+export const POOL = 32;
+/** 最多让小模型从几种转法里挑。 */
 export const SENTENCES = 20;
+/** 挑整句时，每多打一个字，最多让小模型新看几个字：它花的时间差不多就看这个。 */
+export const MAX_FRESH = 16;
+/** 还没看过的字，先当它每个字的分数是这么多。 */
+const UNSEEN = -3;
 /** 小模型的分数（每个字的概率取自然对数，加起来）乘多少，再加到引擎的分数上。用公开的语料调出来的。 */
 const MODEL_WEIGHT = 3;
 /** 排候选时小模型的分数乘多少：移回去改的（选词状态）、边打边出的。 */
@@ -35,6 +41,10 @@ export class Judge {
   /** 段左侧的上文，最多 180 个字，带标点（rerank/recent.ts） */
   readonly context: string;
   private readonly scores = new Map<string, Map<string, number>>();
+  /** 模型看过的：每种上文后面，哪些开头不用再算 */
+  private readonly read = new Map<string, Set<string>>();
+  /** 上次从哪些转法里挑出了哪几种：答完以后要拿同样的几种来排。answered 是在那以前答过的一次，一句有几个字 */
+  private readonly chosen = new Map<string, { from: string; list: readonly Decoded[]; answered: number }>();
 
   constructor(context: string) {
     this.context = context;
@@ -44,6 +54,46 @@ export class Judge {
     let known = this.scores.get(context);
     if (!known) this.scores.set(context, (known = new Map()));
     texts.forEach((t, i) => known.set(t, scores[i]!));
+    let read = this.read.get(context);
+    if (!read) this.read.set(context, (read = new Set()));
+    for (const t of texts) for (const head of headsOf(t)) read.add(head);
+  }
+
+  /**
+   * 从引擎给的转法里挑几种去问：一句的开头多半在打前面的字时问过了，拿那时的分数估一估，好的在前；
+   * 接着往下打时，要新看的字够 MAX_FRESH 个就不再加，句子再长也不会越来越慢。
+   * 选了候选、改了中间、一次转一长串的不设上限：那时后面的字大多没看过，设了只问得了一两句。
+   */
+  shortlist(context: string, sentences: readonly Decoded[], own: (d: Decoded) => number): readonly Decoded[] {
+    const from = sentences.map((d) => `${d.text} ${d.weight}`).join('\n');
+    const last = this.chosen.get(context);
+    if (last?.from === from) return last.list;
+    const known = this.scores.get(context);
+    const answered = last ? (known?.has(last.list[0]!.text) ? last.list[0]!.units.length : last.answered) : 0;
+    const more = sentences[0]!.units.length - answered;
+    const limit = answered && more > 0 ? MAX_FRESH * more : Infinity;
+    const guess = (text: string) => {
+      const chars = Array.from(text);
+      let n = chars.length;
+      let score: number | undefined;
+      while (n > 0 && (score = known?.get(chars.slice(0, n).join(''))) === undefined) n--;
+      return (score ?? 0) + UNSEEN * (chars.length - n);
+    };
+    const order = sentences
+      .map((d) => ({ d, score: d.weight + MODEL_WEIGHT * (guess(d.text) + own(d)) }))
+      .sort((a, b) => b.score - a.score);
+    const read = new Set(this.read.get(context));
+    const list: Decoded[] = [];
+    let fresh = 0;
+    for (const { d } of order) {
+      const heads = headsOf(d.text).filter((h) => !read.has(h));
+      if (list.length >= 2 && fresh + heads.length > limit) continue;
+      fresh += heads.length;
+      for (const h of heads) read.add(h);
+      if (list.push(d) === SENTENCES) break;
+    }
+    this.chosen.set(context, { from, list, answered });
+    return list;
   }
 
   private scoresOf({ context, texts }: Question): number[] | null {
@@ -78,8 +128,14 @@ export class Judge {
   }
 }
 
+/** 给一句打分时模型要看的：它的每个开头，不算整句（最后一个字后面没有要猜的）。 */
+function headsOf(text: string): string[] {
+  const chars = Array.from(text);
+  return chars.map((_, i) => chars.slice(0, i).join(''));
+}
+
 /**
- * 还不知道模型怎么挑时先用哪句：和已经看到的字相同最多的，一样多就取引擎分数高的。
+ * 还不知道模型怎么挑时先用哪句：和已经看到的字相同最多的，一样多就取排在前面的。
  * 这样等结果的时候，前面已经挑好的字不会先变回去、过一会儿又变过来。
  * seen 是每个音节已经看到的字，没看到过的是 undefined。
  */
