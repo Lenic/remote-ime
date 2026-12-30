@@ -28,7 +28,7 @@ export {
   schemeOf,
   type Config,
 } from './config.ts';
-export { checkHost, isLoopback } from './origin.ts';
+export { checkHost, isLoopback, NOT_LAN } from './origin.ts';
 export { connectPinned } from './pinned.ts';
 export * from './protocol.ts';
 export {

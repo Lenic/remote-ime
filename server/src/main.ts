@@ -97,8 +97,8 @@ async function main(): Promise<void> {
     const tooShort = remote && hasPassword(core.store) && !hasLongPassword(core.store);
     if (tooShort && !values['set-password'])
       console.error(
-        `[remote-ime] 局域网里的别的设备也碰得到登录口，密码要至少 ${MIN_REMOTE_PASSWORD_LENGTH} 个字符，现在换一个。` +
-          '换完以后，这台电脑上的 Emacs 和 macOS 客户端也要改成新的',
+        `[remote-ime] 局域网里的别的设备也碰得到登录口，密码要至少 ${MIN_REMOTE_PASSWORD_LENGTH} 个字符，要重新设一次。` +
+          '现在的已经够长，照样再输一遍就行，客户端不用动；换了新的，这台电脑上的 Emacs 和 macOS 客户端也要跟着改',
       );
     if (values['set-password'] || tooShort || !hasPassword(core.store)) {
       setPassword(core.store, await askNewPassword(remote ? MIN_REMOTE_PASSWORD_LENGTH : MIN_PASSWORD_LENGTH));
@@ -123,7 +123,7 @@ async function main(): Promise<void> {
     console.error(`[remote-ime] 设置页：http://${at}${SETTINGS_PATH}`);
     if (server.remote) {
       const { urls, fingerprint } = server.remote;
-      console.error(`[remote-ime] 局域网里的设备连：${urls.join('  ') || '现在没有连上网络'}`);
+      console.error(`[remote-ime] 局域网里的设备连：${urls.join('  ') || '没有找到局域网地址'}`);
       console.error(`[remote-ime] 证书指纹，别的设备第一次连接时核对：${fingerprint}`);
     }
     if (!core.engine.dict.hasEmoji)

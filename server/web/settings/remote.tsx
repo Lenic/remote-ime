@@ -21,7 +21,7 @@ export function RemoteSection({ remote }: PageProps) {
     );
   return (
     <Section title="局域网连接" hint="同一个网络里的别的设备能连上，内容是加密的。">
-      <Line label="地址" hint={remote.urls.join('，') || '现在没有连上网络'}>
+      <Line label="地址" hint={remote.urls.join('，') || '没有找到局域网地址'}>
         {null}
       </Line>
       <Line

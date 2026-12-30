@@ -13,19 +13,33 @@
 import type { X509Certificate } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 
 /** 只在本机的地址。别的地址要加密，走另一个入口（server.ts 的 remote）。 */
 export function isLoopback(host: string): boolean {
   return host === 'localhost' || host === '::1' || /^127\.\d+\.\d+\.\d+$/.test(host);
 }
 
+/**
+ * 不是局域网里的 IPv4 地址：除了 10.x、172.16 到 172.31、192.168.x、169.254.x 和本机的，别的都算，包括运营商共用的 100.64.x。
+ * 加密的入口照它拒绝，在握手以前就断开。BlockList 只能写“拒绝哪些”，所以写的是中间的空当。
+ */
+export const NOT_LAN = new BlockList();
+for (const [from, to] of [
+  ['0.0.0.0', '9.255.255.255'],
+  ['11.0.0.0', '126.255.255.255'],
+  ['128.0.0.0', '169.253.255.255'],
+  ['169.255.0.0', '172.15.255.255'],
+  ['172.32.0.0', '192.167.255.255'],
+  ['192.169.0.0', '255.255.255.255'],
+] as const)
+  NOT_LAN.addRange(from, to);
+
 /** 请求是不是从加密的入口来的。 */
 export const isEncrypted = (req: IncomingMessage): boolean => 'encrypted' in req.socket;
 
-/** 对方的地址。同时收 IPv4 和 IPv6 时，IPv4 的写成 ::ffff:192.168.1.5，去掉前面那截。 */
-export const sourceOf = (req: IncomingMessage): string =>
-  (req.socket.remoteAddress ?? '?').replace(/^::ffff:(?=\d+\.)/, '');
+/** 对方的地址。 */
+export const sourceOf = (req: IncomingMessage): string => req.socket.remoteAddress ?? '?';
 
 /** Host 是允许的地址就返回 null，不是就返回原因。cert 只在加密的入口上给。 */
 export function checkHost(req: IncomingMessage, cert?: X509Certificate): string | null {

@@ -13,7 +13,7 @@
 
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Server as TlsServer } from 'node:https';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, BlockList } from 'node:net';
 import type { RawData, WebSocket } from 'ws';
 
 import type { Core } from '../core.ts';
@@ -50,7 +50,7 @@ import pkg from '../../../package.json' with { type: 'json' };
 
 import { handleApi, WebSessions } from './api.ts';
 import { hasLongPassword, Lockout, MIN_REMOTE_PASSWORD_LENGTH, PasswordGate, passwordHash } from './auth.ts';
-import { checkHost, isEncrypted, isLoopback, sourceOf } from './origin.ts';
+import { checkHost, isEncrypted, isLoopback, NOT_LAN, sourceOf } from './origin.ts';
 import { MAX_MESSAGE_BYTES, parseClientMessage, PROTOCOL_VERSION, ProtocolError } from './protocol.ts';
 import { Session } from './session.ts';
 import { BAR_VERSION, serveWeb } from './web.ts';
@@ -94,8 +94,8 @@ export interface ServerOptions {
   host?: string;
   /** 0 表示随便挑一个空闲端口（测试用） */
   port?: number;
-  /** 局域网连接：在所有网卡上再开一个加密的端口；不给就只有本机能连 */
-  remote?: { port?: number; certificate: Certificate };
+  /** 局域网连接：在所有网卡上再开一个加密的端口；不给就只有本机能连。refuse 是不收哪些来源，测试用 */
+  remote?: { port?: number; certificate: Certificate; refuse?: BlockList };
   /** 多久看一次密码改没改，测试用 */
   passwordCheckMs?: number;
   helloTimeoutMs?: number;
@@ -130,11 +130,11 @@ const send = (ws: WebSocket, m: ServerMessage) => {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m));
 };
 
-/** 这台电脑在局域网里的 IPv4 地址；每次现取，换了网络就跟着变。 */
+/** 这台电脑在局域网里的 IPv4 地址，别人的网络分给它的公网地址不算；每次现取，换了网络就跟着变。 */
 function lanAddresses(): string[] {
   return Object.values(networkInterfaces())
     .flatMap((list) => list ?? [])
-    .filter((a) => a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.'))
+    .filter((a) => a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.') && !NOT_LAN.check(a.address))
     .map((a) => a.address);
 }
 
@@ -153,16 +153,6 @@ function listen(server: Server | TlsServer, port: number, host: string, flag: st
       ok();
     });
   });
-}
-
-/** 所有网卡，IPv4 和 IPv6 一起；这台机器没有 IPv6 就只用 IPv4。 */
-async function listenEverywhere(server: TlsServer, port: number): Promise<void> {
-  try {
-    await listen(server, port, '::', '--remote-port');
-  } catch (err) {
-    if (!['EAFNOSUPPORT', 'EADDRNOTAVAIL'].includes((err as NodeJS.ErrnoException).code ?? '')) throw err;
-    await listen(server, port, '0.0.0.0', '--remote-port');
-  }
 }
 
 export async function startServer(opts: ServerOptions): Promise<ImeServer> {
@@ -408,10 +398,13 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
   await listen(http, opts.port ?? DEFAULT_PORT, host, '--port');
 
   if (certificate) {
-    const server = createTlsServer({ cert: certificate.cert, key: certificate.key }, onRequest);
+    // 只收局域网里的，别的来源在握手以前就断开。只听 IPv4：不少家用宽带给每台电脑一个公网的 IPv6 地址，
+    // 路由器又不拦，听了就等于放到公网上
+    const blockList = opts.remote?.refuse ?? NOT_LAN;
+    const server = createTlsServer({ cert: certificate.cert, key: certificate.key, blockList }, onRequest);
     entries.push(attach(server));
     try {
-      await listenEverywhere(server, opts.remote?.port ?? DEFAULT_REMOTE_PORT);
+      await listen(server, opts.remote?.port ?? DEFAULT_REMOTE_PORT, '0.0.0.0', '--remote-port');
       tls = server;
     } catch (err) {
       http.close();

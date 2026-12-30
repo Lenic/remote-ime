@@ -6,10 +6,19 @@ import type { TestServer } from './fixtures.ts';
 
 import assert from 'node:assert/strict';
 import { request as httpsRequest } from 'node:https';
-import { createServer } from 'node:net';
+import { BlockList, connect, createServer } from 'node:net';
 import { after, before, describe, test } from 'node:test';
+import { connect as tlsConnect } from 'node:tls';
 
-import { CLOSE_CODES, connectPinned, loadCertificate, Lockout, setPassword, startServer } from '../../src/net/index.ts';
+import {
+  CLOSE_CODES,
+  connectPinned,
+  loadCertificate,
+  Lockout,
+  NOT_LAN,
+  setPassword,
+  startServer,
+} from '../../src/net/index.ts';
 import { tempDir } from '../engine/fixtures.ts';
 
 import { openTestCore, PASSWORD, startTestServer, TestSocket, until } from './fixtures.ts';
@@ -32,7 +41,7 @@ const code = (m: ServerMessage) => (m.type === 'hello.err' ? m.code : m.type);
 
 describe('局域网连接', () => {
   let ts: TestServer;
-  /** 这台机器的局域网地址；没连网络时只好用本机的 */
+  /** 这台机器的局域网地址；没有的话只好用本机的 */
   let host: string;
   let url: string;
   before(async () => {
@@ -80,7 +89,6 @@ describe('局域网连接', () => {
     s.close();
     await until(() => ts.logs.some((l) => l.includes('phone') && l.includes('断开')));
     const all = ts.logs.join('\n');
-    assert.doesNotMatch(all, /::ffff:/);
     for (const secret of ['你好', '秘密', 'nihk', LONG]) assert.ok(!all.includes(secret), secret);
   });
 
@@ -167,6 +175,42 @@ test('没开局域网连接：没有加密的端口，设置页的数据里是 n
   try {
     assert.equal(ts.server.remote, null);
   } finally {
+    await ts.stop();
+  }
+});
+
+test('只收局域网里的来源：公网的、运营商共用的都不收', () => {
+  const lan = ['10.0.0.0', '10.255.255.255', '127.0.0.1', '169.254.1.2', '172.16.0.0', '172.31.255.255'];
+  for (const a of [...lan, '192.168.0.0', '192.168.255.255']) assert.equal(NOT_LAN.check(a), false, a);
+  const others = ['0.0.0.0', '8.8.8.8', '9.255.255.255', '11.0.0.0', '100.64.0.1', '126.255.255.255', '128.0.0.0'];
+  const edges = ['169.253.255.255', '169.255.0.0', '172.15.255.255', '172.32.0.0', '192.167.255.255', '192.169.0.0'];
+  for (const a of [...others, ...edges, '255.255.255.255']) assert.equal(NOT_LAN.check(a), true, a);
+});
+
+test('不收的来源：没握手就断开，本机的端口不受影响；加密的端口不听 IPv6', async () => {
+  const refuse = new BlockList();
+  refuse.addSubnet('127.0.0.0', 8); // 当成从公网来的
+  const ts = await startTestServer({ remote: { port: 0, certificate, refuse } });
+  /** 试着握手，看对方一共回了几个字节；连不上是 null */
+  const knock = (host: string, port = ts.server.remote!.port) =>
+    new Promise<number | null>((ok) => {
+      const raw = connect({ host, port });
+      let connected = false;
+      raw.on('connect', () => (connected = true));
+      const s = tlsConnect({ socket: raw, rejectUnauthorized: false }, () => s.destroy());
+      s.on('error', () => {});
+      raw.on('close', () => ok(connected ? raw.bytesRead : null));
+    });
+  const open = await startTestServer({ remote: { port: 0, certificate } });
+  try {
+    assert.ok((await knock('127.0.0.1', open.server.remote!.port))! > 0, '收的来源能握手');
+    assert.equal(await knock('127.0.0.1'), 0);
+    assert.equal(await knock('::1'), null);
+    await assert.rejects(phone(`wss://127.0.0.1:${ts.server.remote!.port}`));
+    assert.deepEqual(ts.logs, []);
+    (await TestSocket.login(ts.url)).close();
+  } finally {
+    await open.stop();
     await ts.stop();
   }
 });
