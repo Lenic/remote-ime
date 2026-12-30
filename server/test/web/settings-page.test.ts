@@ -948,7 +948,8 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
 
     const data = tempDir();
     const certificate = loadCertificate(data.dir);
-    const lan = await startTestServer({ remote: { port: 0, certificate } });
+    reranker.resetTiming();
+    const lan = await startTestServer({ remote: { port: 0, certificate }, reranker });
     try {
       const password = 'long-enough-password';
       setPassword(lan.core.store, password);
@@ -962,6 +963,50 @@ describe('设置页（真的浏览器）', { skip: chromePath ? false : '找不�
       await page.waitFor(`${textOf(section)}?.includes(${JSON.stringify(certificate.fingerprint)})`);
       for (const url of urls) assert.ok((await page.eval(textOf(section))).includes(url), url);
       await shots('remote');
+
+      // 在手机那么窄的窗口里量网络来回。真的量要 20 秒，这里把隔的 0.2 秒缩短
+      const line = row('从这台设备打字，网络要多久');
+      const button = `${line} button`;
+      await page.eval(`(() => {
+        const real = setTimeout;
+        window.setTimeout = (f, ms, ...more) => real(f, ms === 200 ? 10 : ms, ...more);
+      })()`);
+      await page.resize(390, true);
+      const logged = lan.logs.length;
+      await click(button, '量一下来回');
+      await page.waitFor(`/第 [3-9]\\d 次/.test(${textOf(line)})`);
+      if (shotDir) await page.screenshot(join(shotDir, 'measuring-phone.png'), { width: 390, mobile: true });
+      await click(button, '停');
+      await page.waitFor(`${textOf(line)}.includes('一半在')`); // 停了也写着量到的
+      for (const ms of [8.4, 12, 31]) reranker.record(ms, false);
+      await click(button, '再量一次');
+      await page.waitFor(`${textOf(line)}.includes('100 次里有')`);
+      const said: string = await page.eval(textOf(line));
+      assert.match(
+        said,
+        /\n网络来回：一半在 [\d.]+ 毫秒以内，95% 在 [\d.]+ 毫秒以内\n超过 100 毫秒的：100 次里有 \d+ 次\n/,
+      );
+      assert.match(said, /服务端算一个字另要：一半在 12 毫秒以内，95% 在 31 毫秒以内（最近 3 个字）/);
+      assert.ok(await page.eval(`document.documentElement.scrollWidth <= innerWidth`));
+      if (shotDir) {
+        await page.screenshot(join(shotDir, 'measured-phone-light.png'), { width: 390, mobile: true });
+        await page.screenshot(join(shotDir, 'measured-phone-dark.png'), { width: 390, mobile: true, dark: true });
+      }
+      assert.equal(lan.logs.length, logged, '量的时候不记日志');
+
+      // 量到一半断线：停下来，说清楚，还能再量
+      await click(button, '再量一次');
+      await page.waitFor(`/第 [3-9]\\d 次/.test(${textOf(line)})`);
+      const network = { latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
+      await page.send('Network.emulateNetworkConditions', { ...network, offline: true });
+      await page.waitFor(`${textOf(`${line} [role=alert]`)}?.includes('没有回应')`);
+      await page.send('Network.emulateNetworkConditions', { ...network, offline: false });
+      page.errors.length = 0; // 浏览器自己会记一条“连不上”
+      await click(button, '再量一次');
+      await page.waitFor(`${textOf(line)}.includes('100 次里有')`);
+      assert.equal(await page.eval(`!!document.querySelector(${JSON.stringify(`${line} [role=alert]`)})`), false);
+      await page.resize(860);
+
       await openTab('常用');
       await page.fill(field('每页候选数'), '7');
       await saved('每页候选数');

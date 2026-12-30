@@ -3,6 +3,7 @@
 //   POST   /api/session  { password }  登录，发会话 cookie；密码和客户端用的是同一个
 //   DELETE /api/session                退出
 //   GET    /api/config                 { config, defaults, limits, server, remote }；remote 是局域网连接的地址和指纹，没开是 null
+//   GET    /api/ping                   回 {}：什么都不做，设置页用它量网络来回
 //   PATCH  /api/config   局部配置       改几项，存进 user.db 并推给所有客户端；回 { config }
 //   GET    /api/shuangpin              { builtin, custom }：内置双拼方案的布局，自己写的那份有没有打不出来的音节
 //   GET    /api/rerank                 { status }：整句小模型开没开起来、占多少内存、每个键花多久；只有数字，没有文字
@@ -261,6 +262,8 @@ async function route(
       sessions.delete(sessionId(req));
       log('设置页退出登录');
       return send(res, 200, {}, { 'set-cookie': setCookie(req, '', 0) });
+    case 'GET /api/ping':
+      return send(res, 200, {});
     case 'GET /api/config':
       return send<ConfigReply>(res, 200, {
         config: config.get(),

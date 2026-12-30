@@ -1,11 +1,13 @@
-// 局域网连接：开没开，别的设备填哪个地址、核对哪个指纹。开关是启动服务端时的参数，这里只看不改。
+// 局域网连接：开没开，别的设备填哪个地址、核对哪个指纹，从那台设备打字网络要多久。
+// 开关是启动服务端时的参数，这里只看不改。
 
 import type { PageProps } from './page.ts';
 
 import { Line } from './fields.tsx';
+import { RoundTrip } from './roundtrip.tsx';
 import { Section } from './section.tsx';
 
-export function RemoteSection({ remote }: PageProps) {
+export function RemoteSection({ remote, checkExpired }: PageProps) {
   if (!remote)
     return (
       <Section
@@ -36,6 +38,7 @@ export function RemoteSection({ remote }: PageProps) {
       >
         {null}
       </Line>
+      <RoundTrip checkExpired={checkExpired} />
     </Section>
   );
 }

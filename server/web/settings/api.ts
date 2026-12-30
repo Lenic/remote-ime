@@ -35,13 +35,19 @@ export class ApiError extends Error {
 export const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** 回的内容是什么类型由调用的地方说：和服务端用的是同一份类型，这里不再检查一遍。 */
-async function request<T = unknown>(method: string, path: string, body?: object | string): Promise<T> {
+async function request<T = unknown>(
+  method: string,
+  path: string,
+  body?: object | string,
+  signal?: AbortSignal,
+): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
       method,
       headers: body ? { 'content-type': 'application/json' } : {},
       body: typeof body === 'object' ? JSON.stringify(body) : body, // 导入的文件本来就是 JSON，原样发
+      signal: signal ?? null,
     });
   } catch {
     throw new ApiError('连不上服务端，它在运行吗？', 0);
@@ -59,6 +65,9 @@ export const logout = () => request('DELETE', '/api/session');
 
 export const loadConfig = () => request<ConfigReply>('GET', '/api/config');
 export const saveConfig = (patch: ConfigPatch) => request<ConfigSaved>('PATCH', '/api/config', patch);
+
+/** 什么都不做的一问一答，量网络来回用。 */
+export const ping = (signal: AbortSignal) => request('GET', '/api/ping', undefined, signal);
 
 export const loadShuangpin = () => request<ShuangpinReply>('GET', '/api/shuangpin');
 

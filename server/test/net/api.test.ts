@@ -132,6 +132,15 @@ describe('设置页的接口', () => {
     assert.equal((await call(port, 'GET', '/api/config', undefined, { cookie })).status, 200, '别的会话不受影响');
   });
 
+  test('量网络来回的一问一答：要登录，什么都不带，不记日志', async () => {
+    assert.equal((await call(port, 'GET', '/api/ping')).status, 401);
+    const before = ts.logs.length;
+    const r = await call(port, 'GET', '/api/ping', undefined, { cookie });
+    assert.deepEqual([r.status, r.body], [200, {}]);
+    assert.equal(r.headers['cache-control'], 'no-store');
+    assert.equal(ts.logs.length, before);
+  });
+
   test('整句小模型：没登录看不到；没有就是 null', async () => {
     assert.equal((await call(port, 'GET', '/api/rerank')).status, 401);
     for (const method of ['GET', 'DELETE']) {

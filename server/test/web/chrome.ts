@@ -167,17 +167,17 @@ export class Chrome {
     await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...button });
   }
 
-  /** 改窗口的宽度。 */
-  async resize(width: number): Promise<void> {
-    await this.send('Emulation.setDeviceMetricsOverride', { width, height: 700, deviceScaleFactor: 2, mobile: false });
+  /** 改窗口的宽度；mobile 是当成手机：滚动条不占地方，按页面自己说的缩放。 */
+  async resize(width: number, mobile = false): Promise<void> {
+    await this.send('Emulation.setDeviceMetricsOverride', { width, height: 700, deviceScaleFactor: 2, mobile });
   }
 
   /** 整页截图，存成 PNG。 */
-  async screenshot(file: string, opts: { dark?: boolean; width?: number } = {}): Promise<void> {
+  async screenshot(file: string, opts: { dark?: boolean; width?: number; mobile?: boolean } = {}): Promise<void> {
     await this.send('Emulation.setEmulatedMedia', {
       features: [{ name: 'prefers-color-scheme', value: opts.dark ? 'dark' : 'light' }],
     });
-    await this.resize(opts.width ?? 860);
+    await this.resize(opts.width ?? 860, opts.mobile);
     // 换深浅色时，按钮、输入框的颜色是渐变过去的，等变完再拍
     await this.eval(`(async () => {
       for (let i = 0; i < 2; i++) await new Promise((ok) => requestAnimationFrame(ok));
