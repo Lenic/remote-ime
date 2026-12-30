@@ -13,7 +13,7 @@ import { Button } from './ui/button.tsx';
 
 const GUIDE = 'https://github.com/Lenic/remote-ime/blob/main/docs/faq.md#79-整句小模型没装上慢或者占内存';
 
-const ms = (n: number) => `${n < 10 ? n.toFixed(1) : Math.round(n)} 毫秒`;
+export const ms = (n: number) => `${n < 10 ? n.toFixed(1) : Math.round(n)} 毫秒`;
 
 /** 现在怎么样，一句话。 */
 function stateText({ state, reason, loadMs, memory }: RerankStatus): string {
