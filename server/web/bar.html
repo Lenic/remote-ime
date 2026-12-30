@@ -73,7 +73,7 @@
 <body>
 <div id="wrap"></div>
 <script type="module">
-  import { barHtml, capFor, changesHtml, graphemes, segmentHtml, segmentWindow, shorten } from './bar-render.js';
+  import { barHtml, capFor, changesHtml, graphemes, segmentHtml, segmentWindow, shorten, splitUnits } from './bar-render.js';
 
   const post = (m) => window.webkit?.messageHandlers?.remoteIme?.postMessage(m);
   const wrap = document.getElementById('wrap');
@@ -142,34 +142,50 @@
     return best;
   }
 
-  /** 段这一行上次从第几个单元开始露 */
+  /** 段这一行上次从第几个字开始露 */
   let segFrom = 0;
 
-  /** 段这一行最多 max 宽：放不下就只露光标附近。@param {HTMLElement} row @param {object} seg */
+  /** 段这一行最多 max 宽：放不下就只露光标附近，正好占满这么宽。@param {HTMLElement} row @param {object} seg */
   function fitSegment(row, seg, max, em) {
     const all = () => [...row.querySelectorAll('.lk, .ul:not(.sep)')];
+    /** 每个字多宽。分隔符算在它后面那个字里：量每个字的右边到了哪 */
+    const measure = () => {
+      let x = row.getBoundingClientRect().left + parseFloat(getComputedStyle(row).paddingLeft);
+      return all().map((el) => {
+        const right = el.getBoundingClientRect().right;
+        const w = right - x;
+        x = right;
+        return w;
+      });
+    };
+    const draw = (...args) => {
+      row.outerHTML = segmentHtml(...args);
+      row = wrap.querySelector('.seg');
+    };
     // 一个单元就占了半行（粘贴进来的一整块）：先从中间缩短，不然光标两边没地方了
     const units = seg.units.map((u) => ({ ...u }));
     all().forEach((el, i) => {
       if (widthOf(el) > max / 2)
         units[i].text = shortenTo(units[i].text, max / 2, (t) => ((el.textContent = t), widthOf(el)));
     });
-    // 分隔符算在它后面那个字里：量每个字的右边到了哪
-    let x = row.getBoundingClientRect().left + parseFloat(getComputedStyle(row).paddingLeft);
-    const widths = all().map((el) => {
-      const right = el.getBoundingClientRect().right;
-      const w = right - x;
-      x = right;
-      return w;
-    });
-    const range = segmentWindow(widths, seg.cursor, { max, more: em, margin: em * EDGE, from: segFrom });
+    if (measure().reduce((a, b) => a + b, 0) <= max) {
+      segFrom = 0;
+      return;
+    }
+    const cells = splitUnits({ ...seg, units });
+    draw(cells);
+    const widths = measure();
+    row.insertAdjacentHTML('beforeend', '<span class="more">…</span>');
+    const more = widthOf(row.lastElementChild);
+    const range = segmentWindow(widths, cells.cursor, { max, more, margin: em * EDGE, from: segFrom });
     segFrom = range.start;
-    if (range.start === 0 && range.end === units.length) return;
-    row.outerHTML = segmentHtml({ ...seg, units }, range);
-    // 露出一部分时宽度固定，不会随着字的宽窄一跳一跳；露着段尾时靠右，接着打字光标就停在原处
-    const shown = wrap.querySelector('.seg');
-    shown.style.width = `${max}px`;
-    if (range.end === units.length) shown.style.textAlign = 'right';
+    draw(cells, range);
+    row.style.width = `${max}px`;
+    // 只露整个的字，会剩下不到一个字的空：匀到字和字之间，每处不到一像素。
+    // 这样 … 总顶着边；露着段尾时光标总在最右边，接着打、删都不会左右晃
+    const shown = [...row.querySelectorAll('span:not(.caret)')];
+    const rest = max - (shown.at(-1).getBoundingClientRect().right - shown[0].getBoundingClientRect().left);
+    row.style.letterSpacing = `${rest / graphemes(row.textContent).length}px`;
   }
 
   /**

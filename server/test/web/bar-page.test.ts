@@ -289,9 +289,94 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
 
     // 粘贴进来的一整块比半行还宽：从中间缩短，光标还在
     const block = { text: '这是粘贴进来的一整块很长的文字'.repeat(4) };
+    await fitted({ candidates: null });
     const paste = await fitted({ ...segAt(1, [block, ...long]), maxChars: 20 });
     assert.match(paste.seg, /^这是.+….+文字ˌ\|今/);
     assert.ok(paste.row <= 320);
+  });
+
+  /** 段那一行离两边的空（不算内边距）、外框多宽、三行各多宽。 */
+  const edges = (p: object): Promise<{ left: number; right: number; box: number; rows: number[]; text: string }> =>
+    page.eval(`(() => {
+    remoteIme.render(${JSON.stringify({ skin: 'macos', maxChars: 40, maxWidth: 1000, ...p })});
+    const rect = (e) => e.getBoundingClientRect();
+    const span = (e) => rect(e.lastElementChild).right - rect(e.firstElementChild).left;
+    const seg = document.querySelector('.seg');
+    const pad = getComputedStyle(seg);
+    const shown = [...seg.children].filter((e) => e.className !== 'caret');
+    return {
+      left: rect(shown[0]).left - rect(seg).left - parseFloat(pad.paddingLeft),
+      right: rect(seg).right - parseFloat(pad.paddingRight) - rect(shown.at(-1)).right,
+      box: rect(document.querySelector('.box')).width,
+      rows: [seg, ...document.querySelectorAll('.bar')].map(span),
+      text: [...seg.children].map((e) => (e.className === 'caret' ? '|' : e.textContent)).join(''),
+    };
+  })()`);
+
+  test('段太长时一个一个删：藏着的字补上来，… 一直顶着左边，这一行一直是满的；放得下了就收窄', async () => {
+    const paste = { text: '[这是从网页...用来👨‍👩‍👧看]' };
+    const letters = [...'react component'].map((text) => ({ text }));
+    const half = { text: 'n' };
+    for (const skin of BAR_SKINS) {
+      for (const [name, units] of Object.entries({
+        汉字和锁定的词: long,
+        前面有粘贴的一块: [paste, ...long],
+        中间有粘贴的一块: [...long.slice(0, 20), { ...paste, sep: true }, ...long],
+        英文和打了一半的字: [...long, ...letters, half],
+      })) {
+        // 在段尾删；光标在倒数第六个字前面，往左删、往右删
+        for (const [how, tail, right] of [
+          ['段尾', 0, false],
+          ['中间往左', 6, false],
+          ['中间往右', 25, true],
+        ] as const) {
+          await fitted({ candidates: null });
+          const now: object[] = [...units];
+          let cursor = now.length - tail;
+          let full = 0;
+          let last = '';
+          for (;;) {
+            const e = await edges({ skin, candidates: null, segment: { units: now, cursor } });
+            const at = `${skin} ${name} ${how} ${e.text}`;
+            assert.ok(Math.abs(e.left) < 0.1, `${at}：左边空了 ${e.left}`);
+            assert.ok(e.text.includes('|'), at);
+            if (!e.text.includes('…')) {
+              // 放得下了：框正好包住段，不再是最宽
+              assert.ok(Math.abs(e.right) < 0.5 && e.rows[0]! <= 641, `${at}：右边空了 ${e.right}`);
+              if (full) break;
+            } else {
+              full++;
+              assert.ok(Math.abs(e.right) < 1, `${at}：右边空了 ${e.right}`);
+              assert.notEqual(e.text, last, `${at}：删了字，露的没变`);
+              last = e.text;
+            }
+            if (right ? cursor >= now.length : cursor === 0) break;
+            now.splice(right ? cursor : --cursor, 1);
+          }
+          assert.ok(full > 3, `${skin} ${name} ${how}：只有 ${full} 步放不下`);
+        }
+      }
+    }
+  });
+
+  test('段放得下时：浮层和三行里最宽的一样宽，段比下面窄就靠左，和刚打一两个字时一样', async () => {
+    const bar = { candidates: { items, page: 0, pages: 3, highlight: -1 } };
+    const fixes = {
+      changes: [6, 7, 8, 9].map((digit) => ({ digit, text: '中华人民→种花人民' })),
+    };
+    for (const skin of BAR_SKINS) {
+      // 先画一次放不下的，上一次的宽度和字距不能留下来
+      await edges({ skin, ...bar, ...fixes, ...segAt(long.length) });
+      const only = (await edges({ skin, candidates: null, ...fixes, segment: { units: [{ text: '我' }], cursor: 1 } }))
+        .box;
+      for (const n of [1, 2, 10, 30]) {
+        const e = await edges({ skin, ...bar, ...fixes, segment: { units: long.slice(0, n), cursor: n } });
+        const own = await edges({ skin, candidates: null, segment: { units: long.slice(0, n), cursor: n } });
+        assert.ok(Math.abs(e.left) < 0.1, `${skin} ${n} 个字：${e.left}`);
+        assert.equal(e.rows[0], own.rows[0], '字距不变');
+        assert.ok(Math.abs(e.box - Math.max(own.box, only)) < 0.5, `${skin} ${n} 个字：${e.box} ${own.box} ${only}`);
+      }
+    }
   });
 
   test('候选太宽：最长的从中间缩短，序号和个数都不少；缩了以后移动高亮也不挪', async () => {

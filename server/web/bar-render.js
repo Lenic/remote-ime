@@ -107,6 +107,21 @@ const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' });
 export const graphemes = (text) => [...segmenter.segment(text)].map((s) => s.segment);
 
 /**
+ * 把好几个字的单元（粘贴进来的一整块）拆成一个字一个，段太长时能只露它的一截：
+ * 不拆的话它要么全露要么全藏，藏着时那一行能空出半行。光标跟着换成在第几个字前面。
+ * @param {{ units: { text: string, locked?: boolean, sep?: boolean }[], cursor: number, separator?: string }} seg
+ */
+export function splitUnits(seg) {
+  const units = [];
+  let cursor = 0;
+  seg.units.forEach((u, i) => {
+    graphemes(u.text).forEach((text, k) => units.push({ ...u, text, sep: k === 0 && !!u.sep }));
+    if (i < seg.cursor) cursor = units.length;
+  });
+  return { ...seg, units, cursor };
+}
+
+/**
  * 中间省略：一共留 keep 个字，开头多留一个。
  * @param {string[]} chars graphemes 切好的
  * @param {number} keep
