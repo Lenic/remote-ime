@@ -11,11 +11,15 @@ final class SegmentRow: UIScrollView {
     var onTap: ((KeyAction) -> Void)?
     private let line = UILabel()
     private let note = UILabel()
+    /// 光标单独画，不当成一个字排进去：字的两边自带空隙，会看着像有空格
+    let caret = UIView()
     private var shown = SegmentSnapshot()
     private var drawn = Drawn()
     private let fade = CAGradientLayer()
 
     static let margin: CGFloat = 12
+    /// 空格比字体里的宽这么多，光标前面有没有空格一眼看得出来
+    static let spaceExtra: CGFloat = 5
     /// 离屏幕边多远以内看不见、多远以外照常显示。圆角在字顶那么高的地方占 7 点左右
     static let fadeFrom: CGFloat = 10, fadeTo: CGFloat = 26
     /// 连不上的原因有两行，第一行更靠上，圆角占得更宽
@@ -40,7 +44,9 @@ final class SegmentRow: UIScrollView {
         fade.endPoint = CGPoint(x: 1, y: 0.5)
         layer.mask = fade
         accessibilityIdentifier = "segment"
-        for v in [line, note] { addSubview(v) }
+        caret.backgroundColor = .tintColor
+        caret.layer.cornerRadius = 1
+        for v in [line, note, caret] { addSubview(v) }
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
     }
 
@@ -75,7 +81,7 @@ final class SegmentRow: UIScrollView {
         setNeedsLayout()
     }
 
-    /// 没锁定的字细下划线，锁定的粗，和 macOS 的悬浮条一样；光标画成一条竖线；正在选的词有底色。
+    /// 没锁定的字细下划线，锁定的粗，和 macOS 的悬浮条一样；正在选的词有底色。光标只记位置，另外画。
     static func draw(_ s: SegmentSnapshot) -> Drawn {
         var out = Drawn()
         let font = UIFont.systemFont(ofSize: 19)
@@ -86,7 +92,6 @@ final class SegmentRow: UIScrollView {
             // 按了还没有结果的字母也是在光标那里打的
             if !s.waiting.isEmpty { add(s.waiting, [.foregroundColor: UIColor.secondaryLabel]) }
             out.caret = out.text.length
-            if !s.isEmpty { add("|", [.foregroundColor: UIColor.tintColor]) }
         }
         let picked = s.pickedWord
         for (i, p) in s.parts.enumerated() {
@@ -97,6 +102,7 @@ final class SegmentRow: UIScrollView {
                 .underlineStyle: (p.locked ? NSUnderlineStyle.thick : .single).rawValue, .underlineColor: UIColor.secondaryLabel,
             ]
             if picked?.contains(i) == true { look[.backgroundColor] = UIColor.tintColor.withAlphaComponent(0.18) }
+            if p.text == " " { look[.kern] = spaceExtra }
             add(p.text, look)
             out.parts.append(NSRange(location: start, length: out.text.length - start))
         }
@@ -106,16 +112,15 @@ final class SegmentRow: UIScrollView {
 
     /// 第几个字符左边的横坐标（在 line 里）。
     private func position(_ index: Int) -> CGFloat {
-        CTLineGetOffsetForStringIndex(CTLineCreateWithAttributedString(drawn.text), index, nil)
+        let ct = CTLineCreateWithAttributedString(drawn.text)
+        // 末尾的位置，系统不算最后一个字加宽的那点
+        return index == drawn.text.length ? CTLineGetTypographicBounds(ct, nil, nil, nil) : CTLineGetOffsetForStringIndex(ct, index, nil)
     }
 
     /// 点在 x（line 里的横坐标）是要做什么：最近的那个字，过了最后一个字就是回到段尾。
     func action(at x: CGFloat) -> KeyAction? {
         guard !shown.parts.isEmpty else { return nil }
-        let ct = CTLineCreateWithAttributedString(drawn.text)
-        let spans = drawn.parts.map { r in
-            (CTLineGetOffsetForStringIndex(ct, r.location, nil), CTLineGetOffsetForStringIndex(ct, r.location + r.length, nil))
-        }
+        let spans = drawn.parts.map { (position($0.location), position($0.location + $0.length)) }
         if x > spans.last!.1 + 4 { return .end }
         func away(_ i: Int) -> CGFloat { max(spans[i].0 - x, 0, x - spans[i].1) }
         return spans.indices.min { away($0) < away($1) }.map { .word($0) }
@@ -127,8 +132,12 @@ final class SegmentRow: UIScrollView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let w = ceil(line.intrinsicContentSize.width)
+        // UILabel 自己量的不一定算末尾的空格
+        let w = max(ceil(line.intrinsicContentSize.width), ceil(position(drawn.text.length)))
         line.frame = CGRect(x: SegmentRow.margin, y: 0, width: max(0, w), height: bounds.height)
+        caret.isHidden = shown.isEmpty
+        let h: CGFloat = 23
+        caret.frame = CGRect(x: SegmentRow.margin + position(drawn.caret) - 1, y: (bounds.height - h) / 2, width: 2, height: h)
         note.frame = CGRect(x: SegmentRow.noteMargin, y: 0, width: bounds.width - SegmentRow.noteMargin * 2, height: bounds.height)
         contentSize = CGSize(width: note.text == nil ? line.frame.maxX + SegmentRow.margin : bounds.width, height: bounds.height)
         fadeEdges()

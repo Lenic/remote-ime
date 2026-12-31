@@ -108,6 +108,35 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertEqual(pressed[1], .letter("m"))
     }
 
+    /// 画出来的字，光标写成 |
+    private func text(_ s: SegmentSnapshot) -> String {
+        let d = SegmentRow.draw(s)
+        return (d.text.string as NSString).replacingCharacters(in: NSRange(location: d.caret, length: 0), with: "|")
+    }
+
+    /// 光标贴着前面的字；前面有空格就明显离开一段，在段尾也一样
+    func testSpaceBeforeTheCursorShows() {
+        func caret(_ parts: [String], _ cursor: Int) -> CGFloat {
+            let row = SegmentRow()
+            row.frame = CGRect(x: 0, y: 0, width: 393, height: 34)
+            var s = SegmentSnapshot()
+            s.parts = parts.map { .init($0) }
+            s.cursor = cursor
+            row.show(s)
+            XCTAssertFalse(row.caret.isHidden)
+            XCTAssertLessThanOrEqual(row.caret.frame.maxX, row.contentSize.width)
+            return row.caret.frame.minX
+        }
+        let none = caret(["你", "好"], 2)
+        XCTAssertEqual(caret(["你", "好", " "], 2), none, accuracy: 0.5, "空格在光标后面，光标不动")
+        XCTAssertGreaterThan(caret(["你", "好", " "], 3), none + 8)
+        XCTAssertGreaterThan(caret(["你", "好", " ", " "], 4), none + 16)
+        let row = SegmentRow()
+        row.show(SegmentSnapshot())
+        row.layoutIfNeeded()
+        XCTAssertTrue(row.caret.isHidden, "没有段时没有光标")
+    }
+
     func testTapsOnTheSegment() {
         let row = SegmentRow()
         row.frame = CGRect(x: 0, y: 0, width: 393, height: 34)
@@ -117,7 +146,7 @@ final class KeyboardViewTests: XCTestCase {
         s.picking = true
         row.show(s)
         XCTAssertEqual(s.pickedWord, 4..<6)
-        XCTAssertEqual(SegmentRow.draw(s).text.string, "我们ˌ换个ˌ|时间")
+        XCTAssertEqual(text(s), "我们ˌ换个ˌ|时间")
         XCTAssertEqual(row.action(at: 2), .word(0))
         XCTAssertEqual(row.action(at: 19 * 1.5), .word(1))
         XCTAssertEqual(row.action(at: 300), .end)
@@ -327,7 +356,7 @@ final class KeyboardViewTests: XCTestCase {
         s.candidates = ["是", "时", "事"]
         s.highlight = 0
         view.show(s, status: .ready)
-        XCTAssertEqual(SegmentRow.draw(s).text.string, "我ˌ时间s|")
+        XCTAssertEqual(text(s), "我ˌ时间s|")
         XCTAssertEqual(titles, ["是", "时", "事"])
         buttons(view)[1].sendActions(for: .touchUpInside)
         XCTAssertEqual(pressed, [.pick(1, "时")])
@@ -335,9 +364,9 @@ final class KeyboardViewTests: XCTestCase {
         s.waiting = "ni"
         view.show(s, status: .connecting)
         XCTAssertEqual(titles, ["好"])
-        XCTAssertEqual(SegmentRow.draw(s).text.string, "我ˌ时间sni|")
+        XCTAssertEqual(text(s), "我ˌ时间sni|")
         s.cursor = 1
-        XCTAssertEqual(SegmentRow.draw(s).text.string, "我ˌni|时间s", "还没有结果的字母在光标那里")
+        XCTAssertEqual(text(s), "我ˌni|时间s", "还没有结果的字母在光标那里")
     }
 
     /// 没连上：没有段时说明白会打成英文；有段时原因占候选的位置，段和 ✕ 还在
