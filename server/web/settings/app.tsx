@@ -125,9 +125,12 @@ export function App() {
       <header className="flex items-center justify-between gap-4">
         <h1 className="text-xl font-semibold">remote-ime 设置</h1>
         {data && (
-          <Button variant="ghost" onClick={leave}>
-            退出登录
-          </Button>
+          <div className="flex items-center gap-2">
+            <Link href="./typing.html">远程打字</Link>
+            <Button variant="ghost" onClick={leave}>
+              退出登录
+            </Button>
+          </div>
         )}
       </header>
       {error && (

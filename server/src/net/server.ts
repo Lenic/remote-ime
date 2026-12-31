@@ -1,6 +1,6 @@
 // 连接层（docs/architecture.md 第 1、3、6.3、7 节）：一个 HTTP 服务器、一个端口，WebSocket 升级在同一个端口上
 // （网页在 /web/ 下，见 web.ts；设置页的接口在 /api/ 下，见 api.ts）。浏览器里别的网页发来的请求在这里先挡掉
-// （origin.ts）。开了局域网连接（remote）时另有一个加密的端口，除了要证书、密码要够长，和本机的一模一样。
+// （origin.ts）。远程打字的网页在 /api/typing 上连 WebSocket，见 typing.ts。开了局域网连接（remote）时另有一个加密的端口，除了要证书、密码要够长，和本机的一模一样。
 // RxJS 只用在这一层：
 //
 //   每个连接收到的帧是一个流：第一帧必须是 hello（helloTimeoutMs 内），之后 concatMap 按顺序交给 Session
@@ -48,11 +48,12 @@ import { WebSocketServer } from 'ws';
 
 import pkg from '../../../package.json' with { type: 'json' };
 
-import { handleApi, WebSessions } from './api.ts';
+import { handleApi, sessionId, WebSessions } from './api.ts';
 import { hasLongPassword, Lockout, MIN_REMOTE_PASSWORD_LENGTH, PasswordGate, passwordHash } from './auth.ts';
-import { checkHost, isEncrypted, isLoopback, NOT_LAN, sourceOf } from './origin.ts';
+import { checkHost, checkSameOrigin, isEncrypted, isLoopback, NOT_LAN, sourceOf } from './origin.ts';
 import { MAX_MESSAGE_BYTES, parseClientMessage, PROTOCOL_VERSION, ProtocolError } from './protocol.ts';
 import { Session } from './session.ts';
+import { Typing, TYPING_SOCKET } from './typing.ts';
 import { BAR_VERSION, serveWeb } from './web.ts';
 
 /** 服务端的名字和版本，随 hello.ok 下发。版本就是整个项目的版本号（CONTRIBUTING.md 第 7 节）。 */
@@ -224,6 +225,8 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
       });
   };
   const live = new Set<Connection>();
+  const typing = new Typing(config);
+  const typingConfig = config.changes.pipe(skip(1)).subscribe(() => typing.configChanged());
   const dropped = new Map<string, Scheme>();
   let nextId = 1;
 
@@ -360,6 +363,7 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
           if (m) send(ws, m);
         }),
       );
+      conn.sub.add(typing.attach(ws, hello.client, source));
     };
 
     // 第一帧：hello，限时
@@ -385,19 +389,33 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
     });
   };
 
+  const isTyping = (req: IncomingMessage) => new URL(req.url ?? '/', 'http://x').pathname === TYPING_SOCKET;
+  /**
+   * 浏览器发起的 WebSocket 一定带 Origin，各客户端都不带：带了就是网页，不让连，免得别的网页来试密码、把客户端也锁在外面。
+   * 只有远程打字的网页例外：要是服务端自己的网页，而且登录过。
+   */
+  const mayConnect = (req: IncomingMessage) => {
+    if (checkEntry(req)) return false;
+    if (!isTyping(req)) return req.headers.origin === undefined;
+    return req.headers.origin !== undefined && !checkSameOrigin(req) && sessions.has(sessionId(req));
+  };
+
   /** 在一个 HTTP 服务器上接 WebSocket。 */
   const attach = (server: Server | TlsServer) => {
     const wss = new WebSocketServer({
       server,
       maxPayload: MAX_MESSAGE_BYTES,
-      // 浏览器发起的 WebSocket 一定带 Origin，各客户端都不带：带了就是网页，不让连，免得别的网页来试密码、把客户端也锁在外面
-      verifyClient: ({ req }: { req: IncomingMessage }) => !checkEntry(req) && req.headers.origin === undefined,
+      verifyClient: ({ req }: { req: IncomingMessage }) => mayConnect(req),
     });
     // ws 会把 HTTP 服务器的错误再发一遍，没人接就让整个进程崩掉；监听失败由 listen() 报
     wss.on('error', (err) => {
       if (server.listening) log(`服务器出错：${err.message}`);
     });
-    wss.on('connection', onConnection);
+    wss.on('connection', (ws, req) => {
+      if (!isTyping(req)) return onConnection(ws, req);
+      const id = sessionId(req);
+      typing.open(ws, sourceOf(req), () => sessions.has(id));
+    });
     return { server, wss };
   };
   const http = createServer(onRequest);
@@ -441,10 +459,13 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
     close: async () => {
       clearInterval(passwordCheck);
       opts.reranker?.close();
+      typingConfig.unsubscribe();
+      typing.close();
       for (const c of live) c.ws.close(CLOSE_CODES.shutdown, 'shutdown');
       // 还没关掉的连接一秒后强制断开，免得关服务端时卡住
       setTimeout(() => {
         for (const c of live) c.ws.terminate();
+        typing.terminate();
         for (const { server } of entries) server.closeAllConnections();
       }, 1000).unref();
       await Promise.all(

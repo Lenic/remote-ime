@@ -1,5 +1,6 @@
 // 网页（docs/architecture.md 第 1、3 节）：和 WebSocket 共用一个端口，文件在 server/web/ 下：
-// macOS 客户端的候选条（bar.html 和它用的 bar-render.js、skins/ 下的皮肤）和设置页（settings.html，构建出来的，见 settings-page.ts）。
+// macOS 客户端的候选条（bar.html 和它用的 bar-render.js、skins/ 下的皮肤）和设置页（settings.html）、
+// 远程打字的网页（typing.html），后两个是构建出来的，见 settings-page.ts。
 //
 // 只提供名单里的文件，不按路径去读磁盘，免得 ../ 这类路径读到别的文件。候选条的名单写在这里，设置页的就是构建产物。
 // 两边的文件都读一次、之后不变：更新代码后服务端还没重启时，照发旧的一整套，不会发出新页面、却不认识它要的新文件
@@ -20,6 +21,12 @@ export const WEB_PREFIX = '/web/';
 
 /** 设置页的路径。 */
 export const SETTINGS_PATH = `${WEB_PREFIX}settings.html`;
+
+/** 远程打字的网页（docs/architecture.md 3.4）。和设置页一起构建，用同一套样式。 */
+export const TYPING_PATH = `${WEB_PREFIX}typing.html`;
+
+/** 打包的两个页面。 */
+const BUILT_PAGES: readonly string[] = [SETTINGS_PATH, TYPING_PATH];
 
 const HTML = 'text/html; charset=utf-8';
 const JS = 'text/javascript; charset=utf-8';
@@ -87,7 +94,7 @@ export async function serveWeb(
   };
   const name = path.slice(WEB_PREFIX.length);
   let file: PageFile | undefined = BAR_FILES.get(name);
-  if (!file && (path === SETTINGS_PATH || name.startsWith('settings/'))) {
+  if (!file && (BUILT_PAGES.includes(path) || name.startsWith('settings/'))) {
     try {
       file = (await settingsPage(log)).get(name);
     } catch (err) {
@@ -102,7 +109,7 @@ export async function serveWeb(
     'content-length': file.body.length,
     'cache-control': 'no-cache',
     'x-content-type-options': 'nosniff',
-    ...(path === SETTINGS_PATH ? SETTINGS_HEADERS : {}),
+    ...(BUILT_PAGES.includes(path) ? SETTINGS_HEADERS : {}),
   });
   res.end(req.method === 'HEAD' ? undefined : file.body);
   return true;

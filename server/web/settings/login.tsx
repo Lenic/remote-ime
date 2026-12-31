@@ -10,7 +10,12 @@ import { Card, CardContent, CardHeader, CardTitle } from './ui/card.tsx';
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from './ui/field.tsx';
 import { Input } from './ui/input.tsx';
 
-export function LoginForm({ onDone }: { onDone: () => Promise<void> }) {
+interface LoginFormProps {
+  title?: string;
+  onDone: () => Promise<void>;
+}
+
+export function LoginForm({ title = 'remote-ime 设置', onDone }: LoginFormProps) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -33,7 +38,7 @@ export function LoginForm({ onDone }: { onDone: () => Promise<void> }) {
     <Card className="mx-auto mt-[12vh] max-w-sm">
       <CardHeader>
         <CardTitle>
-          <h1>remote-ime 设置</h1>
+          <h1>{title}</h1>
         </CardTitle>
       </CardHeader>
       <CardContent>

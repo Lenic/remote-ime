@@ -3,7 +3,7 @@
 //   POST   /api/session  { password }  登录，发会话 cookie；密码和客户端用的是同一个
 //   DELETE /api/session                退出
 //   GET    /api/config                 { config, defaults, limits, server, remote }；remote 是局域网连接的地址和指纹，没开是 null
-//   GET    /api/ping                   回 {}：什么都不做，设置页用它量网络来回
+//   GET    /api/ping                   回 {}：什么都不做，设置页用它量网络来回，远程打字的网页用它看登录了没有
 //   PATCH  /api/config   局部配置       改几项，存进 user.db 并推给所有客户端；回 { config }
 //   GET    /api/shuangpin              { builtin, custom }：内置双拼方案的布局，自己写的那份有没有打不出来的音节
 //   GET    /api/rerank                 { status }：整句小模型开没开起来、占多少内存、每个键花多久；只有数字，没有文字
@@ -30,6 +30,8 @@
 //   POST   /api/cloud/restore/check  { device, date }  取下来检查，回的和 /api/import/check 一样
 //   POST   /api/cloud/restore        { device, date }  取下来导入，回的和 /api/import 一样
 //                                    这两个也收 { undo }：跟着别的电脑换之前在本机备份的那份，undo 是 merge.replaced 里的 at
+//
+// /api/typing 是远程打字的网页用的 WebSocket，见 typing.ts。
 //
 // 出错回 { error: 中文说明 }：401 没登录或密码不对，400 值不合法，403 不是设置页发来的，404 没有这个应用，429 密码输错太多次，
 // 502 R2 那边没成功（code 是 passphrase 时是口令和桶里已有的对不上）。
@@ -162,7 +164,8 @@ class HttpError extends Error {
 /** cookie 不分端口：名字里带上端口，同一台机器上开两个服务端时互不顶掉。 */
 const cookieName = (req: IncomingMessage) => `remote_ime_${req.socket.localPort}`;
 
-function sessionId(req: IncomingMessage): string | undefined {
+/** 请求带的会话号。 */
+export function sessionId(req: IncomingMessage): string | undefined {
   const name = `${cookieName(req)}=`;
   return req.headers.cookie
     ?.split(/;\s*/)

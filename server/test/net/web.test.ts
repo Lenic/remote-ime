@@ -63,11 +63,11 @@ describe('网页', () => {
 
   test('设置页：构建出来的文件都取得到，页面带内容安全策略，里面没有策略不许的内联代码', async () => {
     const files = await settingsPage(() => {});
-    assert.deepEqual([...files.keys()].map((n) => n.replace(/-[\w-]{8}\./, '-*.')).sort(), [
-      'settings.html',
-      'settings/settings-*.css',
-      'settings/settings-*.js',
-    ]);
+    // 两个页面各一个脚本，共用的部分和样式各一份
+    const names = [...files.keys()].map((n) => n.replace(/-[\w-]{8}\./, '-*.')).sort();
+    for (const n of ['settings.html', 'settings/settings-*.js', 'settings/typing-*.js', 'typing.html'])
+      assert.ok(names.includes(n), `${n} 不在 ${names.join(' ')} 里`);
+    assert.equal(names.filter((n) => n.endsWith('.css')).length, 1);
     for (const [name, { type }] of files) {
       const r = await fetch(`${base}${WEB_PREFIX}${name}`);
       assert.equal(r.status, 200, name);
