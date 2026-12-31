@@ -248,13 +248,13 @@ export class Typing {
       case 'choose': {
         if (typeof m.id !== 'string' || !this.devices.get(m.id)?.receive || m.id === this.chosen) return;
         // 先结束正在打的，免得另一个网页打着打着，字跑到新选的设备上
-        if (this.active) this.end(this.active.page);
+        this.release();
         this.chosen = m.id;
         return this.update();
       }
       case 'focus':
         if (this.active?.page === page) return;
-        if (this.active) this.end(this.active.page);
+        this.release();
         this.active = { page, to: null };
         return this.update();
       case 'blur':
@@ -267,9 +267,14 @@ export class Typing {
   /** 这个网页不打了。 */
   private end(page: Page): void {
     if (this.active?.page !== page) return;
-    if (this.active.to) send(this.active.to, { type: 'remote.stop' });
-    this.active = null;
+    this.release();
     this.update();
+  }
+
+  /** 让设备停下。不告诉网页：接着换人的，只说换完的样子，不然网页以为停了，夹在中间按的键就丢了。 */
+  private release(): void {
+    if (this.active?.to) send(this.active.to, { type: 'remote.stop' });
+    this.active = null;
   }
 
   /** 按键的配置改了，网页要跟着换。 */

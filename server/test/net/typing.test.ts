@@ -298,6 +298,24 @@ describe('远程打字：macOS 客户端替网页收键', () => {
     await assert.rejects(old.next(50), /超时/, '旧客户端收不到');
   });
 
+  test('换过来只说一次“你在打”：中间说一句“没人在打”，网页会停一下，夹在里面的键就丢了', async () => {
+    const a = await phone('a', '甲');
+    const [m, cookie] = [await mac(), await login()];
+    const [one, two] = [await Page.open(cookie), await Page.open(cookie)];
+    one.send({ type: 'focus' });
+    await until(() => one.state.typing === 'you');
+    assert.equal((await m.next()).type, 'typing.start');
+    const seen: string[] = [];
+    for (const p of [one, two])
+      p.ws.on('message', (data) => seen.push((JSON.parse(String(data)) as { typing: string }).typing));
+    two.send({ type: 'focus' });
+    await until(() => two.state.typing === 'you' && one.state.typing === 'other');
+    assert.deepEqual(seen.sort(), ['other', 'you']);
+    // 设备那边照样先停后开始，打了一半的先上屏
+    for (const type of ['remote.start', 'remote.stop', 'remote.start']) assert.equal((await a.next()).type, type);
+    await assert.rejects(m.next(50), /超时/, '还是这台电脑、这台设备：客户端接着截，不用说');
+  });
+
   test('设备不在线、网页关了、退出登录：都叫停；客户端断开后网页接着收', async () => {
     const [m, a] = [await mac(), await phone('a', '甲')];
     const cookie = await login();

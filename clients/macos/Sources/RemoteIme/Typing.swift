@@ -1,4 +1,4 @@
-// 远程打字（docs/architecture.md 3.5）：在这台电脑的网页上打到别的设备时，由键盘拦截收键，框旁边一直显示一块提示。
+// 远程打字（docs/architecture.md 3.5）：在这台电脑的网页上打到别的设备时，由键盘拦截收键，框下面一直显示一块提示。
 // 提示亮着就是正在截，灭了就是没截；要不要截、键怎么写由 TypingCapture 定。
 
 import Cocoa
@@ -112,7 +112,7 @@ final class Typing {
 
     private func draw() {
         guard let to = capture.to, let place = place else { return }
-        panel.pin("正在 \(to) 上打字", beside: place)
+        panel.pin("正在 \(to) 上打字", below: place)
     }
 
     /// 辅助功能接口从主屏幕的左上角往下量，AppKit 从左下角往上量。

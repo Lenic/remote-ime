@@ -1,5 +1,5 @@
 // 光标旁的中英提示（需求第 9 节）：中英变了、换了应用、连上或断开时，在光标附近短暂显示“中”“英”，
-// 断开时加上断开标识。没粘贴成时也用它写一句原因；远程打字时一直亮在框旁边（pin）。原生控件画，不用网页，出得快；不接收鼠标、不抢焦点，一会儿就淡出。
+// 断开时加上断开标识。没粘贴成时也用它写一句原因；远程打字时一直亮在框下面（pin）。原生控件画，不用网页，出得快；不接收鼠标、不抢焦点，一会儿就淡出。
 
 import Cocoa
 
@@ -47,9 +47,9 @@ public final class HintPanel {
 
     /// 提示放哪里：above 时先试光标那一行的上面、再试下面，否则反过来；都放不下（出了屏幕、挡住 avoiding）
     /// 就放到 avoiding 的上面或下面。
-    public static func origin(size: NSSize, anchor: NSRect, above: Bool, avoiding: NSRect?, visible: NSRect?) -> NSPoint {
-        let up = anchor.maxY + 4
-        let down = anchor.minY - size.height - 4
+    public static func origin(size: NSSize, anchor: NSRect, above: Bool, avoiding: NSRect?, visible: NSRect?, gap: CGFloat = 4) -> NSPoint {
+        let up = anchor.maxY + gap
+        let down = anchor.minY - size.height - gap
         var ys = above ? [up, down] : [down, up]
         if let a = avoiding { ys += [a.maxY + 4, a.minY - size.height - 4] }
         let x = visible.map { min(max(anchor.minX, $0.minX), $0.maxX - size.width) } ?? anchor.minX
@@ -76,18 +76,15 @@ public final class HintPanel {
         DispatchQueue.main.asyncAfter(deadline: .now() + (seconds ?? duration), execute: work)
     }
 
-    /// 放在 box（屏幕坐标）的右边，一直亮到 hide()；再叫一次就换字、挪过去。
-    public func pin(_ text: String, beside box: NSRect) {
+    /// 离框多远：框亮着时外面还有 3 点的一圈。网页在框下面留了 44 点的空（server/web/settings/typing.tsx），提示高 24，上下各空 10
+    public static let pinGap: CGFloat = 10
+
+    /// 放在 box（屏幕坐标）的下面，和它左边对齐，下面放不下就放上面；一直亮到 hide()，再叫一次就换字、挪过去。
+    public func pin(_ text: String, below box: NSRect) {
         let size = write(text, color: .labelColor)
         let screen = NSScreen.screens.first { $0.frame.intersects(box) } ?? NSScreen.main
-        present(NSRect(origin: HintPanel.origin(size: size, beside: box, visible: screen?.visibleFrame), size: size))
-    }
-
-    /// 右边放不下就放上面：框的下面网页自己写着字。
-    public static func origin(size: NSSize, beside box: NSRect, visible: NSRect?) -> NSPoint {
-        let right = NSPoint(x: box.maxX + 8, y: box.midY - size.height / 2)
-        guard let vf = visible, right.x + size.width > vf.maxX else { return right }
-        return origin(size: size, anchor: box, above: true, avoiding: nil, visible: vf)
+        let origin = HintPanel.origin(size: size, anchor: box, above: false, avoiding: nil, visible: screen?.visibleFrame, gap: HintPanel.pinGap)
+        present(NSRect(origin: origin, size: size))
     }
 
     private func write(_ text: String, color: NSColor) -> NSSize {
