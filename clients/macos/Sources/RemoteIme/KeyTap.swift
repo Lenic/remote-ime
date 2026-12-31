@@ -1,6 +1,7 @@
 // 键盘拦截（docs/architecture.md 第 2 节、1.2 第 3 个 PR；第 0 步第二轮实测）：CGEventTap。
 // 有段时把带 ⌘ ⌥ ⌃ 的键先截下来交给段（KeyName.shouldIntercept），应用的菜单和终端拿不到；
 // 没有段时什么都不截，原样放行。这样 M- 才能用 ⌘（配置 macosMeta 默认 command）。
+// 远程打字时（Typing.swift）例外：正在替网页收键，没有段也截，修饰键的变化也看。
 // 切换中英用的是右 ⌘、右 ⌥ 时（ToggleKey），还靠它看见中间有没有按别的键，只记什么时候按的，照样放行。
 //
 // 要两个权限：“输入监控”，以及 macOS 27.0–27.2 的 Device Control and Data Access
@@ -32,6 +33,10 @@ final class KeyTap {
     var watchKeys: () -> Bool = { false }
     /// 看见了一个键（不管截不截）：什么时候按的
     var onSeen: (TimeInterval) -> Void = { _ in }
+    /// 每个键先问远程打字要不要；返回 true 表示截下送走了
+    var onTyping: (KeyInput, TimeInterval) -> Bool = { _, _ in false }
+    /// 修饰键变了：现在按着哪些、变的是哪个
+    var onFlags: (KeyMods, UInt16, TimeInterval) -> Void = { _, _, _ in }
     /// 拦截开了或停了
     var onStatus: ((Status) -> Void)?
 
@@ -77,7 +82,7 @@ final class KeyTap {
         guard !running else { return }
         let access = KeyTap.access
         guard gate.shouldTry(access, at: ProcessInfo.processInfo.systemUptime) else { return }
-        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue | 1 << CGEventType.flagsChanged.rawValue)
         let callback: CGEventTapCallBack = { _, type, event, refcon in
             guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
             return Unmanaged<KeyTap>.fromOpaque(refcon).takeUnretainedValue().handle(type: type, event: event)
@@ -128,9 +133,8 @@ final class KeyTap {
             if let tap = tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
         }
-        guard type == .keyDown else { return Unmanaged.passUnretained(event) }
-        if health.tapSaw(at: ProcessInfo.processInfo.systemUptime) { set(.running) }
-        if watchKeys() { onSeen(NSEvent(cgEvent: event)?.timestamp ?? ProcessInfo.processInfo.systemUptime) }
+        guard type == .keyDown || type == .flagsChanged else { return Unmanaged.passUnretained(event) }
+        let time = NSEvent(cgEvent: event)?.timestamp ?? ProcessInfo.processInfo.systemUptime
         let f = event.flags
         var mods: KeyMods = []
         if f.contains(.maskShift) { mods.insert(.shift) }
@@ -138,10 +142,17 @@ final class KeyTap {
         if f.contains(.maskAlternate) { mods.insert(.option) }
         if f.contains(.maskCommand) { mods.insert(.command) }
         let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+        if type == .flagsChanged {
+            onFlags(mods, code, time)
+            return Unmanaged.passUnretained(event)
+        }
+        if health.tapSaw(at: ProcessInfo.processInfo.systemUptime) { set(.running) }
+        if watchKeys() { onSeen(time) }
+        let input = KeyInput(keyCode: code, characters: NSEvent(cgEvent: event)?.characters, mods: mods)
+        if onTyping(input, time) { return nil }
         guard KeyName.shouldIntercept(keyCode: code, mods: mods, hasSegment: hasSegment()) else {
             return Unmanaged.passUnretained(event)
         }
-        let chars = NSEvent(cgEvent: event)?.characters
-        return onKey(KeyInput(keyCode: code, characters: chars, mods: mods)) ? nil : Unmanaged.passUnretained(event)
+        return onKey(input) ? nil : Unmanaged.passUnretained(event)
     }
 }

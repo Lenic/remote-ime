@@ -143,6 +143,8 @@ export interface TypingState {
   chosen: string | null;
   /** 现在谁在打字：这个网页、另一个网页、没有 */
   typing: 'you' | 'other' | 'no';
+  /** 这台电脑上的 macOS 客户端接管了按键：⌘N 也送得过去，单按切换键由它认 */
+  captured: boolean;
   keys: TypingKeys;
 }
 

@@ -327,7 +327,12 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
               if (d === null) return of(new ProtocolError('bad_message', '只收文字帧').toMessage());
               try {
                 const started = performance.now();
-                const reply = session.handle(parseClientMessage(d.toString()));
+                const m = parseClientMessage(d.toString());
+                if (m.type === 'typing.capture' || m.type === 'typing.key') {
+                  typing.fromClient(ws, m);
+                  return of<ServerMessage>({ type: 'ack', seq: m.seq });
+                }
+                const reply = session.handle(m);
                 const done = session.needsModel(reply) ? from(session.refine(reply, started)) : of(reply);
                 return done.pipe(map((r) => timed(r, performance.now() - started)));
               } catch (err) {

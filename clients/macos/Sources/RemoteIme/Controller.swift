@@ -30,7 +30,8 @@ final class RemoteImeController: IMKInputController, SegmentOwner {
             if f.contains(.function) { m.insert(.control) } // fn 也算别的修饰键
             let at = event.timestamp > 0 ? event.timestamp : ProcessInfo.processInfo.systemUptime
             Ime.shared.modifierTap.key = Ime.shared.toggleKey
-            if Ime.shared.modifierTap.flagsChanged(m, keyCode: event.keyCode, at: at) { Ime.shared.client.toggleLang() }
+            if Ime.shared.modifierTap.flagsChanged(m, keyCode: event.keyCode, at: at),
+               !Ime.shared.typing.capturing { Ime.shared.client.toggleLang() }
             return false
         }
         guard event.type == .keyDown else { return false }

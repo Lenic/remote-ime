@@ -20,6 +20,27 @@ final class HintPanelTests: XCTestCase {
         XCTAssertFalse(hint.visible, "一会儿后淡出")
     }
 
+    /// 远程打字的提示：一直亮着，放在框的右边，放不下就放上面。
+    func testPinStaysBesideBox() {
+        _ = NSApplication.shared
+        let hint = HintPanel()
+        hint.duration = 0.05
+        hint.show("中", near: NSRect(x: 100, y: 300, width: 2, height: 18))
+        hint.pin("正在 断桥 上打字", beside: NSRect(x: 100, y: 300, width: 300, height: 40))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertTrue(hint.visible, "前一个提示的计时不能把它关掉")
+        XCTAssertEqual(hint.text, "正在 断桥 上打字")
+        hint.hide()
+        XCTAssertFalse(hint.visible)
+
+        let size = NSSize(width: 150, height: 24)
+        let screen = NSRect(x: 0, y: 0, width: 1000, height: 800)
+        XCTAssertEqual(HintPanel.origin(size: size, beside: NSRect(x: 100, y: 400, width: 300, height: 40), visible: screen),
+                       NSPoint(x: 408, y: 408))
+        XCTAssertEqual(HintPanel.origin(size: size, beside: NSRect(x: 600, y: 400, width: 300, height: 40), visible: screen),
+                       NSPoint(x: 600, y: 444))
+    }
+
     /// 有段时放在光标那一行上面，不挡下面的候选条；候选条翻到上面时再往上让开。
     func testPlacementAvoidsCandidateBar() {
         let size = NSSize(width: 30, height: 24)

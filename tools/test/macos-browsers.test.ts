@@ -17,7 +17,14 @@ const run = process.env.REMOTE_IME_MACOS_E2E === '1' && process.platform === 'da
 
 describe('真的浏览器里读得到现在的网站', { skip: run ? false : '只在 CI 的 macOS 机器上跑' }, () => {
   const page = '<!doctype html><meta charset="utf-8"><title>试</title><textarea autofocus rows="5"></textarea>';
-  const web = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page));
+  // 远程打字的那个框（server/web/settings/typing.tsx）：不能编辑，靠 id 找它在屏幕哪里
+  const box =
+    '<!doctype html><meta charset="utf-8"><title>框</title><body style="margin:0;padding:50px 0 0 80px">' +
+    '<div id="typing-box" role="application" aria-label="打字的框" tabindex="0" style="width:300px;height:40px">字</div>' +
+    '<script>document.getElementById("typing-box").focus()</script>';
+  const web = createServer((req, res) =>
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(req.url === '/box' ? box : page),
+  );
   let dir = '';
 
   before(async () => {

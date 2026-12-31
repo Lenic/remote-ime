@@ -3,6 +3,7 @@
 //   设备   服务端启动以后连过的客户端，断开了也留着，只记在内存里；一台设备一行，靠 hello 里的编号认
 //   目标   选了哪台设备，服务端记着；没选过时是最近连上的、能接收的那台
 //   网页   同时只有一个网页在打字，后点进去的算数
+//   接管   网页所在的电脑上有 macOS 客户端时，由它截键（⌘N 网页拿不到），送到这里；它没截的键还是网页送
 //
 // 网页走 /api/typing 上的 WebSocket：别的网页连不上（origin.ts），要先在网页上登录。
 // 按键只经手，不留、不写日志。
@@ -11,7 +12,7 @@ import type { WebSocket } from 'ws';
 
 import type { TypingDevice, TypingKeys, TypingState } from './api-types.ts';
 import type { Config, ConfigStore } from './config.ts';
-import type { HelloMsg, ServerMessage } from './protocol.ts';
+import type { HelloMsg, ServerMessage, TypingCaptureMsg, TypingKeyMsg } from './protocol.ts';
 
 import { hostname } from 'node:os';
 
@@ -43,8 +44,19 @@ interface Device {
   links: WebSocket[];
 }
 
+/** 能替网页收键的客户端。 */
+interface Captor {
+  ws: WebSocket;
+  source: string;
+  /** 告诉过它正在打到哪台设备上；null 是没有 */
+  to: string | null;
+  /** 它说真的接管了 */
+  on: boolean;
+}
+
 interface Page {
   ws: WebSocket;
+  source: string;
   /** 网页在哪台电脑上，写给收的那一方看 */
   from: string;
   /** 登录还算不算数 */
@@ -56,6 +68,9 @@ const send = (ws: WebSocket, m: ServerMessage | TypingState) => {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m));
 };
 
+/** 两个连接是不是从同一台电脑来的：网页开在 127.0.0.1，客户端连的是局域网地址，也算。 */
+const sameComputer = (a: string, b: string) => a === b || (isThisComputer(a) && isThisComputer(b));
+
 const thisComputer = () => hostname().replace(/\.(local|lan)$/, '') || '这台电脑';
 
 export class Typing {
@@ -63,6 +78,7 @@ export class Typing {
   /** 最近连上的在最后 */
   private readonly devices = new Map<string, Device>();
   private readonly pages = new Set<Page>();
+  private readonly captors = new Set<Captor>();
   private chosen: string | null = null;
   /** 正在打字的网页，和现在真的在收的那个连接（设备不在线时没有） */
   private active: { page: Page; to: WebSocket | null } | null = null;
@@ -87,6 +103,8 @@ export class Typing {
       receive: client.receive === true,
       links: [...(old?.links ?? []), ws],
     };
+    const captor: Captor | null = client.capture ? { ws, source, to: null, on: false } : null;
+    if (captor) this.captors.add(captor);
     this.devices.delete(id); // 重新放到最后
     this.devices.set(id, device);
     if (this.devices.size > MAX_DEVICES) {
@@ -98,6 +116,7 @@ export class Typing {
     return () => {
       const now = this.devices.get(id);
       if (now) now.links = now.links.filter((x) => x !== ws);
+      if (captor) this.captors.delete(captor);
       this.update();
     };
   }
@@ -119,7 +138,35 @@ export class Typing {
         }
       }
     }
+    const { page, to } = this.active ?? {};
+    for (const c of this.captors) {
+      const name = page && to && sameComputer(page.source, c.source) ? this.devices.get(this.chosen!)!.name : null;
+      if (name === c.to) continue;
+      c.to = name;
+      if (name === null) c.on = false;
+      send(c.ws, name === null ? { type: 'typing.stop' } : { type: 'typing.start', to: name });
+    }
     for (const p of this.pages) this.tell(p);
+  }
+
+  // ---------- 接管按键的客户端 ----------
+
+  /** 客户端发来的：接管了没有、截下的键。晚到的（刚离开输入框）不算。 */
+  fromClient(ws: WebSocket, m: TypingCaptureMsg | TypingKeyMsg): void {
+    const captor = [...this.captors].find((c) => c.ws === ws);
+    if (!captor || captor.to === null || !this.active || !this.check(this.active.page)) return;
+    if (m.type === 'typing.key') return this.forward(m.key, m.at);
+    captor.on = m.on;
+    this.tell(this.active.page);
+  }
+
+  /** 转一个键给正在收的那台设备。 */
+  private forward(key: unknown, at: unknown): void {
+    const to = this.active?.to;
+    if (!to || typeof key !== 'string' || !KEY_NAME.test(key)) return;
+    if (typeof at !== 'number' || !Number.isFinite(at)) return;
+    send(to, { type: 'remote.key', key, at });
+    this.probe(to);
   }
 
   /**
@@ -150,7 +197,7 @@ export class Typing {
 
   /** 一个网页连上了（登录已经核对过）。 */
   open(ws: WebSocket, source: string, allowed: () => boolean): void {
-    const page: Page = { ws, from: isThisComputer(source) ? thisComputer() : source, allowed, alive: true };
+    const page: Page = { ws, source, from: isThisComputer(source) ? thisComputer() : source, allowed, alive: true };
     this.pages.add(page);
     ws.on('error', () => {}); // 跟着就是 close
     ws.on('pong', () => (page.alive = true));
@@ -212,13 +259,8 @@ export class Typing {
         return this.update();
       case 'blur':
         return this.end(page);
-      case 'key': {
-        const to = this.active?.page === page ? this.active.to : null;
-        if (!to || typeof m.key !== 'string' || !KEY_NAME.test(m.key)) return;
-        if (typeof m.at !== 'number' || !Number.isFinite(m.at)) return;
-        send(to, { type: 'remote.key', key: m.key, at: m.at });
-        this.probe(to);
-      }
+      case 'key':
+        if (this.active?.page === page) this.forward(m.key, m.at);
     }
   }
 
@@ -240,7 +282,8 @@ export class Typing {
       .reverse()
       .map(({ id, name, receive, links }) => ({ id, name, receive, online: links.length > 0 }));
     const typing = !this.active ? 'no' : this.active.page === page ? 'you' : 'other';
-    send(page.ws, { devices, chosen: this.chosen, typing, keys: typingKeys(this.config.get()) });
+    const captured = typing === 'you' && [...this.captors].some((c) => c.on);
+    send(page.ws, { devices, chosen: this.chosen, typing, captured, keys: typingKeys(this.config.get()) });
   }
 
   /** 关服务端时断开所有网页。 */

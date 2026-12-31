@@ -94,13 +94,16 @@ function TypingBox({ state, send }: { state: TypingState; send: ReturnType<typeo
     send({ type: 'key', key: action.send, at: e.timeStamp });
   };
   const onKeyUp = (e: KeyboardEvent) => {
-    if (tap.current.up(e.nativeEvent) && on) send({ type: 'key', key: TOGGLE, at: e.timeStamp });
+    // 接管时中间按的字母网页看不见，Shift+A 会被当成单按：由 macOS 客户端认
+    if (tap.current.up(e.nativeEvent) && on && !state.captured) send({ type: 'key', key: TOGGLE, at: e.timeStamp });
   };
 
   return (
     <>
       <div
         ref={box}
+        // macOS 客户端靠它找这个框在屏幕的哪里（clients/macos 的 BrowserPages）
+        id="typing-box"
         tabIndex={0}
         role="application"
         aria-label="打字的框"
@@ -154,7 +157,8 @@ function TypingPage() {
           <DevicePicker devices={state.devices} chosen={state.chosen} onChoose={(id) => send({ type: 'choose', id })} />
           <TypingBox state={state} send={send} />
           <p className="text-xs text-muted-foreground">
-            点别的地方就停下，打了一半的字照显示的上屏。⌘N、⌘W 归浏览器：往后翻候选按 PageDown 或 ⌥N。
+            点别的地方就停下，打了一半的字照显示的上屏。
+            {state.captured ? '按键由 macOS 客户端接管，⌘N 也送得过去。' : '⌘N 归浏览器：往后翻候选按 PageDown 或 ⌥N。'}
             <Link href="./settings.html">设置</Link>
           </p>
         </>

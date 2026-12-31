@@ -1,5 +1,5 @@
 // 光标旁的中英提示（需求第 9 节）：中英变了、换了应用、连上或断开时，在光标附近短暂显示“中”“英”，
-// 断开时加上断开标识。没粘贴成时也用它写一句原因。原生控件画，不用网页，出得快；不接收鼠标、不抢焦点，一会儿就淡出。
+// 断开时加上断开标识。没粘贴成时也用它写一句原因；远程打字时一直亮在框旁边（pin）。原生控件画，不用网页，出得快；不接收鼠标、不抢焦点，一会儿就淡出。
 
 import Cocoa
 
@@ -65,15 +65,40 @@ public final class HintPanel {
     /// 在 caretRect（屏幕坐标，光标那一行）旁边显示，above 时放上面（有段时：候选条在下面），避开 avoiding（候选条）；
     /// rect 是零（应用给不出光标位置）时放在鼠标旁边。
     public func show(_ text: String, near caretRect: NSRect, above: Bool = false, avoiding: NSRect? = nil, for seconds: TimeInterval? = nil) {
-        self.text = text
-        label.stringValue = text
-        label.textColor = text.contains("断") ? .systemRed : .labelColor
-        let size = NSSize(width: max(30, label.intrinsicContentSize.width + 14), height: 24)
+        let size = write(text, color: text.contains("断") ? .systemRed : .labelColor)
         var anchor = caretRect
         if anchor == .zero { anchor = LineRect.beside(mouse: NSEvent.mouseLocation) }
         let screen = NSScreen.screens.first { $0.frame.contains(anchor.origin) } ?? NSScreen.main
         let origin = HintPanel.origin(size: size, anchor: anchor, above: above, avoiding: avoiding, visible: screen?.visibleFrame)
-        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        present(NSRect(origin: origin, size: size))
+        let work = DispatchWorkItem { [weak self] in self?.fadeOut() }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + (seconds ?? duration), execute: work)
+    }
+
+    /// 放在 box（屏幕坐标）的右边，一直亮到 hide()；再叫一次就换字、挪过去。
+    public func pin(_ text: String, beside box: NSRect) {
+        let size = write(text, color: .labelColor)
+        let screen = NSScreen.screens.first { $0.frame.intersects(box) } ?? NSScreen.main
+        present(NSRect(origin: HintPanel.origin(size: size, beside: box, visible: screen?.visibleFrame), size: size))
+    }
+
+    /// 右边放不下就放上面：框的下面网页自己写着字。
+    public static func origin(size: NSSize, beside box: NSRect, visible: NSRect?) -> NSPoint {
+        let right = NSPoint(x: box.maxX + 8, y: box.midY - size.height / 2)
+        guard let vf = visible, right.x + size.width > vf.maxX else { return right }
+        return origin(size: size, anchor: box, above: true, avoiding: nil, visible: vf)
+    }
+
+    private func write(_ text: String, color: NSColor) -> NSSize {
+        self.text = text
+        label.stringValue = text
+        label.textColor = color
+        return NSSize(width: max(30, label.intrinsicContentSize.width + 14), height: 24)
+    }
+
+    private func present(_ frame: NSRect) {
+        panel.setFrame(frame, display: true)
         if !panel.isVisible { panel.orderFrontRegardless() }
         // 用 animator 设，免得上一次还没淡完的动画又把它淡掉
         NSAnimationContext.runAnimationGroup({ ctx in
@@ -83,9 +108,7 @@ public final class HintPanel {
         visible = true
         generation += 1
         hideWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.fadeOut() }
-        hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + (seconds ?? duration), execute: work)
+        hideWork = nil
     }
 
     public func hide() {

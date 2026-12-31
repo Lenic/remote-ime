@@ -40,6 +40,29 @@ public final class BrowserPages {
         }
     }
 
+    /// 后台问一次：有焦点的元素是不是网页里 id 叫这个的那个，是就回它在屏幕哪里（从主屏幕左上角往下量），主线程回。
+    public func box(pid: Int32, id: String, _ done: @escaping (CGRect?) -> Void) {
+        queue.async {
+            let rect = Self.findBox(pid: pid, id: id)
+            DispatchQueue.main.async { done(rect) }
+        }
+    }
+
+    static func findBox(pid: Int32, id: String) -> CGRect? {
+        func get(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+            var v: CFTypeRef?
+            return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+        }
+        let app = AXUIElementCreateApplication(pid)
+        _ = get(app, kAXRoleAttribute) // Chrome 和 Firefox 有人问这个才打开辅助功能（PageFinder）
+        guard let f = get(app, kAXFocusedUIElementAttribute), CFGetTypeID(f) == AXUIElementGetTypeID() else { return nil }
+        let e = f as! AXUIElement
+        guard get(e, "AXDOMIdentifier") as? String == id, let frame = get(e, "AXFrame"),
+              CFGetTypeID(frame) == AXValueGetTypeID() else { return nil }
+        var rect = CGRect.zero
+        return AXValueGetValue(frame as! AXValue, .cgRect, &rect) && !rect.isEmpty ? rect : nil
+    }
+
     /// 离开了浏览器：不再收它的通知。
     public func stop() {
         queue.async { self.forget() }
