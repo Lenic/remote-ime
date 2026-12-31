@@ -571,9 +571,27 @@ final class KeyboardViewTests: XCTestCase {
             view.down(a, at: center(.letter("g")))
             XCTAssertEqual(popup.isHidden, !on)
             view.up(a)
+            XCTAssertEqual(popup.isHidden, !on, "松手以后再留一下，和自带的一样")
+            pass(KeyPopup.linger + 0.03)
             XCTAssertTrue(popup.isHidden)
         }
         XCTAssertEqual(letters, ["g", "g"])
+    }
+
+    /// 留着的时候又按了别的键：马上换成新的，不会被上一个的时间到了收走；键盘收起来就不留
+    func testPreviewOfTheNextLetterIsNotCutShort() {
+        let popup = view.subviews.first { $0 is KeyPopup }!
+        tap(.letter("g"))
+        XCTAssertFalse(popup.isHidden)
+        let a = finger()
+        view.down(a, at: center(.letter("k")))
+        let at = popup.frame
+        pass(KeyPopup.linger + 0.03)
+        XCTAssertFalse(popup.isHidden)
+        XCTAssertEqual(popup.frame, at)
+        view.up(a)
+        view.cancelTouches()
+        XCTAssertTrue(popup.isHidden)
     }
 
     func testSlideToAnotherLetter() {
