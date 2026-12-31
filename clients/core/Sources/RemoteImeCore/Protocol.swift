@@ -237,7 +237,7 @@ public struct Config: Decodable, Equatable, Sendable {
 
 public enum ServerMessage: Equatable {
     /// barVersion 是候选条页面的版本，旧服务端没有
-    case helloOk(version: Int, serverName: String, serverVersion: String, barVersion: String?, config: Config)
+    case helloOk(version: Int, serverName: String, serverVersion: String, barVersion: String?, computer: String?, config: Config)
     case helloErr(code: String, message: String)
     case segState(seq: Int, segId: String, state: SegmentState)
     case segCommitted(seq: Int, segId: String, text: String)
@@ -267,7 +267,7 @@ public enum ServerMessage: Equatable {
 
     private struct Head: Decodable { var type: String; var seq: Int?; var ms: Double? }
     private struct HelloOk: Decodable {
-        struct Server: Decodable { var name: String; var version: String; var bar: String? }
+        struct Server: Decodable { var name: String; var version: String; var bar: String?; var computer: String? }
         var version: Int; var server: Server; var config: Config; var semicolonKey: Bool?
     }
     private struct HelloErr: Decodable { var code: String; var message: String }
@@ -296,7 +296,7 @@ public enum ServerMessage: Equatable {
             var m = try dec.decode(HelloOk.self, from: data)
             m.config.semicolonKey = m.semicolonKey
             return .helloOk(version: m.version, serverName: m.server.name, serverVersion: m.server.version,
-                            barVersion: m.server.bar, config: m.config)
+                            barVersion: m.server.bar, computer: m.server.computer, config: m.config)
         case "hello.err":
             let m = try dec.decode(HelloErr.self, from: data)
             return .helloErr(code: m.code, message: m.message)

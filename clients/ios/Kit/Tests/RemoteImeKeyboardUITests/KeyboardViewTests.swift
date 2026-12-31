@@ -744,12 +744,9 @@ final class KeyboardViewTests: XCTestCase {
             XCTAssertTrue(cond(), "等不到：\(what)")
         }
         for kind in NetworkKind.allCases {
-            var s = ServerSettings()
-            s.address = address
-            s.fingerprint = fingerprint
-            s.network = kind
-            let url = try XCTUnwrap(s.url)
-            let engine = RemoteEngine(transport: { s.transport(url) }, password: { password })
+            let computer = Computer(address: address, fingerprint: fingerprint)
+            let url = try XCTUnwrap(computer.url)
+            let engine = RemoteEngine(transport: { computer.transport(url, kind) }, password: { password })
             let doc = Document()
             engine.document = doc
             engine.onChange = { [unowned self] in self.view.show(engine.snapshot, status: engine.status) }

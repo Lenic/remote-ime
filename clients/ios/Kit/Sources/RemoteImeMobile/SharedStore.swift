@@ -1,16 +1,40 @@
 // App 和键盘共用的文件夹（App Group）。里面只有连接要用的和量出来的数字，没有打过的字。
 //
-//   settings.json   App 写：地址、证书指纹、设备名、用哪套网络接口
+//   settings.json   App 写：连过的电脑（名字、地址、证书指纹）、现在用哪台、设备名、用哪套网络接口
 //   keyboard.json   键盘写：连上没有、用时、内存，测试页显示
 //
-// 没开“完全访问”时键盘碰不到这个文件夹。密码不在这里，在钥匙串（PasswordStore）。
+// 没开“完全访问”时键盘碰不到这个文件夹。密码不在这里，在钥匙串（PasswordStore），一台电脑一条。
 
 import Foundation
 
+/// 连过的一台电脑。是不是同一台看证书指纹，不看地址：两个地方的 IP 可能碰巧一样，同一台的 IP 也会变。
+public struct Computer: Codable, Equatable, Identifiable, Sendable {
+    /// 也是钥匙串里那条密码的名字
+    public var id: String
+    /// 人起的，或者电脑自己报的；空的是还不知道
+    public var name: String
+    public var address: String
+    /// 人核对过的
+    public var fingerprint: String
+
+    public init(id: String = UUID().uuidString, name: String = "", address: String, fingerprint: String) {
+        (self.id, self.name, self.address, self.fingerprint) = (id, name, address, fingerprint)
+    }
+
+    public var url: URL? { try? ServerAddress.parse(address).get() }
+    /// 显示的名字：还不知道时写地址
+    public var title: String { name.isEmpty ? url?.host ?? address : name }
+}
+
 public struct ServerSettings: Codable, Equatable, Sendable {
-    public var address = ""
-    /// 核对过的证书指纹；nil 是还没核对
-    public var fingerprint: String?
+    public static let maxComputers = 5
+    /// 0.7 以前只有一台，密码在钥匙串里就叫这个；升级时接着用，不用搬
+    static let firstID = "server"
+
+    /// 按添加的先后，连成功过的才在里面
+    public var computers: [Computer] = []
+    /// 现在用的那台的 id
+    public var current: String?
     /// 这台手机叫什么，以后给电脑上的网页列设备用
     public var deviceName = ""
     public var network = NetworkKind.urlSession
@@ -21,8 +45,30 @@ public struct ServerSettings: Codable, Equatable, Sendable {
 
     public init() {}
 
-    /// 能连的地址：填好了，指纹也核对过
-    public var url: URL? { fingerprint == nil ? nil : try? ServerAddress.parse(address).get() }
+    public var computer: Computer? { computers.first { $0.id == current } }
+    public var url: URL? { computer?.url }
+
+    private enum Old: String, CodingKey { case address, fingerprint }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? ""
+        network = try c.decodeIfPresent(NetworkKind.self, forKey: .network) ?? .urlSession
+        keepAwake = try c.decodeIfPresent(Bool.self, forKey: .keepAwake)
+        keyPreview = try c.decodeIfPresent(Bool.self, forKey: .keyPreview)
+        if let list = try c.decodeIfPresent([Computer].self, forKey: .computers) {
+            computers = list
+            current = try c.decodeIfPresent(String.self, forKey: .current)
+            return
+        }
+        // 0.7 以前存的：只有一台，核对过指纹的变成列表的第一台
+        let old = try decoder.container(keyedBy: Old.self)
+        if let address = try old.decodeIfPresent(String.self, forKey: .address),
+           let fingerprint = try old.decodeIfPresent(String.self, forKey: .fingerprint) {
+            computers = [Computer(id: ServerSettings.firstID, address: address, fingerprint: fingerprint)]
+            current = ServerSettings.firstID
+        }
+    }
 }
 
 /// 键盘报给测试页的数字。
@@ -84,8 +130,10 @@ public struct SharedStore {
 }
 
 public protocol PasswordStore {
-    var password: String? { get }
-    func save(_ password: String) throws
+    /// id 是 Computer.id
+    func password(for id: String) -> String?
+    func save(_ password: String, for id: String) throws
+    func remove(for id: String)
 }
 
 public struct KeychainError: Error {
@@ -94,31 +142,35 @@ public struct KeychainError: Error {
 
 /// 钥匙串里的服务端密码。放在共用文件夹的那个组里，App 和键盘都读得到；只留在这台手机上，不进备份。
 public struct KeychainPassword: PasswordStore {
-    private let query: [CFString: Any]
+    private let group: String
 
-    public init(group: String) {
-        query = [
+    public init(group: String) { self.group = group }
+
+    private func query(_ id: String) -> [CFString: Any] {
+        [
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: "remote-ime",
-            kSecAttrAccount: "server",
+            kSecAttrAccount: id,
             kSecAttrAccessGroup: group,
             kSecUseDataProtectionKeychain: true,
         ]
     }
 
-    public var password: String? {
+    public func password(for id: String) -> String? {
         var out: CFTypeRef?
-        guard SecItemCopyMatching(query.merging([kSecReturnData: true]) { $1 } as CFDictionary, &out) == errSecSuccess else { return nil }
+        guard SecItemCopyMatching(query(id).merging([kSecReturnData: true]) { $1 } as CFDictionary, &out) == errSecSuccess else { return nil }
         return (out as? Data).map { String(decoding: $0, as: UTF8.self) }
     }
 
-    public func save(_ password: String) throws {
+    public func remove(for id: String) { SecItemDelete(query(id) as CFDictionary) }
+
+    public func save(_ password: String, for id: String) throws {
         let value: [CFString: Any] = [
             kSecValueData: Data(password.utf8),
             kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
         ]
-        var status = SecItemUpdate(query as CFDictionary, value as CFDictionary)
-        if status == errSecItemNotFound { status = SecItemAdd(query.merging(value) { $1 } as CFDictionary, nil) }
+        var status = SecItemUpdate(query(id) as CFDictionary, value as CFDictionary)
+        if status == errSecItemNotFound { status = SecItemAdd(query(id).merging(value) { $1 } as CFDictionary, nil) }
         guard status == errSecSuccess else { throw KeychainError(status: status) }
     }
 }

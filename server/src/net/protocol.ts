@@ -222,8 +222,8 @@ export interface HelloOkMsg {
   type: 'hello.ok';
   seq: number;
   version: number;
-  /** bar 是候选条页面的版本，页面变了就不同（web.ts 的 BAR_VERSION） */
-  server: { name: string; version: string; bar: string };
+  /** bar 是候选条页面的版本，页面变了就不同（web.ts 的 BAR_VERSION）；computer 是电脑的名字，手机的电脑列表里显示 */
+  server: { name: string; version: string; bar: string; computer: string };
   /** 全部配置，含默认键位表 */
   config: Config;
   /** 现在的双拼方案拿不拿分号当编码：屏幕上的键盘据此决定放不放分号键 */

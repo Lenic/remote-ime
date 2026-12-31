@@ -93,7 +93,7 @@ describe('iOS 客户端', { skip: hasXcode ? false : isMac ? '没有能用的 Xc
   test('swift test：按指纹连真的服务端、键盘引擎', { timeout: 10 * 60_000 }, async () => {
     const { code, output } = await run('swift', ['test'], env);
     assert.equal(code, 0, output);
-    ran(output, 'RealServerTests testCheckFingerprintThenLogin', 'RealServerTests testTyping');
+    ran(output, 'RealServerTests testComputers', 'RealServerTests testTyping');
   });
 
   test(
