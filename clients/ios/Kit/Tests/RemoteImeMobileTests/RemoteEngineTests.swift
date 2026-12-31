@@ -27,7 +27,7 @@ final class RemoteEngineTests: XCTestCase {
         engine = RemoteEngine(transport: { [unowned self] in
             self.transports.append(FakeTransport())
             return self.server
-        }, password: { "pw" }, scheduler: clock)
+        }, password: { "pw" }, device: { RemoteDevice(id: "id-1", name: "测试手机", fallback: "iPhone") }, scheduler: clock)
         engine.document = doc
         engine.start()
     }
@@ -444,6 +444,106 @@ final class RemoteEngineTests: XCTestCase {
         XCTAssertEqual(server.types, ["hello", "seg.resume"])
         reply([hz("你", "ni")])
         XCTAssertEqual(server.last["key"] as? String, "h")
+    }
+
+    // MARK: - 接收别的电脑转来的按键
+
+    private func remote(_ keys: String...) { for k in keys { server.reply(["type": "remote.key", "key": k, "at": clock.now() * 1000]) } }
+    private func remoteStart() { server.reply(["type": "remote.start", "from": "公司的 Mac"]) }
+    private func committed(_ text: String, _ id: String = "s1") {
+        XCTAssertEqual(server.last["op"] as? String, "commit")
+        server.reply(["type": "seg.committed", "seq": server.lastSeq, "segId": id, "text": text])
+    }
+
+    func testRemoteKeysTypeLikeOurOwn() {
+        login()
+        XCTAssertNil(engine.snapshot.receiving)
+        remoteStart()
+        XCTAssertEqual(engine.snapshot.receiving, "公司的 Mac")
+        remote("n", "i")
+        reply([["kind": "pending", "text": "n"]])
+        XCTAssertEqual(server.last["key"] as? String, "i")
+        reply([hz("你", "ni")], tail: ["你", "呢"])
+        remote("SPC")
+        clock.advance(0.1)
+        XCTAssertEqual(engine.snapshot.waiting, "", "空格是选候选，不当成字显示")
+        reply([hz("你", "ni")])
+        remote("RET", "RET", ",")
+        committed("你")
+        XCTAssertEqual(doc.text, "你\n", "第二个回车换行")
+        XCTAssertEqual(server.last["type"] as? String, "seg.start", "标点出全角")
+        XCTAssertEqual(server.types.filter { $0 == "seg.start" }.count, 2)
+    }
+
+    func testRemoteKeysWithoutASegment() {
+        login()
+        remoteStart()
+        remote("C-\\")
+        XCTAssertTrue(engine.snapshot.english)
+        remote("H", "i", "SPC", "1", "RET", "x", "DEL", "<left>", "<left>", "<right>", "<up>", "TAB", "C-g", "M-f")
+        XCTAssertEqual(doc.text, "Hi 1\n")
+        XCTAssertEqual(doc.moved, -1)
+        remote("C-\\")
+        XCTAssertFalse(engine.snapshot.english)
+    }
+
+    /// 那边不打了：排在已经收到的键后面，照显示的上屏；手机上自己打的不动
+    func testRemoteStopCommitsWhatWasTyped() {
+        login()
+        remoteStart()
+        remote("n", "i")
+        server.reply(["type": "remote.stop"])
+        XCTAssertNil(engine.snapshot.receiving)
+        reply([["kind": "pending", "text": "n"]])
+        XCTAssertEqual(server.last["key"] as? String, "i")
+        reply([hz("你", "ni")])
+        committed("你")
+        XCTAssertEqual(doc.text, "你")
+
+        type("h")
+        server.reply(stateMsg(server.lastSeq, "s2", [hz("好", "hk")]))
+        remoteStart()
+        server.reply(["type": "remote.stop"])
+        XCTAssertEqual(server.last["type"] as? String, "seg.start", "手机上打的留着")
+        XCTAssertFalse(engine.snapshot.isEmpty)
+    }
+
+    /// 锁屏、断线：段和路上的键都留着，连上接着，回车、C-g 这些也不丢
+    func testRemoteKeysSurviveADrop() {
+        login()
+        remoteStart()
+        remote("n")
+        reply([["kind": "pending", "text": "n"]])
+        remote("i", "RET", "h")
+        server.drop("连接断了")
+        XCTAssertNil(engine.snapshot.receiving)
+        XCTAssertEqual(doc.text, "")
+        XCTAssertEqual(engine.snapshot.waiting, "ih")
+        clock.advance(0.1)
+        login()
+        remoteStart()
+        remote("k") // 刚连上就来了：排在收回来的后面
+        XCTAssertEqual(server.types, ["hello", "seg.resume"])
+        reply([["kind": "pending", "text": "n"]])
+        XCTAssertEqual(server.last["key"] as? String, "i")
+        reply([hz("你", "ni")])
+        committed("你")
+        XCTAssertEqual(doc.text, "你")
+        XCTAssertEqual(server.last["keys"] as? String, "h")
+        server.reply(stateMsg(server.lastSeq, "s2", [["kind": "pending", "text": "h"]]))
+        XCTAssertEqual(server.last["key"] as? String, "k")
+    }
+
+    /// 刚连上，手机上按的还没发：电脑的键排在后面
+    func testRemoteKeysComeAfterHeldOnes() {
+        type("n")
+        server.open()
+        server.reply(["type": "hello.ok", "seq": server.lastSeq, "version": 2, "server": ["name": "x", "version": "1"], "config": [:]])
+        remoteStart()
+        remote("i")
+        XCTAssertEqual(server.last["keys"] as? String, "n")
+        reply([["kind": "pending", "text": "n"]])
+        XCTAssertEqual(server.last["key"] as? String, "i")
     }
 
     /// 等结果等久了转圈，一秒没有回复就是没连上

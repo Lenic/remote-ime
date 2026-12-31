@@ -53,14 +53,18 @@ struct HomeView: View {
                     Toggle("按着时放大显示字符", isOn: $keyPreview)
                         .onChange(of: keyPreview) { _, new in store.change { $0.keyPreview = new } }
                 }
-                Section("这台手机的名字") {
+                Section {
                     TextField("这台手机的名字", text: $deviceName)
-                        // 键盘用不到，不用告诉它：不然每打一个字它就重连一次
+                        // 不告诉键盘：不然每打一个字它就重连一次。它下次弹出来自己会读
                         .onChange(of: deviceName) { _, new in
                             var s = store.settings
                             s.deviceName = new
                             try? store.save(s)
                         }
+                } header: {
+                    Text("这台手机的名字")
+                } footer: {
+                    Text("用电脑的键盘往这台手机上打字时，在电脑的“远程打字”网页上选这个名字。改了以后，键盘下次弹出来才换。")
                 }
                 Section { NavigationLink("测试页") { TestView(store: store) } }
             }

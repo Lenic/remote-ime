@@ -30,6 +30,9 @@
 //           读回来再发 seg.paste。超过 pasteWait 还没读回来、后面又有键在等，就不等它了，这一次不粘
 //   终端    上屏的文字里的换行、Tab（只有粘贴的内容里才有）换成空格，免得命令马上执行（Clip.forTerminal）
 //   撤回    上屏后 undoWindowMs 内连按退格，发 commit.undo 告诉服务端从末尾删了几个字（撤掉那部分学习）
+//   接收    别的电脑往这台设备上打字（docs/architecture.md 3.4，现在只有手机）：转来的键从 onRemoteKey 交给外壳，和自己
+//           键盘上按的一样走 handle()。时刻换算成这边的（每一次的第一个键定下差多少），C-g 连按、快数字照按下的间隔算；
+//           断线算结束，段留着，重连后服务端会再说一次开始
 //   失焦    系统要输入法结束这一段（点了别处、换了应用）：马上按显示的文字上屏，再让服务端提交这一段（学习），
 //           服务端回的上屏文字不再用
 
@@ -62,6 +65,8 @@ public final class ImeClient {
         public var name = "macos"
         /// 能替这台电脑上远程打字的网页收键（TypingCapture）
         public var capturesTyping = false
+        /// 会接收别的电脑转来的键；每次连的时候问一遍，名字可能改了。nil 是不会接收
+        public var device: (() -> RemoteDevice)?
         /// 没设密码、密码不对时，告诉人去哪里填
         public var whereToSet = "在输入法菜单里选“设置服务端…”"
         /// 断线后重连的间隔，之后一直用最后一个
@@ -90,6 +95,18 @@ public final class ImeClient {
     public var onTyping: ((String?) -> Void)?
     /// 截下、送走了还没回话的键
     private var typingSent: [(seq: Int, at: TimeInterval)] = []
+    /// 正在接收哪台电脑的按键；没有、断线时是 nil
+    public private(set) var receivingFrom: String?
+    /// 转来一个键：外壳交给 handle(_:owner:at:)，它不要的自己做；C-\ 是切换中英
+    public var onRemoteKey: ((KeyPress, _ at: TimeInterval) -> Void)?
+    /// 那边不打了（断线不算）
+    public var onRemoteStop: (() -> Void)?
+    /// 转来的键，轮到时段已经没了、又不是字（回车以后马上按的退格）：外壳自己做
+    public var onLateRemoteKey: ((KeyPress) -> Void)?
+    /// 那边的时刻加上它就是这边的
+    private var remoteOffset: TimeInterval?
+    /// 换算出来和现在差这么多，就是那边换了一种算法（网页和 macOS 客户端各数各的），重新定
+    private static let remoteDrift: TimeInterval = 5
     /// 服务端现在的候选条页面是哪一版（hello.ok 带来），旧服务端没有；外壳据此决定要不要重新加载页面
     public private(set) var barVersion: String?
     /// 连着的电脑叫什么（hello.ok 带来），旧服务端没有
@@ -227,7 +244,12 @@ public final class ImeClient {
 
     /// 按了、还没收到结果的字，按先后：在路上的和排着的。at 是按下的时刻
     public var unanswered: [(text: String, at: TimeInterval)] {
-        func typed(_ p: KeyPress, _ at: TimeInterval) -> (String, TimeInterval)? { p.op == nil ? p.printable.map { ($0, at) } : nil }
+        // 转来的空格、数字可能是选候选的，不是要打的字
+        let picking = seg?.state.candidates != nil
+        func typed(_ p: KeyPress, _ at: TimeInterval) -> (String, TimeInterval)? {
+            if p.remote, opOf(p) != nil || picking && !p.unseen && p.isDigit { return nil }
+            return p.op == nil ? p.printable.map { ($0, at) } : nil
+        }
         let sent = pending?.press.flatMap { typed($0.key, $0.at) }
         return [sent].compactMap { $0 } + queue.compactMap { if case let .key(p, _, at, _) = $0 { return typed(p, at) } else { return nil } }
     }
@@ -420,7 +442,7 @@ public final class ImeClient {
         t.onOpen = { [weak self, weak t] in
             guard let self = self, let t = t, t === self.transport else { return }
             self.sendRaw(.hello(password: pw, clientVersion: self.options.version, client: self.options.name,
-                                capture: self.options.capturesTyping))
+                                capture: self.options.capturesTyping, device: self.options.device?()))
         }
         t.onText = { [weak self, weak t] text in
             guard let self = self, let t = t, t === self.transport else { return }
@@ -439,8 +461,9 @@ public final class ImeClient {
         timers = []
     }
 
-    /// 断开了：不能再截键，截下也没处送。
+    /// 断开了：不能再截键，截下也没处送；也收不到别的电脑转来的了。
     private func stopTyping() {
+        receivingFrom = nil
         typingSent = []
         typingTo = nil
     }
@@ -588,6 +611,22 @@ public final class ImeClient {
         case .typingStop:
             typingTo = nil
             return
+        case let .remoteStart(from):
+            receivingFrom = from
+            remoteOffset = nil
+            changed()
+            return
+        case let .remoteKey(key, at):
+            guard receivingFrom != nil else { return }
+            let now = scheduler.now(), there = at / 1000
+            if remoteOffset.map({ abs(there + $0 - now) > ImeClient.remoteDrift }) ?? true { remoteOffset = now - there }
+            onRemoteKey?(KeyName.remote(key), there + remoteOffset!)
+            return
+        case .remoteStop:
+            receivingFrom = nil
+            onRemoteStop?()
+            changed()
+            return
         case let .ack(s) where typingSent.contains { $0.seq == s }:
             typingSent.removeAll { $0.seq <= s }
             return
@@ -683,17 +722,18 @@ public final class ImeClient {
         return handle(press, owner: owner)
     }
 
-    public func handle(_ press: KeyPress, owner: SegmentOwner) -> Bool {
+    /// at 是什么时候按的，转来的键才要给。
+    public func handle(_ press: KeyPress, owner: SegmentOwner, at: TimeInterval? = nil) -> Bool {
         if let cur = seg, cur.owner !== owner {
             // 段在别的文本框里（系统没来得及让它结束）：先按显示的把那段提交掉
             commitComposition(owner: cur.owner)
         }
-        let now = scheduler.now()
+        let now = at ?? scheduler.now()
         if let cur = seg {
             var press = press
             let op = opOf(press)
             let typed = op == nil && press.mods.isSubset(of: ["S"]) ? press.printable : nil
-            press.unseen = typed.map { "0"..."9" ~= $0 } ?? false && fastDigit.isFast(at: now)
+            press.unseen = typed != nil && press.isDigit && fastDigit.isFast(at: now)
             if op != nil || typed != nil { // 不起作用的键不算
                 fastDigit.note(at: now, browse: op.map { ImeClient.browseOps.contains($0) } ?? false)
             }
@@ -1077,6 +1117,8 @@ public final class ImeClient {
                 if online, seg?.id == segId, seg!.started {
                     request(.segOp(segId: segId, op: "toggleLang", index: nil), key: true)
                     pending?.toggle = true
+                } else if online, seg == nil {
+                    toggleLang() // 按的时候段还没上屏完（回车后面马上按的）：当成没有段
                 }
             case let .appFocus(app, site, name):
                 if online { request(.appFocus(app: app, site: site, name: name), key: false) }
@@ -1106,6 +1148,9 @@ public final class ImeClient {
             } else if let ch = press.printable, press.mods.isSubset(of: ["S"]) {
                 owner.insert(ch) // 本来该给应用的字，补打进去
                 passedThrough(press, at: at)
+            } else if press.remote, let late = onLateRemoteKey {
+                passedThrough(press, at: at)
+                late(press)
             }
             return
         }

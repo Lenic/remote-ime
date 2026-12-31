@@ -4,6 +4,7 @@ import type { Core } from '../../src/core.ts';
 import type { ImeServer, ServerMessage, ServerOptions } from '../../src/net/index.ts';
 
 import { join } from 'node:path';
+import { WebSocket as WsClient } from 'ws';
 
 import { openCore } from '../../src/core.ts';
 import { ConfigStore, setPassword, startServer } from '../../src/net/index.ts';
@@ -147,6 +148,23 @@ export class TestSocket {
     this.ws.close();
   }
 }
+
+const pageOrigin = (port: number) => `http://127.0.0.1:${port}`;
+
+/** 在网页上登录，返回 cookie。 */
+export async function webLogin(port: number, password: string): Promise<string> {
+  const origin = pageOrigin(port);
+  const r = await fetch(`${origin}/api/session`, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+  return r.headers.get('set-cookie')!.split(';')[0]!;
+}
+
+/** 远程打字的网页连服务端用的 WebSocket。 */
+export const typingSocket = (port: number, cookie: string): WsClient =>
+  new WsClient(`ws://127.0.0.1:${port}/api/typing`, { headers: { origin: pageOrigin(port), cookie } });
 
 /** 等到 cond() 为真，最多 ms 毫秒。 */
 export async function until(cond: () => boolean, ms = 3000): Promise<void> {

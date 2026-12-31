@@ -50,6 +50,8 @@ public struct KeyPress: Equatable, Sendable {
     public var literal = false
     /// 手指落点旁边的另一个键，跟着键发给服务端
     public var near: NearKey?
+    /// 别的电脑转来的（远程打字）
+    public internal(set) var remote = false
 
     public struct Target: Equatable, Sendable {
         /// 从 1 开始
@@ -85,6 +87,8 @@ public struct KeyPress: Equatable, Sendable {
         p.target = Target(index: index, text: text)
         return p
     }
+
+    var isDigit: Bool { printable.map { "0"..."9" ~= $0 } ?? false }
 
     /// Emacs 的写法，修饰键按 C M S s A 的顺序：M-S-d、C-g、<left>、a、A（大写字母直接写）。
     public var name: String {
@@ -152,6 +156,15 @@ public enum KeyName {
         if u.properties.generalCategory == .control { return false }
         if (0xF700...0xF8FF).contains(u.value) { return false }
         return true
+    }
+
+    /// 远程打字转来的键，照自己的键盘上按的写成 KeyPress。
+    static func remote(_ kbd: String) -> KeyPress {
+        let (mods, base) = parse(kbd)
+        var press = KeyPress(mods: mods, base: base)
+        if kbd == "SPC" { press.printable = " " } else if kbd.count == 1 { press.printable = kbd }
+        press.remote = true
+        return press
     }
 
     /// 解析 Emacs 写法：M-S-d → (M S, d)；M-D 也是 (M S, d)；<left>、SPC 原样。

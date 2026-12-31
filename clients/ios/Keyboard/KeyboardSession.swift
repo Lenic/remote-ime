@@ -17,8 +17,10 @@ final class KeyboardSession {
             let computer = settings.computer ?? Computer(address: "", fingerprint: "")
             return computer.transport(computer.url ?? URL(string: "wss://127.0.0.1:1")!, settings.network)
         },
-        password: { [unowned self] in settings.current.flatMap { passwords?.password(for: $0) } }
+        password: { [unowned self] in settings.current.flatMap { passwords?.password(for: $0) } },
+        device: { [unowned self] in settings.device(id: deviceID, fallback: UIDevice.current.name) }
     )
+    private lazy var deviceID = store?.deviceID() ?? UUID().uuidString
     private weak var view: KeyboardView?
     private var document: TextDocument?
     private var report = KeyboardReport()

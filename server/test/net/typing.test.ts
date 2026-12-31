@@ -10,7 +10,7 @@ import { WebSocket as WsClient } from 'ws';
 
 import { setPassword } from '../../src/net/index.ts';
 
-import { PASSWORD, startTestServer, TestSocket, until } from './fixtures.ts';
+import { PASSWORD, startTestServer, TestSocket, typingSocket, until, webLogin } from './fixtures.ts';
 
 let ts: TestServer;
 const open: { close(): void }[] = [];
@@ -24,14 +24,7 @@ afterEach(async () => {
 
 const origin = () => `http://127.0.0.1:${ts.server.port}`;
 
-async function login(password = PASSWORD): Promise<string> {
-  const r = await fetch(`${origin()}/api/session`, {
-    method: 'POST',
-    headers: { origin: origin(), 'content-type': 'application/json' },
-    body: JSON.stringify({ password }),
-  });
-  return r.headers.get('set-cookie')!.split(';')[0]!;
-}
+const login = (password = PASSWORD) => webLogin(ts.server.port, password);
 
 /** 一个网页：记着最近一次收到的状态。 */
 class Page {
@@ -44,7 +37,7 @@ class Page {
     ws.on('close', (code) => (this.closed = code));
   }
   static async open(cookie: string): Promise<Page> {
-    const p = new Page(new WsClient(`${ts.url}/api/typing`, { headers: { origin: origin(), cookie } }));
+    const p = new Page(typingSocket(ts.server.port, cookie));
     open.push({ close: () => p.ws.terminate() });
     await until(() => !!p.state);
     return p;
@@ -95,6 +88,9 @@ describe('远程打字：设备列表', () => {
     await phone('a', '甲改了名');
     await until(() => page.names[0] === '甲改了名');
     assert.equal(page.state.devices.length, 3);
+
+    // iOS 的 App 试着连一下，不算一台设备
+    await device({ name: 'ios-app', version: '1.0.0' });
 
     // 没有编号的（旧客户端）按名字和地址认，重连也不会多出一行
     await gone(emacs);

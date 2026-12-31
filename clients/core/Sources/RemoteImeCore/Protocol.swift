@@ -248,6 +248,10 @@ public enum ServerMessage: Equatable {
     /// 这台电脑的网页上有人在远程打字，打到叫 to 的设备上：可以接管按键了
     case typingStart(to: String)
     case typingStop
+    /// 别的电脑在往这台设备上打字：开始（from 是那台电脑）、一个键（键位表的写法；at 是那边按下的毫秒，只能互相比）、不打了
+    case remoteStart(from: String)
+    case remoteKey(String, at: Double)
+    case remoteStop
     case pong(seq: Int)
     case ack(seq: Int)
     case queryResult(seq: Int)
@@ -258,7 +262,7 @@ public enum ServerMessage: Equatable {
     /// 回复带的 seq（服务端主动推的 config、app.lang 没有）。
     public var seq: Int? {
         switch self {
-        case .helloOk, .helloErr, .config, .typingStart, .typingStop: return nil
+        case .helloOk, .helloErr, .config, .typingStart, .typingStop, .remoteStart, .remoteKey, .remoteStop: return nil
         case let .segState(seq, _, _), let .segCommitted(seq, _, _), let .segCancelled(seq, _): return seq
         case let .pong(seq), let .ack(seq), let .queryResult(seq): return seq
         case let .appLang(seq, _, _, _), let .error(seq, _, _, _), let .unknown(_, seq): return seq
@@ -276,6 +280,8 @@ public enum ServerMessage: Equatable {
     private struct SegIdBody: Decodable { var segId: String }
     private struct AppLangBody: Decodable { var app: String; var site: String?; var lang: Lang }
     private struct TypingStartBody: Decodable { var to: String }
+    private struct RemoteStartBody: Decodable { var from: String }
+    private struct RemoteKeyBody: Decodable { var key: String; var at: Double }
     private struct ConfigBody: Decodable { var config: Config; var semicolonKey: Bool? }
     private struct ErrorBody: Decodable { var segId: String?; var code: String; var message: String }
 
@@ -319,6 +325,13 @@ public enum ServerMessage: Equatable {
             return .typingStart(to: try dec.decode(TypingStartBody.self, from: data).to)
         case "typing.stop":
             return .typingStop
+        case "remote.start":
+            return .remoteStart(from: try dec.decode(RemoteStartBody.self, from: data).from)
+        case "remote.key":
+            let m = try dec.decode(RemoteKeyBody.self, from: data)
+            return .remoteKey(m.key, at: m.at)
+        case "remote.stop":
+            return .remoteStop
         case "pong":
             return .pong(seq: seq)
         case "ack":
@@ -336,9 +349,31 @@ public enum ServerMessage: Equatable {
 
 // MARK: - 客户端 → 服务端
 
+/// 会接收远程打字的设备。
+public struct RemoteDevice: Equatable, Sendable {
+    /// 一直不变，服务端靠它认出重连的是同一台
+    public var id: String
+    /// 给人看的，网页上选设备时列的就是它
+    public var name: String
+
+    /// 名字里去掉服务端不收的字符（看不见的），太长就截短；什么都不剩时用 fallback。不合规矩会登录不了。
+    public init(id: String, name: String, fallback: String) {
+        self.id = id
+        let seen = String(String.UnicodeScalarView(name.unicodeScalars.filter {
+            switch $0.properties.generalCategory {
+            case .control, .format, .surrogate, .privateUse, .unassigned: return false
+            default: return true
+            }
+        })).trimmingCharacters(in: .whitespacesAndNewlines)
+        var short = seen
+        while short.utf16.count > 128 { short.removeLast() }
+        self.name = short.isEmpty ? fallback : short
+    }
+}
+
 public enum ClientMessage: Equatable {
-    /// client 是客户端的名字（macos、ios）；capture 是能替网页收键
-    case hello(password: String, clientVersion: String, client: String = "macos", capture: Bool = false)
+    /// client 是客户端的名字（macos、ios）；capture 是能替网页收键；device 是会接收远程打字
+    case hello(password: String, clientVersion: String, client: String = "macos", capture: Bool = false, device: RemoteDevice? = nil)
     case segStart(segId: String, lang: Lang?, context: String?, lastCommit: Int?, keys: String?, near: NearKey? = nil)
     /// unseen：紧接着上一个键按的数字，照打不选；literal、near 是手机键盘的（server/src/net/protocol.ts）
     case segKey(segId: String, key: String, unseen: Bool = false, literal: Bool = false, near: NearKey? = nil)
@@ -376,10 +411,11 @@ public enum ClientMessage: Equatable {
     public func object(seq: Int) -> [String: Any] {
         var o: [String: Any] = ["type": type, "seq": seq]
         switch self {
-        case let .hello(password, clientVersion, client, capture):
+        case let .hello(password, clientVersion, client, capture, device):
             o["version"] = protocolVersion
             var c: [String: Any] = ["name": client, "version": clientVersion]
             if capture { c["capture"] = true }
+            if let d = device { c.merge(["id": d.id, "device": d.name, "receive": true]) { $1 } }
             o["client"] = c
             o["password"] = password
         case let .segStart(segId, lang, context, lastCommit, keys, near):

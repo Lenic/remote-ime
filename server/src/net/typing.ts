@@ -33,6 +33,9 @@ const CLIENT_LABELS: Readonly<Record<string, string>> = {
   cli: '命令行客户端',
 };
 
+/** iOS 的 App 选电脑时连一下试试用的，不是设备：手机是它的键盘。 */
+const TRIAL = 'ios-app';
+
 /** 按键名：一个字符，或者 SPC、RET、C-a、M-S-d、<left> 这样的。 */
 const KEY_NAME = /^(?:(?:[CMS]-)*(?:[!-~]|SPC|RET|DEL|TAB|<[a-z]+>)|[^\p{C}\p{Z}])$/u;
 
@@ -95,6 +98,7 @@ export class Typing {
 
   /** 一个客户端登录了；返回断开时要叫的函数。 */
   attach(ws: WebSocket, client: HelloMsg['client'], source: string): () => void {
+    if (client.name === TRIAL) return () => {};
     const where = isThisComputer(source) ? thisComputer() : source;
     const id = client.id !== undefined ? `id:${client.id}` : `${client.name}@${where}`;
     const old = this.devices.get(id);

@@ -7,10 +7,12 @@
 // 只在 macOS 上跑；没有 swift 时跳过。CI 的 iOS 任务设 REMOTE_IME_IOS_E2E=1：这时缺了算失败，不跳过。
 // 模拟器不管本地网络权限，也不会自己锁屏，键盘装进系统以后的样子要在真的 iPhone 上试（clients/ios/README.md）。
 
+import type { TypingRequest, TypingState } from '../../server/src/net/api-types.ts';
 import type { ImeServer } from '../../server/src/net/index.ts';
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -18,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 
 import { loadCertificate, setPassword, startServer } from '../../server/src/net/index.ts';
 import { tempDir } from '../../server/test/engine/fixtures.ts';
-import { openTestCore } from '../../server/test/net/fixtures.ts';
+import { openTestCore, typingSocket, webLogin } from '../../server/test/net/fixtures.ts';
 
 const required = process.env.REMOTE_IME_IOS_E2E === '1';
 const kit = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'clients', 'ios', 'Kit');
@@ -57,11 +59,33 @@ function pickSimulator(): string {
   return found.udid;
 }
 
+/** 扮演远程打字的网页：名字是“测试手机”开头的设备一连上，就选它、按几个键、离开。每台只打一次。 */
+async function typeToPhones(port: number): Promise<() => void> {
+  const ws = typingSocket(port, await webLogin(port, PASSWORD));
+  const send = (m: TypingRequest) => ws.send(JSON.stringify(m));
+  const done = new Set<string>();
+  ws.on('message', (data) => {
+    const { devices } = JSON.parse((data as Buffer).toString()) as TypingState;
+    const phone = devices.find((d) => d.online && d.name.startsWith('测试手机') && !done.has(d.id));
+    if (!phone) return;
+    done.add(phone.id);
+    send({ type: 'choose', id: phone.id });
+    send({ type: 'focus' });
+    // 你好、上屏、换行、切成英文打 a、切回来打“我”，没上屏就离开
+    const keys = ['n', 'i', 'h', 'k', 'RET', 'RET', 'C-\\', 'a', 'C-\\', 'w', 'o'];
+    keys.forEach((key, i) => send({ type: 'key', key, at: 1000 + i * 100 }));
+    send({ type: 'blur' });
+  });
+  await once(ws, 'open');
+  return () => ws.terminate();
+}
+
 describe('iOS 客户端', { skip: hasXcode ? false : isMac ? '没有能用的 Xcode' : '不是 macOS' }, () => {
   const t = tempDir();
   const tc = openTestCore();
   let server: ImeServer;
   let env: Record<string, string>;
+  let stopTyping: () => void;
   before(async () => {
     setPassword(tc.core.store, PASSWORD);
     const certificate = loadCertificate(t.dir);
@@ -72,6 +96,7 @@ describe('iOS 客户端', { skip: hasXcode ? false : isMac ? '没有能用的 Xc
       remote: { port: 0, certificate },
       log: () => {},
     });
+    stopTyping = await typeToPhones(server.port);
     env = {
       REMOTE_IME_TEST_WSS: server.remote!.urls[0] ?? `wss://127.0.0.1:${server.remote!.port}`,
       REMOTE_IME_TEST_PASSWORD: PASSWORD,
@@ -79,6 +104,7 @@ describe('iOS 客户端', { skip: hasXcode ? false : isMac ? '没有能用的 Xc
     };
   });
   after(async () => {
+    stopTyping();
     await server.close();
     tc.close();
     t.cleanup();
@@ -93,7 +119,7 @@ describe('iOS 客户端', { skip: hasXcode ? false : isMac ? '没有能用的 Xc
   test('swift test：按指纹连真的服务端、键盘引擎', { timeout: 10 * 60_000 }, async () => {
     const { code, output } = await run('swift', ['test'], env);
     assert.equal(code, 0, output);
-    ran(output, 'RealServerTests testComputers', 'RealServerTests testTyping');
+    ran(output, 'RealServerTests testComputers', 'RealServerTests testTyping', 'RealServerTests testReceiving');
   });
 
   test(

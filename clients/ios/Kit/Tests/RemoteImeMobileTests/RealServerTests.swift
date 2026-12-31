@@ -111,6 +111,27 @@ final class RealServerTests: XCTestCase {
         }
     }
 
+    /// 电脑那边由 tools/test/ios.test.ts 扮演网页：看到名字是“测试手机”开头的新设备，就选它、按几个键、离开
+    func testReceiving() throws {
+        let server = try TestServer.fromEnvironment()
+        for kind in NetworkKind.allCases {
+            let computer = Computer(address: server.address, fingerprint: server.fingerprint)
+            let url = try XCTUnwrap(computer.url)
+            let device = RemoteDevice(id: UUID().uuidString, name: "测试手机 \(kind)", fallback: "")
+            let engine = RemoteEngine(transport: { computer.transport(url, kind) }, password: { server.password }, device: { device })
+            let doc = FakeDocument()
+            engine.document = doc
+            var from: String?
+            engine.onChange = { [unowned engine] in from = engine.snapshot.receiving ?? from }
+            engine.start()
+            wait("\(kind) 离开后上屏") { doc.text == "你好\na我" }
+            XCTAssertEqual(doc.text, "你好\na我")
+            XCTAssertEqual(from?.isEmpty, false)
+            XCTAssertNil(engine.snapshot.receiving)
+            engine.stop()
+        }
+    }
+
     func testNobodyListening() throws {
         for kind in NetworkKind.allCases {
             var result: Result<String, ProbeError>?

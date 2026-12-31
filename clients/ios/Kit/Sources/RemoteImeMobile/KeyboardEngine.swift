@@ -61,6 +61,8 @@ public struct SegmentSnapshot: Equatable, Sendable {
     /// 字母页放不放分号键：双拼方案拿它当编码才放
     public var semicolonKey = true
     public var freshness = Freshness.latest
+    /// 正在接收哪台电脑的按键
+    public var receiving: String?
 
     /// 状态点：显示的是最新的结果、还在等、没连上、还没设好（没有地址、没开完全访问，引擎不会给这个）
     public enum Freshness: Sendable { case latest, waiting, offline, unset }

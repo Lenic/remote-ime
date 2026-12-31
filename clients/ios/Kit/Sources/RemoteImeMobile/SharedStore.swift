@@ -1,11 +1,13 @@
 // App 和键盘共用的文件夹（App Group）。里面只有连接要用的和量出来的数字，没有打过的字。
 //
 //   settings.json   App 写：连过的电脑（名字、地址、证书指纹）、现在用哪台、设备名、用哪套网络接口
+//   device.json     键盘写：这台手机的编号，第一次用时编一个，以后不变；电脑靠它认出是同一台
 //   keyboard.json   键盘写：连上没有、用时、内存，测试页显示
 //
 // 没开“完全访问”时键盘碰不到这个文件夹。密码不在这里，在钥匙串（PasswordStore），一台电脑一条。
 
 import Foundation
+import RemoteImeCore
 
 /// 连过的一台电脑。是不是同一台看证书指纹，不看地址：两个地方的 IP 可能碰巧一样，同一台的 IP 也会变。
 public struct Computer: Codable, Equatable, Identifiable, Sendable {
@@ -35,7 +37,7 @@ public struct ServerSettings: Codable, Equatable, Sendable {
     public var computers: [Computer] = []
     /// 现在用的那台的 id
     public var current: String?
-    /// 这台手机叫什么，以后给电脑上的网页列设备用
+    /// 这台手机叫什么，电脑上远程打字的网页列设备用
     public var deviceName = ""
     public var network = NetworkKind.urlSession
     /// 打字时不让 Wi-Fi 睡着（测试页的开关）。0.2 存下的设置里没有这一项，所以可以是 nil
@@ -47,6 +49,8 @@ public struct ServerSettings: Codable, Equatable, Sendable {
 
     public var computer: Computer? { computers.first { $0.id == current } }
     public var url: URL? { computer?.url }
+    /// 报给电脑的这台手机；没起过名字的用 fallback
+    public func device(id: String, fallback: String) -> RemoteDevice { RemoteDevice(id: id, name: deviceName, fallback: fallback) }
 
     private enum Old: String, CodingKey { case address, fingerprint }
 
@@ -119,6 +123,14 @@ public struct SharedStore {
 
     public var report: KeyboardReport? { read("keyboard.json") }
     public func save(_ report: KeyboardReport) throws { try write(report, "keyboard.json") }
+
+    /// 这台手机的编号；没存成（少见）就只管这一次。
+    public func deviceID() -> String {
+        if let id: String = read("device.json") { return id }
+        let id = UUID().uuidString
+        try? write(id, "device.json")
+        return id
+    }
 
     private func read<T: Decodable>(_ name: String) -> T? {
         (try? Data(contentsOf: directory.appendingPathComponent(name))).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
