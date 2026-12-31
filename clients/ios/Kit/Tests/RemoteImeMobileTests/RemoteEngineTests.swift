@@ -216,7 +216,7 @@ final class RemoteEngineTests: XCTestCase {
         }
         again()
         XCTAssertEqual(engine.snapshot.pickedWord, 0..<2)
-        XCTAssertEqual(engine.snapshot.changes, [.init("你好→拟好", applied: true)])
+        XCTAssertEqual(engine.snapshot.changes, [.init("你好→拟好", applied: true, digit: 6)])
         for (key, op, index) in [(KeyAction.word(2), "toWord", 3), (.change(0, "你好→拟好"), "toggleChange", 1), (.end, "end", nil), (.undo, "undoLock", nil),
                                  (.undo, "undoLock", nil), (.cancel, "cancel", nil)] as [(KeyAction, String, Int?)] {
             engine.press(key)
@@ -457,9 +457,9 @@ final class RemoteEngineTests: XCTestCase {
 
     func testRemoteKeysTypeLikeOurOwn() {
         login()
-        XCTAssertNil(engine.snapshot.receiving)
+        XCTAssertFalse(engine.snapshot.receiving)
         remoteStart()
-        XCTAssertEqual(engine.snapshot.receiving, "公司的 Mac")
+        XCTAssertTrue(engine.snapshot.receiving)
         remote("n", "i")
         reply([["kind": "pending", "text": "n"]])
         XCTAssertEqual(server.last["key"] as? String, "i")
@@ -493,7 +493,6 @@ final class RemoteEngineTests: XCTestCase {
         remoteStart()
         remote("n", "i")
         server.reply(["type": "remote.stop"])
-        XCTAssertNil(engine.snapshot.receiving)
         reply([["kind": "pending", "text": "n"]])
         XCTAssertEqual(server.last["key"] as? String, "i")
         reply([hz("你", "ni")])
@@ -516,7 +515,6 @@ final class RemoteEngineTests: XCTestCase {
         reply([["kind": "pending", "text": "n"]])
         remote("i", "RET", "h")
         server.drop("连接断了")
-        XCTAssertNil(engine.snapshot.receiving)
         XCTAssertEqual(doc.text, "")
         XCTAssertEqual(engine.snapshot.waiting, "ih")
         clock.advance(0.1)
@@ -532,6 +530,95 @@ final class RemoteEngineTests: XCTestCase {
         XCTAssertEqual(server.last["keys"] as? String, "h")
         server.reply(stateMsg(server.lastSeq, "s2", [["kind": "pending", "text": "h"]]))
         XCTAssertEqual(server.last["key"] as? String, "k")
+    }
+
+    private var look: [Bool] { [engine.snapshot.receiving, engine.snapshot.keysHidden] }
+
+    /// 接收时按键收起来；停下、断开过一会儿才放出来，马上又接着的不动
+    func testKeysHideWhileReceiving() {
+        login()
+        XCTAssertEqual(look, [false, false])
+        remoteStart()
+        XCTAssertEqual(look, [true, true])
+        server.reply(["type": "remote.stop"])
+        clock.advance(2.9)
+        XCTAssertEqual(look, [true, true], "切去看一眼别的窗口，键盘不跟着动")
+        remoteStart()
+        clock.advance(3.1)
+        XCTAssertEqual(look, [true, true], "又接着了，前一次的时间到了不算")
+        server.drop("连接断了")
+        clock.advance(0.1)
+        login()
+        remoteStart()
+        clock.advance(3.1)
+        XCTAssertEqual(look, [true, true], "断一下又连上")
+        // 收起键盘、马上又弹出来（换了一个输入框）
+        engine.stop()
+        engine.start()
+        XCTAssertEqual(look, [true, true])
+        login()
+        remoteStart()
+        var changed = 0
+        engine.onChange = { changed += 1 }
+        server.reply(["type": "remote.stop"])
+        clock.advance(2.9)
+        changed = 0
+        clock.advance(0.2)
+        XCTAssertEqual(look, [false, false])
+        XCTAssertGreaterThan(changed, 0, "没有别的事也要告诉界面")
+    }
+
+    /// 连不上了：按键要回来，才看得到原因、换得了键盘
+    func testKeysComeBackWhenTheConnectionIsGone() {
+        login()
+        remoteStart()
+        server.drop("连接断了")
+        clock.advance(3.1)
+        XCTAssertEqual(look, [false, false])
+    }
+
+    /// 点“键盘”放出按键，再点收回去；接收不断，按键不发给服务端。中间断一下不会又收起来，下一次接收重新收
+    func testShowingKeysWhileReceiving() {
+        engine.press(.showKeys)
+        XCTAssertEqual(look, [false, false], "没在接收时不起作用")
+        login()
+        remoteStart()
+        let sent = server.sent.count
+        engine.press(.showKeys)
+        XCTAssertEqual(look, [true, false])
+        XCTAssertEqual(server.sent.count, sent)
+        remote("n")
+        XCTAssertEqual(server.last["keys"] as? String, "n", "照样收")
+        reply([["kind": "pending", "text": "n"]])
+        engine.press(.showKeys)
+        XCTAssertEqual(look, [true, true])
+        engine.press(.showKeys)
+        server.reply(["type": "remote.stop"])
+        clock.advance(1)
+        remoteStart()
+        XCTAssertEqual(look, [true, false], "还是同一次，人正在手机上打")
+        server.reply(["type": "remote.stop"])
+        clock.advance(3.1)
+        remoteStart()
+        XCTAssertEqual(look, [true, true])
+    }
+
+    /// 改法按哪个数字照服务端说的，不自己算
+    func testDigitsAndPagesComeFromTheServer() {
+        login()
+        type("n")
+        var m = stateMsg(server.lastSeq, "s1", [hz("你", "ni")], tail: ["你", "呢"])
+        var state = m["state"] as! [String: Any]
+        state["changes"] = [["digit": 8, "text": "你→拟"], ["digit": 9, "text": "好→号", "applied": true]]
+        var bar = state["candidates"] as! [String: Any]
+        XCTAssertEqual(engine.snapshot.page, "")
+        bar["page"] = 1
+        bar["pages"] = 9
+        state["candidates"] = bar
+        m["state"] = state
+        server.reply(m)
+        XCTAssertEqual(engine.snapshot.changes.map(\.digit), [8, 9])
+        XCTAssertEqual(engine.snapshot.page, "2/9")
     }
 
     /// 刚连上，手机上按的还没发：电脑的键排在后面

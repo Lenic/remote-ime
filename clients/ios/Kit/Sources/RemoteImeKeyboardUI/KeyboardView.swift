@@ -5,6 +5,12 @@
 //   候选，滑一下翻一页；最右边是撤销（CandidateRow）
 //   四行按键：字母、123、符号三页，大小、颜色、按下时放大的样子照 iOS 自带的键盘
 //
+// 接收电脑的按键时（keysHidden），按键收起来，上面三行换成 macOS 悬浮条的先后，高度也不变：
+//
+//   没上屏的字，右边是状态点     ┃ 键盘：放出按键
+//   候选，带数字，右边写第几页   ┃
+//   可能转错的词的改法，带数字   ┃ 上屏
+//
 // 触摸自己管，不用按钮：两个拇指交替很快时，后一个键按下就算前一个键打完了；键之间的缝归最近的键。
 // 换页键按下就换；按着不放滑到一个符号上再松手，打出它、回到字母页。
 // 按着一个符号停住，出它的二级符号（VariantsView），照自带的键盘；滑过来停住的也算：
@@ -22,6 +28,11 @@ import UIKit
 
 public final class KeyboardView: UIView {
     public static func height(width: CGFloat) -> CGFloat { keysTop + KeyLayout.height(width: width) }
+    /// 按键收起来时的高度：三行，上下各留 rowsInset
+    public static let receivingHeight: CGFloat = keysTop + rowsInset * 2
+    static let rowsInset: CGFloat = 4
+    /// 按键收起来时右边两个键的宽、离屏幕边多远（让开圆角）、离左边多远
+    static let sideWidth: CGFloat = 58, sideInset: CGFloat = 10, sideGap: CGFloat = 8
     static let changesHeight: CGFloat = 24
     static let segmentHeight: CGFloat = 32
     static let candidateHeight: CGFloat = 40
@@ -29,6 +40,10 @@ public final class KeyboardView: UIView {
     static let cornerInset: CGFloat = 28
 
     public var onKey: ((KeyAction) -> Void)?
+    /// 按键收起来、放出来，高度变了
+    public var onResize: (() -> Void)?
+    /// 现在该多高
+    public func height(width: CGFloat) -> CGFloat { keysHidden ? KeyboardView.receivingHeight : KeyboardView.height(width: width) }
     /// 换键盘的地球键，由外壳接上系统的动作；系统自己画了就不放
     public let globe = UIButton(type: .system)
     /// 按着字母、符号时在上面放大显示
@@ -40,6 +55,13 @@ public final class KeyboardView: UIView {
     private let dot = StatusDot()
     private let popup = KeyPopup()
     private let variantsView = VariantsView()
+    /// 接收时放出、收起手机上的按键
+    let keysButton = UIButton(type: .system)
+    /// 按键收起来时的上屏键
+    let commitButton = UIButton(type: .system)
+    private let showsGlobe: Bool
+    private var keysHidden = false
+    private var receiving = false
     private var layoutKeys: KeyLayout?
     private var caps: [KeyCap] = []
     private var english = false
@@ -110,6 +132,7 @@ public final class KeyboardView: UIView {
     static let slideEdge: CGFloat = 28, slideRepeat: TimeInterval = 0.05
 
     public init(showsGlobe: Bool) {
+        self.showsGlobe = showsGlobe
         super.init(frame: CGRect(x: 0, y: 0, width: 390, height: KeyboardView.height(width: 390)))
         isMultipleTouchEnabled = true
         // 完全透明的地方，系统不把触摸交给键盘扩展：点在键缝、段后面的空白会没反应。铺一层看不出来的底色
@@ -121,7 +144,18 @@ public final class KeyboardView: UIView {
         segment.onTap = { [weak self] in self?.onKey?($0) }
         bar.onTap = { [weak self] in self?.onKey?($0) }
         changes.onTap = { [weak self] in self?.onKey?($0) }
-        for v in [changes, segment, dot, bar, globe, popup, variantsView] { addSubview(v) }
+        commitButton.setTitle("上屏", for: .normal)
+        let sideKeys: [(UIButton, KeyAction)] = [(keysButton, .showKeys), (commitButton, .commit)]
+        for (b, key) in sideKeys {
+            b.titleLabel?.font = .systemFont(ofSize: 16)
+            b.tintColor = .label
+            b.layer.cornerRadius = 8.5
+            b.isHidden = true
+            b.addAction(UIAction { [weak self] _ in self?.onKey?(key) }, for: .touchUpInside)
+        }
+        commitButton.backgroundColor = KeyColors.letter
+        keysButton.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: 14), forImageIn: .normal)
+        for v in [changes, segment, dot, bar, globe, keysButton, commitButton, popup, variantsView] { addSubview(v) }
         popup.isHidden = true
         variantsView.isHidden = true
     }
@@ -133,13 +167,14 @@ public final class KeyboardView: UIView {
 
     public func show(_ s: SegmentSnapshot, status: EngineStatus) {
         dot.show(s.freshness)
+        setReceiving(s.receiving, keysHidden: s.keysHidden)
         if case let .unavailable(why) = status {
             // 有段时原因写在候选那一行：没连上，候选点了也没用
             if s.isEmpty { segment.message(why) } else { segment.show(s) }
             changes.show([])
-            bar.show(s, note: s.isEmpty ? (s.english ? "" : "现在按字母直接打成英文；要打中文，先换别的键盘") : "\(why)。点“上屏”照看到的放进去")
+            bar.show(s, note: s.isEmpty ? (s.english || s.keysHidden ? "" : "现在按字母直接打成英文；要打中文，先换别的键盘") : "\(why)。点“上屏”照看到的放进去")
         } else {
-            changes.show(s.changes, note: s.receiving.map { "正在接收 \($0) 的按键" } ?? "")
+            changes.show(s.changes, numbered: s.receiving)
             segment.show(s)
             bar.show(s)
         }
@@ -157,27 +192,73 @@ public final class KeyboardView: UIView {
 
     /// 还没设好，用不了：在字的那一行写一句话。
     public func message(_ text: String) {
+        setReceiving(false, keysHidden: false)
         changes.show([])
         segment.message(text)
         dot.show(.unset)
     }
 
+    /// 按键收起来、放出来。正按着的都不算了：放出来时手指底下的东西已经换了。
+    private func setReceiving(_ receiving: Bool, keysHidden: Bool) {
+        guard receiving != self.receiving || keysHidden != self.keysHidden else { return }
+        let resized = keysHidden != self.keysHidden
+        self.receiving = receiving
+        self.keysHidden = keysHidden
+        keysButton.isHidden = !receiving
+        commitButton.isHidden = !keysHidden
+        keysButton.setTitle(keysHidden ? "键盘" : nil, for: .normal)
+        keysButton.setImage(keysHidden ? nil : UIImage(systemName: "keyboard.chevron.compact.down"), for: .normal)
+        keysButton.accessibilityLabel = keysHidden ? "显示按键" : "收起按键"
+        keysButton.backgroundColor = keysHidden ? KeyColors.other : .clear
+        if resized {
+            cancelTouches()
+            hideKeysIfNeeded()
+            onResize?()
+        }
+        setNeedsLayout()
+    }
+
+    private func hideKeysIfNeeded() {
+        caps.forEach { $0.isHidden = keysHidden }
+        globe.isHidden = !showsGlobe || keysHidden
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
         let w = bounds.width
+        if keysHidden { layOutRows(w) } else { layOutTop(w) }
+        if w > 0, laidOutWidth != w { layOutKeys() }
+    }
+
+    /// 只有三行：段、候选、改法，和 macOS 的悬浮条一样；右边是“键盘”和“上屏”。
+    private func layOutRows(_ w: CGFloat) {
+        let side = w - KeyboardView.sideInset - KeyboardView.sideWidth, room = max(0, side - KeyboardView.sideGap)
+        let top = KeyboardView.rowsInset, all = KeyboardView.keysTop, gap: CGFloat = 6
+        let half = (all - gap) / 2
+        keysButton.frame = CGRect(x: side, y: top, width: KeyboardView.sideWidth, height: half)
+        commitButton.frame = CGRect(x: side, y: top + half + gap, width: KeyboardView.sideWidth, height: half)
+        dot.frame = CGRect(x: room - StatusDot.width, y: top, width: StatusDot.width, height: KeyboardView.segmentHeight)
+        // 最上面一行挨着圆角：字从圆角以外开始
+        let x = KeyboardView.cornerInset - SegmentRow.margin
+        segment.frame = CGRect(x: x, y: top, width: max(0, dot.frame.minX - 4 - x), height: KeyboardView.segmentHeight)
+        bar.frame = CGRect(x: 0, y: segment.frame.maxY, width: room, height: KeyboardView.candidateHeight)
+        changes.frame = CGRect(x: CandidateRow.side, y: bar.frame.maxY, width: max(0, room - CandidateRow.side), height: KeyboardView.changesHeight)
+    }
+
+    private func layOutTop(_ w: CGFloat) {
         let inset = KeyboardView.cornerInset, top = KeyboardView.changesHeight
         dot.frame = CGRect(x: w - inset - StatusDot.width, y: 0, width: StatusDot.width, height: top)
-        changes.frame = CGRect(x: inset, y: 0, width: max(0, dot.frame.minX - 8 - inset), height: top)
+        keysButton.frame = CGRect(x: dot.frame.minX - 4 - 40, y: 0, width: 40, height: top)
+        changes.frame = CGRect(x: inset, y: 0, width: max(0, (receiving ? keysButton.frame : dot.frame).minX - 8 - inset), height: top)
         segment.frame = CGRect(x: 0, y: top, width: w, height: KeyboardView.segmentHeight)
         bar.frame = CGRect(x: 0, y: segment.frame.maxY, width: w, height: KeyboardView.candidateHeight)
-        if w > 0, laidOutWidth != w { layOutKeys() }
     }
 
     private func layOutKeys() {
         guard bounds.width > 0 else { return }
         laidOutWidth = bounds.width
         endChoosing()
-        let l = KeyLayout(width: laidOutWidth, globe: !globe.isHidden, page: page, english: english, semicolon: semicolon)
+        let l = KeyLayout(width: laidOutWidth, globe: showsGlobe, page: page, english: english, semicolon: semicolon)
         layoutKeys = l
         caps.forEach { $0.removeFromSuperview() }
         caps = l.keys.map { key in
@@ -190,6 +271,7 @@ public final class KeyboardView: UIView {
             if key.kind == .globe { globe.frame = cap.frame }
             return cap
         }
+        hideKeysIfNeeded()
         // 换页前按着的还记着原来的位置，已经算过的不再管
         presses.removeAll { $0.fired && !$0.fromPageKey }
         stopRepeating()
@@ -240,7 +322,7 @@ public final class KeyboardView: UIView {
     }
 
     func down(_ id: ObjectIdentifier, at p: CGPoint) {
-        guard p.y >= KeyboardView.keysTop, !isMovingCursor else { return } // 正在挪光标，别的手指碰到不算
+        guard !keysHidden, p.y >= KeyboardView.keysTop, !isMovingCursor else { return } // 正在挪光标，别的手指碰到不算
         for i in presses.indices { fire(i) } // 可能换了页，所以先算完上一个，再看按的是哪个
         guard let k = key(at: p), let l = layoutKeys, l.keys[k].kind != .globe else { return }
         lastX[id] = p.x

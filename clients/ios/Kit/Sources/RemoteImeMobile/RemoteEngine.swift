@@ -14,7 +14,9 @@
 //   连着时没有段的键（空格、回车、英文状态的字母）直接进输入框
 //
 //   别的电脑转来的键（远程打字）当成自己键盘上按的，和手机上按的排在一起、先后不乱；那边不打了，没上屏的段照显示的上屏。
-//   中间断了，段和还没有结果的键都留着，连上接着打
+//   中间断了，段和还没有结果的键都留着，连上接着打。
+//   接收时手机上的按键收起来（snapshot.keysHidden），停下、断开 keysBackAfter 以后才放出来：切去看一眼别的窗口、
+//   断一下马上连上，键盘不会跟着一高一矮。要在手机上打字，点“键盘”马上放出来，一直到这次接收结束
 
 import Foundation
 import RemoteImeCore
@@ -28,6 +30,8 @@ public final class RemoteEngine: KeyboardEngine {
     /// 开着低电量模式时 95% 的键在 0.163 秒以内，原来的 0.15 秒会老是闪
     static let busyAfter: TimeInterval = 0.5
     static let offlineAfter: TimeInterval = 1
+    /// 不接收了以后，过多久放出按键
+    static let keysBackAfter: TimeInterval = 3
     /// 不让 Wi-Fi 睡着：最后一个键以后再管这么久，每隔这么久发一个小包
     static let awakeFor: TimeInterval = 1.5
     static let awakeEvery: TimeInterval = 0.04
@@ -47,6 +51,10 @@ public final class RemoteEngine: KeyboardEngine {
     private var held: [Held] = []
     /// 现在的段里有电脑转来的键：那边不打了要上屏。手机上自己打的不动
     private var remoteTyped = false
+    /// 正在接收，刚停下、刚断的那一会儿也算；人点了“键盘”，要手机上的按键
+    private var receiving = false, keysWanted = false
+    /// 停下以后等着放出按键
+    private var receivingEnds: Cancellable?
     private var state: SegmentState?
     private var startedAt: TimeInterval?
     /// 从什么时候起没连着；因为按键没有回复才断的，从按那个键算起
@@ -114,18 +122,20 @@ public final class RemoteEngine: KeyboardEngine {
         s.english = client.shownLang == .en
         s.semicolonKey = semicolonKey
         s.freshness = freshness
-        s.receiving = client.receivingFrom
+        s.receiving = receiving
+        s.keysHidden = receiving && !keysWanted
         s.waiting = late + held.compactMap(\.text).joined()
         guard let state = state else { return s }
         s.parts = state.units.map { .init($0.display, locked: $0.locked, separated: $0.sep == true, converted: $0.keys != nil) }
         s.cursor = state.cursor
         s.picking = state.picking == true
-        s.changes = (state.changes ?? []).map { .init($0.text, applied: $0.applied == true) }
+        s.changes = (state.changes ?? []).map { .init($0.text, applied: $0.applied == true, digit: $0.digit) }
         if let bar = state.candidates {
             s.candidates = bar.items.map(\.text)
             s.highlight = bar.items.indices.contains(bar.highlight) ? bar.highlight : nil
             s.hasPrevious = bar.page > 0
             s.hasNext = bar.page + 1 < bar.pages
+            if bar.pages > 1 { s.page = "\(bar.page + 1)/\(bar.pages)" }
         }
         return s
     }
@@ -172,6 +182,11 @@ public final class RemoteEngine: KeyboardEngine {
     }
 
     public func press(_ key: KeyAction) {
+        if key == .showKeys {
+            keysWanted = receiving && !keysWanted
+            onChange?()
+            return
+        }
         if held.isEmpty, !client.hasSegment { remoteTyped = false }
         if client.link == .online && held.isEmpty {
             send(key)
@@ -318,7 +333,24 @@ public final class RemoteEngine: KeyboardEngine {
         }
     }
 
+    private func updateReceiving() {
+        if client.receivingFrom != nil {
+            receivingEnds?.cancel()
+            receivingEnds = nil
+            receiving = true
+        } else if receiving, receivingEnds == nil {
+            receivingEnds = scheduler.after(RemoteEngine.keysBackAfter) { [weak self] in
+                guard let self = self else { return }
+                self.receivingEnds = nil
+                self.receiving = false
+                self.keysWanted = false
+                self.onChange?()
+            }
+        }
+    }
+
     private func clientChanged() {
+        updateReceiving()
         if client.link == .online {
             downSince = nil
             updateSemicolonKey()
@@ -422,7 +454,7 @@ public final class RemoteEngine: KeyboardEngine {
         case .pageNext: return KeyPress(mods: [], base: "<next>", op: "pageNext")
         case .pagePrev: return KeyPress(mods: [], base: "<prior>", op: "pagePrev")
         case .toggleLang: return KeyPress(mods: [], base: "<lang>", op: "toggleLang")
-        case .move: return nil // 见 move()
+        case .move, .showKeys: return nil // 见 move()、press()
         }
     }
 }

@@ -20,20 +20,26 @@ final class KeyboardViewController: UIInputViewController {
         box.addSubview(keyboard)
         keyboard.translatesAutoresizingMaskIntoConstraints = false
         // 这时还没有宽度，先按屏幕的算，免得弹出来以后再变高
-        height = keyboard.heightAnchor.constraint(equalToConstant: KeyboardView.height(width: UIScreen.main.bounds.width))
+        height = keyboard.heightAnchor.constraint(equalToConstant: keyboard.height(width: UIScreen.main.bounds.width))
         height.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             height,
             keyboard.leadingAnchor.constraint(equalTo: box.leadingAnchor), keyboard.trailingAnchor.constraint(equalTo: box.trailingAnchor),
             keyboard.topAnchor.constraint(equalTo: box.topAnchor), keyboard.bottomAnchor.constraint(equalTo: box.bottomAnchor),
         ])
+        keyboard.onResize = { [weak self] in self?.updateHeight() }
         keyboard.globe.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
     }
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        let h = KeyboardView.height(width: view.bounds.width)
-        if view.bounds.width > 0, height.constant != h { height.constant = h }
+        updateHeight()
+    }
+
+    /// 屏幕宽度变了，或者接收电脑的按键时按键收起来、放出来了。
+    private func updateHeight() {
+        let w = view.bounds.width, h = keyboard.height(width: w > 0 ? w : UIScreen.main.bounds.width)
+        if height.constant != h { height.constant = h }
     }
 
     override func viewWillAppear(_ animated: Bool) {

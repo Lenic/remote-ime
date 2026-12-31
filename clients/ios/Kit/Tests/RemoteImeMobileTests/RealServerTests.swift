@@ -121,13 +121,13 @@ final class RealServerTests: XCTestCase {
             let engine = RemoteEngine(transport: { computer.transport(url, kind) }, password: { server.password }, device: { device })
             let doc = FakeDocument()
             engine.document = doc
-            var from: String?
-            engine.onChange = { [unowned engine] in from = engine.snapshot.receiving ?? from }
+            var hidden = false
+            engine.onChange = { [unowned engine] in hidden = hidden || engine.snapshot.keysHidden }
             engine.start()
             wait("\(kind) 离开后上屏") { doc.text == "你好\na我" }
             XCTAssertEqual(doc.text, "你好\na我")
-            XCTAssertEqual(from?.isEmpty, false)
-            XCTAssertNil(engine.snapshot.receiving)
+            XCTAssertTrue(hidden, "接收时按键收起来")
+            wait("\(kind) 按键回来") { !engine.snapshot.receiving }
             engine.stop()
         }
     }
