@@ -14,9 +14,10 @@ final class KeyboardSession {
     private lazy var engine = RemoteEngine(
         transport: { [unowned self] in
             // 没设好时不会 start，这里的地址只是占位
-            settings.transport(settings.url ?? URL(string: "wss://127.0.0.1:1")!)
+            let computer = settings.computer ?? Computer(address: "", fingerprint: "")
+            return computer.transport(computer.url ?? URL(string: "wss://127.0.0.1:1")!, settings.network)
         },
-        password: { [passwords] in passwords?.password }
+        password: { [unowned self] in settings.current.flatMap { passwords?.password(for: $0) } }
     )
     private weak var view: KeyboardView?
     private var document: TextDocument?
@@ -97,7 +98,7 @@ final class KeyboardSession {
         engine.keepAwake = awake
         guard settings.url != nil else {
             engine.stop()
-            view?.message("还没连过电脑：打开 remote-ime 这个 App，填地址和密码")
+            view?.message("还没连过电脑：打开 remote-ime 这个 App，点“添加电脑”")
             return
         }
         engine.start()
@@ -105,7 +106,12 @@ final class KeyboardSession {
 
     private func render() {
         guard settings.url != nil else { return }
-        view?.show(engine.snapshot, status: engine.status)
+        var status = engine.status
+        // 有好几台时写明是哪台没连上：可能是换了地方，忘了切
+        if case let .unavailable(why) = status, settings.computers.count > 1, let computer = settings.computer {
+            status = .unavailable("\(computer.title)：\(why)")
+        }
+        view?.show(engine.snapshot, status: status)
     }
 
     private func save() {
@@ -113,7 +119,7 @@ final class KeyboardSession {
         report.network = settings.network
         report.online = engine.status == .ready
         if case let .unavailable(why) = engine.status { report.reason = why } else { report.reason = "" }
-        if settings.url == nil { report.reason = "还没设好地址和指纹" }
+        if settings.url == nil { report.reason = "还没添加电脑" }
         report.connectMs = engine.connectTime.map { $0 * 1000 }
         report.keys = engine.roundTrips.summary
         report.memory = report.memory.now()

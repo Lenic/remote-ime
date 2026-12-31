@@ -71,7 +71,8 @@ const send = (ws: WebSocket, m: ServerMessage | TypingState) => {
 /** 两个连接是不是从同一台电脑来的：网页开在 127.0.0.1，客户端连的是局域网地址，也算。 */
 const sameComputer = (a: string, b: string) => a === b || (isThisComputer(a) && isThisComputer(b));
 
-const thisComputer = () => hostname().replace(/\.(local|lan)$/, '') || '这台电脑';
+/** 这台电脑叫什么，给人看的 */
+export const thisComputer = () => hostname().replace(/\.(local|lan)$/, '') || '这台电脑';
 
 export class Typing {
   private readonly config: ConfigStore;

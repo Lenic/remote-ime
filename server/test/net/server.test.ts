@@ -35,6 +35,7 @@ describe('WebSocket 服务器', () => {
     assert.equal(r.version, 2);
     assert.equal(r.server.name, 'remote-ime');
     assert.equal(r.server.bar, BAR_VERSION);
+    assert.ok(r.server.computer && !r.server.computer.endsWith('.local'), '电脑的名字');
     assert.equal(r.config.perPage, 5);
     assert.deepEqual(r.config.keymap.commit, ['RET']);
     await until(() => ts.server.connections === 1);

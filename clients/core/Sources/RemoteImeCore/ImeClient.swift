@@ -92,6 +92,8 @@ public final class ImeClient {
     private var typingSent: [(seq: Int, at: TimeInterval)] = []
     /// 服务端现在的候选条页面是哪一版（hello.ok 带来），旧服务端没有；外壳据此决定要不要重新加载页面
     public private(set) var barVersion: String?
+    /// 连着的电脑叫什么（hello.ok 带来），旧服务端没有
+    public private(set) var computerName: String?
     /// 前台应用（bundle id）；外壳在应用切换时调 focus(app:)
     public private(set) var currentApp: String?
     /// 前台应用的名字，随 app.focus 告诉服务端，设置页里显示用
@@ -530,8 +532,9 @@ public final class ImeClient {
 
     private func receive(_ m: ServerMessage, serverMs: Double?) {
         switch m {
-        case let .helloOk(_, _, _, barVersion, config):
+        case let .helloOk(_, _, _, barVersion, computer, config):
             self.barVersion = barVersion
+            computerName = computer
             self.config = config
             link = .online
             notice = ""

@@ -11,8 +11,10 @@ func tempStore() throws -> SharedStore {
 }
 
 final class MemoryPassword: PasswordStore {
-    var password: String?
-    func save(_ p: String) { password = p }
+    var all: [String: String] = [:]
+    func password(for id: String) -> String? { all[id] }
+    func save(_ p: String, for id: String) { all[id] = p }
+    func remove(for id: String) { all[id] = nil }
 }
 
 final class PiecesTests: XCTestCase {
@@ -33,15 +35,15 @@ final class PiecesTests: XCTestCase {
         XCTAssertEqual(Fingerprint.lines(f).joined(separator: ":"), f)
     }
 
-    func testStoreKeepsSettingsAndNeedsACheckedFingerprint() throws {
+    func testStoreKeepsSettings() throws {
         let store = try tempStore()
         XCTAssertEqual(store.settings, ServerSettings())
         XCTAssertNil(store.report)
         var s = ServerSettings()
-        s.address = "10.0.0.2"
+        s.computers = [Computer(id: "a", address: "10.0.0.2", fingerprint: "AB")]
         try store.save(s)
-        XCTAssertNil(store.settings.url, "没核对过指纹不连")
-        s.fingerprint = "AB"
+        XCTAssertNil(store.settings.url, "没选哪台不连")
+        s.current = "a"
         s.network = .network
         try store.save(s)
         XCTAssertEqual(store.settings, s)
@@ -51,16 +53,58 @@ final class PiecesTests: XCTestCase {
         XCTAssertEqual(store.settings, s, "只改这一项")
     }
 
-    /// 旧版本存的设置没有 keepAwake、keyPreview：读得出来，地址和指纹不丢
+    /// 0.7 以前只有一台：变成列表的第一台，钥匙串里的密码还是叫 server 的那条。没有 keepAwake、keyPreview 也读得出来
     func testReadsSettingsFromOlderVersions() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         try Data(#"{"address":"192.168.1.5","fingerprint":"AB","deviceName":"x","network":"urlSession"}"#.utf8)
             .write(to: dir.appendingPathComponent("settings.json"))
-        XCTAssertEqual(SharedStore(directory: dir).settings.address, "192.168.1.5")
-        XCTAssertNil(SharedStore(directory: dir).settings.keepAwake)
-        XCTAssertNil(SharedStore(directory: dir).settings.keyPreview)
+        let store = SharedStore(directory: dir)
+        let s = store.settings
+        XCTAssertEqual(s.computers, [Computer(id: "server", address: "192.168.1.5", fingerprint: "AB")])
+        XCTAssertEqual(s.computer?.title, "192.168.1.5", "还不知道名字时写地址")
+        XCTAssertEqual(s.url?.absoluteString, "wss://192.168.1.5:17323/")
+        XCTAssertEqual(s.deviceName, "x")
+        XCTAssertNil(s.keepAwake)
+        XCTAssertNil(s.keyPreview)
+        try store.save(s)
+        XCTAssertEqual(store.settings, s, "存过以后读新的写法")
+        // 填了地址、没核对过指纹的不算连过
+        try Data(#"{"address":"192.168.1.5","deviceName":"x","network":"network"}"#.utf8).write(to: dir.appendingPathComponent("settings.json"))
+        XCTAssertEqual(store.settings.computers, [])
+        XCTAssertNil(store.settings.url)
+        XCTAssertEqual(store.settings.network, .network)
+    }
+
+    func testRenameAndDelete() throws {
+        let store = try tempStore(), passwords = MemoryPassword()
+        var s = ServerSettings()
+        // 端口 1 没人听，切过去马上就知道连不上
+        s.computers = (1...5).map { Computer(id: "\($0)", name: "电脑\($0)", address: "127.0.0.1:1", fingerprint: "F\($0)") }
+        s.current = "2"
+        try store.save(s)
+        for c in s.computers { passwords.save("password", for: c.id) }
+        var told = 0
+        let computers = Computers(store: store, passwords: passwords) { told += 1 }
+        XCTAssertTrue(computers.isFull)
+        XCTAssertEqual(computers.status, .unknown)
+        computers.rename("3", " 家里的 Mac ")
+        XCTAssertEqual(store.settings.computers[2].title, "家里的 Mac")
+        XCTAssertEqual(told, 0, "改名字和键盘没关系，不让它重连")
+        computers.delete("3")
+        XCTAssertFalse(computers.isFull)
+        XCTAssertNil(passwords.password(for: "3"), "密码一起删")
+        XCTAssertEqual(computers.current, "2", "删别的，用的不变")
+        XCTAssertEqual(computers.status, .unknown)
+        computers.delete("2")
+        XCTAssertEqual(store.settings.current, "1", "删了正在用的，换到第一台")
+        XCTAssertEqual(computers.status, .working)
+        for id in ["1", "4", "5"] { computers.delete(id) }
+        XCTAssertEqual(store.settings.computers, [])
+        XCTAssertNil(store.settings.current)
+        XCTAssertEqual(computers.status, .unknown)
+        XCTAssertEqual(passwords.all, [:])
     }
 
     func testRoundTrips() {

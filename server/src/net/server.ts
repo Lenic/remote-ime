@@ -54,7 +54,7 @@ import { schemeOf } from './config.ts';
 import { checkHost, checkSameOrigin, isEncrypted, isLoopback, NOT_LAN, sourceOf } from './origin.ts';
 import { MAX_MESSAGE_BYTES, parseClientMessage, PROTOCOL_VERSION, ProtocolError } from './protocol.ts';
 import { Session } from './session.ts';
-import { Typing, TYPING_SOCKET } from './typing.ts';
+import { thisComputer, Typing, TYPING_SOCKET } from './typing.ts';
 import { BAR_VERSION, serveWeb } from './web.ts';
 
 /** 服务端的名字和版本，随 hello.ok 下发。版本就是整个项目的版本号（CONTRIBUTING.md 第 7 节）。 */
@@ -316,7 +316,7 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
         type: 'hello.ok',
         seq: hello.seq,
         version: PROTOCOL_VERSION,
-        server: { name: SERVER_NAME, version: SERVER_VERSION, bar: BAR_VERSION },
+        server: { name: SERVER_NAME, version: SERVER_VERSION, bar: BAR_VERSION, computer: thisComputer() },
         config: config.get(),
         semicolonKey: schemeOf(config.get()).usesSemicolon,
       });

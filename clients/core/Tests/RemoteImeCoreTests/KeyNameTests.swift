@@ -224,12 +224,13 @@ final class DisplayTests: XCTestCase {
 final class ProtocolTests: XCTestCase {
     func testDecodeHelloOkWithPartialConfig() throws {
         let json = #"{"type":"hello.ok","seq":1,"version":2,"server":{"name":"remote-ime","version":"0.2.0"},"config":{"perPage":7,"keymap":{"commit":["RET","C-m"]},"newThing":1}}"#
-        guard case let .helloOk(version, name, _, bar, config) = try ServerMessage.decode(Data(json.utf8)) else {
+        guard case let .helloOk(version, name, _, bar, computer, config) = try ServerMessage.decode(Data(json.utf8)) else {
             return XCTFail("不是 hello.ok")
         }
         XCTAssertEqual(version, 2)
         XCTAssertEqual(name, "remote-ime")
         XCTAssertNil(bar, "旧服务端没有")
+        XCTAssertNil(computer, "旧服务端没有")
         XCTAssertEqual(config.perPage, 7)
         XCTAssertEqual(config.doubleCancelMs, 500)
         XCTAssertEqual(config.segmentDisplay, "inline")

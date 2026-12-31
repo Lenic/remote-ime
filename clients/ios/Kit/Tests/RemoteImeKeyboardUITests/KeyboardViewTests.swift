@@ -571,9 +571,27 @@ final class KeyboardViewTests: XCTestCase {
             view.down(a, at: center(.letter("g")))
             XCTAssertEqual(popup.isHidden, !on)
             view.up(a)
+            XCTAssertEqual(popup.isHidden, !on, "松手以后再留一下，和自带的一样")
+            pass(KeyPopup.linger + 0.03)
             XCTAssertTrue(popup.isHidden)
         }
         XCTAssertEqual(letters, ["g", "g"])
+    }
+
+    /// 留着的时候又按了别的键：马上换成新的，不会被上一个的时间到了收走；键盘收起来就不留
+    func testPreviewOfTheNextLetterIsNotCutShort() {
+        let popup = view.subviews.first { $0 is KeyPopup }!
+        tap(.letter("g"))
+        XCTAssertFalse(popup.isHidden)
+        let a = finger()
+        view.down(a, at: center(.letter("k")))
+        let at = popup.frame
+        pass(KeyPopup.linger + 0.03)
+        XCTAssertFalse(popup.isHidden)
+        XCTAssertEqual(popup.frame, at)
+        view.up(a)
+        view.cancelTouches()
+        XCTAssertTrue(popup.isHidden)
     }
 
     func testSlideToAnotherLetter() {
@@ -744,12 +762,9 @@ final class KeyboardViewTests: XCTestCase {
             XCTAssertTrue(cond(), "等不到：\(what)")
         }
         for kind in NetworkKind.allCases {
-            var s = ServerSettings()
-            s.address = address
-            s.fingerprint = fingerprint
-            s.network = kind
-            let url = try XCTUnwrap(s.url)
-            let engine = RemoteEngine(transport: { s.transport(url) }, password: { password })
+            let computer = Computer(address: address, fingerprint: fingerprint)
+            let url = try XCTUnwrap(computer.url)
+            let engine = RemoteEngine(transport: { computer.transport(url, kind) }, password: { password })
             let doc = Document()
             engine.document = doc
             engine.onChange = { [unowned self] in self.view.show(engine.snapshot, status: engine.status) }

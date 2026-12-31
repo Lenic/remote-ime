@@ -229,6 +229,7 @@ public final class KeyboardView: UIView {
         endChoosing()
         endSlide()
         turn(to: .letters)
+        popup.hide()
         set(.off)
         stopRepeating()
         refresh()
@@ -450,8 +451,10 @@ public final class KeyboardView: UIView {
         for (i, cap) in caps.enumerated() { cap.isDown = held.contains(i) }
         if choice == nil, showsPreview, let last = presses.last, !last.fired, last.kind.isCharacter, caps.indices.contains(last.key) {
             popup.show(caps[last.key].text, over: caps[last.key].frame, in: bounds)
+        } else if choice == nil, showsPreview, presses.last?.fired ?? true {
+            popup.hideSoon()
         } else {
-            popup.isHidden = true
+            popup.hide()
         }
     }
 }
@@ -590,7 +593,10 @@ final class KeyCap: UIView {
 
 /// 按着字母时上面放大的那个字母。
 final class KeyPopup: UIView {
+    /// 松手以后再留多久：自带的中文、英文键盘都是这样，按得久不久都一样（2026-12-31 录屏量的）
+    static let linger: TimeInterval = 0.04
     private let label = UILabel()
+    private var timer: Timer?
 
     init() {
         super.init(frame: .zero)
@@ -608,7 +614,20 @@ final class KeyPopup: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    func hide() {
+        timer?.invalidate()
+        timer = nil
+        isHidden = true
+    }
+
+    func hideSoon() {
+        guard !isHidden, timer == nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: KeyPopup.linger, repeats: false) { [weak self] _ in self?.hide() }
+    }
+
     func show(_ letter: String, over key: CGRect, in bounds: CGRect) {
+        timer?.invalidate()
+        timer = nil
         label.text = letter
         let w = key.width * 1.6
         frame = CGRect(x: min(max(2, key.midX - w / 2), bounds.width - w - 2), y: key.minY - 56, width: w, height: 54)

@@ -25,40 +25,89 @@ final class RealServerTests: XCTestCase {
         XCTAssertTrue(cond(), "等不到：\(what)")
     }
 
-    private func setup(_ kind: NetworkKind, _ server: TestServer) throws -> (ServerSetup, SharedStore) {
-        let store = try tempStore()
-        var s = ServerSettings()
-        s.network = kind
-        try store.save(s)
-        let setup = ServerSetup(store: store, passwords: MemoryPassword(), defaultName: "测试")
-        setup.address = server.address
-        setup.password = server.password
-        return (setup, store)
-    }
+    private func settled(_ form: ComputerForm) -> Bool { !form.isWorking }
 
-    private func settled(_ setup: ServerSetup) -> Bool { if case .working = setup.step { return false } else { return true } }
-
-    func testCheckFingerprintThenLogin() throws {
+    func testComputers() throws {
         let server = try TestServer.fromEnvironment()
         for kind in NetworkKind.allCases {
-            let (setup, store) = try setup(kind, server)
-            setup.connect()
-            wait("\(kind) 取证书") { settled(setup) }
-            XCTAssertEqual(setup.step, .confirm(fingerprint: server.fingerprint, changed: false), "\(kind)")
-            XCTAssertNil(store.settings.fingerprint, "没点“一样”以前不算认过")
-            setup.accept()
-            wait("\(kind) 登录") { settled(setup) }
-            guard case .connected = setup.step else { return XCTFail("\(kind)：\(setup.step)") }
-            XCTAssertEqual(store.settings.fingerprint, server.fingerprint)
-            XCTAssertEqual(store.settings.deviceName, "测试")
-
-            // 认过以后证书变了：不登录，重新让人核对
-            var s = store.settings
-            s.fingerprint = String(server.fingerprint.reversed())
+            let store = try tempStore(), passwords = MemoryPassword()
+            var s = ServerSettings()
+            s.network = kind
             try store.save(s)
-            setup.connect()
-            wait("\(kind) 指纹变了") { if case .confirm = setup.step { return true } else { return false } }
-            XCTAssertEqual(setup.step, .confirm(fingerprint: server.fingerprint, changed: true), "\(kind)")
+            let computers = Computers(store: store, passwords: passwords)
+
+            // 添加：先核对指纹，密码不对的不进列表
+            let form = ComputerForm(computers)
+            form.address = server.address
+            form.password = "wrong-password"
+            form.connect()
+            wait("\(kind) 取证书") { settled(form) }
+            XCTAssertEqual(form.step, .confirm(fingerprint: server.fingerprint, changed: false), "\(kind)")
+            form.accept()
+            wait("\(kind) 密码不对") { settled(form) }
+            guard case .failed = form.step else { return XCTFail("\(kind)：\(form.step)") }
+            XCTAssertEqual(store.settings.computers, [], "没连上的不记")
+            XCTAssertEqual(passwords.all, [:])
+            form.password = server.password
+            form.connect()
+            wait("\(kind) 取证书") { settled(form) }
+            form.accept()
+            wait("\(kind) 登录") { settled(form) }
+            XCTAssertEqual(form.step, .done)
+            let added = try XCTUnwrap(store.settings.computer)
+            XCTAssertEqual(added.fingerprint, server.fingerprint)
+            XCTAssertFalse(added.name.isEmpty, "电脑自己报的名字")
+            XCTAssertEqual(passwords.password(for: added.id), server.password)
+            guard case .connected = computers.status else { return XCTFail("\(kind)：\(computers.status)") }
+
+            // 再添加同一台，换个写法的地址：认得出，不用再核对，不多一行，起的名字还在
+            computers.rename(added.id, "公司的 Mac")
+            let again = ComputerForm(computers)
+            again.address = server.address + "/web/settings.html"
+            again.password = server.password
+            again.connect()
+            wait("\(kind) 再加一次") { settled(again) }
+            XCTAssertEqual(again.step, .done)
+            XCTAssertEqual(store.settings.computers.count, 1)
+            XCTAssertEqual(store.settings.computer?.title, "公司的 Mac")
+            XCTAssertEqual(store.settings.computer?.address, again.address)
+
+            // 家里那台的地址上现在是公司的 Mac：不发密码，也不能把它改成那台
+            s = store.settings
+            s.computers.append(Computer(id: "home", name: "家里的 Mac", address: server.address, fingerprint: "AB"))
+            try store.save(s)
+            passwords.save(server.password, for: "home")
+            let two = Computers(store: store, passwords: passwords)
+            two.select("home")
+            wait("\(kind) 指纹不对") { two.status != .working }
+            guard case let .failed(why) = two.status else { return XCTFail("\(kind)：\(two.status)") }
+            XCTAssertTrue(why.contains("没有发密码"), why)
+            XCTAssertEqual(store.settings.current, "home", "连不上也算切了")
+            let wrong = ComputerForm(two, editing: s.computers[1])
+            wrong.connect()
+            wait("\(kind) 是另一台") { settled(wrong) }
+            guard case let .failed(other) = wrong.step else { return XCTFail("\(kind)：\(wrong.step)") }
+            XCTAssertTrue(other.contains("公司的 Mac"), other)
+            two.select(added.id)
+            wait("\(kind) 切回来") { if case .connected = two.status { return true } else { return false } }
+
+            // 证书换了：重新核对，核对完还是那一行
+            s = store.settings
+            s.computers = [Computer(id: "home", address: server.address, fingerprint: "AB")]
+            s.current = "home"
+            try store.save(s)
+            let changed = Computers(store: store, passwords: passwords)
+            let edit = ComputerForm(changed, editing: changed.list[0])
+            XCTAssertEqual(edit.password, server.password)
+            edit.connect()
+            wait("\(kind) 指纹变了") { settled(edit) }
+            XCTAssertEqual(edit.step, .confirm(fingerprint: server.fingerprint, changed: true), "\(kind)")
+            edit.accept()
+            wait("\(kind) 重新认") { settled(edit) }
+            XCTAssertEqual(edit.step, .done)
+            XCTAssertEqual(store.settings.computers.map(\.id), ["home"])
+            XCTAssertEqual(store.settings.computer?.fingerprint, server.fingerprint)
+            XCTAssertEqual(store.settings.computer?.name, added.name, "没起过名字的填上")
         }
     }
 
@@ -76,12 +125,9 @@ final class RealServerTests: XCTestCase {
     func testTyping() throws {
         let server = try TestServer.fromEnvironment()
         for kind in NetworkKind.allCases {
-            var s = ServerSettings()
-            s.address = server.address
-            s.fingerprint = server.fingerprint
-            s.network = kind
-            let url = try XCTUnwrap(s.url)
-            let engine = RemoteEngine(transport: { s.transport(url) }, password: { server.password })
+            let computer = Computer(address: server.address, fingerprint: server.fingerprint)
+            let url = try XCTUnwrap(computer.url)
+            let engine = RemoteEngine(transport: { computer.transport(url, kind) }, password: { server.password })
             let doc = FakeDocument()
             engine.document = doc
             engine.start()
