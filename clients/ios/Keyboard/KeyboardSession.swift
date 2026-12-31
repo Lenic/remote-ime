@@ -29,6 +29,7 @@ final class KeyboardSession {
 
     private init() {
         report.version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        engine.semicolonKey = store?.report?.semicolonKey ?? true
         engine.onChange = { [weak self] in self?.render() }
         Signal.settings.observe { [weak self] in
             guard let self = self, self.view != nil else { return }
@@ -116,6 +117,7 @@ final class KeyboardSession {
         report.connectMs = engine.connectTime.map { $0 * 1000 }
         report.keys = engine.roundTrips.summary
         report.memory = report.memory.now()
+        report.semicolonKey = engine.semicolonKey
         try? store?.save(report)
     }
 }

@@ -36,6 +36,8 @@ public final class RemoteEngine: KeyboardEngine {
     public private(set) var roundTrips = RoundTrips()
     /// 打字时不让 Wi-Fi 睡着
     public var keepAwake = false
+    /// 放不放分号键。没连上时照上次的，免得每次弹出来都跳一下；键盘存着它，进程没了再开时交回来
+    public var semicolonKey = true
 
     private let client: ImeClient
     private let scheduler: Scheduler
@@ -86,6 +88,7 @@ public final class RemoteEngine: KeyboardEngine {
     public var snapshot: SegmentSnapshot {
         var s = SegmentSnapshot()
         s.english = client.shownLang == .en
+        s.semicolonKey = semicolonKey
         s.freshness = freshness
         s.waiting = late + held.compactMap(RemoteEngine.text).joined()
         guard let state = state else { return s }
@@ -241,6 +244,7 @@ public final class RemoteEngine: KeyboardEngine {
     private func clientChanged() {
         if client.link == .online {
             downSince = nil
+            updateSemicolonKey()
             if let at = startedAt {
                 connectTime = scheduler.now() - at
                 startedAt = nil
@@ -256,6 +260,11 @@ public final class RemoteEngine: KeyboardEngine {
             down(since: scheduler.now())
         }
         onChange?()
+    }
+
+    /// 正打着的段还按原来的方案转，等它没了再换。旧服务端不说：放着，多一个键不碍事，少了打不出“行”。
+    private func updateSemicolonKey() {
+        if client.link == .online, state == nil, held.isEmpty { semicolonKey = client.config.semicolonKey ?? true }
     }
 
     // MARK: - 连着时
@@ -354,11 +363,13 @@ extension RemoteEngine: SegmentOwner {
 
     public func clear() {
         state = nil
+        updateSemicolonKey()
         onChange?()
     }
 
     public func insert(_ text: String) {
         state = nil
+        updateSemicolonKey()
         document?.insert(text)
         onChange?()
     }

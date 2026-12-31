@@ -94,6 +94,7 @@
 | 2026-12-31 | iOS 键盘按住空格挪光标：1.4 加第 24、25 条 |
 | 2026-12-31 | 远程打字的提示从框的右边挪到下面（Lenic 定）：3.5 第 5 条 |
 | 2026-12-31 | iOS 键盘上面改成三行、整页翻候选、状态点用颜色（Lenic 定），按键照自带键盘量过：1.4 加第 26 到 29 条，改第 19、20 条 |
+| 2026-12-31 | iOS 键盘的分号键跟着双拼方案走（Lenic 定）：1.4 加第 30 条，`hello.ok`、`config` 加 `semicolonKey`（3.1） |
 
 新版是一个 TypeScript 服务端加若干瘦客户端：所有输入逻辑和未确认段的状态都在服务端，客户端只负责截键、显示和上屏，怎么转成整句见第 4 节。
 
@@ -442,6 +443,7 @@
 27. **翻候选**：一页就是服务端给的那几个，滑一下发一次 `pageNext`、`pagePrev`，新的一页到了再滑进来，所以手指拖着时看不到下一页。词按自己的宽度排，不缩小；一屏放不下就在键盘里分成几屏，不问服务端。高亮的那个总在看得见的那一屏，因为空格选的是它；只有自己滑到这一页后面几屏时会看不见。
 28. **等的前 0.5 秒是绿的**：刚弹出来、正在连的时候也是。平常几十毫秒就连上，先亮别的颜色只会闪一下。
 29. **按键的尺寸是量出来的**：在 390、402、440 点宽的屏幕上，把自带键盘的截图和自己的并排量过（2026-12-31，iOS 27.3）。两边空 6.67 点，键之间 6 点。390、402 宽的，一行 54 点、键高 43；440 宽的是 56 和 45，没量过的 414 点起按它算。所以键盘的高度跟着屏幕宽度变，由外壳在知道宽度以后改。字母用 25 号常规粗细，中文键盘的字母比正中间高约 2 点。最后一行和第三行的字母对齐。
+30. **放不放分号键由服务端说**：方案里有没有分号，服务端载入布局时就算好了（`Scheme.usesSemicolon`），随 `hello.ok` 和 `config` 发 `semicolonKey`。不让键盘按方案名判断：自己写的布局看名字看不出来，规则写在两处也容易对不上。没连上时照上次的，存在 `keyboard.json`；旧服务端不说就放着，多一个键不碍事，少了打不出“行”。有段时等它上屏或取消再换，因为这一段还按原来的方案转。
 
 ## 2. 未确认段的状态放在哪里
 
@@ -643,7 +645,7 @@
 
 | 消息 | 方向 | 字段 | 回复 |
 | --- | --- | --- | --- |
-| `hello` | → | `version`（2）、`client: { name, version?, id?, device?, receive?, capture? }`（后四个是 2026-12-31 加的：设备的编号、给人看的名字、会不会接收远程打的字，3.4；能不能替网页收键，3.5）、`password` | `hello.ok`：`version`、`server: { name, version, bar }`（`bar` 是候选条页面的版本，1.2 第 2 个 PR 的第 9 条）、`config`（全部配置，含键位表）；或 `hello.err`：`code`（`bad_password` / `bad_version` / `locked_out` / `timeout` / `bad_hello`）、`message`，随后断开 |
+| `hello` | → | `version`（2）、`client: { name, version?, id?, device?, receive?, capture? }`（后四个是 2026-12-31 加的：设备的编号、给人看的名字、会不会接收远程打的字，3.4；能不能替网页收键，3.5）、`password` | `hello.ok`：`version`、`server: { name, version, bar }`（`bar` 是候选条页面的版本，1.2 第 2 个 PR 的第 9 条）、`config`（全部配置，含键位表）、`semicolonKey`（双拼方案拿不拿分号当编码，2026-12-31 加，1.4 第 30 条）；或 `hello.err`：`code`（`bad_password` / `bad_version` / `locked_out` / `timeout` / `bad_hello`）、`message`，随后断开 |
 | `seg.start` | → | `segId`、`lang?`、`context?`、`lastCommit?`、`keys?`（第一个字母，按双拼键处理）、`text?`（最多 100 个半角字符，原样放进段，2026-12-23 加） | `seg.state` |
 | `seg.key` | → | `segId`、`key`（一个字符）、`unseen?`（紧接着上一个键按的数字，4.6；2026-12-23 加，2026-12-25 改成这个意思） | `seg.state`、`seg.committed` 或 `seg.cancelled` |
 | `seg.op` | → | `segId`、`op`、`index?`（`pick` 的页内序号、`toggleChange` 的第几处，从 1 开始） | 同上 |
@@ -657,7 +659,7 @@
 | `seg.state` | ← | `segId`、`state`：`units`、`cursor`、`lang`、`candidates`（`items`、`page`、`pages`、`highlight`（没有高亮是 -1）、`dismiss?`（现在按 C-g 只动候选条，不算连按，4.3、4.5），不显示时为 null）、`text`（这一段现在按回车会上屏的文字，带自动加的空格；断线、macOS 失去焦点时客户端按它上屏，显示用 `units`）、`leader?`（英文段还没有内容时的引导符，只给客户端画）、`picking?`（选词状态，2.3；2026-12-25 加，取代 `typingEn`。客户端重连时发回，macOS 还用它决定候选条对着哪个词）、`changes?`（可能转错的词，每处 `digit`、`text`、`applied?`，4.7；2026-12-27 加） | |
 | `seg.committed` | ← | `segId`、`text` | |
 | `seg.cancelled` | ← | `segId` | |
-| `config` | ← | `config`（不带 `seq`） | |
+| `config` | ← | `config`、`semicolonKey`（和 `hello.ok` 里的一样；不带 `seq`） | |
 | `remote.start` | ← | `from`（哪台电脑）（不带 `seq`） | |
 | `remote.key` | ← | `key`（键位表的写法，C-\\ 是切换中英）、`at`（在电脑上按下的时刻，毫秒）（不带 `seq`） | |
 | `remote.stop` | ← | 无（不带 `seq`） | |

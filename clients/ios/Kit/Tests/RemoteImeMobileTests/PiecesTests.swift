@@ -138,6 +138,23 @@ final class PiecesTests: XCTestCase {
         }
     }
 
+    /// 不拿分号当编码的方案：第二行剩 9 个，居中；别的键不动
+    func testWithoutTheSemicolonKey() {
+        let with = KeyLayout(width: 440, globe: false), without = KeyLayout(width: 440, globe: false, semicolon: false)
+        func frame(_ l: KeyLayout, _ c: String) -> CGRect? { l.keys.first { $0.kind == .letter(c) }?.frame }
+        XCTAssertNotNil(frame(with, ";"))
+        XCTAssertNil(frame(without, ";"))
+        XCTAssertEqual(without.keys.count, with.keys.count - 1)
+        let a = frame(without, "a")!, l = frame(without, "l")!, q = frame(without, "q")!, w = frame(without, "w")!
+        XCTAssertEqual(a.minX, 440 - l.maxX, accuracy: 0.01)
+        XCTAssertEqual(a.midX, (q.midX + w.midX) / 2, accuracy: 0.01)
+        for k in without.keys where !"asdfghjkl".map({ .letter(String($0)) }).contains(k.kind) { XCTAssertTrue(with.keys.contains(k), "\(k)") }
+        // 两头空出来的地方归 a、l
+        XCTAssertEqual(without.keys[without.nearest(CGPoint(x: 1, y: a.midY))].kind, .letter("a"))
+        XCTAssertEqual(without.keys[without.nearest(CGPoint(x: 439, y: a.midY))].kind, .letter("l"))
+        XCTAssertEqual(KeyLayout(width: 440, globe: false, page: .numbers, semicolon: false).keys, KeyLayout(width: 440, globe: false, page: .numbers).keys)
+    }
+
     /// 照自带的中文键盘：数字和这几个点完留着，别的回到字母页
     func testWhichSymbolsReturnToLetters() {
         func stay(_ page: KeyLayout.Page, _ english: Bool) -> String {

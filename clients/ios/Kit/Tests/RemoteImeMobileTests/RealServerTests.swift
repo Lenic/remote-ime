@@ -89,6 +89,7 @@ final class RealServerTests: XCTestCase {
             XCTAssertEqual(engine.snapshot.waiting, "nihk")
             func shows(_ text: String) -> Bool { engine.snapshot.parts.map(\.text).joined() == text && engine.snapshot.waiting.isEmpty }
             wait("\(kind) 你好") { shows("你好") }
+            XCTAssertEqual(engine.semicolonKey, true, "默认的微软双拼要分号键")
             engine.press(.move(-5)) // 按住空格滑：到段首停住，再滑回段尾
             wait("\(kind) 段首") { engine.snapshot.cursor == 0 && engine.snapshot.freshness == .latest }
             engine.press(.move(5))
