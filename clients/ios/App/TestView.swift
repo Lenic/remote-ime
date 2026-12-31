@@ -9,6 +9,8 @@ struct TestView: View {
     @State private var typed = ""
     @State private var report: KeyboardReport?
     @State private var network: NetworkKind
+    @State private var keepAwake: Bool
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @StateObject private var lock = LockTest()
     @FocusState private var typing: Bool
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -16,6 +18,7 @@ struct TestView: View {
     init(store: SharedStore) {
         self.store = store
         _network = State(initialValue: store.settings.network)
+        _keepAwake = State(initialValue: store.settings.keepAwake ?? false)
         _report = State(initialValue: store.report)
     }
 
@@ -36,12 +39,7 @@ struct TestView: View {
                     Text("URLSession").tag(NetworkKind.urlSession)
                     Text("Network").tag(NetworkKind.network)
                 }
-                .onChange(of: network) { _, new in
-                    var s = store.settings
-                    s.network = new
-                    try? store.save(s)
-                    Signal.settings.post()
-                }
+                .onChange(of: network) { _, new in change { $0.network = new } }
             }
             Section {
                 if lock.running {
@@ -66,10 +64,14 @@ struct TestView: View {
                 stats("网络", keys?.network)
                 stats("服务端算", keys?.server)
                 row("超过 100 毫秒", keys.map { "\($0.slow) 次" + ($0.network != nil && $0.slow > 0 ? "，\($0.slowByNetwork) 次慢在网络" : "") })
+                row("低电量模式", lowPower ? "开着" : "关着")
+                Toggle("打字时不让 Wi-Fi 睡着", isOn: $keepAwake)
+                    .onChange(of: keepAwake) { _, new in change { $0.keepAwake = new } }
+                Button("从零数起") { Signal.resetCounts.post() }
             } header: {
                 Text("3. 按键来回")
             } footer: {
-                Text("三个数是：一半在多少以内 / 95% 在多少以内 / 最慢。从发出去到收到结果，最近 \(RoundTrips.limit) 个键；锁屏测试自己打的也算在里面。网络和服务端分不出来时，是电脑上的服务端太旧（要 0.12.0）。")
+                Text("三个数是：一半在多少以内 / 95% 在多少以内 / 最慢。从发出去到收到结果，最近 \(RoundTrips.limit) 个键；锁屏测试自己打的也算在里面。要比开关哪个好：开着、关着各打一两百个键，换开关时会自己从零数起；开关低电量模式以后，点一下“从零数起”。网络和服务端分不出来时，是电脑上的服务端太旧（要 0.12.0）。")
             }
             Section("键盘进程的内存") {
                 row("现在", mb(report?.memory.used))
@@ -79,8 +81,19 @@ struct TestView: View {
         }
         .navigationTitle("测试页")
         .navigationBarTitleDisplayMode(.inline)
-        .onReceive(tick) { _ in report = store.report }
+        .onReceive(tick) { _ in
+            report = store.report
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
         .onDisappear { lock.stop() }
+    }
+
+    /// 改一项设置，告诉键盘。
+    private func change(_ edit: (inout ServerSettings) -> Void) {
+        var s = store.settings
+        edit(&s)
+        try? store.save(s)
+        Signal.settings.post()
     }
 
     private func row(_ name: String, _ value: String?) -> some View {

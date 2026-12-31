@@ -178,6 +178,31 @@ final class ScreenKeyTests: XCTestCase {
         XCTAssertEqual(client.unanswered.count, 0)
     }
 
+    /// 断了：路上的和排着的键按先后还给外壳，自己不留；只有这几个键的段也收回
+    func testHandsBackUnsentKeys() {
+        var back: [String?] = []
+        client.onUnsent = { back = $0.map { $0.press.op ?? $0.press.printable } }
+        login()
+        letter("n")
+        clock.advance(0.01)
+        letter("i")
+        _ = client.handle(KeyPress(mods: [], base: "RET", op: "commit"), owner: owner)
+        XCTAssertEqual(client.waitingSince, clock.now() - 0.01)
+        transport.drop("连接断了")
+        XCTAssertEqual(back, ["n", "i", "commit"])
+        XCTAssertFalse(client.hasSegment)
+        XCTAssertTrue(client.idle)
+        XCTAssertNil(client.waitingSince)
+        XCTAssertEqual(client.failure, "连接断了")
+        XCTAssertTrue(client.retrying)
+        client.retryNow()
+        XCTAssertEqual(client.link, .connecting)
+        XCTAssertEqual(client.failure, "连接断了", "连上以前原因还在")
+        transport.open()
+        login()
+        XCTAssertEqual(client.failure, "")
+    }
+
     /// 网址、邮箱的框从英文开始，在里面切了不影响别的框
     func testFieldsThatStartInEnglish() {
         login()

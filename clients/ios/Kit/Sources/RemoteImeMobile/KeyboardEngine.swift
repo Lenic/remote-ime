@@ -56,6 +56,10 @@ public struct SegmentSnapshot: Equatable, Sendable {
     /// 可能转错的词的改法
     public var changes: [Change] = []
     public var english = false
+    public var freshness = Freshness.latest
+
+    /// 状态点：显示的是最新的结果、还在等、没连上
+    public enum Freshness: Sendable { case latest, waiting, offline }
 
     public struct Change: Equatable, Sendable {
         public var text: String
@@ -82,6 +86,7 @@ public struct SegmentSnapshot: Equatable, Sendable {
 
 public enum EngineStatus: Equatable, Sendable {
     case ready
+    /// 刚弹出来、刚断，还没到说“连不上”的时候
     case connecting
     /// 现在转换不了，写着原因
     case unavailable(String)
@@ -107,6 +112,8 @@ public protocol KeyboardEngine: AnyObject {
     func start()
     func stop()
     func press(_ key: KeyAction)
+    /// 网络变好了：没连上的马上再试
+    func networkIsBack()
     /// 光标进了一个输入框；english 是网址、邮箱这种，从英文开始
     func enterField(english: Bool)
 }

@@ -1,7 +1,13 @@
-// 转换交给电脑上的服务端。发键、断线、重连都用两个客户端共用的状态机（ImeClient），这里只多管两件事：
+// 转换交给电脑上的服务端。发键、断线、重连都用两个客户端共用的状态机（ImeClient），这里多管这几件事：
 //
 //   没连上时按的键先排着（held），照字母显示在键盘上方，连上再按顺序发。不能像 macOS 那样当英文放出去：
 //   键盘每次弹出来都要重连，开头的一两个字母会变成英文。只有点了“上屏”，才照看到的放进输入框
+//
+//   连着时断了：路上的、排着的键也收回到 held，连上重新发，一个不丢
+//
+//   过了 offlineAfter 还没连上，就算“没连上”：没有段时字母照英文进输入框（键盘上写着原因），有段或者有排着的键时接着排
+//
+//   状态点：等了 busyAfter 还没有结果是“在等”，没连上是“没连上”
 //
 //   连着时按了字母，过一会儿（echoDelay）还没有结果，就先把字母显示出来，结果到了再换成汉字
 //
@@ -15,40 +21,71 @@ public final class RemoteEngine: KeyboardEngine {
     static let maxHeld = 100
     /// 按下以后等多久还没有结果，就先显示字母。平常二十毫秒上下就回来，不会闪
     static let echoDelay: TimeInterval = 0.05
+    /// 等多久还没有结果，状态点就转圈；多久还没连上，就说没连上。都是估的，真机上再调
+    static let busyAfter: TimeInterval = 0.15
+    static let offlineAfter: TimeInterval = 1
+    /// 不让 Wi-Fi 睡着：最后一个键以后再管这么久，每隔这么久发一个小包
+    static let awakeFor: TimeInterval = 1.5
+    static let awakeEvery: TimeInterval = 0.04
 
     public var onChange: (() -> Void)?
     public weak var document: TextDocument?
     /// 从弹出来到能打字用了多久（秒）
     public private(set) var connectTime: TimeInterval?
     public private(set) var roundTrips = RoundTrips()
+    /// 打字时不让 Wi-Fi 睡着
+    public var keepAwake = false
 
     private let client: ImeClient
     private let scheduler: Scheduler
     private var held: [KeyAction] = []
     private var state: SegmentState?
     private var startedAt: TimeInterval?
+    /// 从什么时候起没连着；因为按键没有回复才断的，从按那个键算起
+    private var downSince: TimeInterval?
+    /// 键盘正在收起来或者重新弹出来
+    private var switching = false
+    private var retriedAt: TimeInterval = -.infinity
+    /// 上次把排着的键发出去是什么时候
+    private var flushedAt: TimeInterval = -.infinity
+    private var awakeUntil: TimeInterval = 0
+    private var awakeTimer: Cancellable?
 
     public init(transport: @escaping () -> Transport, password: @escaping () -> String?, scheduler: Scheduler = MainScheduler()) {
         var options = ImeClient.Options()
         options.name = "ios"
+        options.reconnectDelays = [0.1, 0.5, 1]
         options.whereToSet = "打开 remote-ime 这个 App 填"
         self.scheduler = scheduler
         client = ImeClient(transport: transport, password: password, scheduler: scheduler, options: options)
         client.onChange = { [weak self] in self?.clientChanged() }
         client.onKeyReply = { [weak self] in self?.roundTrips.add($0, server: $1) }
+        client.onUnsent = { [weak self] in self?.takeBack($0) }
     }
 
     public var status: EngineStatus {
-        switch client.link {
-        case .online: return .ready
-        case .connecting: return .connecting
-        case .offline: return client.offlineReason.isEmpty ? .connecting : .unavailable(client.offlineReason)
-        }
+        if client.link == .online { return .ready }
+        return offline ? .unavailable(client.failure.isEmpty ? "正在连电脑，还没有回应" : client.failure) : .connecting
+    }
+
+    /// 可以说“没连上”了：断了一会儿，或者不会自己再试
+    private var offline: Bool {
+        client.link != .online && (!client.retrying || waited(downSince, RemoteEngine.offlineAfter))
+    }
+
+    private func waited(_ since: TimeInterval?, _ time: TimeInterval) -> Bool {
+        since.map { scheduler.now() - $0 >= time - 0.001 } ?? false
+    }
+
+    private var freshness: SegmentSnapshot.Freshness {
+        if offline { return .offline }
+        return waited(client.link == .online ? client.waitingSince : downSince, RemoteEngine.busyAfter) ? .waiting : .latest
     }
 
     public var snapshot: SegmentSnapshot {
         var s = SegmentSnapshot()
         s.english = client.shownLang == .en
+        s.freshness = freshness
         s.waiting = late + held.compactMap(RemoteEngine.text).joined()
         guard let state = state else { return s }
         s.parts = state.units.map { .init($0.display, locked: $0.locked, separated: $0.sep == true, converted: $0.keys != nil) }
@@ -64,21 +101,40 @@ public final class RemoteEngine: KeyboardEngine {
         return s
     }
 
-    /// 按了一会儿还没有结果的字母。
+    /// 按了一会儿还没有结果的字母。排着的时候已经显示过的，发出去以后接着显示，不闪一下。
     private var late: String {
         let before = scheduler.now() - RemoteEngine.echoDelay + 0.001
-        return client.unanswered.prefix { $0.at <= before }.map(\.text).joined()
+        return client.unanswered.prefix { $0.at <= max(before, flushedAt) }.map(\.text).joined()
     }
 
     public func start() {
         startedAt = scheduler.now()
         connectTime = nil
+        switching = true
         client.reconnect()
+        switching = false
+        down(since: scheduler.now())
     }
 
     public func stop() {
         startedAt = nil
+        switching = true
         client.stop()
+        switching = false
+    }
+
+    public func networkIsBack() { client.retryNow() }
+
+    public func resetRoundTrips() { roundTrips = RoundTrips() }
+
+    /// 没连着了：到时间把状态点换掉。
+    private func down(since: TimeInterval) {
+        downSince = since
+        for t in [RemoteEngine.busyAfter, RemoteEngine.offlineAfter] {
+            _ = scheduler.after(max(0, since + t - scheduler.now())) { [weak self] in
+                if let self = self, self.downSince == since { self.onChange?() }
+            }
+        }
     }
 
     public func enterField(english: Bool) {
@@ -94,19 +150,31 @@ public final class RemoteEngine: KeyboardEngine {
                     if let self = self, !self.late.isEmpty { self.onChange?() }
                 }
             }
+            if client.waitingSince != nil {
+                _ = scheduler.after(RemoteEngine.busyAfter) { [weak self] in
+                    if let self = self, self.client.link == .online, self.freshness == .waiting { self.onChange?() }
+                }
+            }
+            stayAwake()
         } else {
             hold(key)
+            // 人又开始打字了就马上试，不等下一次；最多一秒一次
+            if scheduler.now() - retriedAt >= 1 {
+                retriedAt = scheduler.now()
+                client.retryNow()
+            }
         }
         onChange?()
     }
 
     // MARK: - 没连上时
 
-    private func hold(_ key: KeyAction) {
+    /// again 是断线时收回来的：是连着的时候按的，不当英文放出去。
+    private func hold(_ key: KeyAction, again: Bool = false) {
         // 没有在打的中文：和键盘没有服务端时一样，直接进输入框
         let nothing = held.isEmpty && !client.hasSegment
         switch key {
-        case .letter where nothing && client.mode == .en:
+        case .letter where nothing && (client.mode == .en || offline && !again):
             passThrough(key)
         case .symbol where nothing:
             passThrough(key)
@@ -134,13 +202,41 @@ public final class RemoteEngine: KeyboardEngine {
         }
     }
 
+    /// 断了、收起来时还没有结果的键：照没连上时按的处理。
+    private func takeBack(_ keys: [(press: KeyPress, at: TimeInterval)]) {
+        if !switching, let first = keys.first { down(since: first.at) }
+        let later = held
+        held = []
+        for k in keys {
+            guard let action = RemoteEngine.typedAction(k.press) else { continue }
+            // 键盘在收起来，这时往输入框里放字靠不住：段留着，下次弹出来再点上屏
+            if switching, action == .commit { continue }
+            hold(action, again: true)
+        }
+        held += later
+    }
+
+    /// 重新按有意义的键；选候选、点词这些是照当时看到的点的，不重来。
+    private static func typedAction(_ p: KeyPress) -> KeyAction? {
+        switch p.op {
+        case nil: return p.printable.map { p.literal ? .symbol($0) : .letter($0, near: p.near) }
+        case "space": return .space
+        case "deleteLeft": return .delete
+        case "commit": return .commit
+        default: return nil
+        }
+    }
+
     /// 连上了：排着的按顺序发。
     private func flush() {
+        guard client.link == .online, !held.isEmpty else { return }
+        flushedAt = scheduler.now()
         while client.link == .online, !held.isEmpty { send(held.removeFirst()) }
     }
 
     private func clientChanged() {
         if client.link == .online {
+            downSince = nil
             if let at = startedAt {
                 connectTime = scheduler.now() - at
                 startedAt = nil
@@ -152,11 +248,26 @@ public final class RemoteEngine: KeyboardEngine {
                     self?.onChange?()
                 }
             }
+        } else if downSince == nil {
+            down(since: scheduler.now())
         }
         onChange?()
     }
 
     // MARK: - 连着时
+
+    /// 手机的 Wi-Fi 一闲下来就睡，回来的包要等它醒，一下多出 0.1 秒：打字的时候不停发小包，不让它睡。
+    private func stayAwake() {
+        guard keepAwake else { return }
+        awakeUntil = scheduler.now() + RemoteEngine.awakeFor
+        guard awakeTimer == nil else { return }
+        awakeTimer = scheduler.every(RemoteEngine.awakeEvery) { [weak self] in
+            guard let self = self else { return }
+            if self.client.link == .online, self.scheduler.now() < self.awakeUntil { return self.client.nudge() }
+            self.awakeTimer?.cancel()
+            self.awakeTimer = nil
+        }
+    }
 
     private func send(_ key: KeyAction) {
         if case .toggleLang = key { return client.toggleLang() }

@@ -48,6 +48,17 @@ final class PiecesTests: XCTestCase {
         XCTAssertNotNil(store.settings.url)
     }
 
+    /// 0.2 存的设置没有 keepAwake：读得出来，地址和指纹不丢
+    func testReadsSettingsFromOlderVersions() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data(#"{"address":"192.168.1.5","fingerprint":"AB","deviceName":"x","network":"urlSession"}"#.utf8)
+            .write(to: dir.appendingPathComponent("settings.json"))
+        XCTAssertEqual(SharedStore(directory: dir).settings.address, "192.168.1.5")
+        XCTAssertNil(SharedStore(directory: dir).settings.keepAwake)
+    }
+
     func testRoundTrips() {
         var r = RoundTrips()
         XCTAssertEqual(r.summary.count, 0)
