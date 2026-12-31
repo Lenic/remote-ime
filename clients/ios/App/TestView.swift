@@ -81,6 +81,9 @@ struct TestView: View {
         }
         .navigationTitle("测试页")
         .navigationBarTitleDisplayMode(.inline)
+        // 键盘自己收不起来，要页面给办法。滚动时不收：要开着键盘看下面的数字；往下拖到键盘上才收
+        .scrollDismissesKeyboard(.interactively)
+        .toolbar { if typing { Button("收起键盘") { typing = false } } }
         .onReceive(tick) { _ in
             report = store.report
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
