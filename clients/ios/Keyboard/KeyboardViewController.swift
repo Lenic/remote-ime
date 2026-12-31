@@ -65,6 +65,7 @@ private final class ProxyDocument: TextDocument {
 
     func insert(_ text: String) { controller?.textDocumentProxy.insertText(text) }
     func deleteBackward() { controller?.textDocumentProxy.deleteBackward() }
+    func moveCursor(_ by: Int) { controller?.textDocumentProxy.adjustTextPosition(byCharacterOffset: by) }
     var before: String? {
         guard let proxy = controller?.textDocumentProxy else { return nil }
         // 空的输入框也读不到，这时知道前面什么都没有

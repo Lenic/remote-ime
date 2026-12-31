@@ -78,7 +78,8 @@ public struct KeyLayout {
         keys.append(Key(kind: left, frame: CGRect(x: side, y: y(2), width: wide, height: h)))
         keys.append(Key(kind: .delete, frame: CGRect(x: width - side - wide, y: y(2), width: wide, height: h)))
         var x = side
-        for kind in (globe ? [Key.Kind.globe] : []) + [.page(page == .letters ? .numbers : .letters), .lang] {
+        // 切换中英在最左边，和常见的中文输入法一样
+        for kind in (globe ? [Key.Kind.globe] : []) + [.lang, .page(page == .letters ? .numbers : .letters)] {
             keys.append(Key(kind: kind, frame: CGRect(x: x, y: y(3), width: wide, height: h)))
             x += wide + gap
         }

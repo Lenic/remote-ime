@@ -90,6 +90,7 @@ final class KeyboardSession {
 
     private func connect() {
         settings = store?.settings ?? ServerSettings()
+        view?.showsPreview = settings.keyPreview ?? true
         let awake = settings.keepAwake ?? false
         if awake != engine.keepAwake { engine.resetRoundTrips() } // 开着、关着的分开数
         engine.keepAwake = awake

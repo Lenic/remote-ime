@@ -195,10 +195,13 @@ public final class RemoteEngine: KeyboardEngine {
             if !text.isEmpty { document?.insert(text) }
         case .space where nothing, .delete where nothing, .commit where nothing:
             passThrough(key)
+        case .move where nothing:
+            client.cursorMoved()
+            passThrough(key)
         case .toggleLang:
             client.toggleLang() // 没连上时不起作用
         default:
-            break // 选候选、点词、撤销，还有删段里的字：连上再说
+            break // 选候选、点词、撤销，还有挪光标、删段里的字：连上再说
         }
     }
 
@@ -271,6 +274,7 @@ public final class RemoteEngine: KeyboardEngine {
 
     private func send(_ key: KeyAction) {
         if case .toggleLang = key { return client.toggleLang() }
+        if case let .move(n) = key { return move(n) }
         guard let press = keyPress(key) else { return }
         switch key {
         case .letter, .symbol, .space, .delete, .commit:
@@ -281,11 +285,22 @@ public final class RemoteEngine: KeyboardEngine {
         }
     }
 
+    /// 一个字一个字地挪：服务端只有左移、右移一个字的操作。
+    private func move(_ n: Int) {
+        for _ in 0..<abs(n) {
+            // 已经到头了就不发，手指还在往外滑时不白跑
+            if let s = state, client.waitingSince == nil, n < 0 ? s.cursor == 0 : s.cursor >= s.units.count { return }
+            let press = KeyPress(mods: [], base: n < 0 ? "<left>" : "<right>", op: n < 0 ? "left" : "right")
+            if !client.handle(press, owner: self) { document?.moveCursor(n < 0 ? -1 : 1) }
+        }
+    }
+
     /// 没有段时键盘自己做的事。
     private func passThrough(_ key: KeyAction) {
         switch key {
         case .delete: document?.deleteBackward()
         case .commit: document?.insert("\n")
+        case let .move(n): document?.moveCursor(n)
         default: RemoteEngine.text(key).map { document?.insert($0) }
         }
     }
@@ -320,6 +335,7 @@ public final class RemoteEngine: KeyboardEngine {
         case .pageNext: return KeyPress(mods: [], base: "<next>", op: "pageNext")
         case .pagePrev: return KeyPress(mods: [], base: "<prior>", op: "pagePrev")
         case .toggleLang: return KeyPress(mods: [], base: "<lang>", op: "toggleLang")
+        case .move: return nil // 见 move()
         }
     }
 }

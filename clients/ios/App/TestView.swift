@@ -39,7 +39,7 @@ struct TestView: View {
                     Text("URLSession").tag(NetworkKind.urlSession)
                     Text("Network").tag(NetworkKind.network)
                 }
-                .onChange(of: network) { _, new in change { $0.network = new } }
+                .onChange(of: network) { _, new in store.change { $0.network = new } }
             }
             Section {
                 if lock.running {
@@ -66,7 +66,7 @@ struct TestView: View {
                 row("超过 100 毫秒", keys.map { "\($0.slow) 次" + ($0.network != nil && $0.slow > 0 ? "，\($0.slowByNetwork) 次慢在网络" : "") })
                 row("低电量模式", lowPower ? "开着" : "关着")
                 Toggle("打字时不让 Wi-Fi 睡着", isOn: $keepAwake)
-                    .onChange(of: keepAwake) { _, new in change { $0.keepAwake = new } }
+                    .onChange(of: keepAwake) { _, new in store.change { $0.keepAwake = new } }
                 Button("从零数起") { Signal.resetCounts.post() }
             } header: {
                 Text("3. 按键来回")
@@ -86,14 +86,6 @@ struct TestView: View {
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
         .onDisappear { lock.stop() }
-    }
-
-    /// 改一项设置，告诉键盘。
-    private func change(_ edit: (inout ServerSettings) -> Void) {
-        var s = store.settings
-        edit(&s)
-        try? store.save(s)
-        Signal.settings.post()
     }
 
     private func row(_ name: String, _ value: String?) -> some View {

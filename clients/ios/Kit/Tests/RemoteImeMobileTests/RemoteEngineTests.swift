@@ -9,6 +9,8 @@ final class FakeDocument: TextDocument {
     var text = ""
     func insert(_ s: String) { text += s }
     func deleteBackward() { _ = text.popLast() }
+    var moved = 0
+    func moveCursor(_ by: Int) { moved += by }
     var before: String? { text }
 }
 
@@ -203,6 +205,37 @@ final class RemoteEngineTests: XCTestCase {
         for key in [KeyAction.word(0), .end, .undo, .cancel, .change(0, "x"), .pageNext] { engine.press(key) } // 没有段：什么都不做
         XCTAssertEqual(server.sent.count, n)
         XCTAssertEqual(doc.text, "")
+    }
+
+    /// 按住空格左右滑：有段时一个字一个字地挪，到头不再发；没有段时挪输入框的光标
+    func testMovingTheCursor() {
+        engine.press(.move(-2)) // 还没连上，也没有段
+        XCTAssertEqual(doc.moved, -2)
+        login()
+        engine.press(.move(3))
+        XCTAssertEqual(doc.moved, 1)
+        XCTAssertEqual(keys, [])
+        type("n")
+        let units = [hz("你", "ni"), hz("好", "hk")]
+        reply(units)
+        let sent = server.sent.count
+        engine.press(.move(1)) // 已经在段尾
+        XCTAssertEqual(server.sent.count, sent)
+        engine.press(.move(-2))
+        XCTAssertEqual(server.last["op"] as? String, "left")
+        XCTAssertEqual(server.sent.count, sent + 1, "等一个再发下一个")
+        reply(units)
+        XCTAssertEqual(server.sent.count, sent + 2)
+        reply(units)
+        type("a") // 挪完再打的排在后面
+        XCTAssertEqual(server.last["key"] as? String, "a")
+        XCTAssertEqual(doc.moved, 1)
+        engine.stop()
+        engine.start()
+        engine.press(.move(-1)) // 段还在、没连上：不动，也不挪输入框的
+        XCTAssertEqual(doc.moved, 1)
+        login()
+        XCTAssertFalse(keys.suffix(1).contains("left"))
     }
 
     func testSymbolsAreWhatTheKeySays() {
