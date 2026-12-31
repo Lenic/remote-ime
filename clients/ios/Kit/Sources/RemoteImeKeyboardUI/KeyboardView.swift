@@ -7,6 +7,12 @@
 //
 // 触摸自己管，不用按钮：两个拇指交替很快时，后一个键按下就算前一个键打完了；键之间的缝归最近的键。
 // 换页键按下就换；按着不放滑到一个符号上再松手，打出它、回到字母页。
+// 按着一个符号停住，出它的二级符号（VariantsView），照自带的键盘；滑过来停住的也算：
+//
+//   按着 ──停够 holdDelay──▶ 选着：横着滑选哪个，松手打出它
+//    ▲                        │
+//    └──── 往下滑离开这个键 ────┘  回到出来以前，手指还按着，可以接着滑去别的键，再停住又会出来
+//
 // 按住空格不放，左右滑挪光标；滑到屏幕边上停住，就一直往那边挪。
 
 #if os(iOS)
@@ -33,6 +39,7 @@ public final class KeyboardView: UIView {
     private let bar = CandidateRow()
     private let dot = StatusDot()
     private let popup = KeyPopup()
+    private let variantsView = VariantsView()
     private var layoutKeys: KeyLayout?
     private var caps: [KeyCap] = []
     private var english = false
@@ -59,6 +66,32 @@ public final class KeyboardView: UIView {
     }
     private var presses: [Press] = []
     private var repeatTimer: Timer?
+    /// 每根手指现在的横坐标：二级符号出来时从这里数
+    private var lastX: [ObjectIdentifier: CGFloat] = [:]
+
+    /// 等着看是不是停住了：哪根手指，从哪里、哪个键算起
+    private struct Hold {
+        var id: ObjectIdentifier
+        var key: Int
+        var at: CGPoint
+    }
+    private var hold: Hold?
+    private var holdTimer: Timer?
+    /// 二级符号出来了，正在选
+    private struct Choice {
+        var id: ObjectIdentifier
+        var variants: Variants
+        /// 出来时手指在哪，从这里数挪了几格
+        var from: CGFloat
+        var cell: CGFloat
+        /// 手指低过这里就是离开了
+        var bottom: CGFloat
+        var index: Int
+    }
+    private var choice: Choice?
+    static let holdDelay: TimeInterval = 0.5
+    /// 手指挪了这么远就不算停住，重新数
+    static let holdSlack: CGFloat = 8
 
     /// 按着空格的那根手指。按够时间就变成挪光标，松手不再打出空格
     private struct Slide {
@@ -88,8 +121,9 @@ public final class KeyboardView: UIView {
         segment.onTap = { [weak self] in self?.onKey?($0) }
         bar.onTap = { [weak self] in self?.onKey?($0) }
         changes.onTap = { [weak self] in self?.onKey?($0) }
-        for v in [changes, segment, dot, bar, globe, popup] { addSubview(v) }
+        for v in [changes, segment, dot, bar, globe, popup, variantsView] { addSubview(v) }
         popup.isHidden = true
+        variantsView.isHidden = true
     }
 
     @available(*, unavailable)
@@ -142,6 +176,7 @@ public final class KeyboardView: UIView {
     private func layOutKeys() {
         guard bounds.width > 0 else { return }
         laidOutWidth = bounds.width
+        endChoosing()
         let l = KeyLayout(width: laidOutWidth, globe: !globe.isHidden, page: page, english: english, semicolon: semicolon)
         layoutKeys = l
         caps.forEach { $0.removeFromSuperview() }
@@ -190,6 +225,8 @@ public final class KeyboardView: UIView {
     /// 键盘收起来：按着的都不算了，下次从字母页开始。
     public func cancelTouches() {
         presses = []
+        lastX = [:]
+        endChoosing()
         endSlide()
         turn(to: .letters)
         set(.off)
@@ -205,6 +242,7 @@ public final class KeyboardView: UIView {
         guard p.y >= KeyboardView.keysTop, !isMovingCursor else { return } // 正在挪光标，别的手指碰到不算
         for i in presses.indices { fire(i) } // 可能换了页，所以先算完上一个，再看按的是哪个
         guard let k = key(at: p), let l = layoutKeys, l.keys[k].kind != .globe else { return }
+        lastX[id] = p.x
         let kind = l.keys[k].kind
         var press = Press(id: id, key: k, kind: kind, near: l.near(CGPoint(x: p.x, y: p.y - KeyboardView.keysTop), pressed: k))
         UIDevice.current.playInputClick()
@@ -232,7 +270,60 @@ public final class KeyboardView: UIView {
         default:
             presses.append(press)
         }
+        watchHold(id, at: p)
         refresh()
+    }
+
+    // MARK: 二级符号
+
+    /// 手指按下、挪动时调：停在有二级符号的键上就开始数时间，换了键、挪远了重新数，离开了不数。
+    private func watchHold(_ id: ObjectIdentifier, at p: CGPoint) {
+        guard let press = presses.first(where: { $0.id == id }) else { return }
+        guard !press.fired, case let .symbol(c) = press.kind, key(at: p) == press.key, Variants.of(c, english: english) != nil else {
+            if hold?.id == id { stopHold() }
+            return
+        }
+        if let h = hold, h.id == id, h.key == press.key, hypot(p.x - h.at.x, p.y - h.at.y) <= KeyboardView.holdSlack { return }
+        stopHold()
+        hold = Hold(id: id, key: press.key, at: p)
+        holdTimer = Timer.scheduledTimer(withTimeInterval: KeyboardView.holdDelay, repeats: false) { [weak self] _ in self?.beginChoosing() }
+    }
+
+    private func stopHold() {
+        holdTimer?.invalidate()
+        holdTimer = nil
+        hold = nil
+    }
+
+    private func beginChoosing() {
+        guard let h = hold, let press = presses.first(where: { $0.id == h.id }), !press.fired, press.key == h.key,
+              case let .symbol(c) = press.kind, let v = Variants.of(c, english: english), caps.indices.contains(h.key) else { return stopHold() }
+        stopHold()
+        let key = caps[press.key].frame
+        let (panel, cell) = v.frame(over: key, width: bounds.width)
+        // 键下面的缝归这个键一半，和按键时一样
+        choice = Choice(id: h.id, variants: v, from: lastX[h.id] ?? h.at.x, cell: cell, bottom: key.maxY + 5.5, index: v.base)
+        variantsView.show(v, panel: panel, cell: cell)
+        refresh()
+    }
+
+    /// 正在选的那根手指挪了。返回 false 是已经离开，这一下照平常的滑动算。
+    private func choose(at p: CGPoint) -> Bool {
+        guard var c = choice else { return false }
+        guard p.y <= c.bottom else {
+            endChoosing()
+            return false
+        }
+        c.index = c.variants.index(moved: p.x - c.from, cell: c.cell)
+        choice = c
+        variantsView.select(c.index)
+        return true
+    }
+
+    private func endChoosing() {
+        stopHold()
+        choice = nil
+        variantsView.isHidden = true
     }
 
     private func beginMovingCursor() {
@@ -273,6 +364,14 @@ public final class KeyboardView: UIView {
     /// 按着滑到别的字母、符号上，松手时算那个。
     func move(_ id: ObjectIdentifier, to p: CGPoint) {
         if slide?.id == id { return moveCursor(to: p.x) }
+        lastX[id] = p.x
+        if choice?.id == id, choose(at: p) { return }
+        slideOver(id, to: p)
+        watchHold(id, at: p)
+        refresh()
+    }
+
+    private func slideOver(_ id: ObjectIdentifier, to p: CGPoint) {
         guard let i = presses.firstIndex(where: { $0.id == id }), !presses[i].fired, let keys = layoutKeys?.keys,
               presses[i].fromPageKey || presses[i].kind.isCharacter, let k = key(at: p), k != presses[i].key else { return }
         // 从换页键上滑出来的，路过别的键时不亮；滑回去松手就只是换页
@@ -280,7 +379,6 @@ public final class KeyboardView: UIView {
         presses[i].key = k
         presses[i].kind = keys[k].kind
         presses[i].near = nil
-        refresh()
     }
 
     func up(_ id: ObjectIdentifier) {
@@ -291,6 +389,8 @@ public final class KeyboardView: UIView {
     }
 
     private func cancel(_ id: ObjectIdentifier) {
+        lastX[id] = nil
+        if choice?.id == id || hold?.id == id { endChoosing() }
         if slide?.id == id { endSlide() }
         if let i = presses.firstIndex(where: { $0.id == id }) {
             if presses[i].kind == .delete { stopRepeating() }
@@ -312,7 +412,10 @@ public final class KeyboardView: UIView {
                 onKey?(.letter(c, near: press.near))
             }
         case let .symbol(c):
-            onKey?(.symbol(c))
+            // 选了二级符号的打出它；回不回字母页看键上写的那个
+            let chosen = choice.flatMap { $0.id == press.id ? $0.variants.items[$0.index] : nil }
+            if chosen != nil { endChoosing() }
+            onKey?(.symbol(chosen ?? c))
             if press.fromPageKey || KeyLayout.returnsToLetters(c, english: english) { turn(to: .letters) }
         case .space where !press.fromPageKey:
             onKey?(.space)
@@ -345,7 +448,7 @@ public final class KeyboardView: UIView {
     private func refresh() {
         let held = Set(presses.map(\.key))
         for (i, cap) in caps.enumerated() { cap.isDown = held.contains(i) }
-        if showsPreview, let last = presses.last, !last.fired, last.kind.isCharacter, caps.indices.contains(last.key) {
+        if choice == nil, showsPreview, let last = presses.last, !last.fired, last.kind.isCharacter, caps.indices.contains(last.key) {
             popup.show(caps[last.key].text, over: caps[last.key].frame, in: bounds)
         } else {
             popup.isHidden = true
@@ -370,6 +473,7 @@ enum KeyColors {
     static let letter = dynamic(.white, UIColor(white: 1, alpha: 0.3))
     static let other = dynamic(UIColor(red: 0.67, green: 0.69, blue: 0.74, alpha: 1), UIColor(white: 1, alpha: 0.13))
     static let popup = dynamic(.white, UIColor(white: 0.42, alpha: 1))
+    static let chosen = dynamic(UIColor(white: 0, alpha: 0.11), UIColor(white: 1, alpha: 0.25))
     static let shadow = dynamic(UIColor(white: 0, alpha: 0.3), UIColor(white: 0, alpha: 0.5))
 }
 
@@ -510,6 +614,59 @@ final class KeyPopup: UIView {
         frame = CGRect(x: min(max(2, key.midX - w / 2), bounds.width - w - 2), y: key.minY - 56, width: w, height: 54)
         label.frame = self.bounds
         isHidden = false
+    }
+}
+
+/// 长按符号出来的那一排。
+final class VariantsView: UIView {
+    private var cells: [UILabel] = []
+    private let mark = UIView()
+
+    init() {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        backgroundColor = KeyColors.popup
+        layer.cornerRadius = 18
+        layer.shadowOpacity = 0.25
+        layer.shadowRadius = 6
+        layer.shadowOffset = CGSize(width: 0, height: 1)
+        mark.backgroundColor = KeyColors.chosen
+        mark.layer.cornerRadius = 8.5
+        addSubview(mark)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private(set) var selected = 0
+    var texts: [String] { cells.map { $0.text ?? "" } }
+
+    func show(_ v: Variants, panel: CGRect, cell: CGFloat) {
+        frame = panel
+        subviews.filter { $0 !== mark }.forEach { $0.removeFromSuperview() }
+        cells = v.items.enumerated().map { i, text in
+            let l = UILabel(frame: CGRect(x: Variants.padding + CGFloat(i) * cell, y: 10, width: cell, height: panel.height - 18))
+            l.text = text
+            l.textAlignment = .center
+            l.font = .systemFont(ofSize: 20)
+            l.adjustsFontSizeToFitWidth = true
+            addSubview(l)
+            if let width = v.widthMark(i) {
+                let small = UILabel(frame: CGRect(x: l.frame.maxX - 11, y: 5, width: 10, height: 10))
+                small.text = width
+                small.font = .systemFont(ofSize: 8)
+                small.textColor = .secondaryLabel
+                addSubview(small)
+            }
+            return l
+        }
+        select(v.base)
+        isHidden = false
+    }
+
+    func select(_ i: Int) {
+        selected = i
+        mark.frame = cells[i].frame.insetBy(dx: 1, dy: 0)
     }
 }
 #endif

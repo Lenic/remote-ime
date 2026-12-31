@@ -343,6 +343,155 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertEqual(pressed, [.letter("n"), .letter("i")])
     }
 
+    // MARK: 长按符号
+
+    private var variants: VariantsView { view.subviews.compactMap { $0 as? VariantsView }.first! }
+    private var chosen: String? { variants.isHidden ? nil : variants.texts[variants.selected] }
+    private func hold() { pass(KeyboardView.holdDelay + 0.1) }
+    private func number(_ c: String) -> CGPoint { center(.symbol(c), .numbers) }
+
+    func testLongPressPicksAVariant() {
+        tap(.page(.numbers))
+        let a = finger(), c = number("。")
+        view.down(a, at: c)
+        pass(0.2)
+        XCTAssertNil(chosen, "还没停够")
+        hold()
+        XCTAssertEqual(variants.texts, ["。", "……", "…"])
+        XCTAssertEqual(chosen, "。", "刚出来时是键上写的")
+        XCTAssertTrue(view.subviews.first { $0 is KeyPopup }!.isHidden, "放大的那个收起来")
+        view.move(a, to: CGPoint(x: c.x + 40, y: c.y - 60)) // 往右上
+        XCTAssertEqual(chosen, "……")
+        view.move(a, to: CGPoint(x: c.x + 300, y: c.y))
+        XCTAssertEqual(chosen, "…", "滑过头停在最后一个")
+        view.up(a)
+        XCTAssertNil(chosen)
+        XCTAssertEqual(pressed, [.symbol("…")])
+        tap(.letter("n")) // 句号点完回字母页，选它的二级符号也一样
+        XCTAssertEqual(pressed.last, .letter("n"))
+        // 数字的留在 123 页；不选就是键上写的
+        tap(.page(.numbers))
+        for (dx, want) in [(CGFloat(0), "4"), (-40, "肆"), (40, "四")] {
+            let f = finger()
+            view.down(f, at: number("4"))
+            hold()
+            view.move(f, to: CGPoint(x: number("4").x + dx, y: number("4").y))
+            view.up(f)
+            XCTAssertEqual(pressed.last, .symbol(want))
+        }
+    }
+
+    /// 从 123 滑到句号停住：出来；往下滑离开：收起，回到出来以前，接着照平常的滑
+    func testLongPressAfterSlidingFromThePageKey() {
+        let a = finger(), stop = number("。"), away = CGPoint(x: stop.x, y: stop.y + 50)
+        view.down(a, at: center(.page(.numbers)))
+        hold()
+        XCTAssertNil(chosen, "停在 123 上不出")
+        view.move(a, to: number("，"))
+        view.move(a, to: stop)
+        hold()
+        XCTAssertEqual(chosen, "。")
+        view.move(a, to: CGPoint(x: stop.x + 40, y: stop.y))
+        XCTAssertEqual(chosen, "……")
+        view.move(a, to: away)
+        XCTAssertNil(chosen)
+        hold()
+        XCTAssertNil(chosen, "停在空格上不出")
+        // 滑回来再停住，又从键上写的开始
+        view.move(a, to: stop)
+        XCTAssertNil(chosen)
+        hold()
+        XCTAssertEqual(chosen, "。")
+        view.move(a, to: away)
+        // 接着滑到别的符号，停住出那个的
+        view.move(a, to: number("？"))
+        hold()
+        XCTAssertEqual(variants.texts, ["？", "?"])
+        view.move(a, to: CGPoint(x: number("？").x + 40, y: number("？").y))
+        view.up(a)
+        XCTAssertEqual(pressed, [.symbol("?")])
+        tap(.letter("n"))
+        XCTAssertEqual(pressed.last, .letter("n"), "滑出来的打完回字母页")
+        // 收起以后在空格上松手：和没出来过一样，什么都不打
+        let b = finger()
+        view.down(b, at: center(.page(.numbers)))
+        view.move(b, to: stop)
+        hold()
+        view.move(b, to: away)
+        view.up(b)
+        XCTAssertEqual(pressed.count, 2)
+    }
+
+    /// 直接按着的：往下离开收起来；上面几行离开就滑到下一行的键上，停住再出那个的
+    func testLeavingDownwardsAfterADirectPress() {
+        tap(.page(.numbers))
+        let a = finger()
+        view.down(a, at: number("3"))
+        hold()
+        XCTAssertEqual(chosen, "3")
+        view.move(a, to: number("："))
+        XCTAssertNil(chosen)
+        hold()
+        XCTAssertEqual(variants.texts, ["：", ":"])
+        view.move(a, to: CGPoint(x: number("：").x, y: number("：").y - 100))
+        XCTAssertEqual(chosen, "：", "往上不算离开")
+        view.up(a)
+        XCTAssertEqual(pressed, [.symbol("：")])
+    }
+
+    func testWhatDoesNotCountAsHolding() {
+        tap(.page(.numbers))
+        // 一直在动
+        let a = finger(), c = number("。")
+        view.down(a, at: c)
+        for i in 0..<8 {
+            view.move(a, to: CGPoint(x: c.x + (i % 2 == 0 ? 12 : -6), y: c.y))
+            pass(0.1)
+        }
+        XCTAssertNil(chosen)
+        view.up(a)
+        pass(0.6)
+        XCTAssertNil(chosen, "松手以后不出")
+        // 没有二级符号的
+        tap(.page(.numbers))
+        let b = finger()
+        view.down(b, at: number("、"))
+        hold()
+        XCTAssertNil(chosen)
+        view.up(b)
+        XCTAssertEqual(pressed, [.symbol("。"), .symbol("、")])
+        // 字母没有
+        let d = finger()
+        view.down(d, at: center(.letter("n")))
+        hold()
+        XCTAssertNil(chosen)
+        view.up(d)
+    }
+
+    /// 选着的时候另一根手指按下别的键：先打出选的，再算新的
+    func testAnotherFingerWhileChoosing() {
+        tap(.page(.numbers))
+        let a = finger(), b = finger(), c = number("4")
+        view.down(a, at: c)
+        hold()
+        view.move(a, to: CGPoint(x: c.x + 40, y: c.y))
+        view.down(b, at: number("5"))
+        XCTAssertNil(chosen)
+        view.move(a, to: CGPoint(x: c.x - 40, y: c.y))
+        view.up(b)
+        view.up(a)
+        XCTAssertEqual(pressed, [.symbol("四"), .symbol("5")])
+        // 选着的时候键盘收起来：什么都不打
+        let e = finger()
+        view.down(e, at: number("7"))
+        hold()
+        XCTAssertEqual(chosen, "7")
+        view.cancelTouches()
+        XCTAssertNil(chosen)
+        view.up(e)
+        XCTAssertEqual(pressed.count, 2)
+    }
+
     private func pass(_ time: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(time)) }
 
     /// 按住空格：左右滑挪光标，松手不打出空格；停在屏幕边上一直挪
@@ -547,7 +696,7 @@ final class KeyboardViewTests: XCTestCase {
         var english = SegmentSnapshot()
         english.english = true
         for (name, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
-            for (what, snapshot, status) in [("typing", s, EngineStatus.ready), ("picking", picking, .ready), ("moving", picking, .ready), ("numbers", picking, .ready), ("symbols", s, .ready), ("english", english, .ready), ("long", long, .ready), ("offline", lost, .unavailable(why)), ("stuck", stuck, .unavailable(why))] {
+            for (what, snapshot, status) in [("typing", s, EngineStatus.ready), ("picking", picking, .ready), ("moving", picking, .ready), ("numbers", picking, .ready), ("symbols", s, .ready), ("english", english, .ready), ("variants", picking, .ready), ("variants-row3", s, .ready), ("long", long, .ready), ("offline", lost, .unavailable(why)), ("stuck", stuck, .unavailable(why))] {
                 let window = UIWindow(frame: view.frame)
                 window.overrideUserInterfaceStyle = style
                 window.backgroundColor = style == .dark ? UIColor(white: 0.17, alpha: 1) : UIColor(red: 0.82, green: 0.83, blue: 0.86, alpha: 1)
@@ -555,10 +704,14 @@ final class KeyboardViewTests: XCTestCase {
                 window.isHidden = false
                 view.show(snapshot, status: status)
                 window.layoutIfNeeded()
-                if what == "numbers" || what == "symbols" || what == "english" { tap(.page(.numbers)) }
+                if ["numbers", "symbols", "english", "variants", "variants-row3"].contains(what) { tap(.page(.numbers)) }
                 if what == "symbols" { tap(.page(.symbols), on: .numbers) }
                 window.layoutIfNeeded()
                 if what == "typing" { view.down(finger(), at: center(.letter("g"))) }
+                if what.hasPrefix("variants") {
+                    view.down(finger(), at: number(what == "variants" ? "4" : "。"))
+                    hold()
+                }
                 if what == "moving" {
                     view.down(finger(), at: center(.space))
                     pass(KeyboardView.slideDelay + 0.1)
@@ -609,6 +762,14 @@ final class KeyboardViewTests: XCTestCase {
             tap(.symbol("1"), on: .numbers)
             wait("\(kind) 你1") { engine.snapshot.parts.map(\.text).joined() == "你1" }
             tap(.delete, on: .numbers)
+            let f = finger(), four = number("4") // 长按 4，选“四”
+            view.down(f, at: four)
+            hold()
+            view.move(f, to: CGPoint(x: four.x + 40, y: four.y))
+            view.up(f)
+            wait("\(kind) 你四") { engine.snapshot.parts.map(\.text).joined() == "你四" }
+            tap(.delete, on: .numbers)
+            wait("\(kind) 删掉四") { engine.snapshot.parts.count == 1 }
             tap(.page(.letters), on: .numbers)
             engine.press(.word(0)) // 点“你”：光标到它前面，出它的候选
             wait("\(kind) 点词") { engine.snapshot.pickedWord == 0..<1 && !engine.snapshot.candidates.isEmpty }

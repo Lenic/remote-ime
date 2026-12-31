@@ -168,6 +168,34 @@ final class PiecesTests: XCTestCase {
         XCTAssertTrue(stay(.numbers, true).contains(","))
     }
 
+    func testVariants() {
+        for english in [false, true] { for width in [CGFloat(375), 402, 440] { for page in [KeyLayout.Page.numbers, .symbols] {
+            for k in KeyLayout(width: width, globe: false, page: page, english: english).keys {
+                guard case let .symbol(c) = k.kind, let v = Variants.of(c, english: english) else { continue }
+                XCTAssertEqual(v.items[v.base], c)
+                XCTAssertEqual(Set(v.items).count, v.items.count, c)
+                let (panel, cell) = v.frame(over: k.frame, width: width)
+                XCTAssertGreaterThanOrEqual(panel.minX, 0, c)
+                XCTAssertLessThanOrEqual(panel.maxX, width + 0.01, c)
+                XCTAssertLessThanOrEqual(panel.maxY, k.frame.minY)
+                // 键上写的那个在键的正上方，差不过半格
+                XCTAssertEqual(panel.minX + Variants.padding + (CGFloat(v.base) + 0.5) * cell, k.frame.midX, accuracy: cell / 2, "\(c) \(width)")
+                // 手指在屏幕里够得到每一个
+                for i in v.items.indices {
+                    let x = k.frame.midX + CGFloat(i - v.base) * cell
+                    XCTAssertTrue(x > 0 && x < width, "\(c) \(v.items[i])")
+                    XCTAssertEqual(v.index(moved: x - k.frame.midX, cell: cell), i)
+                }
+            }
+        } } }
+        XCTAssertNil(Variants.of("、", english: false))
+        XCTAssertNil(Variants.of("4", english: true), "英文键盘的数字没有")
+        let colon = Variants.of("：", english: false)!, slash = Variants.of("/", english: false)!
+        XCTAssertEqual(colon.items.indices.map(colon.widthMark), [nil, "半"])
+        XCTAssertEqual(slash.items.indices.map(slash.widthMark), [nil, "全", nil])
+        XCTAssertEqual(Variants.of("￥", english: false)!.widthMark(5), "半")
+    }
+
     func testNearbyKey() {
         let l = KeyLayout(width: 393, globe: false)
         let q = l.keys[0].frame, w = l.keys[1].frame
