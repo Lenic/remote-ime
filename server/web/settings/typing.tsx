@@ -3,7 +3,7 @@
 // 框只是样子像输入框，里面不能编辑：光标在能编辑的框里时，这台电脑的输入法会先把键拿走。
 // 框里也不显示字，段和候选都在目标那台设备上。
 
-import type { KeyboardEvent } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
 
 import type { TypingDevice, TypingState } from '../../src/net/api-types.ts';
 
@@ -62,7 +62,16 @@ function boxText(state: TypingState, target: TypingDevice | undefined, focused: 
   return focused ? '停下了，点这里接着打' : '点这里开始打字';
 }
 
-function TypingBox({ state, send }: { state: TypingState; send: ReturnType<typeof useTypingLink>['send'] }) {
+/** children 是框下面的说明；再下面是临时的提醒。 */
+function TypingBox({
+  state,
+  send,
+  children,
+}: {
+  state: TypingState;
+  send: ReturnType<typeof useTypingLink>['send'];
+  children: ReactNode;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const tap = useRef(new LoneTap());
   const [focused, setFocused] = useState(false);
@@ -134,6 +143,9 @@ function TypingBox({ state, send }: { state: TypingState; send: ReturnType<typeo
       >
         <span className="truncate">{boxText(state, target, focused, on)}</span>
       </div>
+      {/* macOS 客户端的提示浮在这里（HintPanel.pin），不放字 */}
+      <div className="h-5" />
+      {children}
       <p className="min-h-5 text-xs text-muted-foreground" role="status">
         {hint}
       </p>
@@ -155,12 +167,15 @@ function TypingPage() {
       {state && (
         <>
           <DevicePicker devices={state.devices} chosen={state.chosen} onChoose={(id) => send({ type: 'choose', id })} />
-          <TypingBox state={state} send={send} />
-          <p className="text-xs text-muted-foreground">
-            点别的地方就停下，打了一半的字照显示的上屏。
-            {state.captured ? '按键由 macOS 客户端接管，⌘N 也送得过去。' : '⌘N 归浏览器：往后翻候选按 PageDown 或 ⌥N。'}
-            <Link href="./settings.html">设置</Link>
-          </p>
+          <TypingBox state={state} send={send}>
+            <p className="text-xs text-muted-foreground">
+              点别的地方就停下，打了一半的字照显示的上屏。
+              {state.captured
+                ? '按键由 macOS 客户端接管，⌘N 也送得过去。'
+                : '⌘N 归浏览器：往后翻候选按 PageDown 或 ⌥N。'}
+              <Link href="./settings.html">设置</Link>
+            </p>
+          </TypingBox>
         </>
       )}
     </main>
