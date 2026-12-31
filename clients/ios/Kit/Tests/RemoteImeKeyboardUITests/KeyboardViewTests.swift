@@ -25,12 +25,12 @@ final class KeyboardViewTests: XCTestCase {
     private let fullHeight = KeyboardView.threeRows + KeyLayout.height(width: 393)
 
     private func center(_ kind: KeyLayout.Key.Kind) -> CGPoint {
-        let f = KeyLayout(width: 393, globe: false).keys.first { $0.kind == kind }!.frame
+        let f = KeyLayout(width: view.bounds.width, globe: false).keys.first { $0.kind == kind }!.frame
         return CGPoint(x: f.midX, y: f.midY + view.keysTop)
     }
 
     private func center(_ kind: KeyLayout.Key.Kind, _ page: KeyLayout.Page, english: Bool = false) -> CGPoint {
-        let f = KeyLayout(width: 393, globe: false, page: page, english: english).keys.first { $0.kind == kind }!.frame
+        let f = KeyLayout(width: view.bounds.width, globe: false, page: page, english: english).keys.first { $0.kind == kind }!.frame
         return CGPoint(x: f.midX, y: f.midY + view.keysTop)
     }
 
@@ -699,7 +699,7 @@ final class KeyboardViewTests: XCTestCase {
 
     /// 照外壳那样，高度变了就改
     private func resizeLikeTheShell() {
-        view.onResize = { [unowned self] in self.view.frame.size.height = self.view.height(width: 393) }
+        view.onResize = { [unowned self] in self.view.frame.size.height = self.view.height(width: self.view.bounds.width) }
     }
 
     private func texts(_ v: UIView) -> [String] {
@@ -917,24 +917,26 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertTrue(texts(row("segment")).contains("再说"))
     }
 
+    /// 露在外面的字，框都够高
+    private func checkFits(_ what: String) {
+        view.layoutIfNeeded()
+        var labels: [UILabel] = []
+        func collect(_ v: UIView) {
+            if v is KeyCap || v.isHidden { return }
+            if let l = v as? UILabel, l.text?.isEmpty == false { labels.append(l) }
+            v.subviews.forEach(collect)
+        }
+        collect(view)
+        XCTAssertFalse(labels.isEmpty, what)
+        for l in labels {
+            let needs = l.numberOfLines == 1 ? l.intrinsicContentSize.height : CGFloat(l.numberOfLines) * l.font.lineHeight
+            XCTAssertGreaterThanOrEqual(l.frame.height, needs, "\(what)：\(l.text!)")
+        }
+    }
+
     /// 三行压矮了：字都放得下，两行的说明也是
     func testTextFitsTheRows() {
         resizeLikeTheShell()
-        func check(_ what: String) {
-            view.layoutIfNeeded()
-            var labels: [UILabel] = []
-            func collect(_ v: UIView) {
-                if v is KeyCap || v.isHidden { return }
-                if let l = v as? UILabel, l.text?.isEmpty == false { labels.append(l) }
-                v.subviews.forEach(collect)
-            }
-            collect(view)
-            XCTAssertFalse(labels.isEmpty, what)
-            for l in labels {
-                let needs = l.numberOfLines == 1 ? l.intrinsicContentSize.height : CGFloat(l.numberOfLines) * l.font.lineHeight
-                XCTAssertGreaterThanOrEqual(l.frame.height, needs, "\(what)：\(l.text!)")
-            }
-        }
         let why = String(repeating: "还没设好", count: 20)
         for inline in [true, false] {
             for receiving in inline ? [false] : [false, true] {
@@ -946,12 +948,12 @@ final class KeyboardViewTests: XCTestCase {
                 s.highlight = 0
                 s.changes = [.init("再说→在说", digit: receiving ? 6 : 0)]
                 view.show(s, status: .ready)
-                check("内嵌 \(inline)，接收 \(receiving)")
+                checkFits("内嵌 \(inline)，接收 \(receiving)")
                 view.show(s, status: .unavailable(why))
-                check("断了，内嵌 \(inline)，接收 \(receiving)")
+                checkFits("断了，内嵌 \(inline)，接收 \(receiving)")
             }
             view.message(why, inline: inline)
-            check("还没设好，内嵌 \(inline)")
+            checkFits("还没设好，内嵌 \(inline)")
         }
     }
 
@@ -973,6 +975,93 @@ final class KeyboardViewTests: XCTestCase {
         view.message("还没连过电脑", inline: true)
         XCTAssertTrue(texts(view).contains("还没连过电脑"))
         XCTAssertEqual(view.keysTop, KeyboardView.keysTop(inline: true))
+    }
+
+    // MARK: 横屏
+
+    private func turn(width: CGFloat) {
+        view.frame = CGRect(x: 0, y: 0, width: width, height: view.height(width: width))
+        view.layoutIfNeeded()
+    }
+
+    /// 横屏：键在两边，三行在中间，一行对一排字母；没有内嵌
+    func testLandscape() {
+        resizeLikeTheShell()
+        var s = SegmentSnapshot()
+        s.inline = true // 转过来那一刻，引擎还没换
+        s.parts = [.init("再", locked: true), .init("说")]
+        s.cursor = 2
+        s.candidates = ["再说", "在说"]
+        s.highlight = 0
+        s.changes = [.init("再说→在说")]
+        view.show(s, status: .ready)
+        for width in [CGFloat(667), 724, 806] {
+            turn(width: width)
+            XCTAssertEqual(view.bounds.height, KeyLayout.height(width: width), "上面不另外占地方")
+            let middle = KeyLayout.middle(width: width)!, bar = view.subviews.first { $0 is CandidateRow }!
+            XCTAssertFalse(row("segment").isHidden)
+            XCTAssertEqual(row("segment").frame.minY, row("changes").frame.maxY)
+            XCTAssertEqual(bar.frame.minY, row("segment").frame.maxY)
+            for r in [row("changes"), row("segment"), bar, dot] { XCTAssertTrue(middle.contains(r.frame), "\(width) \(r.frame)") }
+            XCTAssertEqual(row("segment").frame.midY, center(.letter("a")).y, accuracy: 0.6)
+            XCTAssertEqual(Set(titles), ["再说", "在说", "再说→在说"])
+            checkFits("横屏 \(width)")
+            view.show(s, status: .unavailable(String(repeating: "还没设好", count: 20)))
+            checkFits("横屏 \(width)，断了")
+            view.show(s, status: .ready)
+
+            pressed = []
+            for c in "tygh;b" { tap(.letter(String(c))) }
+            tap(.space)
+            tap(.commit)
+            XCTAssertEqual(pressed, "tygh;b".map { .letter(String($0)) } + [.space, .commit])
+            let f = finger()
+            view.down(f, at: CGPoint(x: middle.midX, y: 5)) // 中间的空白不算键
+            view.up(f)
+            XCTAssertEqual(pressed.count, 8)
+
+            let popup = view.subviews.first { $0 is KeyPopup }!
+            for c in "qtypaz;bm" {
+                view.down(finger(), at: center(.letter(String(c))))
+                XCTAssertFalse(popup.isHidden)
+                XCTAssertTrue(view.bounds.contains(popup.frame), "\(c)")
+                XCTAssertFalse(popup.frame.contains(center(.letter(String(c)))), "手指挡不到")
+                view.cancelTouches()
+            }
+            for c in ["4", "0", "。"] {
+                tap(.page(.numbers))
+                view.down(finger(), at: number(c))
+                hold()
+                XCTAssertFalse(variants.isHidden, c)
+                XCTAssertTrue(view.bounds.contains(variants.frame), "\(c) \(variants.frame)")
+                XCTAssertGreaterThanOrEqual(variants.frame.height, 40)
+                view.cancelTouches()
+            }
+            view.cancelTouches()
+        }
+
+        // 接收电脑的按键：一样收起来；转回去又是内嵌的两行
+        view.show(received(), status: .ready)
+        XCTAssertEqual(view.bounds.height, KeyboardView.receivingHeight)
+        checkFits("横屏，接收")
+        view.show(s, status: .ready)
+        turn(width: 393)
+        XCTAssertEqual(view.bounds.height, fullHeight - KeyboardView.segmentHeight)
+        XCTAssertTrue(row("segment").isHidden)
+        pressed = []
+        tap(.letter("p"))
+        XCTAssertEqual(pressed, [.letter("p")])
+    }
+
+    /// 按着键时屏幕转了：不算，也不卡住
+    func testTurningWhileHoldingAKey() {
+        let f = finger()
+        view.down(f, at: center(.letter("p")))
+        turn(width: 724)
+        view.up(f)
+        XCTAssertEqual(pressed, [])
+        tap(.letter("p"))
+        XCTAssertEqual(pressed, [.letter("p")])
     }
 
     private var dot: UIView { view.subviews.first { $0.accessibilityIdentifier == "status" }! }
@@ -1026,17 +1115,28 @@ final class KeyboardViewTests: XCTestCase {
         let why = "连不上 192.168.1.5:17323：服务端没在跑？先在终端里 pnpm server --remote"
         var english = SegmentSnapshot()
         english.english = true
+        func makeWindow(_ style: UIUserInterfaceStyle) -> UIWindow {
+            let window = UIWindow(frame: view.frame)
+            window.overrideUserInterfaceStyle = style
+            window.backgroundColor = style == .dark ? UIColor(white: 0.17, alpha: 1) : UIColor(red: 0.82, green: 0.83, blue: 0.86, alpha: 1)
+            window.addSubview(view)
+            window.isHidden = false
+            return window
+        }
+        func save(_ window: UIWindow, _ name: String) throws {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 3
+            let png = UIGraphicsImageRenderer(bounds: window.bounds, format: format).pngData { window.layer.render(in: $0.cgContext) }
+            try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("keyboard-\(name).png"))
+            view.cancelTouches()
+        }
         for (name, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
             for (what, snapshot, status) in [("typing", s, EngineStatus.ready), ("picking", picking, .ready), ("moving", picking, .ready), ("numbers", picking, .ready), ("symbols", s, .ready), ("english", english, .ready), ("variants", picking, .ready), ("variants-row3", s, .ready), ("long", long, .ready), ("offline", lost, .unavailable(why)), ("stuck", stuck, .unavailable(why)),
                                              ("inline", inline, .ready), ("inline-variants", inline, .ready), ("inline-offline", inlineLost, .unavailable(why)),
                                              ("receiving", receiving, .ready), ("receiving-nothing", receivingNothing, .ready), ("receiving-long", receivingLong, .ready),
                                              ("receiving-offline", receivingNothing, .unavailable(why)), ("receiving-keys", receivingKeys, .ready)] {
                 view.show(snapshot, status: status) // 先定下多高
-                let window = UIWindow(frame: view.frame)
-                window.overrideUserInterfaceStyle = style
-                window.backgroundColor = style == .dark ? UIColor(white: 0.17, alpha: 1) : UIColor(red: 0.82, green: 0.83, blue: 0.86, alpha: 1)
-                window.addSubview(view)
-                window.isHidden = false
+                let window = makeWindow(style)
                 view.show(snapshot, status: status)
                 window.layoutIfNeeded()
                 if ["numbers", "symbols", "english", "variants", "variants-row3", "inline-variants"].contains(what) { tap(.page(.numbers)) }
@@ -1051,12 +1151,20 @@ final class KeyboardViewTests: XCTestCase {
                     view.down(finger(), at: center(.space))
                     pass(KeyboardView.slideDelay + 0.1)
                 }
-                let format = UIGraphicsImageRendererFormat()
-                format.scale = 3
-                let png = UIGraphicsImageRenderer(bounds: window.bounds, format: format).pngData { window.layer.render(in: $0.cgContext) }
-                try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("keyboard-\(what)-\(name).png"))
-                view.cancelTouches()
+                try save(window, "\(what)-\(name)")
             }
+            for (what, width, snapshot, status) in [("typing", CGFloat(724), s, EngineStatus.ready), ("picking", 724, picking, .ready), ("numbers", 724, picking, .ready),
+                                                    ("offline", 724, stuck, .unavailable(why)), ("small", 667, picking, .ready)] {
+                view.show(snapshot, status: status)
+                turn(width: width)
+                let window = makeWindow(style)
+                window.layoutIfNeeded()
+                if what == "numbers" { tap(.page(.numbers)) }
+                if what == "typing" { view.down(finger(), at: center(.letter("g"))) }
+                window.layoutIfNeeded()
+                try save(window, "landscape-\(what)-\(name)")
+            }
+            turn(width: 393)
         }
     }
 

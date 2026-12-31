@@ -169,6 +169,34 @@ final class PiecesTests: XCTestCase {
         } } }
     }
 
+    /// 横屏：左右各五列，中间空出三行；每一页的键都在，不重叠
+    func testSplitLayout() {
+        for page in [KeyLayout.Page.letters, .numbers, .symbols] { for english in [false, true] { for semicolon in [true, false] {
+            for (width, globe) in [(CGFloat(568), true), (667, true), (724, false), (806, false)] {
+                let l = KeyLayout(width: width, globe: globe, page: page, english: english, semicolon: semicolon)
+                let upright = KeyLayout(width: 393, globe: globe, page: page, english: english, semicolon: semicolon)
+                let middle = KeyLayout.middle(width: width)!, name = "\(page) \(width)"
+                func names(_ l: KeyLayout) -> [String] { l.keys.map { "\($0.kind)" }.sorted() }
+                XCTAssertEqual(names(l), names(upright), name)
+                XCTAssertGreaterThan(middle.width, 130)
+                for (i, a) in l.keys.enumerated() {
+                    XCTAssertGreaterThanOrEqual(a.frame.minX, 0, name)
+                    XCTAssertLessThanOrEqual(a.frame.maxX, width + 0.01, name)
+                    XCTAssertLessThanOrEqual(a.frame.maxY, KeyLayout.height(width: width))
+                    XCTAssertGreaterThanOrEqual(a.frame.width, 33, name)
+                    XCTAssertFalse(a.frame.intersects(middle), "\(name) \(a)")
+                    XCTAssertEqual(l.nearest(CGPoint(x: a.frame.midX, y: a.frame.midY)), i)
+                    for b in l.keys[(i + 1)...] { XCTAssertFalse(a.frame.intersects(b.frame), "\(name) \(a) \(b)") }
+                }
+            }
+        } } }
+        XCTAssertNil(KeyLayout.middle(width: 440))
+        // 左手的在左边，右手的在右边
+        let l = KeyLayout(width: 724, globe: false)
+        for k in l.keys { if case let .letter(c) = k.kind { XCTAssertEqual(k.frame.midX < 362, "qwertasdfgzxcv".contains(c), c) } }
+        XCTAssertNil(l.near(CGPoint(x: 0, y: 0), pressed: l.keys.firstIndex { $0.kind == .space }!))
+    }
+
     /// 在自带键盘上量到的位置，差不到 1 点（量的时候按像素取整，圆角也让边缘差一点）
     func testSameSizesAsTheSystemKeyboard() {
         for (width, rowHeight, tall, unit, z, wide) in [(CGFloat(390), CGFloat(54), CGFloat(43), CGFloat(32.27), CGFloat(64.1), CGFloat(43.6)),
