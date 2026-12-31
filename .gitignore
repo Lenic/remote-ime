@@ -19,3 +19,6 @@ clients/ios/build/
 clients/ios/Kit/.build/
 clients/ios/Config/Local.xcconfig
 xcuserdata/
+
+# Xcode 打开工程时自己生成的
+clients/ios/RemoteIme.xcodeproj/project.xcworkspace/

@@ -194,11 +194,11 @@ export class Session {
         return { type: 'seg.state', seq: msg.seq, segId: msg.segId, state: seg.state() };
       }
       case 'seg.key':
-        return this.result(msg.seq, msg.segId, this.seg(msg.seq, msg.segId).key(msg.key, msg.unseen, msg.hidden));
+        return this.result(msg.seq, msg.segId, this.seg(msg.seq, msg.segId).key(msg.key, msg));
       case 'seg.op': {
         const seg = this.seg(msg.seq, msg.segId);
         const r =
-          msg.op === 'pick' || msg.op === 'toggleChange'
+          msg.op === 'pick' || msg.op === 'toggleChange' || msg.op === 'toWord'
             ? seg.op({ op: msg.op, index: msg.index! })
             : seg.op({ op: msg.op } as PlainOp);
         return this.result(msg.seq, msg.segId, r);
@@ -285,6 +285,7 @@ export class Session {
         openQuotes: this.quotesFor(msg, config),
         ...this.longContext(msg, config),
         ...(msg.keys ? { keys: msg.keys } : {}),
+        ...(msg.near ? { near: msg.near } : {}),
         ...(msg.text ? { text: msg.text } : {}),
       },
       segmentOptions(config),

@@ -74,6 +74,13 @@ const PAIRS: Readonly<Record<string, string>> = {
   '【': '】',
 };
 
+const FULL: ReadonlySet<string> = new Set(Object.values(TABLE).flat());
+
+/** 是不是半角键会换成的那些全角标点；“——”“……”是两个字符。手机键盘上写的就是全角标点，直接发它。 */
+export function isFullWidthPunct(s: string): boolean {
+  return FULL.has(s);
+}
+
 /** 这个半角键在中文状态下是不是标点。 */
 export function isPunctKey(ch: string): boolean {
   return Object.hasOwn(TABLE, ch);

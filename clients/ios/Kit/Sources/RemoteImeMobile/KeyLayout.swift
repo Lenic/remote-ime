@@ -1,13 +1,24 @@
-// 字母页上每个键在哪，大小和间距照 iOS 自带的键盘（竖屏 iPhone）。键和键之间的缝归最近的那个键。
+// 每一页上每个键在哪、写什么，大小和间距照 iOS 自带的键盘（竖屏 iPhone）。键和键之间的缝归最近的那个键。
+//
+// 123 页和符号页照自带的中文键盘（2026-12-31 在 iOS 27.3 的模拟器里逐个点过）：有什么符号、点完哪些会自己回到字母页。
+// 只有一处不同：它的颜文字键换成了 ‘ ’。英文状态下是自带英文键盘的那些。
 
 import CoreGraphics
 import Foundation
+import RemoteImeCore
 
 public struct KeyLayout {
+    public enum Page: Equatable, Sendable {
+        case letters, numbers, symbols
+    }
+
     public struct Key: Equatable {
         public enum Kind: Equatable {
             case letter(String)
-            case space, delete, commit, lang
+            case symbol(String)
+            case space, delete, commit, lang, shift
+            /// 换到哪一页
+            case page(Page)
             /// 换键盘的地球键：系统没有自己画时才放
             case globe
         }
@@ -19,36 +30,64 @@ public struct KeyLayout {
     public static let height = rowHeight * 4
 
     /// 第二行末尾的分号：微软、搜狗、紫光双拼里它是 ing，不放就打不出“行”
-    static let rows = ["qwertyuiop", "asdfghjkl;", "zxcvbnm"]
+    static let letters = ["qwertyuiop", "asdfghjkl;", "zxcvbnm"]
+    static let digits = "1234567890"
+    static func symbolRows(_ page: Page, english: Bool) -> [String] {
+        switch (page, english) {
+        case (.letters, _): return letters
+        case (.numbers, false): return [digits, "-/：；（）￥@“”", "。，、？！."]
+        case (.numbers, true): return [digits, "-/:;()$&@\"", ".,?!'"]
+        case (.symbols, false): return ["【】｛｝#%^*+=", "_—\\｜～《》$&·", "…，‘’？！'"]
+        case (.symbols, true): return ["[]{}#%^*+=", "_\\|~<>€£¥•", ".,?!'"]
+        }
+    }
 
+    /// 键上写的一个，打出来是两个字符的
+    private static let doubled = ["—": "——", "…": "……"]
+
+    /// 点了这个符号以后，自己回到字母页。
+    public static func returnsToLetters(_ symbol: String, english: Bool) -> Bool {
+        if english { return symbol == "'" }
+        return !(digits + "-/：￥.～$").contains(symbol) && !doubled.values.contains(symbol)
+    }
+
+    public let page: Page
     public let keys: [Key]
+    /// 相邻两个字母键的中心隔多远
+    private let pitch: CGFloat
 
-    public init(width: CGFloat, globe: Bool) {
+    public init(width: CGFloat, globe: Bool, page: Page = .letters, english: Bool = false) {
         let side: CGFloat = 3, gap: CGFloat = 6, top: CGFloat = 6
         let h = KeyLayout.rowHeight - 12
         let unit = (width - side * 2 - gap * 9) / 10
+        let wide = unit * 1.3
         func y(_ row: Int) -> CGFloat { CGFloat(row) * KeyLayout.rowHeight + top }
         var keys: [Key] = []
-        for (row, letters) in KeyLayout.rows.enumerated() {
-            let n = CGFloat(letters.count)
-            let x = (width - n * unit - (n - 1) * gap) / 2
-            for (i, c) in letters.enumerated() {
-                keys.append(Key(kind: .letter(String(c)), frame: CGRect(x: x + CGFloat(i) * (unit + gap), y: y(row), width: unit, height: h)))
+        for (row, line) in KeyLayout.symbolRows(page, english: english).enumerated() {
+            let n = CGFloat(line.count)
+            // 符号页的第三行没有 7 个时，每个键宽一些，占一样大的地方
+            let w = page != .letters && row == 2 ? (unit * 7 + gap * 6 - gap * (n - 1)) / n : unit
+            let x = (width - n * w - (n - 1) * gap) / 2
+            for (i, c) in line.enumerated() {
+                let text = String(c)
+                keys.append(Key(kind: page == .letters ? .letter(text) : .symbol(KeyLayout.doubled[text] ?? text),
+                                frame: CGRect(x: x + CGFloat(i) * (w + gap), y: y(row), width: w, height: h)))
             }
         }
-        let wide = unit * 1.3
+        let left: Key.Kind = page == .letters ? .shift : .page(page == .numbers ? .symbols : .numbers)
+        keys.append(Key(kind: left, frame: CGRect(x: side, y: y(2), width: wide, height: h)))
         keys.append(Key(kind: .delete, frame: CGRect(x: width - side - wide, y: y(2), width: wide, height: h)))
         var x = side
-        if globe {
-            keys.append(Key(kind: .globe, frame: CGRect(x: x, y: y(3), width: wide, height: h)))
+        for kind in (globe ? [Key.Kind.globe] : []) + [.page(page == .letters ? .numbers : .letters), .lang] {
+            keys.append(Key(kind: kind, frame: CGRect(x: x, y: y(3), width: wide, height: h)))
             x += wide + gap
         }
-        keys.append(Key(kind: .lang, frame: CGRect(x: x, y: y(3), width: wide, height: h)))
-        x += wide + gap
         let commit = unit * 2.5
         keys.append(Key(kind: .space, frame: CGRect(x: x, y: y(3), width: width - side - commit - gap - x, height: h)))
         keys.append(Key(kind: .commit, frame: CGRect(x: width - side - commit, y: y(3), width: commit, height: h)))
+        self.page = page
         self.keys = keys
+        pitch = unit + gap
     }
 
     /// 离这个点最近的键。
@@ -58,5 +97,16 @@ public struct KeyLayout {
             return dx * dx + dy * dy
         }
         return keys.indices.min { distance(keys[$0].frame) < distance(keys[$1].frame) }!
+    }
+
+    /// 按下的是字母键 i，落点 p 旁边还有哪个字母键也很近；差得超过半个键宽就不算。
+    public func near(_ p: CGPoint, pressed i: Int) -> NearKey? {
+        func distance(_ r: CGRect) -> CGFloat { hypot(r.midX - p.x, r.midY - p.y) }
+        let others = keys.enumerated().compactMap { j, k -> (String, CGFloat)? in
+            if j != i, case let .letter(c) = k.kind { return (c, distance(k.frame)) } else { return nil }
+        }
+        guard case .letter = keys[i].kind, let (key, d) = others.min(by: { $0.1 < $1.1 }) else { return nil }
+        let gap = max(0, Double((d - distance(keys[i].frame)) / pitch))
+        return gap <= 0.5 ? NearKey(key: key, gap: (gap * 100).rounded() / 100) : nil
     }
 }

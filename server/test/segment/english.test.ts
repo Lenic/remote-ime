@@ -233,7 +233,7 @@ describe('英文候选和数字', () => {
 
   it('紧接着打字按的数字（unseen）照打', () => {
     const { seg } = en('mp');
-    seg.key('3', true);
+    seg.key('3', { unseen: true });
     assert.equal(view(seg), 'mp3|');
   });
 

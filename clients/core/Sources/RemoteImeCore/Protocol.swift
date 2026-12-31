@@ -42,6 +42,23 @@ public struct Unit: Codable, Equatable, Sendable {
 
     /// 段里画的文字
     public var display: String { shown ?? text }
+
+    /// 认是不是同一个单元：转换出来的字会跟着后面打的变，打的键不变
+    var identity: String { keys ?? text }
+}
+
+/// 手指落点旁边的另一个键（server/src/segment/segment.ts 的 NearKey），给以后的智能纠正用。
+public struct NearKey: Equatable, Sendable {
+    public var key: String
+    /// 落点到它的中心比到按下的那个键的中心远多少，单位是键宽，0 到 1
+    public var gap: Double
+
+    public init(key: String, gap: Double) {
+        self.key = key
+        self.gap = gap
+    }
+
+    var object: [String: Any] { ["key": key, "gap": gap] }
 }
 
 public struct CandidateItem: Codable, Equatable, Sendable {
@@ -243,7 +260,7 @@ public enum ServerMessage: Equatable {
         }
     }
 
-    private struct Head: Decodable { var type: String; var seq: Int? }
+    private struct Head: Decodable { var type: String; var seq: Int?; var ms: Double? }
     private struct HelloOk: Decodable {
         struct Server: Decodable { var name: String; var version: String; var bar: String? }
         var version: Int; var server: Server; var config: Config
@@ -257,9 +274,16 @@ public enum ServerMessage: Equatable {
     private struct ErrorBody: Decodable { var segId: String?; var code: String; var message: String }
 
     /// 解析一帧。不是合法 JSON、缺字段时抛错（调用方丢掉这一帧）。
-    public static func decode(_ data: Data) throws -> ServerMessage {
+    public static func decode(_ data: Data) throws -> ServerMessage { try decodeTimed(data).message }
+
+    /// 连同服务端算了多少毫秒；旧服务端、和段无关的回复没有。
+    static func decodeTimed(_ data: Data) throws -> (message: ServerMessage, ms: Double?) {
+        let head = try JSONDecoder().decode(Head.self, from: data)
+        return (try decode(head, data), head.ms)
+    }
+
+    private static func decode(_ head: Head, _ data: Data) throws -> ServerMessage {
         let dec = JSONDecoder()
-        let head = try dec.decode(Head.self, from: data)
         let seq = head.seq ?? 0
         switch head.type {
         case "hello.ok":
@@ -302,9 +326,9 @@ public enum ServerMessage: Equatable {
 public enum ClientMessage: Equatable {
     /// client 是客户端的名字（macos、ios），服务端只用来写日志
     case hello(password: String, clientVersion: String, client: String = "macos")
-    case segStart(segId: String, lang: Lang?, context: String?, lastCommit: Int?, keys: String?)
-    /// unseen：紧接着上一个键按的数字，照打不选（server/src/net/protocol.ts）
-    case segKey(segId: String, key: String, unseen: Bool = false)
+    case segStart(segId: String, lang: Lang?, context: String?, lastCommit: Int?, keys: String?, near: NearKey? = nil)
+    /// unseen：紧接着上一个键按的数字，照打不选；literal、near 是手机键盘的（server/src/net/protocol.ts）
+    case segKey(segId: String, key: String, unseen: Bool = false, literal: Bool = false, near: NearKey? = nil)
     case segOp(segId: String, op: String, index: Int?)
     /// 把一块文字粘贴进段里
     case segPaste(segId: String, text: String)
@@ -338,16 +362,19 @@ public enum ClientMessage: Equatable {
             o["version"] = protocolVersion
             o["client"] = ["name": client, "version": clientVersion]
             o["password"] = password
-        case let .segStart(segId, lang, context, lastCommit, keys):
+        case let .segStart(segId, lang, context, lastCommit, keys, near):
             o["segId"] = segId
             if let lang = lang { o["lang"] = lang.rawValue }
             if let context = context { o["context"] = Self.wellFormed(context) }
             if let lastCommit = lastCommit { o["lastCommit"] = lastCommit }
             if let keys = keys { o["keys"] = keys }
-        case let .segKey(segId, key, unseen):
+            if let near = near { o["near"] = near.object }
+        case let .segKey(segId, key, unseen, literal, near):
             o["segId"] = segId
             o["key"] = key
             if unseen { o["unseen"] = true }
+            if literal { o["literal"] = true }
+            if let near = near { o["near"] = near.object }
         case let .segOp(segId, op, index):
             o["segId"] = segId
             o["op"] = op

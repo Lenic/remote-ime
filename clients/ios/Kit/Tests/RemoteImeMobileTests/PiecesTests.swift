@@ -1,5 +1,6 @@
 // 地址、指纹、共用文件夹、量的数字、按键的位置。
 
+import RemoteImeCore
 import XCTest
 @testable import RemoteImeMobile
 
@@ -53,13 +54,21 @@ final class PiecesTests: XCTestCase {
         for i in 1...100 { r.add(Double(i) / 1000) }
         r.add(0.2)
         XCTAssertEqual(r.summary.count, 101)
-        XCTAssertEqual(r.summary.medianMs, 51, accuracy: 0.01)
-        XCTAssertEqual(r.summary.p95Ms, 96, accuracy: 0.01)
-        XCTAssertEqual(r.summary.maxMs, 200, accuracy: 0.01)
+        XCTAssertEqual(r.summary.total.medianMs, 51, accuracy: 0.01)
+        XCTAssertEqual(r.summary.total.p95Ms, 96, accuracy: 0.01)
+        XCTAssertEqual(r.summary.total.maxMs, 200, accuracy: 0.01)
+        XCTAssertNil(r.summary.network, "旧服务端没说算了多久")
         XCTAssertEqual(r.summary.slow, 1)
         for _ in 0..<1000 { r.add(0.01) }
         XCTAssertEqual(r.summary.count, RoundTrips.limit)
         XCTAssertEqual(r.summary.slow, 0)
+        // 分得出慢在哪：一次慢在网络，一次慢在服务端
+        r.add(0.15, server: 0.01)
+        r.add(0.15, server: 0.12)
+        XCTAssertEqual(r.summary.slow, 2)
+        XCTAssertEqual(r.summary.slowByNetwork, 1)
+        XCTAssertEqual(r.summary.network!.maxMs, 140, accuracy: 0.01)
+        XCTAssertEqual(r.summary.server!.maxMs, 120, accuracy: 0.01)
     }
 
     func testMemory() {
@@ -72,10 +81,11 @@ final class PiecesTests: XCTestCase {
     }
 
     func testLayout() {
+        for page in [KeyLayout.Page.letters, .numbers, .symbols] { for english in [false, true] {
         for (width, globe) in [(CGFloat(375), true), (393, false), (440, false)] {
-            let l = KeyLayout(width: width, globe: globe)
+            let l = KeyLayout(width: width, globe: globe, page: page, english: english)
             let letters = l.keys.compactMap { if case let .letter(c) = $0.kind { return c } else { return nil } }
-            XCTAssertEqual(Set(letters).count, 27, "26 个字母和分号")
+            XCTAssertEqual(Set(letters).count, page == .letters ? 27 : 0, "26 个字母和分号")
             for (i, a) in l.keys.enumerated() {
                 XCTAssertGreaterThanOrEqual(a.frame.minX, 0)
                 XCTAssertLessThanOrEqual(a.frame.maxX, width)
@@ -87,6 +97,30 @@ final class PiecesTests: XCTestCase {
             let q = l.keys[0].frame
             XCTAssertEqual(l.nearest(CGPoint(x: q.maxX + 1, y: q.midY)), 0)
             XCTAssertEqual(l.nearest(CGPoint(x: 0, y: 0)), 0)
+        } } }
+    }
+
+    /// 照自带的中文键盘：数字和这几个点完留着，别的回到字母页
+    func testWhichSymbolsReturnToLetters() {
+        func stay(_ page: KeyLayout.Page, _ english: Bool) -> String {
+            KeyLayout(width: 393, globe: false, page: page, english: english).keys.compactMap {
+                if case let .symbol(c) = $0.kind, !KeyLayout.returnsToLetters(c, english: english) { return c } else { return nil }
+            }.joined()
         }
+        XCTAssertEqual(stay(.numbers, false), "1234567890-/：￥.")
+        XCTAssertEqual(stay(.symbols, false), "——～$……")
+        XCTAssertFalse(stay(.numbers, true).contains("'"))
+        XCTAssertTrue(stay(.numbers, true).contains(","))
+    }
+
+    func testNearbyKey() {
+        let l = KeyLayout(width: 393, globe: false)
+        let q = l.keys[0].frame, w = l.keys[1].frame
+        XCTAssertNil(l.near(CGPoint(x: q.midX, y: q.midY), pressed: 0), "正中间：旁边的都远")
+        XCTAssertEqual(l.near(CGPoint(x: (q.maxX + w.minX) / 2, y: q.midY), pressed: 0), NearKey(key: "w", gap: 0))
+        let some = l.near(CGPoint(x: q.maxX - 4, y: q.midY), pressed: 0)!
+        XCTAssertEqual(some.key, "w")
+        XCTAssertTrue(some.gap > 0.2 && some.gap < 0.5, "\(some)")
+        XCTAssertNil(l.near(.zero, pressed: l.keys.firstIndex { $0.kind == .space }!))
     }
 }

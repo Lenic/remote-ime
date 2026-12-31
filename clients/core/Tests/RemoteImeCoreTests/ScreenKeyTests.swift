@@ -10,16 +10,21 @@ final class ScreenKeyTests: XCTestCase {
     private var client: ImeClient!
     private let owner = FakeOwner()
     private var times: [TimeInterval] = []
+    private var serverTimes: [TimeInterval?] = []
 
     override func setUp() {
         clock = ManualScheduler()
         transport = FakeTransport()
         times = []
+        serverTimes = []
         var options = ImeClient.Options()
         options.name = "ios"
         options.version = "0.1.0"
         client = ImeClient(transport: { [unowned self] in self.transport }, password: { "pw" }, scheduler: clock, options: options)
-        client.onKeyReply = { [unowned self] in self.times.append($0) }
+        client.onKeyReply = { [unowned self] in
+            self.times.append($0)
+            self.serverTimes.append($1)
+        }
         client.reconnect()
         transport.open()
     }
@@ -80,5 +85,114 @@ final class ScreenKeyTests: XCTestCase {
         transport.reply(stateMsg(transport.lastSeq, "s1", [hz("你", "ni")]))
         XCTAssertEqual(times.count, 1)
         XCTAssertEqual(times[0], 0.02, accuracy: 0.001)
+        XCTAssertEqual(serverTimes, [nil], "旧服务端不说算了多久")
+        letter("h")
+        var m = stateMsg(transport.lastSeq, "s1", [hz("你", "ni")])
+        m["ms"] = 12.5
+        transport.reply(m)
+        XCTAssertEqual(serverTimes, [nil, 0.0125])
+    }
+
+    private func change(_ text: String) -> [String: Any] { ["digit": 6, "text": text] }
+
+    func testTapsOnWordsAndChanges() {
+        login()
+        letter("n")
+        var m = stateMsg(transport.lastSeq, "s1", [hz("你", "ni"), hz("好", "hk")])
+        var state = m["state"] as! [String: Any]
+        state["changes"] = [change("你→尼"), change("好→号")]
+        m["state"] = state
+        transport.reply(m)
+        let good = client.segmentState!.units[1]
+        letter("h")
+        _ = client.handle(.toWord(2, unit: good), owner: owner)
+        _ = client.handle(.toggleChange(2, text: "好→号"), owner: owner)
+        // 轮到时“好”变成了“号”，还是那两个键；改法换了位置
+        state["units"] = [hz("你", "ni"), hz("号", "hk"), ["kind": "pending", "text": "h"]]
+        state["changes"] = [change("好→号")]
+        m["state"] = state
+        func reply() {
+            m["seq"] = transport.lastSeq
+            transport.reply(m)
+        }
+        reply()
+        XCTAssertEqual(transport.last["op"] as? String, "toWord")
+        XCTAssertEqual(transport.last["index"] as? Int, 2)
+        reply()
+        XCTAssertEqual(transport.last["op"] as? String, "toggleChange")
+        XCTAssertEqual(transport.last["index"] as? Int, 1)
+        reply()
+        let n = transport.sent.count
+        _ = client.handle(.toWord(1, unit: good), owner: owner) // 那里已经不是它了
+        _ = client.handle(.toggleChange(1, text: "没有→这个"), owner: owner)
+        XCTAssertEqual(transport.sent.count, n)
+    }
+
+    /// 连点两下“撤销”是撤两步，不会取消整段；没连上时“取消”把段丢掉
+    func testUndoTwiceIsNotCancel() {
+        login()
+        letter("n")
+        transport.reply(stateMsg(transport.lastSeq, "s1", [hz("你", "ni", lock: 1)]))
+        for _ in 0..<2 {
+            _ = client.handle(KeyPress(mods: [], base: "C-g", op: "undoLock"), owner: owner)
+            XCTAssertEqual(transport.last["op"] as? String, "undoLock")
+            transport.reply(stateMsg(transport.lastSeq, "s1", [hz("你", "ni")]))
+        }
+        transport.drop()
+        _ = client.handle(KeyPress(mods: [], base: "<cancel>", op: "cancel"), owner: owner)
+        XCTAssertFalse(client.hasSegment)
+        XCTAssertEqual(owner.doc, "")
+    }
+
+    func testLiteralKeysAndNearbyKeys() {
+        login()
+        var slash = KeyPress(mods: [], base: "/", printable: "/")
+        slash.literal = true
+        XCTAssertFalse(client.handle(slash, owner: owner), "没有段：直接进输入框，不开段")
+        var n = KeyPress(mods: [], base: "n", printable: "n")
+        n.near = NearKey(key: "b", gap: 0.25)
+        XCTAssertTrue(client.handle(n, owner: owner))
+        XCTAssertEqual(transport.last["type"] as? String, "seg.start")
+        XCTAssertEqual((transport.last["near"] as? [String: Any])?["key"] as? String, "b")
+        transport.reply(stateMsg(transport.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
+        XCTAssertTrue(client.handle(slash, owner: owner))
+        XCTAssertEqual(transport.last["literal"] as? Bool, true)
+        XCTAssertNil(transport.last["near"])
+        transport.reply(stateMsg(transport.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
+        _ = client.handle(n, owner: owner)
+        XCTAssertEqual((transport.last["near"] as? [String: Any])?["gap"] as? Double, 0.25)
+        XCTAssertNil(transport.last["literal"])
+    }
+
+    func testUnansweredKeys() {
+        login()
+        letter("n")
+        clock.advance(0.01)
+        letter("i")
+        _ = client.handle(KeyPress(mods: [], base: "SPC", printable: " ", op: "space"), owner: owner)
+        XCTAssertEqual(client.unanswered.map(\.text), ["n", "i"])
+        XCTAssertEqual(client.unanswered[1].at - client.unanswered[0].at, 0.01, accuracy: 0.001)
+        transport.reply(stateMsg(transport.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
+        XCTAssertEqual(client.unanswered.map(\.text), ["i"])
+        transport.reply(stateMsg(transport.lastSeq, "s1", [hz("你", "ni")]))
+        XCTAssertEqual(client.unanswered.count, 0)
+    }
+
+    /// 网址、邮箱的框从英文开始，在里面切了不影响别的框
+    func testFieldsThatStartInEnglish() {
+        login()
+        XCTAssertEqual(client.shownLang, .zh)
+        client.enterField(english: true)
+        XCTAssertEqual(client.shownLang, .en)
+        client.toggleLang()
+        XCTAssertEqual(client.shownLang, .zh)
+        client.enterField(english: true)
+        XCTAssertEqual(client.shownLang, .en)
+        client.enterField(english: false)
+        XCTAssertEqual(client.shownLang, .zh)
+        client.toggleLang()
+        client.enterField(english: true)
+        client.enterField(english: false)
+        XCTAssertEqual(client.shownLang, .en)
     }
 }

@@ -21,6 +21,7 @@ final class KeyboardSession {
     private var document: TextDocument?
     private var report = KeyboardReport()
     private var timer: Timer?
+    private var inEnglishField = false
     private lazy var lockTest = LockTestTyper(engine: engine) { [weak self] in self?.document }
 
     private init() {
@@ -50,6 +51,14 @@ final class KeyboardSession {
         connect()
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.save() }
+    }
+
+    /// 光标进了哪种输入框（弹出来时、键盘没收起就换了一个框时）。网址和邮箱从英文开始。
+    func field(_ type: UIKeyboardType?, isNew: Bool) {
+        let english = type == .URL || type == .emailAddress
+        guard isNew || english != inEnglishField else { return }
+        inEnglishField = english
+        engine.enterField(english: english)
     }
 
     /// 收起来了。新的键盘已经弹出来时（换了输入框），旧的收起不算。

@@ -23,6 +23,8 @@
 //           带来的变化先等 hintDelay，这期间又变回去就不提示，连着移动时不会一路闪
 //   上下文  开段时读不到光标前文字，就发 lastCommit：上次提交的那段还有几个字在光标前（只按过 ← → 和段尾的退格时还算数，
 //           点了鼠标、按了别的键、换了应用就不算了，docs/architecture.md 6.2）
+//   屏幕键盘 手机上的键直接说是哪个操作（KeyPress.op），点的是哪个候选、改法、词按看到的认（target）；
+//           “撤销一步”连点两下就是撤两步，不会变成取消整段，取消另有自己的操作
 //   粘贴    段里按键位表里 paste 的键（⌃V ⌃Y ⌘V）：让外壳去读剪贴板（系统可能弹窗问，不能在这里等），后面的键先排着，
 //           读回来再发 seg.paste。超过 pasteWait 还没读回来、后面又有键在等，就不等它了，这一次不粘
 //   终端    上屏的文字里的换行、Tab（只有粘贴的内容里才有）换成空格，免得命令马上执行（Clip.forTerminal）
@@ -110,11 +112,21 @@ public final class ImeClient {
     /// 进了浏览器，等知道是哪个网站再提示中英
     private var hintAfterPage = false
 
+    /// 手机：光标在网址、邮箱的框里时从英文开始，在里面切了只管这个框，不改平时的状态。
+    private var fieldMode: Lang?
+
+    /// 光标进了一个输入框；english 是网址、邮箱这种。
+    public func enterField(english: Bool) {
+        fieldMode = english ? .en : nil
+        langMayHaveChanged()
+    }
+
     private var spot: Spot { currentApp.flatMap { spots[$0] } ?? .app }
 
     /// 没有段时的中英状态：前台应用的，浏览器里是现在这个网站的；服务端还没回时按“第一次进入是英文”。
     public internal(set) var mode: Lang {
         get {
+            if let f = fieldMode { return f }
             if let w = wanted { return w }
             switch spot {
             case .app: return currentApp.map { appModes[$0] ?? .en } ?? globalMode
@@ -127,6 +139,10 @@ public final class ImeClient {
 
     /// 切成 lang，记下来的那些告诉服务端。
     private func setMode(_ lang: Lang) {
+        if fieldMode != nil {
+            fieldMode = lang
+            return
+        }
         switch spot {
         case .app:
             guard let app = currentApp else {
@@ -181,8 +197,15 @@ public final class ImeClient {
     public var metaOverride: MetaKey? = .option
     /// 连接状态或提示变了
     public var onChange: (() -> Void)?
-    /// 一个按键的回复到了：从发出去到收到用了多久（秒），不算前面排队的时间
-    public var onKeyReply: ((TimeInterval) -> Void)?
+    /// 一个按键的回复到了：从发出去到收到用了多久，其中服务端算了多久（秒），不算前面排队的时间。旧服务端不说算了多久
+    public var onKeyReply: ((_ total: TimeInterval, _ server: TimeInterval?) -> Void)?
+
+    /// 按了、还没收到结果的字，按先后：在路上的和排着的。at 是按下的时刻
+    public var unanswered: [(text: String, at: TimeInterval)] {
+        func typed(_ p: KeyPress, _ at: TimeInterval) -> (String, TimeInterval)? { p.op == nil ? p.printable.map { ($0, at) } : nil }
+        let sent = pending?.typed.flatMap { typed($0.press, $0.at) }
+        return [sent].compactMap { $0 } + queue.compactMap { if case let .key(p, _, at, _) = $0 { return typed(p, at) } else { return nil } }
+    }
 
     private struct Seg {
         var id: String
@@ -195,6 +218,8 @@ public final class ImeClient {
         var started = false
         var lang: Lang
         var keys: String?
+        /// keys 那个键的落点
+        var near: NearKey?
         /// 读不到光标前文字时发的 lastCommit
         var lastCommit: Int?
         /// 开段时是终端：上屏时可能已经换了应用，所以记在段里
@@ -225,6 +250,8 @@ public final class ImeClient {
         var key: Bool
         /// 段里按了切换键：回复回来时不管语言变没变都马上提示一下
         var toggle = false
+        /// 打的是哪个键、什么时候按的
+        var typed: (press: KeyPress, at: TimeInterval)?
     }
 
     private let makeTransport: () -> Transport
@@ -335,8 +362,8 @@ public final class ImeClient {
         }
         t.onText = { [weak self, weak t] text in
             guard let self = self, let t = t, t === self.transport else { return }
-            guard let m = try? ServerMessage.decode(Data(text.utf8)) else { return }
-            self.receive(m)
+            guard let m = try? ServerMessage.decodeTimed(Data(text.utf8)) else { return }
+            self.receive(m.message, serverMs: m.ms)
         }
         t.onClose = { [weak self, weak t] why in
             guard let self = self, let t = t, t === self.transport else { return }
@@ -418,7 +445,7 @@ public final class ImeClient {
 
     // MARK: - 收消息
 
-    private func receive(_ m: ServerMessage) {
+    private func receive(_ m: ServerMessage, serverMs: Double?) {
         switch m {
         case let .helloOk(_, _, _, barVersion, config):
             self.barVersion = barVersion
@@ -484,7 +511,7 @@ public final class ImeClient {
         guard let s = m.seq, let p = pending, s == p.seq else { return } // 过期的回复丢掉
         let toggled = p.toggle
         pending = nil
-        if p.key { onKeyReply?(scheduler.now() - p.at) }
+        if p.key { onKeyReply?(scheduler.now() - p.at, serverMs.map { $0 / 1000 }) }
         resuming = false
         switch m {
         case let .segState(_, segId, state):
@@ -609,7 +636,7 @@ public final class ImeClient {
     /// 中文状态下的标点也走这条路（需求第 7 节：出全角）：发给服务端换成全角，服务端马上让它上屏，
     /// 不会留在段里（2026-12-25 改，原来逗号、引号会留下来等着接着打）。没等它上屏就打的字进新的一段。
     private func startKind(_ press: KeyPress) -> Lang?? {
-        guard online, let ch = press.printable else { return nil }
+        guard online, !press.literal, let ch = press.printable else { return nil }
         if press.mods.isEmpty && ch == config.englishKey { return .some(.en) }
         guard mode == .zh else { return nil }
         if press.mods.isEmpty, ch.count == 1, let c = ch.unicodeScalars.first, ("a"..."z").contains(c) { return .some(nil) }
@@ -997,7 +1024,9 @@ public final class ImeClient {
             let first = press.printable
             let isLetter = first.map { $0.count == 1 && $0.unicodeScalars.allSatisfy { ("a"..."z").contains($0) } } ?? false
             seg!.keys = cur.lang == .zh && isLetter ? first : nil
+            seg!.near = press.near
             sendStart(seg!)
+            if isLetter { pending?.typed = (press, at) }
             // 标点开的段：开段时不带字母，标点本身等开段的回复回来后作为第一个键发（排在最前面）
             if cur.lang == .zh && !isLetter {
                 queue.insert(.key(press, segId: segId, at: at, owner: owner), at: 0)
@@ -1008,7 +1037,8 @@ public final class ImeClient {
     }
 
     private func sendStart(_ s: Seg) {
-        request(.segStart(segId: s.id, lang: s.lang == .en ? .en : nil, context: s.context, lastCommit: s.lastCommit, keys: s.keys), key: true)
+        request(.segStart(segId: s.id, lang: s.lang == .en ? .en : nil, context: s.context, lastCommit: s.lastCommit, keys: s.keys,
+                          near: s.keys == nil ? nil : s.near), key: true)
     }
 
     /// 丢掉排着的这一段的键和粘贴。
@@ -1050,7 +1080,8 @@ public final class ImeClient {
     private func segKey(_ press: KeyPress, segId: String, at: TimeInterval) {
         let op = opOf(press)
         // 只是取消候选的高亮、收起英文候选的那一下（dismiss），不算连按两次，免得手快把整段丢掉
-        if op == "undoLock", seg?.state.candidates?.dismiss != true {
+        // 屏幕上的键（press.op）只撤一步，取消整段是另一个操作
+        if op == "undoLock", press.op == nil, seg?.state.candidates?.dismiss != true {
             if at - lastUndoLockAt <= TimeInterval(config.doubleCancelMs) / 1000 {
                 lastUndoLockAt = -.infinity
                 request(.segOp(segId: segId, op: "cancel", index: nil), key: true)
@@ -1061,22 +1092,31 @@ public final class ImeClient {
             return
         }
         lastUndoLockAt = -.infinity
-        if let picked = press.picked {
-            pick(picked.index, text: picked.text, segId: segId)
+        if let target = press.target, let op = op {
+            tap(op, target, segId: segId)
         } else if let op = op {
             request(.segOp(segId: segId, op: op, index: nil), key: true)
             if op == "toggleLang" { pending?.toggle = true }
         } else if let ch = press.printable, press.mods.isSubset(of: ["S"]) {
-            request(.segKey(segId: segId, key: ch, unseen: press.unseen), key: true)
+            request(.segKey(segId: segId, key: ch, unseen: press.unseen, literal: press.literal, near: press.near), key: true)
+            pending?.typed = (press, at)
         }
         // 其他键（别的快捷键）在段里不起作用
     }
 
-    /// 选点到的那个候选。点的时候前面可能还有键没回来，轮到时候选已经变了：按字找，找不到就不选，免得选错。
-    private func pick(_ index: Int, text: String, segId: String) {
-        let items = seg?.state.candidates?.items ?? []
-        let there = items.indices.contains(index - 1) && items[index - 1].text == text ? index - 1 : items.firstIndex { $0.text == text }
-        if let i = there { request(.segOp(segId: segId, op: "pick", index: i + 1), key: true) }
+    /// 点了一个候选、改法或者词。点的时候前面可能还有键没回来，轮到时已经变了：候选和改法按字找，词要还在原处，
+    /// 找不到就当没点，免得选错。
+    private func tap(_ op: String, _ target: KeyPress.Target, segId: String) {
+        guard let state = seg?.state else { return }
+        let now: [String]
+        switch op {
+        case "pick": now = state.candidates?.items.map(\.text) ?? []
+        case "toggleChange": now = state.changes?.map(\.text) ?? []
+        default: now = state.units.map(\.identity)
+        }
+        let same = now.indices.contains(target.index - 1) && now[target.index - 1] == target.text
+        guard let i = same ? target.index - 1 : op == "toWord" ? nil : now.firstIndex(of: target.text) else { return }
+        request(.segOp(segId: segId, op: op, index: i + 1), key: true)
     }
 
     /// 断线时有段：回车按副本原样上屏，单按一次 C-g（或 Esc）丢掉，其他键不起作用（需求 5.6）。
@@ -1088,7 +1128,7 @@ public final class ImeClient {
             seg = nil
             dropQueued(cur.id)
             committed(put(text, of: cur), segId: nil) // 服务端没学，不能撤回
-        case "undoLock":
+        case "undoLock", "cancel":
             seg = nil
             dropQueued(cur.id)
             cur.owner?.clear()

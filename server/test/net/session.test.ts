@@ -189,6 +189,18 @@ describe('会话', () => {
     assert.equal(stateOf(send({ type: 'seg.key', segId: 'v', key: '1' })).text, '你好');
   });
 
+  test('手机键盘：点词、照打的数字、带落点', () => {
+    const send = driver(make());
+    send({ type: 'seg.start', segId: 'p', keys: 'n', near: { key: 'b', gap: 0.1 } });
+    const st = stateOf(send({ type: 'seg.key', segId: 'p', key: 'i', near: { key: 'u', gap: 0.3 } }));
+    assert.ok(!JSON.stringify(st).includes('near'));
+    assert.equal(stateOf(send({ type: 'seg.key', segId: 'p', key: '1', literal: true })).text, '你 1');
+    const at = stateOf(send({ type: 'seg.op', segId: 'p', op: 'toWord', index: 1 }));
+    assert.deepEqual([at.cursor, at.picking], [0, true]);
+    const r = send({ type: 'seg.op', segId: 'p', op: 'toWord', index: 9 });
+    assert.equal(r.type === 'error' && r.code, 'bad_message');
+  });
+
   test('反引号开的英文段带引导符（配置 englishKey），重建后还在；段尾空格提交时上屏文字和学习都不含它', () => {
     tc.config.set({ englishKey: '\\' });
     try {

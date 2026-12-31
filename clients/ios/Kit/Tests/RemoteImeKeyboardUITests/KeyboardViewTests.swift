@@ -26,6 +26,119 @@ final class KeyboardViewTests: XCTestCase {
         return CGPoint(x: f.midX, y: f.midY + KeyboardView.keysTop)
     }
 
+    private func center(_ kind: KeyLayout.Key.Kind, _ page: KeyLayout.Page, english: Bool = false) -> CGPoint {
+        let f = KeyLayout(width: 393, globe: false, page: page, english: english).keys.first { $0.kind == kind }!.frame
+        return CGPoint(x: f.midX, y: f.midY + KeyboardView.keysTop)
+    }
+
+    private func tap(_ kind: KeyLayout.Key.Kind, on page: KeyLayout.Page) {
+        let f = finger()
+        view.down(f, at: center(kind, page))
+        view.up(f)
+    }
+
+    private var letters: [String] { pressed.compactMap { if case let .letter(c, _) = $0 { return c } else { return nil } } }
+
+    func testSymbolPages() {
+        tap(.page(.numbers))
+        for c in ["1", "2", "-"] { tap(.symbol(c), on: .numbers) } // 数字点完留着
+        tap(.symbol("，"), on: .numbers) // 标点点完回到字母页
+        tap(.letter("n"))
+        tap(.page(.numbers))
+        tap(.page(.symbols), on: .numbers)
+        tap(.symbol("……"), on: .symbols)
+        tap(.space, on: .symbols) // 空格也回去
+        tap(.letter("i"))
+        tap(.page(.numbers))
+        tap(.page(.letters), on: .numbers)
+        tap(.letter("q"))
+        XCTAssertEqual(pressed, [.symbol("1"), .symbol("2"), .symbol("-"), .symbol("，"), .letter("n"), .symbol("……"), .space, .letter("i"), .letter("q")])
+    }
+
+    /// 按住 123 滑到符号上松手：打出来，回到字母页；滑回来松手、滑到别的键上都不打
+    func testSlideFromThePageKey() {
+        let a = finger()
+        view.down(a, at: center(.page(.numbers)))
+        view.move(a, to: center(.symbol("5"), .numbers))
+        view.up(a)
+        tap(.letter("n"))
+        XCTAssertEqual(pressed, [.symbol("5"), .letter("n")])
+        let b = finger()
+        view.down(b, at: center(.page(.numbers)))
+        view.move(b, to: center(.symbol("5"), .numbers))
+        view.move(b, to: center(.space, .numbers))
+        view.up(b)
+        XCTAssertEqual(pressed.count, 2)
+        tap(.symbol("6"), on: .numbers)
+        XCTAssertEqual(pressed.last, .symbol("6"))
+    }
+
+    func testShift() {
+        tap(.shift)
+        for c in "ab" { tap(.letter(String(c))) }
+        XCTAssertEqual(letters, ["A", "b"])
+        tap(.shift)
+        tap(.shift) // 连按两下锁住
+        XCTAssertEqual(view.shift, .locked)
+        for c in "ab;" { tap(.letter(String(c))) }
+        XCTAssertEqual(letters.suffix(3), ["A", "B", ";"])
+        tap(.shift)
+        XCTAssertEqual(view.shift, .off)
+        let held = finger() // 按着时打的都是大写，松手回到小写
+        view.down(held, at: center(.shift))
+        for c in "cd" { tap(.letter(String(c))) }
+        view.up(held)
+        tap(.letter("e"))
+        XCTAssertEqual(letters.suffix(3), ["C", "D", "e"])
+    }
+
+    /// 落点偏了，旁边的键一起报上去；滑过去的是看准了的，不报
+    func testReportsNearbyKey() {
+        let n = center(.letter("n")), m = center(.letter("m"))
+        let a = finger()
+        view.down(a, at: CGPoint(x: n.x + (m.x - n.x) * 0.45, y: n.y))
+        view.up(a)
+        guard case let .letter("n", near?) = pressed[0] else { return XCTFail("\(pressed)") }
+        XCTAssertEqual(near.key, "m")
+        XCTAssertEqual(near.gap, 0.1, accuracy: 0.011)
+        let b = finger()
+        view.down(b, at: CGPoint(x: n.x + (m.x - n.x) * 0.45, y: n.y))
+        view.move(b, to: m)
+        view.up(b)
+        XCTAssertEqual(pressed[1], .letter("m"))
+    }
+
+    func testTapsOnTheSegment() {
+        let row = SegmentRow()
+        row.frame = CGRect(x: 0, y: 0, width: 393, height: 34)
+        var s = SegmentSnapshot()
+        s.parts = "我们换个时间".enumerated().map { .init(String($1), separated: $0 == 2 || $0 == 4) }
+        s.cursor = 4
+        s.picking = true
+        row.show(s)
+        XCTAssertEqual(s.pickedWord, 4..<6)
+        XCTAssertEqual(SegmentRow.draw(s).text.string, "我们ˌ换个ˌ|时间")
+        XCTAssertEqual(row.action(at: 2), .word(0))
+        XCTAssertEqual(row.action(at: 19 * 1.5), .word(1))
+        XCTAssertEqual(row.action(at: 300), .end)
+        s.parts = Array(repeating: .init("长"), count: 60) // 放不下：滚到光标那里
+        s.cursor = 60
+        s.picking = false
+        row.show(s)
+        XCTAssertGreaterThan(row.contentOffset.x, 300)
+        row.contentOffset.x = 50 // 用手拨到前面
+        s.candidates = ["长"]
+        row.show(s)
+        XCTAssertEqual(row.contentOffset.x, 50, "只是候选变了，停在拨到的地方")
+        s.parts.append(.init("短"))
+        s.cursor = 61
+        row.show(s)
+        XCTAssertGreaterThan(row.contentOffset.x, 300, "接着打字，回到光标那里")
+        row.message("一句话")
+        XCTAssertNil(row.action(at: 5))
+        XCTAssertEqual(row.contentOffset.x, 0)
+    }
+
     private func finger() -> ObjectIdentifier {
         fingers.append(Finger())
         return ObjectIdentifier(fingers.last!)
@@ -35,6 +148,11 @@ final class KeyboardViewTests: XCTestCase {
         let f = finger()
         view.down(f, at: center(kind))
         view.up(f)
+    }
+
+    /// 完全透明的地方，系统不把触摸交给键盘扩展
+    func testGapsAreNotFullyTransparent() {
+        XCTAssertGreaterThan(view.backgroundColor!.cgColor.alpha, 0)
     }
 
     func testTaps() {
@@ -80,8 +198,33 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertEqual(pressed.count, n + 1)
     }
 
+    /// 候选那一行看得见的按钮，从左到右；最右边是撤销
     private func buttons(_ v: UIView) -> [UIButton] {
-        v.subviews.flatMap { ($0 as? UIButton).map { [$0] } ?? buttons($0) }.filter { !$0.isHidden && $0 !== view.globe }
+        v.layoutIfNeeded()
+        return v.subviews.flatMap { ($0 as? UIButton).map { [$0] } ?? buttons($0) }.filter { !$0.isHidden && $0 !== view.globe }.sorted { $0.frame.minX < $1.frame.minX }
+    }
+
+    private var titles: [String] { buttons(view).compactMap { $0.title(for: .normal) } }
+
+    func testChangesAndUndo() {
+        var s = SegmentSnapshot()
+        view.show(s, status: .ready)
+        XCTAssertEqual(buttons(view).count, 0, "没有段时没有撤销")
+        s.parts = [.init("再"), .init("说")]
+        s.cursor = 2
+        s.candidates = ["再说", "在说"]
+        s.changes = [.init("再说→在说"), .init("时间→事件", applied: true)]
+        view.show(s, status: .ready)
+        view.layoutIfNeeded()
+        XCTAssertEqual(titles, ["再说", "在说", "再说→在说", "时间→事件"])
+        for b in buttons(view) where ["时间→事件", nil].contains(b.title(for: .normal)) { b.sendActions(for: .touchUpInside) }
+        XCTAssertEqual(Set(pressed.map { "\($0)" }), Set([KeyAction.change(1, "时间→事件"), .undo].map { "\($0)" }))
+        // 挤不下时改法至少留一处，都在 ✕ 左边
+        s.candidates = ["一二三四", "一二三五", "一二三六", "一二三七", "一二三八"]
+        view.show(s, status: .ready)
+        view.layoutIfNeeded()
+        XCTAssertEqual(titles.count, 6)
+        for b in buttons(view) where b.title(for: .normal) != nil { XCTAssertLessThanOrEqual(b.frame.maxX, 393 - 44) }
     }
 
     func testShowsSegmentAndCandidates() {
@@ -91,15 +234,17 @@ final class KeyboardViewTests: XCTestCase {
         s.candidates = ["是", "时", "事"]
         s.highlight = 0
         view.show(s, status: .ready)
-        XCTAssertEqual(KeyboardView.text(s).string, "我ˌ时间s|")
-        XCTAssertEqual(buttons(view).map { $0.title(for: .normal) }, ["是", "时", "事"])
+        XCTAssertEqual(SegmentRow.draw(s).text.string, "我ˌ时间s|")
+        XCTAssertEqual(titles, ["是", "时", "事"])
         buttons(view)[1].sendActions(for: .touchUpInside)
         XCTAssertEqual(pressed, [.pick(1, "时")])
         s.candidates = ["好"]
         s.waiting = "ni"
         view.show(s, status: .connecting)
-        XCTAssertEqual(buttons(view).count, 1)
-        XCTAssertEqual(KeyboardView.text(s).string, "我ˌ时间sni|")
+        XCTAssertEqual(titles, ["好"])
+        XCTAssertEqual(SegmentRow.draw(s).text.string, "我ˌ时间sni|")
+        s.cursor = 1
+        XCTAssertEqual(SegmentRow.draw(s).text.string, "我ˌni|时间s", "还没有结果的字母在光标那里")
     }
 
     /// 截图给人看：打字时、没连上时，浅色深色各一张（CI 的 Artifacts 里下载 ios-screenshots）
@@ -109,14 +254,26 @@ final class KeyboardViewTests: XCTestCase {
         s.parts = "我可能晚到".enumerated().map { .init(String($1), locked: $0 == 0, separated: $0 == 1 || $0 == 3) }
         s.cursor = 5
         s.candidates = ["晚到", "玩到", "万", "晚", "完"]
+        var picking = SegmentSnapshot() // 方案里的那张图
+        picking.parts = "我们换个时间再说".enumerated().map { .init(String($1), separated: $0 > 0 && $0 % 2 == 0) }
+        picking.cursor = 4
+        picking.picking = true
+        picking.candidates = ["时间", "实践", "事件", "时", "是"]
+        picking.highlight = 0
+        picking.changes = [.init("再说→在说")]
+        var english = SegmentSnapshot()
+        english.english = true
         for (name, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
-            for (what, snapshot, status) in [("typing", s, EngineStatus.ready), ("offline", .init(), .unavailable("连不上 192.168.1.5:17323：服务端没在跑？先在终端里 pnpm server --remote"))] {
+            for (what, snapshot, status) in [("typing", s, EngineStatus.ready), ("picking", picking, .ready), ("numbers", picking, .ready), ("symbols", s, .ready), ("english", english, .ready), ("offline", .init(), .unavailable("连不上 192.168.1.5:17323：服务端没在跑？先在终端里 pnpm server --remote"))] {
                 let window = UIWindow(frame: view.frame)
                 window.overrideUserInterfaceStyle = style
                 window.backgroundColor = style == .dark ? UIColor(white: 0.17, alpha: 1) : UIColor(red: 0.82, green: 0.83, blue: 0.86, alpha: 1)
                 window.addSubview(view)
                 window.isHidden = false
                 view.show(snapshot, status: status)
+                window.layoutIfNeeded()
+                if what == "numbers" || what == "symbols" || what == "english" { tap(.page(.numbers)) }
+                if what == "symbols" { tap(.page(.symbols), on: .numbers) }
                 window.layoutIfNeeded()
                 if what == "typing" { view.down(finger(), at: center(.letter("g"))) }
                 let format = UIGraphicsImageRendererFormat()
@@ -157,6 +314,20 @@ final class KeyboardViewTests: XCTestCase {
             engine.onChange = { [unowned self] in self.view.show(engine.snapshot, status: engine.status) }
             view.onKey = { engine.press($0) }
             engine.start()
+            for c in "ni" { tap(.letter(String(c))) }
+            // 段中间点一个数字，不会选候选
+            wait("\(kind) 你") { engine.snapshot.parts.count == 1 && engine.snapshot.waiting.isEmpty }
+            tap(.page(.numbers))
+            tap(.symbol("1"), on: .numbers)
+            wait("\(kind) 你1") { engine.snapshot.parts.map(\.text).joined() == "你1" }
+            tap(.delete, on: .numbers)
+            tap(.page(.letters), on: .numbers)
+            engine.press(.word(0)) // 点“你”：光标到它前面，出它的候选
+            wait("\(kind) 点词") { engine.snapshot.pickedWord == 0..<1 && !engine.snapshot.candidates.isEmpty }
+            engine.press(.end)
+            wait("\(kind) 段尾") { !engine.snapshot.picking && engine.snapshot.cursor == 1 }
+            engine.press(.cancel)
+            wait("\(kind) 取消") { engine.snapshot.isEmpty }
             for c in "ni" { tap(.letter(String(c))) }
             wait("\(kind) 候选") { engine.snapshot.waiting.isEmpty && self.buttons(self.view).first?.title(for: .normal) == "你好" } // 往后猜的词
             let first = try XCTUnwrap(buttons(view).first)

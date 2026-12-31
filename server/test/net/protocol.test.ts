@@ -110,6 +110,17 @@ describe('协议消息', () => {
     assert.equal(parse({ type: 'query', seq: 1, what: 'word', arg: 'nihk' }).type, 'query');
     rejects({ type: 'seg.key', seq: 1, segId: 'a', key: '1', unseen: 1 }, 'bad_message', /unseen/);
     rejects({ type: 'seg.op', seq: 1, segId: 'a', op: 'toggleChange' }, 'bad_message', /toggleChange 的 index/);
+    rejects({ type: 'seg.op', seq: 1, segId: 'a', op: 'toWord' }, 'bad_message', /toWord 的 index/);
+    // 手机键盘的：全角标点（两个字符的也算一个）、literal、落点
+    const near = { key: ';', gap: 0.25 };
+    for (const key of ['，', '——', '……'])
+      assert.equal(parse({ type: 'seg.key', seq: 1, segId: 'a', key, literal: true, near }).type, 'seg.key');
+    assert.equal(parse({ type: 'seg.start', seq: 1, segId: 'a', keys: 'n', near }).type, 'seg.start');
+    rejects({ type: 'seg.key', seq: 1, segId: 'a', key: '1', literal: 1 }, 'bad_message', /literal/);
+    for (const wrong of [1, {}, { key: 'ab', gap: 0 }, { key: 'a', gap: -1 }, { key: 'a', gap: 2 }]) {
+      rejects({ type: 'seg.key', seq: 1, segId: 'a', key: 'a', near: wrong }, 'bad_message', /near/);
+      rejects({ type: 'seg.start', seq: 1, segId: 'a', near: wrong }, 'bad_message', /near/);
+    }
     assert.equal(parse({ type: 'seg.paste', seq: 1, segId: 'a', text: '一\n二' }).type, 'seg.paste');
     rejects({ type: 'seg.paste', seq: 1, segId: 'a' }, 'bad_message', /text/);
     rejects({ type: 'seg.paste', seq: 1, text: 'x' }, 'bad_message', /segId/);
