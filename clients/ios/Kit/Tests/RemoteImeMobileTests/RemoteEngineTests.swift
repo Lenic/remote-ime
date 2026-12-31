@@ -302,12 +302,12 @@ final class RemoteEngineTests: XCTestCase {
     func testLettersGoInAsEnglishOnceItIsClearlyOffline() {
         server.drop("连不上")
         XCTAssertEqual(engine.snapshot.freshness, .latest)
-        clock.advance(0.15)
+        clock.advance(0.5)
         XCTAssertEqual(engine.snapshot.freshness, .waiting)
         server.drop("连不上")
         var redrawn = 0
         engine.onChange = { redrawn += 1 }
-        clock.advance(0.85)
+        clock.advance(0.5)
         XCTAssertGreaterThan(redrawn, 0, "到时间自己换掉状态点")
         XCTAssertEqual(engine.status, .unavailable("连不上"))
         XCTAssertEqual(engine.snapshot.freshness, .offline)
@@ -428,12 +428,14 @@ final class RemoteEngineTests: XCTestCase {
         reply([hz("你", "ni")])
         engine.press(.end)
         XCTAssertEqual(engine.snapshot.freshness, .latest)
-        clock.advance(0.16)
+        clock.advance(0.4)
+        XCTAssertEqual(engine.snapshot.freshness, .latest, "慢一点不闪")
+        clock.advance(0.1)
         XCTAssertEqual(engine.snapshot.freshness, .waiting)
         reply([hz("你", "ni")])
         XCTAssertEqual(engine.snapshot.freshness, .latest)
         type("h")
-        clock.advance(1.3)
+        clock.advance(1.4) // 断开以后已经在重连了
         XCTAssertEqual(engine.snapshot.freshness, .offline)
         XCTAssertEqual(engine.snapshot.waiting, "h")
         login()

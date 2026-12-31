@@ -16,7 +16,7 @@ final class KeyboardViewTests: XCTestCase {
     override func setUp() {
         pressed = []
         view = KeyboardView(showsGlobe: false)
-        view.frame = CGRect(x: 0, y: 0, width: 393, height: KeyboardView.height)
+        view.frame = CGRect(x: 0, y: 0, width: 393, height: KeyboardView.height(width: 393))
         view.layoutIfNeeded()
         view.onKey = { [unowned self] in self.pressed.append($0) }
     }
@@ -168,35 +168,143 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertEqual(row.contentOffset.x, 0)
     }
 
-    /// 键盘上面两个角是圆的：滚到边上的字不能画在圆角上
-    func testLongSegmentStaysInsideTheRoundedCorners() {
-        let row = SegmentRow()
-        row.frame = CGRect(x: 0, y: 0, width: 440, height: 34)
-        /// 离左、右边 10 点以内有没有画东西
-        func inked() -> (left: Bool, right: Bool) {
+    /// 键盘上面两个角是圆的（半径约 27）：什么时候都不往圆角里画东西
+    func testNothingInTheRoundedCorners() {
+        func check(_ what: String) {
+            view.backgroundColor = .clear
+            view.layoutIfNeeded()
+            let w = Int(view.bounds.width), h = Int(KeyboardView.keysTop), r: CGFloat = 27
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
-            let image = UIGraphicsImageRenderer(size: row.bounds.size, format: format).image { c in
-                c.cgContext.translateBy(x: -row.bounds.minX, y: 0)
-                row.layer.render(in: c.cgContext)
-            }.cgImage!
-            var px = [UInt8](repeating: 0, count: 440 * 34 * 4)
-            let c = CGContext(data: &px, width: 440, height: 34, bitsPerComponent: 8, bytesPerRow: 440 * 4,
+            let image = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: format).image { view.layer.render(in: $0.cgContext) }.cgImage!
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            let c = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-            c.draw(image, in: CGRect(x: 0, y: 0, width: 440, height: 34))
-            func any(_ xs: Range<Int>) -> Bool { xs.contains { x in (0..<34).contains { px[($0 * 440 + x) * 4 + 3] > 8 } } }
-            XCTAssertTrue(any(40..<400), "中间总有字")
-            return (any(0..<10), any(430..<440))
+            c.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            func ink(_ x: Int, _ y: Int) -> Bool { px[(y * w + x) * 4 + 3] > 8 }
+            var corner = 0
+            for y in 0..<Int(r) { for x in 0..<Int(r) where hypot(r - CGFloat(x), r - CGFloat(y)) > r {
+                if ink(x, y) || ink(w - 1 - x, y) { corner += 1 }
+            } }
+            XCTAssertEqual(corner, 0, what)
+            XCTAssertTrue((Int(r)..<h).contains { y in (0..<w).contains { ink($0, y) } }, "\(what)：下面总有字")
         }
         var s = SegmentSnapshot()
         s.parts = Array(repeating: .init("长"), count: 60)
+        s.candidates = ["长", "常"]
+        s.changes = (0..<8).map { .init("再说\($0)→在说") }
         for cursor in [60, 30, 0] {
             s.cursor = cursor
-            row.show(s)
-            row.layoutIfNeeded()
-            XCTAssertTrue(row.more == (cursor > 0, cursor < 60), "光标在 \(cursor)")
-            XCTAssertTrue(inked() == (false, false), "光标在 \(cursor)")
+            view.show(s, status: .ready)
+            check("光标在 \(cursor)")
         }
+        view.show(s, status: .unavailable("连不上"))
+        check("断了")
+        view.message(String(repeating: "还没设好", count: 20))
+        check("还没设好")
+    }
+
+    /// 改法放不下时自己左右滑，不出这一行、不碰状态点
+    func testChangesScrollOnTheirOwn() {
+        var s = SegmentSnapshot()
+        s.parts = [.init("再")]
+        s.cursor = 1
+        s.changes = (0..<8).map { .init("再说\($0)→在说") }
+        view.show(s, status: .ready)
+        view.layoutIfNeeded()
+        let row = view.subviews.compactMap { $0 as? ChangesRow }[0]
+        row.layoutIfNeeded()
+        XCTAssertGreaterThan(row.contentSize.width, row.bounds.width)
+        XCTAssertLessThan(row.frame.maxX, dot.frame.minX)
+        XCTAssertGreaterThanOrEqual(row.frame.minX, 27)
+        row.contentOffset.x = 60
+        s.changes[2].applied = true
+        view.show(s, status: .ready)
+        XCTAssertEqual(row.contentOffset.x, 60, "点了一处，停在滑到的地方")
+        s.changes = [.init("时间→事件")]
+        view.show(s, status: .ready)
+        XCTAssertEqual(row.contentOffset.x, 0)
+    }
+
+    /// 滑一下翻一页；长的词不缩小，一页分成几屏
+    func testPaging() {
+        let row = CandidateRow()
+        row.frame = CGRect(x: 0, y: 0, width: 393, height: KeyboardView.candidateHeight)
+        row.onTap = { [unowned self] in self.pressed.append($0) }
+        func seen() -> [String] {
+            row.layoutIfNeeded()
+            return buttons(row).compactMap { $0.title(for: .normal) }
+        }
+        var s = SegmentSnapshot()
+        s.parts = [.init("i")]
+        s.candidates = ["时间", "实践", "事件", "时", "是"]
+        s.hasNext = true
+        row.show(s)
+        XCTAssertEqual(seen(), s.candidates, "平常一页一屏")
+        row.turn(next: false)
+        XCTAssertEqual(pressed, [], "已经在最前面")
+        row.turn(next: true)
+        XCTAssertEqual(pressed, [.pageNext])
+        s.candidates = ["internationalization", "international", "internet", "internal"]
+        s.hasPrevious = true
+        row.show(s)
+        XCTAssertEqual(seen(), ["internationalization", "international"].filter { seen().contains($0) })
+        XCTAssertGreaterThan(row.screens.count, 1)
+        for b in buttons(row) { // 看得见的都是完整的
+            guard let t = b.title(for: .normal) else { continue }
+            XCTAssertGreaterThanOrEqual(b.frame.width, (t as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: CandidateRow.fontSize)]).width, t)
+            XCTAssertLessThanOrEqual(b.frame.maxX, 393 - 44)
+        }
+        var all = seen()
+        while row.screen + 1 < row.screens.count {
+            row.turn(next: true)
+            all += seen()
+        }
+        XCTAssertEqual(all, s.candidates, "滑完这一页，一个不少")
+        XCTAssertEqual(pressed, [.pageNext], "这一页里的不用问服务端")
+        row.turn(next: true)
+        XCTAssertEqual(pressed, [.pageNext, .pageNext])
+        row.turn(next: false)
+        XCTAssertEqual(row.screen, row.screens.count - 2)
+        s.highlight = 3 // 高亮的要看得见
+        row.show(s)
+        XCTAssertTrue(seen().contains("internal"))
+        s.highlight = nil
+        s.candidates = ["一个太长太长太长太长太长太长太长太长太长太长太长的词"]
+        row.show(s)
+        XCTAssertEqual(seen().count, 1)
+        XCTAssertLessThanOrEqual(buttons(row)[0].frame.maxX, 393 - 44)
+    }
+
+    /// 往前翻到分了几屏的一页，从最后一屏看起
+    func testPagingBack() {
+        let row = CandidateRow()
+        row.frame = CGRect(x: 0, y: 0, width: 393, height: KeyboardView.candidateHeight)
+        var s = SegmentSnapshot()
+        s.candidates = ["一"]
+        s.hasPrevious = true
+        row.show(s)
+        row.layoutIfNeeded()
+        row.turn(next: false)
+        s.candidates = ["internationalization", "international", "internet", "internal"]
+        row.show(s)
+        XCTAssertEqual(row.screen, row.screens.count - 1)
+        s.candidates = ["internationalisation", "international", "internet", "internal"] // 接着打字换的，从头看
+        row.show(s)
+        XCTAssertEqual(row.screen, 0)
+    }
+
+    func testStatusDotColors() {
+        let view = StatusDot()
+        var seen: Set<UIColor> = []
+        for f in [SegmentSnapshot.Freshness.latest, .waiting, .offline, .unset] {
+            view.show(f)
+            XCTAssertEqual(view.accessibilityLabel, StatusDot.look(f).label)
+            seen.insert(StatusDot.look(f).color)
+        }
+        XCTAssertEqual(seen.count, 4)
+        self.view.message("还没连过电脑")
+        XCTAssertEqual(dot.accessibilityLabel, "还没设好")
     }
 
     private func finger() -> ObjectIdentifier {
@@ -338,15 +446,9 @@ final class KeyboardViewTests: XCTestCase {
         s.changes = [.init("再说→在说"), .init("时间→事件", applied: true)]
         view.show(s, status: .ready)
         view.layoutIfNeeded()
-        XCTAssertEqual(titles, ["再说", "在说", "再说→在说", "时间→事件"])
+        XCTAssertEqual(Set(titles), ["再说", "在说", "再说→在说", "时间→事件"])
         for b in buttons(view) where ["时间→事件", nil].contains(b.title(for: .normal)) { b.sendActions(for: .touchUpInside) }
         XCTAssertEqual(Set(pressed.map { "\($0)" }), Set([KeyAction.change(1, "时间→事件"), .undo].map { "\($0)" }))
-        // 挤不下时改法至少留一处，都在 ✕ 左边
-        s.candidates = ["一二三四", "一二三五", "一二三六", "一二三七", "一二三八"]
-        view.show(s, status: .ready)
-        view.layoutIfNeeded()
-        XCTAssertEqual(titles.count, 6)
-        for b in buttons(view) where b.title(for: .normal) != nil { XCTAssertLessThanOrEqual(b.frame.maxX, 393 - 44) }
     }
 
     func testShowsSegmentAndCandidates() {
@@ -413,11 +515,17 @@ final class KeyboardViewTests: XCTestCase {
         var stuck = s
         stuck.freshness = .offline
         stuck.waiting = "ni"
+        var long = SegmentSnapshot() // 英文长词、改法多
+        long.parts = "我们下周讨论inter".map { .init(String($0)) }
+        long.cursor = 11
+        long.candidates = ["international", "internet", "internal", "interest", "interview"]
+        long.changes = [.init("再说→在说"), .init("时间→事件", applied: true), .init("以后→一会"), .init("做到→坐到"), .init("他们→她们")]
+        long.freshness = .waiting
         let why = "连不上 192.168.1.5:17323：服务端没在跑？先在终端里 pnpm server --remote"
         var english = SegmentSnapshot()
         english.english = true
         for (name, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
-            for (what, snapshot, status) in [("typing", s, EngineStatus.ready), ("picking", picking, .ready), ("moving", picking, .ready), ("numbers", picking, .ready), ("symbols", s, .ready), ("english", english, .ready), ("offline", lost, .unavailable(why)), ("stuck", stuck, .unavailable(why))] {
+            for (what, snapshot, status) in [("typing", s, EngineStatus.ready), ("picking", picking, .ready), ("moving", picking, .ready), ("numbers", picking, .ready), ("symbols", s, .ready), ("english", english, .ready), ("long", long, .ready), ("offline", lost, .unavailable(why)), ("stuck", stuck, .unavailable(why))] {
                 let window = UIWindow(frame: view.frame)
                 window.overrideUserInterfaceStyle = style
                 window.backgroundColor = style == .dark ? UIColor(white: 0.17, alpha: 1) : UIColor(red: 0.82, green: 0.83, blue: 0.86, alpha: 1)

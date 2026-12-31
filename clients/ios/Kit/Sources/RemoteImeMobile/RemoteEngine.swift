@@ -21,8 +21,9 @@ public final class RemoteEngine: KeyboardEngine {
     static let maxHeld = 100
     /// 按下以后等多久还没有结果，就先显示字母。平常二十毫秒上下就回来，不会闪
     static let echoDelay: TimeInterval = 0.05
-    /// 等多久还没有结果，状态点就转圈；多久还没连上，就说没连上。都是估的，真机上再调
-    static let busyAfter: TimeInterval = 0.15
+    /// 等多久还没有结果，状态点就转圈；多久还没连上，就说没连上。
+    /// 开着低电量模式时 95% 的键在 0.163 秒以内，原来的 0.15 秒会老是闪
+    static let busyAfter: TimeInterval = 0.5
     static let offlineAfter: TimeInterval = 1
     /// 不让 Wi-Fi 睡着：最后一个键以后再管这么久，每隔这么久发一个小包
     static let awakeFor: TimeInterval = 1.5

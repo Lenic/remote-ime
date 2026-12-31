@@ -60,8 +60,8 @@ public struct SegmentSnapshot: Equatable, Sendable {
     public var english = false
     public var freshness = Freshness.latest
 
-    /// 状态点：显示的是最新的结果、还在等、没连上
-    public enum Freshness: Sendable { case latest, waiting, offline }
+    /// 状态点：显示的是最新的结果、还在等、没连上、还没设好（没有地址、没开完全访问，引擎不会给这个）
+    public enum Freshness: Sendable { case latest, waiting, offline, unset }
 
     public struct Change: Equatable, Sendable {
         public var text: String

@@ -34,10 +34,15 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
     );
   }
 
+  /** 固定成浅色，不然跟着这台电脑：晚上自动切成深色的 Mac 上，量颜色的就不过 */
+  const light = () =>
+    page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+
   before(async () => {
     if (shotDir) mkdirSync(shotDir, { recursive: true });
     ts = await startTestServer();
     page = await Chrome.launch();
+    await light();
     await open(`http://127.0.0.1:${ts.server.port}/web/bar.html`);
   });
   after(async () => {
@@ -500,7 +505,7 @@ describe('候选条页面（真的浏览器）', { skip: chromePath ? false : '�
         assert.ok(rule - line >= 2, `${skin}：离分隔线 ${rule - line}`);
       }
     }
-    await page.send('Emulation.setEmulatedMedia', { features: [] });
+    await light();
   });
 
   test('候选和可能转错的词各缩各的，都不超过最宽；都在框里', async () => {

@@ -1,4 +1,4 @@
-// 键盘上面两行：没上屏的整段和状态点，和候选。
+// 键盘上面三行：可能转错的词的改法和状态点，没上屏的整段，候选。
 
 #if os(iOS)
 import CoreText
@@ -6,7 +6,7 @@ import RemoteImeMobile
 import UIKit
 
 /// 没上屏的整段。放不下时跟着光标左右滚；也能用手指左右拨着看，拨过去就停在那里，文字或光标变了才回到光标那里。
-/// iOS 26 起键盘上面两个角是圆的：哪一边还有字没显示，那一边就在圆角以内淡出，不压在圆角上。
+/// 哪一边还有字没显示，那一边就淡出。
 final class SegmentRow: UIScrollView {
     var onTap: ((KeyAction) -> Void)?
     private let line = UILabel()
@@ -20,10 +20,8 @@ final class SegmentRow: UIScrollView {
     static let margin: CGFloat = 12
     /// 空格比字体里的宽这么多，光标前面有没有空格一眼看得出来
     static let spaceExtra: CGFloat = 5
-    /// 离屏幕边多远以内看不见、多远以外照常显示。圆角在字顶那么高的地方占 7 点左右
-    static let fadeFrom: CGFloat = 10, fadeTo: CGFloat = 26
-    /// 连不上的原因有两行，第一行更靠上，圆角占得更宽
-    static let noteMargin: CGFloat = 20
+    /// 离屏幕边多远以外照常显示
+    static let fadeTo: CGFloat = 20
 
     /// 画出来的一行字，和每个 part、光标在里面的位置
     struct Drawn {
@@ -138,7 +136,7 @@ final class SegmentRow: UIScrollView {
         caret.isHidden = shown.isEmpty
         let h: CGFloat = 23
         caret.frame = CGRect(x: SegmentRow.margin + position(drawn.caret) - 1, y: (bounds.height - h) / 2, width: 2, height: h)
-        note.frame = CGRect(x: SegmentRow.noteMargin, y: 0, width: bounds.width - SegmentRow.noteMargin * 2, height: bounds.height)
+        note.frame = CGRect(x: SegmentRow.margin, y: 0, width: bounds.width - SegmentRow.margin * 2, height: bounds.height)
         contentSize = CGSize(width: note.text == nil ? line.frame.maxX + SegmentRow.margin : bounds.width, height: bounds.height)
         fadeEdges()
     }
@@ -152,20 +150,21 @@ final class SegmentRow: UIScrollView {
     private func fadeEdges() {
         guard bounds.width > 0 else { return }
         let (left, right) = more
-        let from = SegmentRow.fadeFrom / bounds.width, to = SegmentRow.fadeTo / bounds.width
+        let to = SegmentRow.fadeTo / bounds.width
         func color(_ gone: Bool) -> CGColor { UIColor(white: 0, alpha: gone ? 0 : 1).cgColor }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         fade.frame = bounds
-        fade.locations = [from, to, 1 - to, 1 - from].map { NSNumber(value: Double($0)) }
+        fade.locations = [0, to, 1 - to, 1].map { NSNumber(value: Double($0)) }
         fade.colors = [color(left), color(false), color(false), color(right)]
         CATransaction.commit()
     }
 }
 
-/// 状态点：实心是最新的结果，转圈是在等，空心是没连上。在 ✕ 的正上方。
+/// 状态点。颜色之外形状也不一样，分不清红绿的人也认得出来：
+/// 绿色实心是连着、显示的是最新的结果，橙色转圈是在等，红色空心是没连上，灰色空心是还没设好。
 final class StatusDot: UIView {
-    static let width: CGFloat = 34
+    static let width: CGFloat = 16
     private let ring = CAShapeLayer()
     private(set) var shown = SegmentSnapshot.Freshness.latest
 
@@ -173,7 +172,7 @@ final class StatusDot: UIView {
         super.init(frame: .zero)
         isAccessibilityElement = true
         accessibilityIdentifier = "status"
-        ring.lineWidth = 1.5
+        ring.lineWidth = 1.75
         layer.addSublayer(ring)
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (dot: StatusDot, _: UITraitCollection) in dot.draw() }
         draw()
@@ -188,16 +187,28 @@ final class StatusDot: UIView {
         draw()
     }
 
+    /// 绿的大部分时间都亮着，比系统的暗一些，不抢眼
+    private static let green = KeyColors.dynamic(UIColor(red: 0.2, green: 0.62, blue: 0.36, alpha: 1), UIColor(red: 0.3, green: 0.66, blue: 0.42, alpha: 1))
+
+    static func look(_ f: SegmentSnapshot.Freshness) -> (color: UIColor, label: String) {
+        switch f {
+        case .latest: return (green, "已连上")
+        case .waiting: return (.systemOrange, "正在等电脑")
+        case .offline: return (.systemRed, "没连上")
+        case .unset: return (.systemGray, "还没设好")
+        }
+    }
+
     private func draw() {
-        let waiting = shown == .waiting, r: CGFloat = waiting ? 4.5 : 3.5
+        let waiting = shown == .waiting, r: CGFloat = waiting ? 4.5 : 4
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         ring.path = UIBezierPath(arcCenter: .zero, radius: r, startAngle: 0, endAngle: waiting ? .pi * 1.5 : .pi * 2, clockwise: true).cgPath
-        let color = UIColor.secondaryLabel.resolvedColor(with: traitCollection).cgColor
+        let look = StatusDot.look(shown), color = look.color.resolvedColor(with: traitCollection).cgColor
         ring.strokeColor = color
         ring.fillColor = shown == .latest ? color : nil
         CATransaction.commit()
-        accessibilityLabel = ["已连上", "正在等电脑", "没连上"][shown == .latest ? 0 : waiting ? 1 : 2]
+        accessibilityLabel = look.label
         spin(waiting)
     }
 
@@ -215,138 +226,232 @@ final class StatusDot: UIView {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        ring.position = CGPoint(x: bounds.width - 22, y: bounds.midY)
+        ring.position = CGPoint(x: bounds.midX, y: bounds.midY)
         CATransaction.commit()
     }
 }
 
-/// 候选那一行：点一下选中，左右滑翻页；接着是改法，点一下换上去，再点换回来；最右边是撤销，长按取消整段。
-final class CandidateRow: UIView {
+private func textWidth(_ text: String, _ size: CGFloat) -> CGFloat {
+    ceil((text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: size)]).width)
+}
+
+/// 点一下就做一件事的一排字。不够就加，多的藏起来。
+private func fill(_ buttons: inout [UIButton], _ count: Int, size: CGFloat, in parent: UIView, _ tap: @escaping (Int) -> Void) {
+    while buttons.count < count {
+        let i = buttons.count
+        let b = UIButton(type: .custom)
+        b.setTitleColor(.label, for: .normal)
+        b.titleLabel?.font = .systemFont(ofSize: size)
+        b.layer.cornerRadius = 7
+        b.addAction(UIAction { _ in tap(i) }, for: .touchUpInside)
+        buttons.append(b)
+        parent.addSubview(b)
+    }
+    for (i, b) in buttons.enumerated() { b.isHidden = i >= count }
+}
+
+/// 最上面那行：可能转错的词的改法，点一下换上去，再点换回来；放不下就左右滑。
+/// 键盘上面两个角是圆的，这一行两头让开（KeyboardView 摆的），没有改法时空着。
+final class ChangesRow: UIScrollView {
+    static let fontSize: CGFloat = 14
     var onTap: ((KeyAction) -> Void)?
-    private(set) var candidates: [UIButton] = []
-    private(set) var changes: [UIButton] = []
-    let undo = UIButton(type: .system)
-    private let divider = UIView()
-    /// 没连上时写在候选的位置上
-    let note = UILabel()
-    private var shown = SegmentSnapshot()
+    private var buttons: [UIButton] = []
+    private var shown: [SegmentSnapshot.Change] = []
 
     init() {
         super.init(frame: .zero)
-        divider.backgroundColor = .separator
-        note.numberOfLines = 2
-        note.font = .systemFont(ofSize: 12)
-        note.textColor = .secondaryLabel
-        addSubview(note)
-        undo.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15)), for: .normal)
-        undo.tintColor = .label
-        undo.accessibilityLabel = "撤销一步，长按取消整段"
-        undo.addAction(UIAction { [weak self] _ in self?.onTap?(.undo) }, for: .touchUpInside)
-        undo.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(held)))
-        for v in [divider, undo] {
-            v.isHidden = true
-            addSubview(v)
-        }
-        for (direction, action) in [(UISwipeGestureRecognizer.Direction.left, KeyAction.pageNext), (.right, .pagePrev)] {
-            let swipe = PageSwipe(target: self, action: #selector(swiped))
-            swipe.direction = direction
-            swipe.page = action
-            addGestureRecognizer(swipe)
+        showsHorizontalScrollIndicator = false
+        accessibilityIdentifier = "changes"
+        if #available(iOS 26, *) {
+            for edge in [topEdgeEffect, bottomEdgeEffect, leftEdgeEffect, rightEdgeEffect] { edge.isHidden = true }
         }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    private final class PageSwipe: UISwipeGestureRecognizer { var page = KeyAction.pageNext }
+    func show(_ changes: [SegmentSnapshot.Change]) {
+        guard changes != shown else { return }
+        // 点一下换上去，字还是那几处：停在滑到的地方
+        if changes.map(\.text) != shown.map(\.text) { contentOffset = .zero }
+        shown = changes
+        fill(&buttons, changes.count, size: ChangesRow.fontSize, in: self) { [weak self] i in
+            guard let self = self, self.shown.indices.contains(i) else { return }
+            self.onTap?(.change(i, self.shown[i].text))
+        }
+        for (i, c) in changes.enumerated() {
+            buttons[i].setTitle(c.text, for: .normal)
+            buttons[i].setTitleColor(c.applied ? .tintColor : .secondaryLabel, for: .normal)
+        }
+        setNeedsLayout()
+    }
 
-    @objc private func swiped(_ g: UISwipeGestureRecognizer) {
-        guard let page = (g as? PageSwipe)?.page, page == .pageNext ? shown.hasNext : shown.hasPrevious else { return }
-        onTap?(page)
+    /// 按在字上也能滑
+    override func touchesShouldCancel(in view: UIView) -> Bool { true }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        var x: CGFloat = 0
+        for (i, c) in shown.enumerated() {
+            let w = textWidth(c.text, ChangesRow.fontSize) + 16
+            buttons[i].frame = CGRect(x: x, y: 0, width: w, height: bounds.height)
+            x += w
+        }
+        contentSize = CGSize(width: x, height: bounds.height)
+    }
+}
+
+/// 候选那一行：点一下选中，滑一下翻一页；最右边是撤销，长按取消整段。
+/// 一页是服务端给的那几个（设置里的每页个数），不缩小字；太长放不下就分成几屏，滑一下先看这一页剩下的。
+final class CandidateRow: UIView {
+    static let fontSize: CGFloat = 20
+    var onTap: ((KeyAction) -> Void)?
+    private var words: [UIButton] = []
+    private var lines: [UIView] = []
+    /// 放候选的地方，翻页时整个滑过去
+    private let strip = UIView()
+    let undo = UIButton(type: .system)
+    /// 没连上时写在候选的位置上
+    let note = UILabel()
+    private var shown = SegmentSnapshot()
+    /// 每一屏是第几个到第几个候选
+    private(set) var screens: [Range<Int>] = []
+    private(set) var screen = 0
+    /// 刚滑了一下、等着服务端给的是哪一页
+    private var turning: KeyAction?
+
+    init() {
+        super.init(frame: .zero)
+        strip.clipsToBounds = true
+        note.numberOfLines = 2
+        note.font = .systemFont(ofSize: 12)
+        note.textColor = .secondaryLabel
+        undo.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15)), for: .normal)
+        undo.tintColor = .label
+        undo.accessibilityLabel = "撤销一步，长按取消整段"
+        undo.addAction(UIAction { [weak self] _ in self?.onTap?(.undo) }, for: .touchUpInside)
+        undo.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(held)))
+        undo.isHidden = true
+        for v in [strip, note, undo] { addSubview(v) }
+        for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
+            let g = UISwipeGestureRecognizer(target: self, action: #selector(swiped))
+            g.direction = direction
+            addGestureRecognizer(g)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func swiped(_ g: UISwipeGestureRecognizer) { turn(next: g.direction == .left) }
+
+    /// 往后、往前翻一屏。
+    func turn(next: Bool) {
+        let to = screen + (next ? 1 : -1)
+        if screens.indices.contains(to) {
+            screen = to
+            slide(next: next)
+            setNeedsLayout()
+        } else if next ? shown.hasNext : shown.hasPrevious {
+            turning = next ? .pageNext : .pagePrev
+            onTap?(turning!)
+        }
+    }
+
+    private func slide(next: Bool) {
+        let t = CATransition()
+        t.type = .push
+        t.subtype = next ? .fromRight : .fromLeft
+        t.duration = 0.2
+        t.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        strip.layer.add(t, forKey: "page")
     }
 
     @objc private func held(_ g: UILongPressGestureRecognizer) {
         if g.state == .began { onTap?(.cancel) }
     }
 
-    /// note 不是空的时候写它，候选和改法都不显示。
+    /// note 不是空的时候写它，不显示候选。
     func show(_ s: SegmentSnapshot, note text: String = "") {
         var s = s
         if !text.isEmpty {
             s.candidates = []
-            s.changes = []
             s.highlight = nil
         }
         note.text = text
         let old = shown
         shown = s
         undo.isHidden = s.isEmpty
-        guard s.candidates != old.candidates || s.highlight != old.highlight || s.changes != old.changes else { return }
-        fill(&candidates, s.candidates.count, size: 20) { [weak self] i in
+        guard s.candidates != old.candidates || s.highlight != old.highlight else { return }
+        let turned = s.candidates != old.candidates ? turning : nil
+        if s.candidates != old.candidates { turning = nil }
+        fill(&words, s.candidates.count, size: CandidateRow.fontSize, in: strip) { [weak self] i in
             guard let self = self, self.shown.candidates.indices.contains(i) else { return }
             self.onTap?(.pick(i, self.shown.candidates[i]))
         }
         for (i, text) in s.candidates.enumerated() {
-            candidates[i].setTitle(text, for: .normal)
-            candidates[i].backgroundColor = i == s.highlight ? KeyColors.letter : .clear
+            words[i].setTitle(text, for: .normal)
+            words[i].titleLabel?.lineBreakMode = .byTruncatingTail
+            words[i].backgroundColor = i == s.highlight ? KeyColors.letter : .clear
         }
-        fill(&changes, s.changes.count, size: 15) { [weak self] i in
-            guard let self = self, self.shown.changes.indices.contains(i) else { return }
-            self.onTap?(.change(i, self.shown.changes[i].text))
-        }
-        for (i, c) in s.changes.enumerated() {
-            changes[i].setTitle(c.text, for: .normal)
-            changes[i].setTitleColor(c.applied ? .tintColor : .secondaryLabel, for: .normal)
-        }
+        split()
+        // 高亮的要看得见，空格选的是它；往前翻过来的从最后一屏看起
+        screen = s.highlight.flatMap { h in screens.firstIndex { $0.contains(h) } } ?? (turned == .pagePrev ? max(0, screens.count - 1) : 0)
+        if let turned = turned, !s.candidates.isEmpty { slide(next: turned == .pageNext) }
         setNeedsLayout()
     }
 
-    /// 按钮不够就加，多的藏起来。
-    private func fill(_ buttons: inout [UIButton], _ count: Int, size: CGFloat, _ tap: @escaping (Int) -> Void) {
-        while buttons.count < count {
-            let i = buttons.count
-            let b = UIButton(type: .custom)
-            b.setTitleColor(.label, for: .normal)
-            b.titleLabel?.font = .systemFont(ofSize: size)
-            b.titleLabel?.adjustsFontSizeToFitWidth = true
-            b.titleLabel?.minimumScaleFactor = 0.6
-            b.layer.cornerRadius = 7
-            b.addAction(UIAction { _ in tap(i) }, for: .touchUpInside)
-            buttons.append(b)
-            addSubview(b)
+    private static let undoWidth: CGFloat = 44, side: CGFloat = 6
+    private var room: CGFloat { max(0, bounds.width - CandidateRow.undoWidth - CandidateRow.side) }
+
+    /// 按字的宽度分屏；一个词自己就超过一屏的，末尾变成省略号。
+    private var widths: [CGFloat] { shown.candidates.map { min(room, max(44, textWidth($0, CandidateRow.fontSize) + 22)) } }
+
+    private func split() {
+        screens = []
+        var start = 0, x: CGFloat = 0
+        for (i, w) in widths.enumerated() {
+            if x > 0, x + w > room {
+                screens.append(start..<i)
+                start = i
+                x = 0
+            }
+            x += w
         }
-        for (i, b) in buttons.enumerated() { b.isHidden = i >= count }
+        if !shown.candidates.isEmpty { screens.append(start..<shown.candidates.count) }
     }
+
+    private var splitWidth: CGFloat = 0
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let h = bounds.height - 6, undoWidth: CGFloat = 44
-        undo.frame = CGRect(x: bounds.width - undoWidth, y: 0, width: undoWidth, height: bounds.height)
-        note.frame = CGRect(x: SegmentRow.margin, y: 0, width: bounds.width - undoWidth - SegmentRow.margin, height: bounds.height)
-        func width(_ text: String, _ size: CGFloat, _ padding: CGFloat) -> CGFloat {
-            ceil((text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: size)]).width) + padding
+        undo.frame = CGRect(x: bounds.width - CandidateRow.undoWidth, y: 0, width: CandidateRow.undoWidth, height: bounds.height)
+        note.frame = CGRect(x: SegmentRow.margin, y: 0, width: bounds.width - CandidateRow.undoWidth - SegmentRow.margin, height: bounds.height)
+        strip.frame = CGRect(x: CandidateRow.side, y: 0, width: room, height: bounds.height)
+        if splitWidth != bounds.width {
+            splitWidth = bounds.width
+            split()
+            screen = min(screen, max(0, screens.count - 1))
         }
-        let room = bounds.width - undoWidth - 6
-        let words = shown.candidates.map { max(40, width($0, 20, 20)) }
-        let fixes = shown.changes.map { width($0.text, 15, 14) }
-        let wanted = words.reduce(0, +)
-        // 放不下时候选先挤一挤，最多挤掉三成；再放不下，后面的改法不显示，但至少留一处的地方
-        let most = room - (fixes.first.map { min($0, room * 0.4) + 9 } ?? 0)
-        let used = min(wanted, max(min(wanted * 0.7, most), room - (fixes.isEmpty ? 0 : fixes.reduce(9, +))))
-        var x: CGFloat = 6
-        for (i, w) in words.enumerated() {
-            let w = wanted > 0 ? w * used / wanted : 0
-            candidates[i].frame = CGRect(x: x + 1, y: 3, width: w - 2, height: h)
-            x += w
+        let widths = widths, now = screens.indices.contains(screen) ? screens[screen] : 0..<0
+        while lines.count < shown.candidates.count {
+            let v = UIView()
+            v.backgroundColor = .separator
+            lines.append(v)
+            strip.addSubview(v)
         }
-        divider.isHidden = fixes.isEmpty || words.isEmpty
-        divider.frame = CGRect(x: x + 4, y: 10, width: 1, height: bounds.height - 20)
-        if !divider.isHidden { x += 9 }
-        for (i, w) in fixes.enumerated() {
-            let left = room + 6 - x
-            changes[i].isHidden = i > 0 && w > left
-            changes[i].frame = CGRect(x: x, y: 3, width: max(0, min(w, left)), height: h)
-            x += w
+        for v in lines { v.isHidden = true }
+        var x: CGFloat = 0
+        for i in shown.candidates.indices {
+            words[i].isHidden = !now.contains(i)
+            guard now.contains(i) else { continue }
+            words[i].frame = CGRect(x: x + 2, y: 3, width: widths[i] - 4, height: bounds.height - 6)
+            // 分隔线画在后一个词的左边；挨着高亮的那块底色就不画
+            if i > now.lowerBound, shown.highlight != i, shown.highlight != i - 1 {
+                lines[i].isHidden = false
+                lines[i].frame = CGRect(x: x - 0.5, y: bounds.height / 2 - 9, width: 1, height: 18)
+            }
+            x += widths[i]
         }
     }
 }
