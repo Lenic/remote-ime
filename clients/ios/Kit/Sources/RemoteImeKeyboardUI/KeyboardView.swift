@@ -6,6 +6,7 @@
 //
 // 触摸自己管，不用按钮：两个拇指交替很快时，后一个键按下就算前一个键打完了；键之间的缝归最近的键。
 // 换页键按下就换；按着不放滑到一个符号上再松手，打出它、回到字母页。
+// 按住空格不放，左右滑挪光标；滑到屏幕边上停住，就一直往那边挪。
 
 #if os(iOS)
 import RemoteImeCore
@@ -20,6 +21,8 @@ public final class KeyboardView: UIView {
     public var onKey: ((KeyAction) -> Void)?
     /// 换键盘的地球键，由外壳接上系统的动作；系统自己画了就不放
     public let globe = UIButton(type: .system)
+    /// 按着字母、符号时在上面放大显示
+    public var showsPreview = true
 
     private let segment = SegmentRow()
     private let bar = CandidateRow()
@@ -50,6 +53,22 @@ public final class KeyboardView: UIView {
     }
     private var presses: [Press] = []
     private var repeatTimer: Timer?
+
+    /// 按着空格的那根手指。按够时间就变成挪光标，松手不再打出空格
+    private struct Slide {
+        var id: ObjectIdentifier
+        var x: CGFloat
+        /// 上一次挪光标时手指在哪；nil 是还没按够时间
+        var from: CGFloat?
+    }
+    private var slide: Slide?
+    private var slideTimer: Timer?
+    private var isMovingCursor: Bool { slide?.from != nil }
+    static let slideDelay: TimeInterval = 0.4
+    /// 手指滑多远挪一个字
+    static let slideStep: CGFloat = 9
+    /// 离屏幕边多近算停在边上，停在那里隔多久挪一个字
+    static let slideEdge: CGFloat = 28, slideRepeat: TimeInterval = 0.05
 
     public init(showsGlobe: Bool) {
         super.init(frame: CGRect(x: 0, y: 0, width: 390, height: KeyboardView.height))
@@ -114,6 +133,7 @@ public final class KeyboardView: UIView {
             cap.frame = key.frame.offsetBy(dx: 0, dy: KeyboardView.keysTop)
             cap.setEnglish(english)
             cap.setShift(shift)
+            cap.isBlank = isMovingCursor
             insertSubview(cap, belowSubview: globe)
             if key.kind == .globe { globe.frame = cap.frame }
             return cap
@@ -153,6 +173,7 @@ public final class KeyboardView: UIView {
     /// 键盘收起来：按着的都不算了，下次从字母页开始。
     public func cancelTouches() {
         presses = []
+        endSlide()
         turn(to: .letters)
         set(.off)
         stopRepeating()
@@ -164,7 +185,7 @@ public final class KeyboardView: UIView {
     }
 
     func down(_ id: ObjectIdentifier, at p: CGPoint) {
-        guard p.y >= KeyboardView.keysTop else { return }
+        guard p.y >= KeyboardView.keysTop, !isMovingCursor else { return } // 正在挪光标，别的手指碰到不算
         for i in presses.indices { fire(i) } // 可能换了页，所以先算完上一个，再看按的是哪个
         guard let k = key(at: p), let l = layoutKeys, l.keys[k].kind != .globe else { return }
         let kind = l.keys[k].kind
@@ -186,14 +207,55 @@ public final class KeyboardView: UIView {
             repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
                 self?.repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.onKey?(.delete) }
             }
+        case .space:
+            presses.append(press)
+            slide = Slide(id: id, x: p.x)
+            slideTimer?.invalidate()
+            slideTimer = Timer.scheduledTimer(withTimeInterval: KeyboardView.slideDelay, repeats: false) { [weak self] _ in self?.beginMovingCursor() }
         default:
             presses.append(press)
         }
         refresh()
     }
 
+    private func beginMovingCursor() {
+        // 又按了别的键的，空格已经打出去了
+        guard let s = slide, let i = presses.firstIndex(where: { $0.id == s.id }), !presses[i].fired else { return endSlide() }
+        presses[i].fired = true
+        slide?.from = s.x
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        caps.forEach { $0.isBlank = true }
+        refresh()
+    }
+
+    private func moveCursor(to x: CGFloat) {
+        slide?.x = x
+        guard let from = slide?.from else { return }
+        let steps = Int((x - from) / KeyboardView.slideStep)
+        if steps != 0 {
+            slide?.from = from + CGFloat(steps) * KeyboardView.slideStep
+            onKey?(.move(steps))
+        }
+        // 屏幕不够宽：停在边上接着挪，一次就能到头
+        let edge = x < KeyboardView.slideEdge ? -1 : x > bounds.width - KeyboardView.slideEdge ? 1 : 0
+        if edge == 0 {
+            slideTimer?.invalidate()
+            slideTimer = nil
+        } else if slideTimer?.isValid != true {
+            slideTimer = Timer.scheduledTimer(withTimeInterval: KeyboardView.slideRepeat, repeats: true) { [weak self] _ in self?.onKey?(.move(edge)) }
+        }
+    }
+
+    private func endSlide() {
+        slideTimer?.invalidate()
+        slideTimer = nil
+        slide = nil
+        caps.forEach { $0.isBlank = false }
+    }
+
     /// 按着滑到别的字母、符号上，松手时算那个。
     func move(_ id: ObjectIdentifier, to p: CGPoint) {
+        if slide?.id == id { return moveCursor(to: p.x) }
         guard let i = presses.firstIndex(where: { $0.id == id }), !presses[i].fired, let keys = layoutKeys?.keys,
               presses[i].fromPageKey || presses[i].kind.isCharacter, let k = key(at: p), k != presses[i].key else { return }
         // 从换页键上滑出来的，路过别的键时不亮；滑回去松手就只是换页
@@ -212,6 +274,7 @@ public final class KeyboardView: UIView {
     }
 
     private func cancel(_ id: ObjectIdentifier) {
+        if slide?.id == id { endSlide() }
         if let i = presses.firstIndex(where: { $0.id == id }) {
             if presses[i].kind == .delete { stopRepeating() }
             presses.remove(at: i)
@@ -265,7 +328,7 @@ public final class KeyboardView: UIView {
     private func refresh() {
         let held = Set(presses.map(\.key))
         for (i, cap) in caps.enumerated() { cap.isDown = held.contains(i) }
-        if let last = presses.last, !last.fired, last.kind.isCharacter, caps.indices.contains(last.key) {
+        if showsPreview, let last = presses.last, !last.fired, last.kind.isCharacter, caps.indices.contains(last.key) {
             popup.show(caps[last.key].text, over: caps[last.key].frame, in: bounds)
         } else {
             popup.isHidden = true
@@ -309,6 +372,11 @@ final class KeyCap: UIView {
     /// 按着时：字母键、空格变暗，别的变亮，和自带键盘一样反过来
     var isDown = false {
         didSet { if isDown != oldValue { backgroundColor = isDown == isLight ? KeyColors.other : KeyColors.letter } }
+    }
+
+    /// 正在挪光标：键上不写字
+    var isBlank = false {
+        didSet { label.isHidden = isBlank }
     }
 
     private static let radius: CGFloat = KeyColors.modern ? 8.5 : 5

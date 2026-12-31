@@ -20,6 +20,8 @@ public enum KeyAction: Equatable, Sendable {
     case word(Int)
     /// 点了段后面的空白：光标回到段尾
     case end
+    /// 按住空格左右滑：光标挪几个字，负数往左。有段时在段里挪，没有段时挪输入框的
+    case move(Int)
     /// 撤销一步、取消整段
     case undo, cancel
 }
@@ -96,6 +98,8 @@ public enum EngineStatus: Equatable, Sendable {
 public protocol TextDocument: AnyObject {
     func insert(_ text: String)
     func deleteBackward()
+    /// 光标挪几个字，负数往左
+    func moveCursor(_ by: Int)
     /// 光标前的文字；读不到是 nil
     var before: String? { get }
 }

@@ -6,9 +6,11 @@ import SwiftUI
 struct HomeView: View {
     let store: SharedStore
     @StateObject private var setup: ServerSetup
+    @State private var keyPreview: Bool
 
     init(store: SharedStore, setup: @autoclosure @escaping () -> ServerSetup) {
         self.store = store
+        _keyPreview = State(initialValue: store.settings.keyPreview ?? true)
         _setup = StateObject(wrappedValue: setup())
     }
 
@@ -35,6 +37,10 @@ struct HomeView: View {
                     Text("打开键盘")
                 } footer: {
                     Text("系统会提醒“完全访问”能让键盘把打的字传出去。remote-ime 只传给你上面填的这台电脑，不记录打过的字。")
+                }
+                Section("按键") {
+                    Toggle("按着时放大显示字符", isOn: $keyPreview)
+                        .onChange(of: keyPreview) { _, new in store.change { $0.keyPreview = new } }
                 }
                 Section { NavigationLink("测试页") { TestView(store: store) } }
             }

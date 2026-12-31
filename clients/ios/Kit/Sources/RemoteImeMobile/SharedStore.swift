@@ -16,6 +16,8 @@ public struct ServerSettings: Codable, Equatable, Sendable {
     public var network = NetworkKind.urlSession
     /// 打字时不让 Wi-Fi 睡着（测试页的开关）。0.2 存下的设置里没有这一项，所以可以是 nil
     public var keepAwake: Bool?
+    /// 按着字母时在上面放大显示（首页的开关）；nil 是没动过，照旧显示
+    public var keyPreview: Bool?
 
     public init() {}
 
@@ -58,6 +60,14 @@ public struct SharedStore {
 
     public var settings: ServerSettings { read("settings.json") ?? ServerSettings() }
     public func save(_ settings: ServerSettings) throws { try write(settings, "settings.json") }
+
+    /// 改一项设置，告诉键盘。
+    public func change(_ edit: (inout ServerSettings) -> Void) {
+        var s = settings
+        edit(&s)
+        try? save(s)
+        Signal.settings.post()
+    }
 
     public var report: KeyboardReport? { read("keyboard.json") }
     public func save(_ report: KeyboardReport) throws { try write(report, "keyboard.json") }

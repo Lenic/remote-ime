@@ -46,9 +46,12 @@ final class PiecesTests: XCTestCase {
         try store.save(s)
         XCTAssertEqual(store.settings, s)
         XCTAssertNotNil(store.settings.url)
+        store.change { $0.keyPreview = false }
+        s.keyPreview = false
+        XCTAssertEqual(store.settings, s, "只改这一项")
     }
 
-    /// 0.2 存的设置没有 keepAwake：读得出来，地址和指纹不丢
+    /// 旧版本存的设置没有 keepAwake、keyPreview：读得出来，地址和指纹不丢
     func testReadsSettingsFromOlderVersions() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -57,6 +60,7 @@ final class PiecesTests: XCTestCase {
             .write(to: dir.appendingPathComponent("settings.json"))
         XCTAssertEqual(SharedStore(directory: dir).settings.address, "192.168.1.5")
         XCTAssertNil(SharedStore(directory: dir).settings.keepAwake)
+        XCTAssertNil(SharedStore(directory: dir).settings.keyPreview)
     }
 
     func testRoundTrips() {
@@ -104,6 +108,8 @@ final class PiecesTests: XCTestCase {
                 XCTAssertEqual(l.nearest(CGPoint(x: a.frame.midX, y: a.frame.midY)), i)
                 for b in l.keys[(i + 1)...] { XCTAssertFalse(a.frame.intersects(b.frame), "\(a) \(b)") }
             }
+            let bottom = l.keys.filter { $0.frame.minY > KeyLayout.rowHeight * 3 }.sorted { $0.frame.minX < $1.frame.minX }.map(\.kind)
+            XCTAssertEqual(bottom, (globe ? [.globe] : []) + [.lang, .page(page == .letters ? .numbers : .letters), .space, .commit])
             // 缝里归近的：q 右边一点点还是 q；最左边的边缘是 q
             let q = l.keys[0].frame
             XCTAssertEqual(l.nearest(CGPoint(x: q.maxX + 1, y: q.midY)), 0)

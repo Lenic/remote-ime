@@ -89,6 +89,10 @@ final class RealServerTests: XCTestCase {
             XCTAssertEqual(engine.snapshot.waiting, "nihk")
             func shows(_ text: String) -> Bool { engine.snapshot.parts.map(\.text).joined() == text && engine.snapshot.waiting.isEmpty }
             wait("\(kind) 你好") { shows("你好") }
+            engine.press(.move(-5)) // 按住空格滑：到段首停住，再滑回段尾
+            wait("\(kind) 段首") { engine.snapshot.cursor == 0 && engine.snapshot.freshness == .latest }
+            engine.press(.move(5))
+            wait("\(kind) 段尾") { engine.snapshot.cursor == 2 && !engine.snapshot.picking }
             for _ in 0..<2 {
                 engine.press(.space) // 段尾第一次留一个空格，第二次上屏
                 wait("\(kind) 空格") { shows("你好 ") || engine.snapshot.isEmpty }

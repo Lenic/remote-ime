@@ -108,6 +108,35 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertEqual(pressed[1], .letter("m"))
     }
 
+    /// 画出来的字，光标写成 |
+    private func text(_ s: SegmentSnapshot) -> String {
+        let d = SegmentRow.draw(s)
+        return (d.text.string as NSString).replacingCharacters(in: NSRange(location: d.caret, length: 0), with: "|")
+    }
+
+    /// 光标贴着前面的字；前面有空格就明显离开一段，在段尾也一样
+    func testSpaceBeforeTheCursorShows() {
+        func caret(_ parts: [String], _ cursor: Int) -> CGFloat {
+            let row = SegmentRow()
+            row.frame = CGRect(x: 0, y: 0, width: 393, height: 34)
+            var s = SegmentSnapshot()
+            s.parts = parts.map { .init($0) }
+            s.cursor = cursor
+            row.show(s)
+            XCTAssertFalse(row.caret.isHidden)
+            XCTAssertLessThanOrEqual(row.caret.frame.maxX, row.contentSize.width)
+            return row.caret.frame.minX
+        }
+        let none = caret(["你", "好"], 2)
+        XCTAssertEqual(caret(["你", "好", " "], 2), none, accuracy: 0.5, "空格在光标后面，光标不动")
+        XCTAssertGreaterThan(caret(["你", "好", " "], 3), none + 8)
+        XCTAssertGreaterThan(caret(["你", "好", " ", " "], 4), none + 16)
+        let row = SegmentRow()
+        row.show(SegmentSnapshot())
+        row.layoutIfNeeded()
+        XCTAssertTrue(row.caret.isHidden, "没有段时没有光标")
+    }
+
     func testTapsOnTheSegment() {
         let row = SegmentRow()
         row.frame = CGRect(x: 0, y: 0, width: 393, height: 34)
@@ -117,7 +146,7 @@ final class KeyboardViewTests: XCTestCase {
         s.picking = true
         row.show(s)
         XCTAssertEqual(s.pickedWord, 4..<6)
-        XCTAssertEqual(SegmentRow.draw(s).text.string, "我们ˌ换个ˌ|时间")
+        XCTAssertEqual(text(s), "我们ˌ换个ˌ|时间")
         XCTAssertEqual(row.action(at: 2), .word(0))
         XCTAssertEqual(row.action(at: 19 * 1.5), .word(1))
         XCTAssertEqual(row.action(at: 300), .end)
@@ -206,6 +235,68 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertEqual(pressed, [.letter("n"), .letter("i")])
     }
 
+    private func pass(_ time: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(time)) }
+
+    /// 按住空格：左右滑挪光标，松手不打出空格；停在屏幕边上一直挪
+    func testHoldingSpaceMovesTheCursor() {
+        let a = finger(), c = center(.space), step = KeyboardView.slideStep
+        view.down(a, at: c)
+        view.move(a, to: CGPoint(x: c.x + 4, y: c.y))
+        XCTAssertEqual(pressed, [], "还没按够时间")
+        pass(KeyboardView.slideDelay + 0.1)
+        view.move(a, to: CGPoint(x: c.x + 4 - step * 3, y: c.y - 60)) // 手指往上飘也算
+        view.move(a, to: CGPoint(x: c.x + 4 - step * 2, y: c.y))
+        view.down(finger(), at: center(.letter("n"))) // 别的手指碰到的不算
+        XCTAssertEqual(pressed, [.move(-3), .move(1)])
+        view.move(a, to: CGPoint(x: 390, y: c.y))
+        let n = pressed.count
+        pass(0.4)
+        XCTAssertGreaterThan(pressed.count, n + 2, "停在边上接着挪")
+        XCTAssertEqual(pressed.last, .move(1))
+        view.move(a, to: CGPoint(x: 300, y: c.y))
+        let still = pressed.count
+        pass(0.2)
+        XCTAssertEqual(pressed.count, still, "离开边上就停")
+        view.up(a)
+        XCTAssertEqual(pressed.count, still)
+        tap(.space)
+        XCTAssertEqual(pressed.last, .space, "点一下还是空格")
+        // 收起键盘时正停在边上
+        let b = finger()
+        view.down(b, at: c)
+        pass(KeyboardView.slideDelay + 0.1)
+        view.move(b, to: CGPoint(x: 2, y: c.y))
+        view.cancelTouches()
+        let end = pressed.count
+        pass(0.2)
+        XCTAssertEqual(pressed.count, end)
+    }
+
+    /// 打字快时空格还没松就按下一个键：空格照样打出来，不会变成挪光标
+    func testSpaceThenLetterWithoutLifting() {
+        let a = finger(), b = finger()
+        view.down(a, at: center(.space))
+        view.down(b, at: center(.letter("n")))
+        pass(KeyboardView.slideDelay + 0.1)
+        view.move(a, to: CGPoint(x: 300, y: center(.space).y))
+        view.up(b)
+        view.up(a)
+        XCTAssertEqual(pressed, [.space, .letter("n")])
+    }
+
+    func testPreviewCanBeTurnedOff() {
+        let popup = view.subviews.first { $0 is KeyPopup }!
+        for on in [true, false] {
+            view.showsPreview = on
+            let a = finger()
+            view.down(a, at: center(.letter("g")))
+            XCTAssertEqual(popup.isHidden, !on)
+            view.up(a)
+            XCTAssertTrue(popup.isHidden)
+        }
+        XCTAssertEqual(letters, ["g", "g"])
+    }
+
     func testSlideToAnotherLetter() {
         let a = finger()
         view.down(a, at: center(.letter("n")))
@@ -265,7 +356,7 @@ final class KeyboardViewTests: XCTestCase {
         s.candidates = ["是", "时", "事"]
         s.highlight = 0
         view.show(s, status: .ready)
-        XCTAssertEqual(SegmentRow.draw(s).text.string, "我ˌ时间s|")
+        XCTAssertEqual(text(s), "我ˌ时间s|")
         XCTAssertEqual(titles, ["是", "时", "事"])
         buttons(view)[1].sendActions(for: .touchUpInside)
         XCTAssertEqual(pressed, [.pick(1, "时")])
@@ -273,9 +364,9 @@ final class KeyboardViewTests: XCTestCase {
         s.waiting = "ni"
         view.show(s, status: .connecting)
         XCTAssertEqual(titles, ["好"])
-        XCTAssertEqual(SegmentRow.draw(s).text.string, "我ˌ时间sni|")
+        XCTAssertEqual(text(s), "我ˌ时间sni|")
         s.cursor = 1
-        XCTAssertEqual(SegmentRow.draw(s).text.string, "我ˌni|时间s", "还没有结果的字母在光标那里")
+        XCTAssertEqual(text(s), "我ˌni|时间s", "还没有结果的字母在光标那里")
     }
 
     /// 没连上：没有段时说明白会打成英文；有段时原因占候选的位置，段和 ✕ 还在
@@ -326,7 +417,7 @@ final class KeyboardViewTests: XCTestCase {
         var english = SegmentSnapshot()
         english.english = true
         for (name, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
-            for (what, snapshot, status) in [("typing", s, EngineStatus.ready), ("picking", picking, .ready), ("numbers", picking, .ready), ("symbols", s, .ready), ("english", english, .ready), ("offline", lost, .unavailable(why)), ("stuck", stuck, .unavailable(why))] {
+            for (what, snapshot, status) in [("typing", s, EngineStatus.ready), ("picking", picking, .ready), ("moving", picking, .ready), ("numbers", picking, .ready), ("symbols", s, .ready), ("english", english, .ready), ("offline", lost, .unavailable(why)), ("stuck", stuck, .unavailable(why))] {
                 let window = UIWindow(frame: view.frame)
                 window.overrideUserInterfaceStyle = style
                 window.backgroundColor = style == .dark ? UIColor(white: 0.17, alpha: 1) : UIColor(red: 0.82, green: 0.83, blue: 0.86, alpha: 1)
@@ -338,6 +429,10 @@ final class KeyboardViewTests: XCTestCase {
                 if what == "symbols" { tap(.page(.symbols), on: .numbers) }
                 window.layoutIfNeeded()
                 if what == "typing" { view.down(finger(), at: center(.letter("g"))) }
+                if what == "moving" {
+                    view.down(finger(), at: center(.space))
+                    pass(KeyboardView.slideDelay + 0.1)
+                }
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = 3
                 let png = UIGraphicsImageRenderer(bounds: window.bounds, format: format).pngData { window.layer.render(in: $0.cgContext) }
@@ -357,6 +452,7 @@ final class KeyboardViewTests: XCTestCase {
             var text = ""
             func insert(_ s: String) { text += s }
             func deleteBackward() { _ = text.popLast() }
+            func moveCursor(_ by: Int) {}
             var before: String? { text }
         }
         func wait(_ what: String, until cond: () -> Bool) {
