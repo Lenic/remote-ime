@@ -199,8 +199,8 @@ describe('可能转错的词：6 到 9 什么时候是数字', () => {
       assert.equal(s.state().text, '我喜欢 6'.replace(' ', s.state().text.includes(' ') ? ' ' : ''));
       assert.equal(s.state().units.at(-1)!.text, '6');
     };
-    literal((s) => s.key('6', true));
-    literal((s) => s.key('6', false, true));
+    literal((s) => s.key('6', { unseen: true }));
+    literal((s) => s.key('6', { hidden: true }));
     const s = seg('woxihr', [], ONE);
     s.key('7');
     assert.equal(s.state().units.at(-1)!.text, '7');
@@ -209,27 +209,27 @@ describe('可能转错的词：6 到 9 什么时候是数字', () => {
   test('刚改过一处：紧接着按别的数字也算，不用等', () => {
     const { s, xi, ka } = two();
     s.key(String(xi + 5));
-    s.key(String(ka + 5), true);
+    s.key(String(ka + 5), { unseen: true });
     assert.equal(view(s), '我·西环·卡费|');
-    s.key(String(xi + 5), true);
-    s.key(String(ka + 5), true);
+    s.key(String(xi + 5), { unseen: true });
+    s.key(String(ka + 5), { unseen: true });
     assert.equal(view(s), '我·喜欢·咖啡|');
-    s.key(String(ka + 5), true);
+    s.key(String(ka + 5), { unseen: true });
     assert.equal(view(s), '我·喜欢·卡费|');
     type(s, 'ni');
-    s.key('6', true);
+    s.key('6', { unseen: true });
     assert.equal(s.state().units.at(-1)!.text, '6');
   });
 
   test('光标在段中间：按得再快也是改；没有这一处的照旧不起作用', () => {
     const s = seg('woxihrkafz', ['wordLeft'], ONE);
     assert.deepEqual(shown(s), [XI]);
-    s.key('6', true);
+    s.key('6', { unseen: true });
     assert.equal(view(s), '我·西环·|咖啡');
-    s.key('6', true);
+    s.key('6', { unseen: true });
     const before = s.state();
     s.key('7');
-    s.key('6', false, true);
+    s.key('6', { hidden: true });
     assert.deepEqual(s.state(), before);
   });
 });

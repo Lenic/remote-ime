@@ -36,6 +36,7 @@ import {
   DEFAULT_END_PUNCT,
   fullWidth,
   hasUnclosed,
+  isFullWidthPunct,
   isHalfWidthSymbol,
   isPunctKey,
   NUMBER_PUNCT,
@@ -131,6 +132,8 @@ export type SegmentOp =
   | { op: 'wordLeft' }
   | { op: 'start' }
   | { op: 'end' }
+  /** 到第 index 个单元（从 1 开始）所在的词前面，出它的候选：手机上点段里的词 */
+  | { op: 'toWord'; index: number }
   | { op: 'candNext' }
   | { op: 'candPrev' }
   | { op: 'pageNext' }
@@ -158,6 +161,24 @@ export type SegmentOpName = SegmentOp['op'];
 
 /** 除了 op 什么都不带的操作。 */
 export type PlainOp = Exclude<SegmentOp, { index: number }>;
+
+/** 手指落点旁边的另一个键（手机键盘），给以后的智能纠正留的数据；现在只跟着段走，不影响转换。 */
+export interface NearKey {
+  key: string;
+  /** 落点到它的中心比到按下的那个键的中心远多少，单位是键宽：0 是正好在两个键中间 */
+  gap: number;
+}
+
+/** 按键时客户端才知道的几件事，见 protocol.ts 的 SegKeyMsg。 */
+export interface KeyOptions {
+  /** 紧接着上一个打字的键按的，来不及看清边打边出的候选条（需求 5.3），这时数字就是数字 */
+  unseen?: boolean | undefined;
+  /** 这个数字对应的改法客户端没有画出来（Emacs 一行里放不下），当作没有那一处 */
+  hidden?: boolean | undefined;
+  /** 键上写的就是这个字（手机的 123 页）：数字永远是数字，半角符号不换成全角 */
+  literal?: boolean | undefined;
+  near?: NearKey | undefined;
+}
 
 export interface SegmentOptions {
   /** 每页候选数，5 到 9，默认 5 */
@@ -237,6 +258,8 @@ export interface SegmentStart {
   openQuotes?: string;
   /** 初始编码：按中文双拼键处理；分号只当音节的第二个键，不在第二位就原样留下 */
   keys?: string;
+  /** keys 是一个键时，它的落点旁边是哪个键 */
+  near?: NearKey;
   /** 从应用里收进段的英文（Emacs 没有段时的 M-j），原样留在段里，接着用 toggleLang 转成中文 */
   text?: string;
 }
@@ -263,16 +286,21 @@ interface Syl {
   edited?: boolean;
   /** 问模型时：上次给你看的是哪个字，见 judge.ts 的 closestTo */
   seen?: string;
+  /** 两个键各自落点旁边的键（NearKey）。只在内存里，跟着这一段，上屏或取消就没了；不发给客户端，不写日志 */
+  near?: [NearKey | undefined, NearKey | undefined];
 }
 interface Pending {
   kind: 'pending';
   key: string;
+  near?: NearKey;
 }
 interface En {
   kind: 'en';
   ch: string;
   /** 中文状态下打的逗号、冒号，现在两边都是数字所以是半角；两边不都是数字时变回全角（fixNumberPunct） */
   number?: true;
+  /** 中文状态下按的“键上写什么就是什么”的符号（literal）：看光标左边判断中英文时跳过它 */
+  zh?: true;
 }
 interface Punct {
   kind: 'punct';
@@ -536,7 +564,8 @@ export class Segment {
     this.openQuotes = start.openQuotes ?? openQuotes(this.context);
     this.lang = 'zh';
     for (const ch of start.keys ?? '') {
-      if (/^[a-z]$/.test(ch) || (ch === ';' && this.semicolonIsCode(this.items.at(-1)))) this.typeShuangpin(ch);
+      if (/^[a-z]$/.test(ch) || (ch === ';' && this.semicolonIsCode(this.items.at(-1))))
+        this.typeShuangpin(ch, start.keys!.length === 1 ? start.near : undefined);
       else this.insert({ kind: 'en', ch });
     }
     for (const ch of start.text ?? '') this.insert({ kind: 'en', ch });
@@ -707,32 +736,30 @@ export class Segment {
     });
   }
 
-  /**
-   * 在光标处输入一个字符：字母、数字、标点、空格。
-   * unseen：紧接着上一个打字的键按的，来不及看清边打边出的候选条（需求 5.3），这时数字就是数字。
-   * hidden：这个数字对应的改法客户端没有画出来（Emacs 一行里放不下），当作没有那一处。
-   */
-  key(ch: string, unseen = false, hidden = false): SegmentResult {
+  /** 在光标处输入一个字符：字母、数字、标点、空格；全角标点也行，这时不管中英文都是它。 */
+  key(ch: string, { unseen, hidden, literal, near }: KeyOptions = {}): SegmentResult {
     this.checkOpen();
-    if (Array.from(ch).length !== 1) throw new RangeError(`一次只输入一个字符：${JSON.stringify(ch)}`);
+    const full = isFullWidthPunct(ch);
+    if (!full && Array.from(ch).length !== 1) throw new RangeError(`一次只输入一个字符：${JSON.stringify(ch)}`);
     this.converted = null;
     if (ch === ' ') return this.space();
     if (/^[\p{Cc}]$/u.test(ch)) return this.result(); // Tab、回车等控制字符不起作用（回车是 commit 操作）
     // 看得见候选时数字就是选候选，不管现在是中文还是英文；边打边出的候选没有这么多个时照常输入
-    const bar = /^[0-9]$/.test(ch) ? this.bar() : null;
+    const bar = !literal && /^[0-9]$/.test(ch) ? this.bar() : null;
     // 有高亮的是在选词，按得再快也是选；刚改过一处的，候选和改法都没变，也看得清
     const fast = unseen && !this.toggled && !(bar && this.highlightOf(bar) >= 0);
-    const fix = hidden ? -1 : (this.changeHints() ?? []).findIndex((c) => `${c.digit}` === ch);
+    const fix = hidden || literal ? -1 : (this.changeHints() ?? []).findIndex((c) => `${c.digit}` === ch);
     if (fix >= 0 && !fast) return this.toggleChange(fix + 1);
     this.toggled = false;
     if (bar && !fast && (bar.kind === 'pick' || bar.pages[this.page]![Number(ch) - 1])) return this.pick(Number(ch));
     this.settle();
-    if (this.lang === 'en') {
-      this.insert({ kind: 'en', ch });
+    if (full) return this.punct(ch);
+    if (this.lang === 'en' || literal) {
+      this.insert({ kind: 'en', ch, ...(this.lang === 'zh' ? { zh: true as const } : {}) });
       return this.result();
     }
     if (/^[a-z]$/.test(ch) || (ch === ';' && this.semicolonIsCode(this.items[this.cursor - 1]))) {
-      this.typeShuangpin(ch);
+      this.typeShuangpin(ch, near);
       return this.result();
     }
     if (ch === '.' && isDigit(this.items[this.cursor - 1])) {
@@ -740,7 +767,7 @@ export class Segment {
       return this.result();
     }
     if (ch === '.' && this.afterNumberDot()) this.items.splice(--this.cursor, 1); // 再按一次：换成句号
-    if (isPunctKey(ch)) return this.punct(ch);
+    if (isPunctKey(ch)) return this.punct(this.fullWidthHere(ch));
     // 数字、大写字母（按住 Shift）、反引号和其他符号原样输入，不切换中英文
     this.insert({ kind: 'en', ch });
     return this.result();
@@ -784,6 +811,8 @@ export class Segment {
         return this.moveTo(0);
       case 'end':
         return this.moveTo(this.items.length);
+      case 'toWord':
+        return this.toWord(o.index - 1);
       case 'candNext':
         return this.moveHighlight(1);
       case 'candPrev':
@@ -860,15 +889,19 @@ export class Segment {
   }
 
   /** 双拼键：光标左边是未完成的键就和它合成一个音节，否则成为新的未完成键。 */
-  private typeShuangpin(ch: string): void {
+  private typeShuangpin(ch: string, near?: NearKey): void {
     const prev = this.items[this.cursor - 1];
     if (prev?.kind === 'pending') {
-      this.items[this.cursor - 1] = { kind: 'syl', pair: prev.key + ch };
+      this.items[this.cursor - 1] = {
+        kind: 'syl',
+        pair: prev.key + ch,
+        ...(prev.near || near ? { near: [prev.near, near] as [NearKey | undefined, NearKey | undefined] } : {}),
+      };
       this.picking = false;
       this.typedOpen = true;
       this.changed();
     } else {
-      this.insert({ kind: 'pending', key: ch });
+      this.insert({ kind: 'pending', key: ch, ...(near ? { near } : {}) });
     }
   }
 
@@ -897,10 +930,14 @@ export class Segment {
     });
   }
 
-  private punct(ch: string): SegmentResult {
-    const first = this.items.length === 0;
+  /** 半角标点键在光标这里换成的全角标点；引号看左边有没有没闭合的。 */
+  private fullWidthHere(ch: string): string {
     const before = this.items.slice(0, this.cursor).flatMap((it) => (it.kind === 'punct' ? [it.ch] : []));
-    const p = fullWidth(ch, [...this.openQuotes, ...before])!;
+    return fullWidth(ch, [...this.openQuotes, ...before])!;
+  }
+
+  private punct(p: string): SegmentResult {
+    const first = this.items.length === 0;
     this.insert({ kind: 'punct', ch: p });
     // 标点不开段（需求第 7 节，2026-12-25）：段里还什么都没有时按的标点，不管是哪个都直接上屏
     if (first) return this.commit();
@@ -917,6 +954,28 @@ export class Segment {
     const p = Math.max(0, Math.min(this.items.length, pos));
     // 已经在段首了还往左：光标不动，但也是要选词（按 C-g 收起候选以后，这样能再叫出来）；手动切换过中英的不算
     if (p === this.cursor && p < this.items.length && this.lang === this.langAt(p)) this.picking = true;
+    this.setCursor(p);
+    return this.result();
+  }
+
+  /** 点了第 i 个单元：光标到它所在的词前面选词。标点、emoji、空格不属于哪个词，就到它自己前面。 */
+  private toWord(i: number): SegmentResult {
+    const it = this.items[i];
+    if (!it) throw new RangeError(`没有第 ${i + 1} 个单元，一共 ${this.items.length} 个`);
+    let p = it.kind === 'syl' ? this.layout().word[i]![0] : i;
+    const inWord = (x: Item | undefined) => x?.kind === 'en' && !isGap(x);
+    if (inWord(it)) while (inWord(this.items[p - 1])) p--;
+    this.pickedAt = 0;
+    if (p === this.cursor && !this.picking) {
+      // 光标本来就在这里、但是在打字（或者刚收起候选）：也是要选词，翻到的页是打字那时候的
+      this.page = 0;
+      this.highlight = null;
+      this.enBar = 'idle';
+      this.typedOpen = false;
+      this.fixesOpen = true;
+      this.picking = true;
+      this.lang = this.langAt(p);
+    }
     this.setCursor(p);
     return this.result();
   }
@@ -949,7 +1008,8 @@ export class Segment {
         continue;
       }
       if (it.kind !== 'en') return 'zh';
-      const skip = isDigit(it) || isHalfWidthSymbol(it.ch) || (/^[.,:]$/.test(it.ch) && isDigit(this.items[p - 2]));
+      const skip =
+        it.zh || isDigit(it) || isHalfWidthSymbol(it.ch) || (/^[.,:]$/.test(it.ch) && isDigit(this.items[p - 2]));
       if (!skip) return 'en';
       p--;
     }

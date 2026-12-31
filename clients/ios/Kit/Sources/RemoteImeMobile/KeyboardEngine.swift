@@ -2,14 +2,26 @@
 // 算的还是手机自己算的；现在只有远程的（RemoteEngine），以后加本机引擎时界面不用改。
 
 import Foundation
+import RemoteImeCore
 
 /// 键盘上按了什么。
 public enum KeyAction: Equatable, Sendable {
-    case letter(String)
+    /// near 是手指落点旁边的另一个键
+    case letter(String, near: NearKey? = nil)
+    /// 123 页和符号页上的：键上写什么就是什么，数字不会选候选
+    case symbol(String)
     case space, delete, commit, toggleLang
     /// 点了这一页的第几个候选（从 0 开始）和上面写的字
     case pick(Int, String)
     case pageNext, pagePrev
+    /// 点了可能转错的词的第几处改法（从 0 开始）和上面写的字：换上去，再点换回来
+    case change(Int, String)
+    /// 点了段里的第几个字（从 0 开始）：光标到这个词前面，出它的候选
+    case word(Int)
+    /// 点了段后面的空白：光标回到段尾
+    case end
+    /// 撤销一步、取消整段
+    case undo, cancel
 }
 
 /// 一段现在是什么样。
@@ -19,28 +31,53 @@ public struct SegmentSnapshot: Equatable, Sendable {
         public var locked: Bool
         /// 前面画词间的分隔符
         public var separated: Bool
-        public init(_ text: String, locked: Bool = false, separated: Bool = false) {
+        /// 转换出来的字，和前面的字可能是一个词
+        public var converted: Bool
+        public init(_ text: String, locked: Bool = false, separated: Bool = false, converted: Bool = true) {
             self.text = text
             self.locked = locked
             self.separated = separated
+            self.converted = converted
         }
     }
 
     public var parts: [Part] = []
     /// 光标在第几个 part 前面
     public var cursor = 0
-    /// 按了、还没轮到转换的键（没连上时），照字母显示在最后
+    /// 正在给光标右边的词选候选
+    public var picking = false
+    /// 按了、还没有结果的键（没连上，或者等了一会儿还没回来），照字母显示在光标那里
     public var waiting = ""
     public var candidates: [String] = []
     /// 高亮第几个候选（从 0 开始）
     public var highlight: Int?
     /// 前后还有没有候选
     public var hasPrevious = false, hasNext = false
+    /// 可能转错的词的改法
+    public var changes: [Change] = []
     public var english = false
+
+    public struct Change: Equatable, Sendable {
+        public var text: String
+        /// 已经换上去了
+        public var applied: Bool
+        public init(_ text: String, applied: Bool = false) {
+            self.text = text
+            self.applied = applied
+        }
+    }
 
     public init() {}
 
     public var isEmpty: Bool { parts.isEmpty && waiting.isEmpty }
+
+    /// 正在选的那个词是哪几个 part
+    public var pickedWord: Range<Int>? {
+        guard picking, parts.indices.contains(cursor) else { return nil }
+        var end = cursor + 1
+        while parts[cursor].converted, end < parts.count, parts[end].converted, !parts[end].separated { end += 1 }
+        return cursor..<end
+    }
 }
 
 public enum EngineStatus: Equatable, Sendable {
@@ -70,4 +107,6 @@ public protocol KeyboardEngine: AnyObject {
     func start()
     func stop()
     func press(_ key: KeyAction)
+    /// 光标进了一个输入框；english 是网址、邮箱这种，从英文开始
+    func enterField(english: Bool)
 }

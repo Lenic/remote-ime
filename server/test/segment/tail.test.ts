@@ -134,7 +134,7 @@ describe('段尾边打边出', () => {
 describe('紧接着打字按的数字（unseen）', () => {
   test('是数字，不选候选；隔一会儿再按的才选', () => {
     const s = seg('woxihr');
-    s.key('1', true);
+    s.key('1', { unseen: true });
     assert.equal(s.state().text, '我喜欢 1');
     const t = seg('woxihr');
     t.key('1');
@@ -143,18 +143,18 @@ describe('紧接着打字按的数字（unseen）', () => {
 
   test('一口气打“12月22日”这样的：汉字后面接着打数字不用先按 C-g', () => {
     const s = seg('');
-    for (const ch of '1wo2wo') s.key(ch, true);
+    for (const ch of '1wo2wo') s.key(ch, { unseen: true });
     assert.equal(s.state().text, '1 我 2 我');
   });
 
   test('有高亮就是在选词，按得再快也是选', () => {
     const s = seg('woxihr');
     op(s, 'candNext');
-    s.key('2', true);
+    s.key('2', { unseen: true });
     assert.equal(view(s), '我·[喜换]|');
     const t = seg('woxihr');
     op(t, 'wordLeft');
-    t.key('1', true);
+    t.key('1', { unseen: true });
     assert.equal(view(t), '我·[喜欢]|');
   });
 });

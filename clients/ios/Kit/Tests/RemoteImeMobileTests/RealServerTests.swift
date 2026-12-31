@@ -96,6 +96,7 @@ final class RealServerTests: XCTestCase {
             wait("\(kind) 上屏") { doc.text == "你好" }
             let summary = engine.roundTrips.summary
             XCTAssertGreaterThanOrEqual(summary.count, 6)
+            XCTAssertNotNil(summary.server, "服务端说了自己算了多久")
             // 收起来再弹出来，接着打
             engine.press(.letter("w"))
             wait("\(kind) w") { shows("w") }
@@ -105,7 +106,7 @@ final class RealServerTests: XCTestCase {
             wait("\(kind) 我喜欢") { shows("我喜欢") }
             engine.press(.commit)
             wait("\(kind) 上屏") { doc.text == "你好我喜欢" }
-            print("\(kind)：连上 \(Int(engine.connectTime! * 1000)) 毫秒，按键一半在 \(String(format: "%.1f", summary.medianMs)) 毫秒以内")
+            print("\(kind)：连上 \(Int(engine.connectTime! * 1000)) 毫秒，按键一半在 \(String(format: "%.1f", summary.total.medianMs)) 毫秒以内")
             engine.stop()
         }
     }

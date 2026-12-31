@@ -53,13 +53,17 @@ describe('WebSocket 服务器', () => {
     s.send({ type: 'seg.op', segId: 'a', op: 'commit' });
     const seqs: number[] = [];
     let last;
+    // 段的回复带服务端算了多久，别的不带
+    let ms: number | undefined;
     for (let i = 0; i < 8; i++) {
       last = await s.next();
       assert.ok('seq' in last);
       seqs.push((last as { seq: number }).seq);
+      ms = (last as { ms?: number }).ms;
+      assert.ok(ms !== undefined && ms >= 0 && ms < 5000);
     }
     assert.deepEqual(seqs, [2, 3, 4, 5, 6, 7, 8, 9]);
-    assert.deepEqual(last, { type: 'seg.committed', seq: 9, segId: 'a', text: '你好' });
+    assert.deepEqual(last, { ms, type: 'seg.committed', seq: 9, segId: 'a', text: '你好' });
     // ping
     assert.deepEqual(await s.request({ type: 'ping' }), { type: 'pong', seq: 10 });
     // 出错不断开

@@ -5,39 +5,61 @@ import Foundation
 import os
 #endif
 
-/// 最近一些按键的来回用时。
+/// 最近一些按键的来回用时，分成网络用的和服务端算的，好看出慢在哪。
 public struct RoundTrips {
-    public struct Summary: Codable, Equatable, Sendable {
-        public var count = 0
+    public struct Stats: Codable, Equatable, Sendable {
         public var medianMs = 0.0
         public var p95Ms = 0.0
         public var maxMs = 0.0
+        public init() {}
+
+        init(_ values: [Double]) {
+            guard !values.isEmpty else { return }
+            let sorted = values.sorted()
+            /// 不超过它的正好占这么多
+            func at(_ share: Double) -> Double { sorted[max(0, Int((share * Double(sorted.count)).rounded(.up)) - 1)] }
+            medianMs = at(0.5)
+            p95Ms = at(0.95)
+            maxMs = sorted.last!
+        }
+    }
+
+    public struct Summary: Codable, Equatable, Sendable {
+        public var count = 0
+        public var total = Stats()
+        /// 服务端旧、没说自己算了多久时是 nil
+        public var network: Stats?
+        public var server: Stats?
         /// 超过 100 毫秒的有几次
         public var slow = 0
+        /// 其中多半时间花在网络上的
+        public var slowByNetwork = 0
         public init() {}
     }
 
     public static let limit = 500
-    private var recent: [Double] = []
+    static let slowMs = 100.0
+    private var recent: [(total: Double, server: Double?)] = []
 
     public init() {}
 
-    public mutating func add(_ seconds: TimeInterval) {
-        recent.append(seconds * 1000)
+    /// server 是服务端说自己算了多久。
+    public mutating func add(_ seconds: TimeInterval, server: TimeInterval? = nil) {
+        recent.append((seconds * 1000, server.map { min($0, seconds) * 1000 }))
         if recent.count > RoundTrips.limit { recent.removeFirst() }
     }
 
     public var summary: Summary {
         var s = Summary()
-        guard !recent.isEmpty else { return s }
-        let sorted = recent.sorted()
-        /// 不超过它的正好占这么多
-        func at(_ share: Double) -> Double { sorted[max(0, Int((share * Double(sorted.count)).rounded(.up)) - 1)] }
-        s.count = sorted.count
-        s.medianMs = at(0.5)
-        s.p95Ms = at(0.95)
-        s.maxMs = sorted.last!
-        s.slow = sorted.filter { $0 > 100 }.count
+        s.count = recent.count
+        s.total = Stats(recent.map(\.total))
+        let split = recent.compactMap { r in r.server.map { (server: $0, network: r.total - $0, total: r.total) } }
+        if !split.isEmpty {
+            s.server = Stats(split.map(\.server))
+            s.network = Stats(split.map(\.network))
+        }
+        s.slow = recent.filter { $0.total > RoundTrips.slowMs }.count
+        s.slowByNetwork = split.filter { $0.total > RoundTrips.slowMs && $0.network > $0.server }.count
         return s
     }
 }

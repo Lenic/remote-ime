@@ -62,14 +62,14 @@ struct TestView: View {
             Section {
                 let keys = report?.keys
                 row("按了几个键", keys.map { "\($0.count)" })
-                row("一半在多少以内", keys.flatMap { $0.count > 0 ? ms($0.medianMs) : nil })
-                row("95% 在多少以内", keys.flatMap { $0.count > 0 ? ms($0.p95Ms) : nil })
-                row("最慢", keys.flatMap { $0.count > 0 ? ms($0.maxMs) : nil })
-                row("超过 100 毫秒", keys.map { "\($0.slow) 次" })
+                stats("一共", keys.flatMap { $0.count > 0 ? $0.total : nil })
+                stats("网络", keys?.network)
+                stats("服务端算", keys?.server)
+                row("超过 100 毫秒", keys.map { "\($0.slow) 次" + ($0.network != nil && $0.slow > 0 ? "，\($0.slowByNetwork) 次慢在网络" : "") })
             } header: {
                 Text("3. 按键来回")
             } footer: {
-                Text("从发出去到收到结果，包括服务端算的时间，最近 \(RoundTrips.limit) 个键；锁屏测试自己打的也算在里面。")
+                Text("三个数是：一半在多少以内 / 95% 在多少以内 / 最慢。从发出去到收到结果，最近 \(RoundTrips.limit) 个键；锁屏测试自己打的也算在里面。网络和服务端分不出来时，是电脑上的服务端太旧（要 0.12.0）。")
             }
             Section("键盘进程的内存") {
                 row("现在", mb(report?.memory.used))
@@ -85,6 +85,10 @@ struct TestView: View {
 
     private func row(_ name: String, _ value: String?) -> some View {
         LabeledContent(name, value: value ?? "—").monospacedDigit()
+    }
+
+    private func stats(_ name: String, _ s: RoundTrips.Stats?) -> some View {
+        row(name, s.map { "\(Int($0.medianMs.rounded())) / \(Int($0.p95Ms.rounded())) / \(Int($0.maxMs.rounded())) 毫秒" })
     }
 
     private func ms(_ v: Double?) -> String? { v.map { "\(Int($0.rounded())) 毫秒" } }

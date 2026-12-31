@@ -44,8 +44,19 @@ public struct KeyPress: Equatable, Sendable {
     var unseen = false
     /// 屏幕上的键（手机）直接说是哪个段内操作，不查键位表：键位表是给实体键盘用的，用户可能改过
     public var op: String?
-    /// 点了第几个候选（op 是 pick 时），从 1 开始，和点的时候看到的字
-    public var picked: (index: Int, text: String)?
+    /// 点了第几个候选、改法、单元（op 是 pick、toggleChange、toWord 时）
+    public var target: Target?
+    /// 键上写的就是这个字（手机的 123 页）：数字永远是数字，半角符号不换成全角，没有段时也不开段
+    public var literal = false
+    /// 手指落点旁边的另一个键，跟着键发给服务端
+    public var near: NearKey?
+
+    public struct Target: Equatable, Sendable {
+        /// 从 1 开始
+        public var index: Int
+        /// 点的时候看到的字；单元是它的双拼键，没有时是字
+        public var text: String
+    }
 
     public init(mods: Set<Character>, base: String, printable: String? = nil, op: String? = nil) {
         self.mods = mods
@@ -56,14 +67,23 @@ public struct KeyPress: Equatable, Sendable {
 
     /// 点了现在这一页的第 index 个候选（从 1 开始），上面写着 text。
     public static func pick(_ index: Int, text: String) -> KeyPress {
-        var p = KeyPress(mods: [], base: "<pick>", op: "pick")
-        p.picked = (index, text)
-        return p
+        tap("pick", index, text)
     }
 
-    public static func == (a: KeyPress, b: KeyPress) -> Bool {
-        a.mods == b.mods && a.base == b.base && a.printable == b.printable && a.unseen == b.unseen && a.op == b.op
-            && a.picked?.index == b.picked?.index && a.picked?.text == b.picked?.text
+    /// 点了第 index 处可能转错的词（从 1 开始），上面写着 text。
+    public static func toggleChange(_ index: Int, text: String) -> KeyPress {
+        tap("toggleChange", index, text)
+    }
+
+    /// 点了段里的第 index 个单元（从 1 开始）。
+    public static func toWord(_ index: Int, unit: Unit) -> KeyPress {
+        tap("toWord", index, unit.identity)
+    }
+
+    private static func tap(_ op: String, _ index: Int, _ text: String) -> KeyPress {
+        var p = KeyPress(mods: [], base: "<\(op)>", op: op)
+        p.target = Target(index: index, text: text)
+        return p
     }
 
     /// Emacs 的写法，修饰键按 C M S s A 的顺序：M-S-d、C-g、<left>、a、A（大写字母直接写）。

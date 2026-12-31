@@ -7,9 +7,11 @@
 //
 // 本文件只有类型和消息的检查，全是普通的同步函数，客户端（命令行模拟客户端、以后的外壳）也照它来。
 
-import type { Lang, SegmentOpName, SegmentResume, SegmentState } from '../segment/index.ts';
+import type { Lang, NearKey, SegmentOpName, SegmentResume, SegmentState } from '../segment/index.ts';
 
 import type { Config } from './config.ts';
+
+import { isFullWidthPunct } from '../segment/index.ts';
 
 /** 协议主版本。不兼容的改动才加一。 */
 export const PROTOCOL_VERSION = 2;
@@ -55,6 +57,8 @@ export interface SegStartMsg {
   lastCommit?: number;
   /** 初始编码：客户端截下的第一个字母，按双拼键处理 */
   keys?: string;
+  /** keys 这个键的落点，见 SegKeyMsg */
+  near?: NearKey;
   /**
    * 已经打在应用里、现在收进段里的英文，原样放进段（Emacs 没有段时的 M-j：光标左边的字母和一个英文标点）。
    * 客户端接着发 toggleLang，怎么转成中文、再按一次怎么还原，就和在段里打的英文完全一样。
@@ -62,7 +66,7 @@ export interface SegStartMsg {
   text?: string;
 }
 
-/** 在光标处输入一个字符：字母、数字、标点、空格。 */
+/** 在光标处输入一个字符：字母、数字、标点、空格；也可以直接是全角标点（手机键盘上写的就是它），“——”“……”算一个。 */
 export interface SegKeyMsg {
   type: 'seg.key';
   seq: number;
@@ -75,9 +79,18 @@ export interface SegKeyMsg {
   unseen?: boolean;
   /** 这个数字对应的改法（state.changes 的 digit）没画出来（Emacs 一行里放不下）：当作没有那一处 */
   hidden?: boolean;
+  /**
+   * 键上写的就是这个字（手机的 123 页）：数字永远是数字，不选候选和改法；半角符号不换成全角。
+   */
+  literal?: boolean;
+  /**
+   * 手机键盘：手指落点旁边还有哪个键很近、有多近，离得远就不带。给以后的智能纠正留着，现在不影响转换。
+   * 服务端只放在内存里，跟着这一段，上屏或取消就没了；不写文件，不写日志。
+   */
+  near?: NearKey;
 }
 
-/** 段内操作；pick 带页内序号，toggleChange 带第几处可能转错的词（state.changes），都从 1 开始。 */
+/** 段内操作；pick 带页内序号，toggleChange 带第几处可能转错的词（state.changes），toWord 带第几个单元，都从 1 开始。 */
 export interface SegOpMsg {
   type: 'seg.op';
   seq: number;
@@ -193,8 +206,13 @@ export interface HelloErrMsg {
   message: string;
 }
 
+/** 段的三种回复都带：服务端从收到到算完用了多少毫秒（含等小模型）。客户端拿来回的总时间减掉它，就是网络用的。 */
+interface Timed {
+  ms?: number;
+}
+
 /** 每个段操作都回一份完整状态。 */
-export interface SegStateMsg {
+export interface SegStateMsg extends Timed {
   type: 'seg.state';
   seq: number;
   segId: string;
@@ -202,14 +220,14 @@ export interface SegStateMsg {
 }
 
 /** 段已提交：要上屏的最终文字（已加好中英间空格；段尾按空格提交时不含最后那个空格）。 */
-export interface SegCommittedMsg {
+export interface SegCommittedMsg extends Timed {
   type: 'seg.committed';
   seq: number;
   segId: string;
   text: string;
 }
 
-export interface SegCancelledMsg {
+export interface SegCancelledMsg extends Timed {
   type: 'seg.cancelled';
   seq: number;
   segId: string;
@@ -294,6 +312,7 @@ const SEGMENT_OPS: ReadonlySet<SegmentOpName> = new Set<SegmentOpName>([
   'wordLeft',
   'start',
   'end',
+  'toWord',
   'candNext',
   'candPrev',
   'pageNext',
@@ -341,6 +360,14 @@ type Obj = Record<string, unknown>;
 
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isLang = (v: unknown): v is Lang => v === 'zh' || v === 'en';
+/** 落点旁边的键：一个字母或分号，远近是 0 到 1 个键宽。 */
+const isNear = (v: unknown): v is NearKey =>
+  isObj(v) &&
+  typeof v.key === 'string' &&
+  /^[a-z;]$/.test(v.key) &&
+  typeof v.gap === 'number' &&
+  v.gap >= 0 &&
+  v.gap <= 1;
 const isNat = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 
 /**
@@ -377,6 +404,7 @@ export function parseClientMessage(raw: string): ClientMessage {
       if (v.context !== undefined && typeof v.context !== 'string') bad('context 应是字符串');
       if (v.lastCommit !== undefined && !isNat(v.lastCommit)) bad('lastCommit 应是非负整数');
       if (v.keys !== undefined && (typeof v.keys !== 'string' || !/^[a-z;]*$/.test(v.keys))) bad('keys 应是小写字母');
+      if (v.near !== undefined && !isNear(v.near)) bad('near 应是旁边的键和远近');
       if (
         v.text !== undefined &&
         (typeof v.text !== 'string' || v.text.length > MAX_START_TEXT || !/^[ -~]*$/.test(v.text))
@@ -386,15 +414,18 @@ export function parseClientMessage(raw: string): ClientMessage {
       break;
     case 'seg.key':
       needSegId();
-      if (typeof v.key !== 'string' || Array.from(v.key).length !== 1) bad('key 应是一个字符');
+      if (typeof v.key !== 'string' || (Array.from(v.key).length !== 1 && !isFullWidthPunct(v.key)))
+        bad('key 应是一个字符');
       if (v.unseen !== undefined && typeof v.unseen !== 'boolean') bad('unseen 应是布尔值');
       if (v.hidden !== undefined && typeof v.hidden !== 'boolean') bad('hidden 应是布尔值');
+      if (v.literal !== undefined && typeof v.literal !== 'boolean') bad('literal 应是布尔值');
+      if (v.near !== undefined && !isNear(v.near)) bad('near 应是旁边的键和远近');
       break;
     case 'seg.op':
       needSegId();
       if (typeof v.op !== 'string' || !SEGMENT_OPS.has(v.op as SegmentOpName))
         bad(`不认识的操作 ${JSON.stringify(v.op)}`);
-      if ((v.op === 'pick' || v.op === 'toggleChange') && !(isNat(v.index) && v.index >= 1))
+      if ((v.op === 'pick' || v.op === 'toggleChange' || v.op === 'toWord') && !(isNat(v.index) && v.index >= 1))
         bad(`${v.op} 的 index 应是从 1 开始的整数`);
       break;
     case 'seg.paste':

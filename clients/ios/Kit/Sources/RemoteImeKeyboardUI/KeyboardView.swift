@@ -1,12 +1,14 @@
 // 键盘的样子和触摸。上面两行一直留着，有没有候选高度都一样：
 //
-//   没上屏的字（或者没连上的原因）
-//   候选，左右滑翻页
-//   四行按键，大小、颜色、按下时放大的样子照 iOS 自带的键盘
+//   没上屏的字（或者没连上的原因）：点一个词去改它，点后面的空白回到段尾（SegmentRow）
+//   候选，左右滑翻页；右边是可能转错的词的改法，和撤销（CandidateRow）
+//   四行按键：字母、123、符号三页，大小、颜色、按下时放大的样子照 iOS 自带的键盘
 //
 // 触摸自己管，不用按钮：两个拇指交替很快时，后一个键按下就算前一个键打完了；键之间的缝归最近的键。
+// 换页键按下就换；按着不放滑到一个符号上再松手，打出它、回到字母页。
 
 #if os(iOS)
+import RemoteImeCore
 import RemoteImeMobile
 import UIKit
 
@@ -19,17 +21,30 @@ public final class KeyboardView: UIView {
     /// 换键盘的地球键，由外壳接上系统的动作；系统自己画了就不放
     public let globe = UIButton(type: .system)
 
-    private let segment = UILabel()
+    private let segment = SegmentRow()
     private let bar = CandidateRow()
     private let popup = KeyPopup()
     private var layoutKeys: KeyLayout?
     private var caps: [KeyCap] = []
     private var english = false
+    private var page = KeyLayout.Page.letters
+
+    /// 大写：按一下只管下一个字母，连按两下锁住，按着时打的都是
+    enum Shift { case off, once, locked }
+    private(set) var shift = Shift.off
+    private var shiftedAt: TimeInterval = -.infinity
+    /// 这次按着 Shift 时打过字母了：松手就回到小写
+    private var shiftUsed = false
 
     /// 一根手指按着哪个键；松手（或者按了下一个键）才算
     private struct Press {
         var id: ObjectIdentifier
         var key: Int
+        var kind: KeyLayout.Key.Kind
+        /// 落点旁边还有哪个键；滑到别的键上的是看准了的，没有
+        var near: NearKey?
+        /// 是从换页键上滑过来的
+        var fromPageKey = false
         var fired = false
     }
     private var presses: [Press] = []
@@ -38,14 +53,14 @@ public final class KeyboardView: UIView {
     public init(showsGlobe: Bool) {
         super.init(frame: CGRect(x: 0, y: 0, width: 390, height: KeyboardView.height))
         isMultipleTouchEnabled = true
+        // 完全透明的地方，系统不把触摸交给键盘扩展：点在键缝、段后面的空白会没反应。铺一层看不出来的底色
+        backgroundColor = UIColor(white: 0.5, alpha: 0.01)
         globe.isHidden = !showsGlobe
         globe.setImage(UIImage(systemName: "globe"), for: .normal)
         globe.tintColor = .label
         globe.accessibilityLabel = "下一个键盘"
-        segment.lineBreakMode = .byTruncatingHead
-        segment.accessibilityIdentifier = "segment"
-        bar.onPick = { [weak self] in self?.onKey?(.pick($0, $1)) }
-        bar.onPage = { [weak self] in self?.onKey?($0) }
+        segment.onTap = { [weak self] in self?.onKey?($0) }
+        bar.onTap = { [weak self] in self?.onKey?($0) }
         for v in [segment, bar, globe, popup] { addSubview(v) }
         popup.isHidden = true
     }
@@ -59,60 +74,53 @@ public final class KeyboardView: UIView {
         if s.isEmpty, case let .unavailable(why) = status {
             message(why)
         } else {
-            segment.numberOfLines = 1
-            segment.attributedText = KeyboardView.text(s)
+            segment.show(s)
         }
         bar.show(s)
         if s.english != english {
             english = s.english
+            if page != .letters { layOutKeys() }
             caps.forEach { $0.setEnglish(english) }
         }
     }
 
     /// 在字的那一行写一句话。
     public func message(_ text: String) {
-        segment.numberOfLines = 2
-        segment.attributedText = NSAttributedString(string: text, attributes: [
-            .font: UIFont.systemFont(ofSize: 12), .foregroundColor: UIColor.secondaryLabel,
-        ])
-    }
-
-    /// 没锁定的字细下划线，锁定的粗，和 macOS 的悬浮条一样；光标画成一条竖线。
-    static func text(_ s: SegmentSnapshot) -> NSAttributedString {
-        let out = NSMutableAttributedString()
-        let font = UIFont.systemFont(ofSize: 19)
-        func add(_ text: String, _ more: [NSAttributedString.Key: Any]) {
-            out.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: UIColor.label].merging(more) { $1 }))
-        }
-        let caret: () -> Void = { if !s.isEmpty { add("|", [.foregroundColor: UIColor.tintColor]) } }
-        for (i, p) in s.parts.enumerated() {
-            if p.separated { add("ˌ", [.foregroundColor: UIColor.tertiaryLabel]) }
-            if i == s.cursor { caret() }
-            add(p.text, [.underlineStyle: (p.locked ? NSUnderlineStyle.thick : .single).rawValue, .underlineColor: UIColor.secondaryLabel])
-        }
-        if !s.waiting.isEmpty { add(s.waiting, [.foregroundColor: UIColor.secondaryLabel]) }
-        if s.cursor >= s.parts.count { caret() }
-        return out
+        segment.message(text)
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
         let w = bounds.width
-        segment.frame = CGRect(x: 12, y: 0, width: w - 24, height: KeyboardView.segmentHeight)
+        segment.frame = CGRect(x: 0, y: 0, width: w, height: KeyboardView.segmentHeight)
         bar.frame = CGRect(x: 0, y: KeyboardView.segmentHeight, width: w, height: KeyboardView.candidateHeight)
-        guard w > 0, layoutKeys == nil || caps.first?.superview == nil || laidOutWidth != w else { return }
-        laidOutWidth = w
-        let l = KeyLayout(width: w, globe: !globe.isHidden)
+        if w > 0, laidOutWidth != w { layOutKeys() }
+    }
+
+    private func layOutKeys() {
+        guard bounds.width > 0 else { return }
+        laidOutWidth = bounds.width
+        let l = KeyLayout(width: laidOutWidth, globe: !globe.isHidden, page: page, english: english)
         layoutKeys = l
         caps.forEach { $0.removeFromSuperview() }
         caps = l.keys.map { key in
             let cap = KeyCap(key.kind)
             cap.frame = key.frame.offsetBy(dx: 0, dy: KeyboardView.keysTop)
             cap.setEnglish(english)
+            cap.setShift(shift)
             insertSubview(cap, belowSubview: globe)
             if key.kind == .globe { globe.frame = cap.frame }
             return cap
         }
+        // 换页前按着的还记着原来的位置，已经算过的不再管
+        presses.removeAll { $0.fired && !$0.fromPageKey }
+        stopRepeating()
+    }
+
+    private func turn(to page: KeyLayout.Page) {
+        guard page != self.page else { return }
+        self.page = page
+        layOutKeys()
     }
 
     private var laidOutWidth: CGFloat = 0
@@ -136,9 +144,11 @@ public final class KeyboardView: UIView {
         for t in touches { cancel(ObjectIdentifier(t)) }
     }
 
-    /// 键盘收起来：按着的都不算了。
+    /// 键盘收起来：按着的都不算了，下次从字母页开始。
     public func cancelTouches() {
         presses = []
+        turn(to: .letters)
+        set(.off)
         stopRepeating()
         refresh()
     }
@@ -148,51 +158,96 @@ public final class KeyboardView: UIView {
     }
 
     func down(_ id: ObjectIdentifier, at p: CGPoint) {
-        guard p.y >= KeyboardView.keysTop, let k = key(at: p), let kind = layoutKeys?.keys[k].kind, kind != .globe else { return }
-        for i in presses.indices { fire(i) }
-        presses.append(Press(id: id, key: k))
+        guard p.y >= KeyboardView.keysTop else { return }
+        for i in presses.indices { fire(i) } // 可能换了页，所以先算完上一个，再看按的是哪个
+        guard let k = key(at: p), let l = layoutKeys, l.keys[k].kind != .globe else { return }
+        let kind = l.keys[k].kind
+        var press = Press(id: id, key: k, kind: kind, near: l.near(CGPoint(x: p.x, y: p.y - KeyboardView.keysTop), pressed: k))
         UIDevice.current.playInputClick()
-        if kind == .delete {
+        switch kind {
+        case let .page(to):
+            turn(to: to)
+            press.fromPageKey = true
+            press.key = key(at: p) ?? k
+            presses.append(press)
+        case .shift:
+            press.fired = true
+            presses.append(press)
+            pressShift()
+        case .delete:
+            presses.append(press)
             fire(presses.count - 1) // 删除键按下就删，按着不放一直删
             repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
                 self?.repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.onKey?(.delete) }
             }
+        default:
+            presses.append(press)
         }
         refresh()
     }
 
-    /// 按着滑到别的字母上，松手时算那个字母。
+    /// 按着滑到别的字母、符号上，松手时算那个。
     func move(_ id: ObjectIdentifier, to p: CGPoint) {
         guard let i = presses.firstIndex(where: { $0.id == id }), !presses[i].fired, let keys = layoutKeys?.keys,
-              case .letter = keys[presses[i].key].kind, let k = key(at: p), k != presses[i].key, case .letter = keys[k].kind else { return }
+              presses[i].fromPageKey || presses[i].kind.isCharacter, let k = key(at: p), k != presses[i].key else { return }
+        // 从换页键上滑出来的，路过别的键时不亮；滑回去松手就只是换页
+        guard keys[k].kind.isCharacter || presses[i].fromPageKey else { return }
         presses[i].key = k
+        presses[i].kind = keys[k].kind
+        presses[i].near = nil
         refresh()
     }
 
     func up(_ id: ObjectIdentifier) {
         guard let i = presses.firstIndex(where: { $0.id == id }) else { return }
+        if presses[i].kind == .shift, shiftUsed, shift == .once { set(.off) }
         fire(i)
         cancel(id)
     }
 
     private func cancel(_ id: ObjectIdentifier) {
-        guard let i = presses.firstIndex(where: { $0.id == id }) else { return }
-        if layoutKeys?.keys[presses[i].key].kind == .delete { stopRepeating() }
-        presses.remove(at: i)
-        refresh()
+        if let i = presses.firstIndex(where: { $0.id == id }) {
+            if presses[i].kind == .delete { stopRepeating() }
+            presses.remove(at: i)
+        }
+        refresh() // 打完换了页的，已经不在里面了，放大的那个字也要收起来
     }
 
     private func fire(_ i: Int) {
-        guard !presses[i].fired, let kind = layoutKeys?.keys[presses[i].key].kind else { return }
+        guard presses.indices.contains(i), !presses[i].fired else { return }
         presses[i].fired = true
-        switch kind {
-        case let .letter(c): onKey?(.letter(c))
-        case .space: onKey?(.space)
-        case .delete: onKey?(.delete)
-        case .commit: onKey?(.commit)
-        case .lang: onKey?(.toggleLang)
-        case .globe: break
+        let press = presses[i]
+        switch press.kind {
+        case let .letter(c):
+            if shift != .off, c != ";" {
+                onKey?(.letter(c.uppercased()))
+                if presses.contains(where: { $0.kind == .shift }) { shiftUsed = true } else if shift == .once { set(.off) }
+            } else {
+                onKey?(.letter(c, near: press.near))
+            }
+        case let .symbol(c):
+            onKey?(.symbol(c))
+            if press.fromPageKey || KeyLayout.returnsToLetters(c, english: english) { turn(to: .letters) }
+        case .space where !press.fromPageKey:
+            onKey?(.space)
+            turn(to: .letters)
+        case .delete where !press.fromPageKey: onKey?(.delete)
+        case .commit where !press.fromPageKey: onKey?(.commit)
+        case .lang where !press.fromPageKey: onKey?(.toggleLang)
+        default: break // Shift 和换页按下时就做了；从换页键滑到这些键上不算
         }
+    }
+
+    private func pressShift() {
+        let now = ProcessInfo.processInfo.systemUptime
+        set(shift == .once && now - shiftedAt < 0.3 ? .locked : shift == .off ? .once : .off)
+        shiftedAt = now
+        shiftUsed = false
+    }
+
+    private func set(_ s: Shift) {
+        shift = s
+        caps.forEach { $0.setShift(s) }
     }
 
     private func stopRepeating() {
@@ -204,15 +259,27 @@ public final class KeyboardView: UIView {
     private func refresh() {
         let held = Set(presses.map(\.key))
         for (i, cap) in caps.enumerated() { cap.isDown = held.contains(i) }
-        if let last = presses.last, !last.fired, let key = layoutKeys?.keys[last.key], case let .letter(c) = key.kind {
-            popup.show(c, over: caps[last.key].frame, in: bounds)
+        if let last = presses.last, !last.fired, last.kind.isCharacter, caps.indices.contains(last.key) {
+            popup.show(caps[last.key].text, over: caps[last.key].frame, in: bounds)
         } else {
             popup.isHidden = true
         }
     }
 }
 
+extension KeyLayout.Key.Kind {
+    /// 按着能滑到别的上面、放大显示的
+    var isCharacter: Bool {
+        switch self {
+        case .letter, .symbol: return true
+        default: return false
+        }
+    }
+}
+
 enum KeyColors {
+    /// iOS 26 起自带键盘的功能键和字母键一样是白的，圆角大一些，没有阴影
+    static let modern = { if #available(iOS 26, *) { return true } else { return false } }()
     static func dynamic(_ light: UIColor, _ dark: UIColor) -> UIColor { UIColor { $0.userInterfaceStyle == .dark ? dark : light } }
     static let letter = dynamic(.white, UIColor(white: 1, alpha: 0.3))
     static let other = dynamic(UIColor(red: 0.67, green: 0.69, blue: 0.74, alpha: 1), UIColor(white: 1, alpha: 0.13))
@@ -226,23 +293,27 @@ final class KeyCap: UIView {
     private let label = UILabel()
     private var isLight: Bool {
         switch kind {
-        case .letter, .space: return true
-        default: return false
+        case .letter, .symbol, .space: return true
+        default: return KeyColors.modern
         }
     }
+
+    var text: String { label.text ?? "" }
 
     /// 按着时：字母键、空格变暗，别的变亮，和自带键盘一样反过来
     var isDown = false {
         didSet { if isDown != oldValue { backgroundColor = isDown == isLight ? KeyColors.other : KeyColors.letter } }
     }
 
+    private static let radius: CGFloat = KeyColors.modern ? 8.5 : 5
+
     init(_ kind: KeyLayout.Key.Kind) {
         self.kind = kind
         super.init(frame: .zero)
         isUserInteractionEnabled = false
         backgroundColor = isLight ? KeyColors.letter : KeyColors.other
-        layer.cornerRadius = 5
-        layer.shadowOpacity = 1
+        layer.cornerRadius = KeyCap.radius
+        layer.shadowOpacity = KeyColors.modern ? 0 : 1
         layer.shadowRadius = 0
         layer.shadowOffset = CGSize(width: 0, height: 1)
         label.textAlignment = .center
@@ -254,13 +325,19 @@ final class KeyCap: UIView {
         case let .letter(c):
             label.text = c
             label.font = .systemFont(ofSize: 25, weight: .light)
+        case let .symbol(c):
+            label.text = c == "——" ? "—" : c == "……" ? "…" : c
+            label.font = .systemFont(ofSize: 22, weight: .light)
+        case .page(.numbers): label.text = "123"
+        case .page(.symbols): label.text = "#+="
+        case .shift: accessibilityLabel = "大写"
         case .space: label.text = "空格"
         case .commit: label.text = "上屏"
         case .delete:
             let icon = NSTextAttachment(image: UIImage(systemName: "delete.left")!.withTintColor(.label))
             label.attributedText = NSAttributedString(attachment: icon)
             accessibilityLabel = "删除"
-        case .lang, .globe: break
+        case .lang, .globe, .page(.letters): break
         }
         if accessibilityLabel == nil { accessibilityLabel = label.text }
     }
@@ -269,15 +346,40 @@ final class KeyCap: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     func setEnglish(_ english: Bool) {
-        guard kind == .lang else { return }
-        label.text = english ? "英" : "中"
-        accessibilityLabel = english ? "英文，切换到中文" : "中文，切换到英文"
+        switch kind {
+        case .lang:
+            // 现在是哪个，哪个大而深
+            let text = NSMutableAttributedString()
+            for (word, on) in [("中", !english), ("/", false), ("英", english)] {
+                text.append(NSAttributedString(string: word, attributes: [
+                    .font: UIFont.systemFont(ofSize: on ? 17 : 12, weight: on ? .medium : .regular),
+                    .foregroundColor: on ? UIColor.label : UIColor.secondaryLabel,
+                ]))
+            }
+            label.attributedText = text
+            accessibilityLabel = english ? "英文，切换到中文" : "中文，切换到英文"
+        case .page(.letters):
+            label.text = english ? "ABC" : "拼音"
+            accessibilityLabel = label.text
+        default: break
+        }
+    }
+
+    func setShift(_ s: KeyboardView.Shift) {
+        switch kind {
+        case let .letter(c): label.text = s == .off ? c : c.uppercased()
+        case .shift:
+            let name = s == .off ? "shift" : s == .once ? "shift.fill" : "capslock.fill"
+            label.attributedText = NSAttributedString(attachment: NSTextAttachment(image: UIImage(systemName: name)!.withTintColor(.label)))
+            accessibilityValue = s == .off ? "关" : s == .once ? "下一个字母" : "锁住"
+        default: break
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         label.frame = bounds
-        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 5).cgPath
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: KeyCap.radius).cgPath
         layer.shadowColor = KeyColors.shadow.resolvedColor(with: traitCollection).cgColor
     }
 }
@@ -308,78 +410,6 @@ final class KeyPopup: UIView {
         frame = CGRect(x: min(max(2, key.midX - w / 2), bounds.width - w - 2), y: key.minY - 56, width: w, height: 54)
         label.frame = self.bounds
         isHidden = false
-    }
-}
-
-/// 候选那一行：点一下选中，左右滑翻页。
-final class CandidateRow: UIView {
-    var onPick: ((Int, String) -> Void)?
-    var onPage: ((KeyAction) -> Void)?
-    private let stack = UIStackView()
-    private(set) var buttons: [UIButton] = []
-    private var shown = SegmentSnapshot()
-
-    init() {
-        super.init(frame: .zero)
-        stack.distribution = .fillProportionally
-        stack.spacing = 2
-        addSubview(stack)
-        for (direction, action) in [(UISwipeGestureRecognizer.Direction.left, KeyAction.pageNext), (.right, .pagePrev)] {
-            let swipe = PageSwipe(target: self, action: #selector(swiped))
-            swipe.direction = direction
-            swipe.page = action
-            addGestureRecognizer(swipe)
-        }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    private final class PageSwipe: UISwipeGestureRecognizer { var page = KeyAction.pageNext }
-
-    @objc private func swiped(_ g: UISwipeGestureRecognizer) {
-        guard let page = (g as? PageSwipe)?.page, page == .pageNext ? shown.hasNext : shown.hasPrevious else { return }
-        onPage?(page)
-    }
-
-    func show(_ s: SegmentSnapshot) {
-        guard s.candidates != shown.candidates || s.highlight != shown.highlight else {
-            shown = s
-            return
-        }
-        shown = s
-        while buttons.count < s.candidates.count {
-            let b = UIButton(type: .custom)
-            b.tag = buttons.count
-            b.setTitleColor(.label, for: .normal)
-            b.titleLabel?.font = .systemFont(ofSize: 20)
-            b.titleLabel?.adjustsFontSizeToFitWidth = true
-            b.titleLabel?.minimumScaleFactor = 0.6
-            b.contentHorizontalAlignment = .center
-            b.layer.cornerRadius = 7
-            b.addAction(UIAction { [weak self, weak b] _ in
-                guard let self = self, let b = b, self.shown.candidates.indices.contains(b.tag) else { return }
-                self.onPick?(b.tag, self.shown.candidates[b.tag])
-            }, for: .touchUpInside)
-            buttons.append(b)
-            stack.addArrangedSubview(b)
-        }
-        for (i, b) in buttons.enumerated() {
-            b.isHidden = i >= s.candidates.count
-            guard !b.isHidden else { continue }
-            b.setTitle(s.candidates[i], for: .normal)
-            b.backgroundColor = i == s.highlight ? KeyColors.letter : .clear
-        }
-        setNeedsLayout()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        // 候选少时靠左，不拉满一整行
-        let count = max(shown.candidates.count, 1)
-        let room = bounds.width - 12
-        let wanted = shown.candidates.reduce(CGFloat(count * 2)) { $0 + CGFloat($1.count) * 21 + 26 }
-        stack.frame = CGRect(x: 6, y: 3, width: min(room, wanted), height: bounds.height - 6)
     }
 }
 #endif

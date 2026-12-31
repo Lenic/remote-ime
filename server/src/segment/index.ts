@@ -14,7 +14,9 @@ export {
   SegmentClosedError,
   type CandidateBar,
   type DeletedWord,
+  type KeyOptions,
   type Lang,
+  type NearKey,
   type SegmentDeps,
   type SegmentOp,
   type PlainOp,
@@ -27,5 +29,5 @@ export {
   type ChangeHint,
   type Unit,
 } from './segment.ts';
-export { fullWidth, hasUnclosed, isPunctKey, openQuotes } from './punct.ts';
+export { fullWidth, hasUnclosed, isFullWidthPunct, isPunctKey, openQuotes } from './punct.ts';
 export { cleanPaste, MAX_PASTE_CHARS, pasteLabel, redactState, shownPaste } from './paste.ts';

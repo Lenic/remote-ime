@@ -30,6 +30,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        KeyboardSession.shared.field(textDocumentProxy.keyboardType, isNew: true)
         KeyboardSession.shared.show(keyboard, document: ProxyDocument(self), fullAccess: hasFullAccess)
     }
 
@@ -37,6 +38,12 @@ final class KeyboardViewController: UIInputViewController {
         super.viewDidAppear(animated)
         // 靠近屏幕边缘的触摸，系统会先扣下来看是不是边缘手势，q、a、p 会慢半拍
         view.window?.gestureRecognizers?.forEach { $0.delaysTouchesBegan = false }
+    }
+
+    override func textDidChange(_ textInput: UITextInput?) {
+        super.textDidChange(textInput)
+        guard isViewLoaded, view.window != nil else { return }
+        KeyboardSession.shared.field(textDocumentProxy.keyboardType, isNew: false)
     }
 
     override func viewWillDisappear(_ animated: Bool) {

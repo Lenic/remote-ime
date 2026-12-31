@@ -147,6 +147,103 @@ final class RemoteEngineTests: XCTestCase {
         XCTAssertEqual(doc.text, "呢 \n", "没有段：换行")
     }
 
+    /// 回得慢时先显示字母，结果到了再换；回得快时不闪
+    func testShowsLettersWhenTheAnswerIsLate() {
+        login()
+        var redrawn = 0
+        engine.onChange = { redrawn += 1 }
+        type("n")
+        XCTAssertEqual(engine.snapshot.waiting, "")
+        clock.advance(0.03)
+        reply([["kind": "pending", "text": "n"]])
+        type("i")
+        redrawn = 0
+        clock.advance(0.04)
+        XCTAssertEqual(engine.snapshot.waiting, "")
+        XCTAssertEqual(redrawn, 0)
+        type("h")
+        clock.advance(0.02)
+        XCTAssertEqual(redrawn, 2, "h 按下时一次，i 等够了一次")
+        XCTAssertEqual(engine.snapshot.waiting, "i")
+        clock.advance(0.05)
+        XCTAssertEqual(engine.snapshot.waiting, "ih")
+        reply([hz("你", "ni")])
+        XCTAssertEqual(engine.snapshot.waiting, "h")
+        reply([hz("你", "ni"), ["kind": "pending", "text": "h"]])
+        XCTAssertEqual(engine.snapshot.waiting, "")
+    }
+
+    func testWordsChangesAndUndo() {
+        login()
+        type("n")
+        var m = stateMsg(server.lastSeq, "s1", [hz("你", "ni"), hz("好", "hk"), hz("我", "wo")], cursor: 0, candidates: ["你好"])
+        var state = m["state"] as! [String: Any]
+        var units = state["units"] as! [[String: Any]]
+        units[2]["sep"] = true
+        state["units"] = units
+        state["changes"] = [["digit": 6, "text": "你好→拟好", "applied": true]]
+        m["state"] = state
+        func again() {
+            m["seq"] = server.lastSeq
+            server.reply(m)
+        }
+        again()
+        XCTAssertEqual(engine.snapshot.pickedWord, 0..<2)
+        XCTAssertEqual(engine.snapshot.changes, [.init("你好→拟好", applied: true)])
+        for (key, op, index) in [(KeyAction.word(2), "toWord", 3), (.change(0, "你好→拟好"), "toggleChange", 1), (.end, "end", nil), (.undo, "undoLock", nil),
+                                 (.undo, "undoLock", nil), (.cancel, "cancel", nil)] as [(KeyAction, String, Int?)] {
+            engine.press(key)
+            XCTAssertEqual(server.last["op"] as? String, op)
+            XCTAssertEqual(server.last["index"] as? Int, index)
+            if op != "cancel" { again() }
+        }
+        server.reply(["type": "seg.cancelled", "seq": server.lastSeq, "segId": "s1"])
+        XCTAssertTrue(engine.snapshot.isEmpty)
+        let n = server.sent.count
+        for key in [KeyAction.word(0), .end, .undo, .cancel, .change(0, "x"), .pageNext] { engine.press(key) } // 没有段：什么都不做
+        XCTAssertEqual(server.sent.count, n)
+        XCTAssertEqual(doc.text, "")
+    }
+
+    func testSymbolsAreWhatTheKeySays() {
+        for c in ["3", "，"] { engine.press(.symbol(c)) }
+        XCTAssertEqual(doc.text, "3，", "没有段：直接进输入框，没连上也一样")
+        login()
+        for c in ["1", "/", "。", "——"] { engine.press(.symbol(c)) }
+        XCTAssertEqual(doc.text, "3，1/。——")
+        type("n")
+        reply([hz("你", "ni")], tail: ["你"])
+        engine.press(.symbol("1"))
+        XCTAssertEqual(server.last["key"] as? String, "1")
+        XCTAssertEqual(server.last["literal"] as? Bool, true)
+        reply([hz("你", "ni")])
+        engine.press(.letter("h", near: NearKey(key: "j", gap: 0.1)))
+        XCTAssertEqual((server.last["near"] as? [String: Any])?["key"] as? String, "j")
+    }
+
+    func testCancelWhileOffline() {
+        login()
+        type("n")
+        reply([hz("你", "ni")])
+        engine.stop()
+        engine.start()
+        type("hk")
+        engine.press(.undo)
+        XCTAssertEqual(engine.snapshot.waiting, "h")
+        engine.press(.cancel)
+        XCTAssertTrue(engine.snapshot.isEmpty)
+        XCTAssertEqual(doc.text, "")
+    }
+
+    func testAddressFieldsStartInEnglish() {
+        engine.enterField(english: true)
+        XCTAssertTrue(engine.snapshot.english)
+        type("a")
+        XCTAssertEqual(doc.text, "a")
+        engine.enterField(english: false)
+        XCTAssertFalse(engine.snapshot.english)
+    }
+
     func testEnglishGoesStraightIn() {
         login()
         engine.press(.toggleLang)

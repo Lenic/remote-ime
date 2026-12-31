@@ -126,6 +126,12 @@ interface Connection {
   password?: string | undefined;
 }
 
+/** 段的回复带上算了多少毫秒（SegStateMsg 的 ms），别的原样。 */
+const timed = (m: ServerMessage, ms: number): ServerMessage =>
+  m.type === 'seg.state' || m.type === 'seg.committed' || m.type === 'seg.cancelled'
+    ? { ...m, ms: Math.round(ms * 10) / 10 }
+    : m;
+
 const send = (ws: WebSocket, m: ServerMessage) => {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m));
 };
@@ -319,7 +325,8 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
               try {
                 const started = performance.now();
                 const reply = session.handle(parseClientMessage(d.toString()));
-                return session.needsModel(reply) ? session.refine(reply, started) : of(reply);
+                const done = session.needsModel(reply) ? from(session.refine(reply, started)) : of(reply);
+                return done.pipe(map((r) => timed(r, performance.now() - started)));
               } catch (err) {
                 if (err instanceof ProtocolError) return of(err.toMessage());
                 throw err;
