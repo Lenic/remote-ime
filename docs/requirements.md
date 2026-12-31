@@ -85,7 +85,7 @@
 
 - 主要在 Emacs 里用，另外大量时间在 macOS 其他应用里和人聊天。
 - 第一期：Emacs + macOS。
-- 正在做：iOS 键盘，先做 iPhone 竖屏（2026-12-31，见下面的“iOS 键盘”）。
+- 正在做：iOS 键盘，只做 iPhone，竖屏和横屏都能用（2026-12-31，见下面的“iOS 键盘”）。
 - 以后可能：Windows、Linux、Chrome 扩展、Vim（尽量像 Emacs 一样在编辑器内实现）、Android。
 - Emacs 和 macOS 其他应用使用同一套 Emacs 风格按键。
 

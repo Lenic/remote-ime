@@ -410,7 +410,7 @@
 
 ### 1.4 iOS 客户端（试验版）
 
-2026-12-31 起，代码在 `clients/ios/`：一个 App 加一个键盘扩展，只做 iPhone 竖屏。第 1 个 PR 是试验版，在真的手机上试过连接、锁屏、手感和内存；第 2 个 PR 是完整的键盘。结果和后面几个 PR 做什么见[开发计划](../README.md#5-开发计划roadmap)，装法和试法见 [clients/ios/README.md](../clients/ios/README.md)。
+2026-12-31 起，代码在 `clients/ios/`：一个 App 加一个键盘扩展，只做 iPhone，先做竖屏，0.13.0 起也能横屏。第 1 个 PR 是试验版，在真的手机上试过连接、锁屏、手感和内存；第 2 个 PR 是完整的键盘。结果和后面几个 PR 做什么见[开发计划](../README.md#5-开发计划roadmap)，装法和试法见 [clients/ios/README.md](../clients/ios/README.md)。
 
 ```text
 ┌─ iPhone ─────────────────────────────────┐        ┌─ 电脑 ─────────────┐
