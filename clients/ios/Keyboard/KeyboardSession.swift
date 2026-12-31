@@ -1,0 +1,137 @@
+// 整个键盘进程一份：转换引擎、连接设置，和报给测试页的数字。
+
+import RemoteImeKeyboardUI
+import RemoteImeMobile
+import UIKit
+
+final class KeyboardSession {
+    static let shared = KeyboardSession()
+
+    private let store = SharedStore.appGroup()
+    private let passwords = SharedStore.groupID().map(KeychainPassword.init(group:))
+    private var settings = ServerSettings()
+    private lazy var engine = RemoteEngine(
+        transport: { [unowned self] in
+            // 没设好时不会 start，这里的地址只是占位
+            settings.transport(settings.url ?? URL(string: "wss://127.0.0.1:1")!)
+        },
+        password: { [passwords] in passwords?.password }
+    )
+    private weak var view: KeyboardView?
+    private var document: TextDocument?
+    private var report = KeyboardReport()
+    private var timer: Timer?
+    private lazy var lockTest = LockTestTyper(engine: engine) { [weak self] in self?.document }
+
+    private init() {
+        report.version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        engine.onChange = { [weak self] in self?.render() }
+        Signal.settings.observe { [weak self] in
+            guard let self = self, self.view != nil else { return }
+            self.connect()
+        }
+        Signal.lockTestStart.observe { [weak self] in if self?.view != nil { self?.lockTest.start() } }
+        Signal.lockTestStop.observe { [weak self] in self?.lockTest.stop() }
+    }
+
+    func show(_ view: KeyboardView, document: TextDocument, fullAccess: Bool) {
+        self.view = view
+        self.document = document
+        engine.document = document
+        view.onKey = { [weak self] in self?.engine.press($0) }
+        guard fullAccess, store != nil else {
+            engine.stop()
+            view.message(fullAccess
+                ? "读不到共用文件夹：重新装一次 remote-ime"
+                : "还没有“完全访问”，连不上电脑。在 设置 > 通用 > 键盘 > 键盘 > remote-ime 里打开“允许完全访问”")
+            view.onKey = nil
+            return
+        }
+        connect()
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.save() }
+    }
+
+    /// 收起来了。新的键盘已经弹出来时（换了输入框），旧的收起不算。
+    func hide(_ old: KeyboardView) {
+        guard view === old else { return }
+        lockTest.stop()
+        engine.stop()
+        timer?.invalidate()
+        timer = nil
+        save()
+        view = nil
+        document = nil
+    }
+
+    private func connect() {
+        settings = store?.settings ?? ServerSettings()
+        guard settings.url != nil else {
+            engine.stop()
+            view?.message("还没连过电脑：打开 remote-ime 这个 App，填地址和密码")
+            return
+        }
+        engine.start()
+    }
+
+    private func render() {
+        guard settings.url != nil else { return }
+        view?.show(engine.snapshot, status: engine.status)
+    }
+
+    private func save() {
+        report.at = Date()
+        report.network = settings.network
+        report.online = engine.status == .ready
+        if case let .unavailable(why) = engine.status { report.reason = why } else { report.reason = "" }
+        if settings.url == nil { report.reason = "还没设好地址和指纹" }
+        report.connectMs = engine.connectTime.map { $0 * 1000 }
+        report.keys = engine.roundTrips.summary
+        report.memory = report.memory.now()
+        try? store?.save(report)
+    }
+}
+
+/// 锁屏测试时装作在接收电脑的按键：每 0.4 秒替人按一个键，手不碰屏幕。
+/// 打的是固定的几个字母，打完就删掉，不上屏，服务端也就不会学；另外往输入框里放一个点再删掉，和真的接收时一样有字进出。
+private final class LockTestTyper {
+    private let engine: KeyboardEngine
+    private let document: () -> TextDocument?
+    private var timer: Timer?
+    private var step = 0
+
+    init(engine: KeyboardEngine, document: @escaping () -> TextDocument?) {
+        self.engine = engine
+        self.document = document
+    }
+
+    func start() {
+        guard timer == nil, engine.snapshot.isEmpty else { return }
+        step = 0
+        timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.tick() }
+    }
+
+    func stop() {
+        guard timer != nil else { return }
+        timer?.invalidate()
+        timer = nil
+        // 打到一半的删干净：最多两个字
+        for _ in 0..<4 where !engine.snapshot.isEmpty { engine.press(.delete) }
+    }
+
+    private func tick() {
+        // 要一直停在中文；切到英文时字母会直接进输入框
+        guard engine.status == .ready, !engine.snapshot.english else { return }
+        let keys: [KeyAction] = [.letter("n"), .letter("i"), .letter("h"), .letter("k")]
+        if step < keys.count {
+            engine.press(keys[step])
+            step += 1
+        } else if !engine.snapshot.isEmpty {
+            engine.press(.delete)
+        } else {
+            step = 0
+            document()?.insert("·")
+            document()?.deleteBackward()
+        }
+    }
+}

@@ -7,7 +7,7 @@
 | 状态 | 现行（2026-12-25 整理） |
 | 收什么 | 只收装的时候、用的时候真遇到过的，和各份文档里已经写明的；原因没查清的照实写 |
 | 本文职责 | 按现象找办法 |
-| 细节去向 | 步骤只写在一个地方：macOS 见 [clients/macos/README.md](../clients/macos/README.md)，Emacs 见 [clients/emacs/README.md](../clients/emacs/README.md)，R2 见 [r2-setup.md](r2-setup.md)，每一版更新时要做什么见 [CHANGELOG.md](../CHANGELOG.md)。这里给链接，不重抄 |
+| 细节去向 | 步骤只写在一个地方：macOS 见 [clients/macos/README.md](../clients/macos/README.md)，Emacs 见 [clients/emacs/README.md](../clients/emacs/README.md)，iOS 见 [clients/ios/README.md](../clients/ios/README.md)，R2 见 [r2-setup.md](r2-setup.md)，每一版更新时要做什么见 [CHANGELOG.md](../CHANGELOG.md)。这里给链接，不重抄 |
 
 ### 修订记录
 
@@ -27,6 +27,7 @@
 | 2026-12-30 | 不再用语法模型：2.1 去掉它，7.9 按没有开关改写，加 7.10 怎么把它占的 384 MB 腾出来 |
 | 2026-12-30 | 加 4.4 让局域网里的别的设备连上、4.5 换证书；3.6 补改了密码以后别的设备会断开 |
 | 2026-12-30 | 4.4 加怎么在手机上量网络来回 |
+| 2026-12-31 | 4.4 写明 iOS 键盘也能这样连，6.1 加 iOS |
 
 ## 目录
 
@@ -205,7 +206,7 @@ pnpm server --remote
 - **地址**：`wss://192.168.1.5:17323` 这样的。在浏览器里打开设置页，把 `wss` 换成 `https`，后面加上 `/web/settings.html`。
 - **证书指纹**：别的设备第一次连接时核对，和终端里的一样，才是连到了这台电脑。
 
-现在能这样连的只有浏览器和 `pnpm cli`（加 `--fingerprint <指纹>`），主要是给以后的手机键盘准备的。Emacs 和 macOS 客户端还不会核对指纹，照旧连自己电脑上的服务端。
+现在能这样连的有 iOS 键盘（试验版，[怎么装](../clients/ios/README.md)）、浏览器和 `pnpm cli`（加 `--fingerprint <指纹>`）。Emacs 和 macOS 客户端还不会核对指纹，照旧连自己电脑上的服务端。
 
 要知道的几件事：
 
@@ -225,7 +226,7 @@ pnpm server --remote
 
 1. 手机连同一个 Wi-Fi，用浏览器打开设置页（地址见上面），核对指纹后继续，登录。
 2. 点“高级”，最下面有“量一下来回”。点了以后等 20 秒，别切走，也别锁屏。
-3. 第一行就是结论。一半在 40 毫秒以内，打字觉不出网络；超过 80 毫秒，每个字都会慢半拍。这两条线是估的，还没有拿真的手机键盘验过。
+3. 第一行就是结论。一半在 40 毫秒以内，打字觉不出网络；超过 80 毫秒，每个字都会慢半拍。这两条线是估的，等 iOS 键盘在真的手机上试过再校正。
 
 在服务端那台电脑上量没有意义，走的不是 Wi-Fi。想同时看到“服务端算一个字另要多久”，先在电脑上打几句中文再量。
 
@@ -278,13 +279,14 @@ pnpm server --remote
 
 ### 6.1 `git pull` 以后，要重启、重装，还是重新加载
 
-以 [CHANGELOG.md](../CHANGELOG.md) 里那一版的“更新时要做”为准，三样各怎么做也写在它开头。大致是：
+以 [CHANGELOG.md](../CHANGELOG.md) 里那一版的“更新时要做”为准，每样怎么做也写在它开头。大致是：
 
 | 改的是 | 要做的 |
 | --- | --- |
 | 候选、词库、标点和空格的规则、候选条的样子、设置页 | 重启服务端 |
 | macOS 上的按键、候选条的位置、终端和浏览器 | 重装 macOS 客户端，只重启服务端没有用 |
 | Emacs 客户端 | 重新加载 `ime.el` |
+| iOS 客户端 | 连上手机，重跑 `clients/ios/install.sh` |
 
 有的版本还要先跑 `pnpm install`、`pnpm data`，也写在那里；每台电脑都要做一遍。
 

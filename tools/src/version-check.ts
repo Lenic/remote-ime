@@ -12,25 +12,33 @@ import { execFileSync } from 'node:child_process';
 import { buildNumber, currentVersion, PROJECT_IDS, PROJECTS, readFrom, ROOT } from './version.ts';
 
 /** 文档、测试、只管类型检查和生成代码的配置：改了用的人看不出，不用升。 */
-const IGNORED = /\.md$|^server\/test\/|^clients\/emacs\/test\/|^clients\/macos\/Tests\/|\/(tsconfig|components)\.json$/;
+const IGNORED =
+  /\.md$|^server\/test\/|^clients\/emacs\/test\/|^clients\/(macos|core|ios\/Kit)\/Tests\/|^clients\/core\/Sources\/RemoteImeTesting\/|\/(tsconfig|components)\.json$/;
 
 /** tools/ 里只有开发时用的：量准确率和速度、画图标、管版本号。别的（建词库、命令行客户端）算服务端的。 */
 const DEV_TOOLS = /^tools\/(?!src\/)|^tools\/src\/(eval|bench|macos-icon|version|version-check)(\.ts$|\/)/;
 
-/** 一个文件算哪个项目的；不算哪个的是 undefined，改它不用升版本号。 */
-export function projectOf(file: string): ProjectId | undefined {
-  if (IGNORED.test(file) || DEV_TOOLS.test(file)) return undefined;
-  if (file.startsWith('clients/macos/')) return 'macos';
-  if (file.startsWith('clients/emacs/')) return 'emacs';
-  if (file.startsWith('server/') || file.startsWith('tools/')) return 'server';
-  return undefined;
+/** 一个文件算哪些项目的；一个都不算的，改它不用升版本号。 */
+export function projectsOf(file: string): ProjectId[] {
+  if (IGNORED.test(file) || DEV_TOOLS.test(file)) return [];
+  if (file.startsWith('clients/core/')) return ['macos', 'ios']; // 两个客户端共用的
+  if (file.startsWith('clients/macos/')) return ['macos'];
+  if (file.startsWith('clients/ios/')) return ['ios'];
+  if (file.startsWith('clients/emacs/')) return ['emacs'];
+  if (file.startsWith('server/') || file.startsWith('tools/')) return ['server'];
+  return [];
 }
 
-/** 改了却没升版本号的项目，每个一段说明；没有问题时是空的。 */
-export function checkVersions(files: readonly string[], before: Read, after: Read): string[] {
+/** 改了却没升版本号的项目，每个一段说明；没有问题时是空的。isNew：这次才加进来的项目，没有原来的号可比。 */
+export function checkVersions(
+  files: readonly string[],
+  before: Read,
+  after: Read,
+  isNew: (id: ProjectId) => boolean = () => false,
+): string[] {
   return PROJECT_IDS.flatMap((id) => {
-    const changed = files.filter((f) => projectOf(f) === id);
-    if (!changed.length) return [];
+    const changed = files.filter((f) => projectsOf(f).includes(id));
+    if (!changed.length || isNew(id)) return [];
     const [was, now] = [currentVersion(id, before), currentVersion(id, after)];
     if (buildNumber(now) > buildNumber(was)) return [];
     const { name } = PROJECTS[id];
@@ -55,7 +63,9 @@ export function checkRepo(base: string, root = ROOT): string[] {
   const from = git('merge-base', base, 'HEAD').trim();
   // 改名当成删一个加一个，免得从一个项目挪到另一个时只看到新的那边
   const files = git('diff', '--name-only', '--no-renames', '-z', from).split('\0').filter(Boolean);
-  return checkVersions(files, (file) => git('show', `${from}:${file}`), readFrom(root));
+  // 写版本号的文件那时还没有：是新项目
+  const isNew = (id: ProjectId) => !git('ls-tree', '--name-only', from, '--', PROJECTS[id].spots[0].file).trim();
+  return checkVersions(files, (file) => git('show', `${from}:${file}`), readFrom(root), isNew);
 }
 
 if (import.meta.main) {

@@ -1,0 +1,92 @@
+// 地址、指纹、共用文件夹、量的数字、按键的位置。
+
+import XCTest
+@testable import RemoteImeMobile
+
+func tempStore() throws -> SharedStore {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("remote-ime-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return SharedStore(directory: dir)
+}
+
+final class MemoryPassword: PasswordStore {
+    var password: String?
+    func save(_ p: String) { password = p }
+}
+
+final class PiecesTests: XCTestCase {
+    func testAddress() throws {
+        for (text, want) in [
+            ("192.168.1.5", "wss://192.168.1.5:17323/"), (" wss://192.168.1.5:9000 ", "wss://192.168.1.5:9000/"),
+            ("mac.local", "wss://mac.local:17323/"), ("https://10.0.0.2:17323/web/settings.html", "wss://10.0.0.2:17323/"),
+        ] { XCTAssertEqual(try ServerAddress.parse(text).get().absoluteString, want) }
+        for bad in ["", "  ", "ws://192.168.1.5", "http://a", "wss://", "a b"] {
+            if case .success = ServerAddress.parse(bad) { XCTFail("不该认：\(bad)") }
+        }
+    }
+
+    func testFingerprint() {
+        let f = Fingerprint.of(Data("abc".utf8))
+        XCTAssertTrue(f.hasPrefix("BA:78:16:BF:8F:01:CF:EA"))
+        XCTAssertEqual(Fingerprint.lines(f).count, 4)
+        XCTAssertEqual(Fingerprint.lines(f).joined(separator: ":"), f)
+    }
+
+    func testStoreKeepsSettingsAndNeedsACheckedFingerprint() throws {
+        let store = try tempStore()
+        XCTAssertEqual(store.settings, ServerSettings())
+        XCTAssertNil(store.report)
+        var s = ServerSettings()
+        s.address = "10.0.0.2"
+        try store.save(s)
+        XCTAssertNil(store.settings.url, "没核对过指纹不连")
+        s.fingerprint = "AB"
+        s.network = .network
+        try store.save(s)
+        XCTAssertEqual(store.settings, s)
+        XCTAssertNotNil(store.settings.url)
+    }
+
+    func testRoundTrips() {
+        var r = RoundTrips()
+        XCTAssertEqual(r.summary.count, 0)
+        for i in 1...100 { r.add(Double(i) / 1000) }
+        r.add(0.2)
+        XCTAssertEqual(r.summary.count, 101)
+        XCTAssertEqual(r.summary.medianMs, 51, accuracy: 0.01)
+        XCTAssertEqual(r.summary.p95Ms, 96, accuracy: 0.01)
+        XCTAssertEqual(r.summary.maxMs, 200, accuracy: 0.01)
+        XCTAssertEqual(r.summary.slow, 1)
+        for _ in 0..<1000 { r.add(0.01) }
+        XCTAssertEqual(r.summary.count, RoundTrips.limit)
+        XCTAssertEqual(r.summary.slow, 0)
+    }
+
+    func testMemory() {
+        let m = MemoryUse().now()
+        XCTAssertGreaterThan(m.used, 1)
+        XCTAssertEqual(m.used, m.peak)
+        var high = m
+        high.peak = 9999
+        XCTAssertEqual(high.now().peak, 9999)
+    }
+
+    func testLayout() {
+        for (width, globe) in [(CGFloat(375), true), (393, false), (440, false)] {
+            let l = KeyLayout(width: width, globe: globe)
+            let letters = l.keys.compactMap { if case let .letter(c) = $0.kind { return c } else { return nil } }
+            XCTAssertEqual(Set(letters).count, 27, "26 个字母和分号")
+            for (i, a) in l.keys.enumerated() {
+                XCTAssertGreaterThanOrEqual(a.frame.minX, 0)
+                XCTAssertLessThanOrEqual(a.frame.maxX, width)
+                XCTAssertLessThanOrEqual(a.frame.maxY, KeyLayout.height)
+                XCTAssertEqual(l.nearest(CGPoint(x: a.frame.midX, y: a.frame.midY)), i)
+                for b in l.keys[(i + 1)...] { XCTAssertFalse(a.frame.intersects(b.frame), "\(a) \(b)") }
+            }
+            // 缝里归近的：q 右边一点点还是 q；最左边的边缘是 q
+            let q = l.keys[0].frame
+            XCTAssertEqual(l.nearest(CGPoint(x: q.maxX + 1, y: q.midY)), 0)
+            XCTAssertEqual(l.nearest(CGPoint(x: 0, y: 0)), 0)
+        }
+    }
+}

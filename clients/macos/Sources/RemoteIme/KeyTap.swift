@@ -14,6 +14,7 @@
 import Cocoa
 import ApplicationServices
 import RemoteImeCore
+import RemoteImeSystem
 
 final class KeyTap {
     enum Status: String {

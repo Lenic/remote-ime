@@ -6,6 +6,7 @@
 
 import Foundation
 import RemoteImeCore
+import RemoteImeSystem
 
 enum Settings {
     static let defaultURL = "ws://127.0.0.1:17321"
