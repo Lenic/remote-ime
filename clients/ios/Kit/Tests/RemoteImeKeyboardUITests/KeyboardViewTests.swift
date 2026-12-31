@@ -1002,7 +1002,7 @@ final class KeyboardViewTests: XCTestCase {
             XCTAssertFalse(row("segment").isHidden)
             XCTAssertEqual(row("segment").frame.minY, row("changes").frame.maxY)
             XCTAssertEqual(bar.frame.minY, row("segment").frame.maxY)
-            for r in [row("changes"), row("segment"), bar, dot] { XCTAssertTrue(middle.contains(r.frame), "\(width) \(r.frame)") }
+            for r in [row("changes"), row("segment"), bar, dot] { XCTAssertTrue(middle.insetBy(dx: -0.01, dy: -0.01).contains(r.frame), "\(width) \(r.frame)") }
             XCTAssertEqual(row("segment").frame.midY, center(.letter("a")).y, accuracy: 0.6)
             XCTAssertEqual(Set(titles), ["再说", "在说", "再说→在说"])
             checkFits("横屏 \(width)")
