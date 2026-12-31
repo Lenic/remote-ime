@@ -139,7 +139,7 @@ public final class KeyboardView: UIView {
             changes.show([])
             bar.show(s, note: s.isEmpty ? (s.english ? "" : "现在按字母直接打成英文；要打中文，先换别的键盘") : "\(why)。点“上屏”照看到的放进去")
         } else {
-            changes.show(s.changes)
+            changes.show(s.changes, note: s.receiving.map { "正在接收 \($0) 的按键" } ?? "")
             segment.show(s)
             bar.show(s)
         }

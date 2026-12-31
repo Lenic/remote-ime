@@ -54,6 +54,14 @@ final class PiecesTests: XCTestCase {
     }
 
     /// 0.7 以前只有一台：变成列表的第一台，钥匙串里的密码还是叫 server 的那条。没有 keepAwake、keyPreview 也读得出来
+    func testDeviceIDStaysTheSame() throws {
+        let store = try tempStore()
+        let id = store.deviceID()
+        XCTAssertFalse(id.isEmpty)
+        XCTAssertEqual(store.deviceID(), id)
+        XCTAssertNotEqual(try tempStore().deviceID(), id)
+    }
+
     func testReadsSettingsFromOlderVersions() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

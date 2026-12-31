@@ -251,17 +251,22 @@ private func fill(_ buttons: inout [UIButton], _ count: Int, size: CGFloat, in p
 }
 
 /// 最上面那行：可能转错的词的改法，点一下换上去，再点换回来；放不下就左右滑。
-/// 键盘上面两个角是圆的，这一行两头让开（KeyboardView 摆的），没有改法时空着。
+/// 键盘上面两个角是圆的，这一行两头让开（KeyboardView 摆的）。没有改法时空着，或者写一句话（正在接收哪台电脑的按键）。
 final class ChangesRow: UIScrollView {
     static let fontSize: CGFloat = 14
     var onTap: ((KeyAction) -> Void)?
     private var buttons: [UIButton] = []
     private var shown: [SegmentSnapshot.Change] = []
+    let note = UILabel()
 
     init() {
         super.init(frame: .zero)
         showsHorizontalScrollIndicator = false
         accessibilityIdentifier = "changes"
+        note.font = .systemFont(ofSize: 12)
+        note.textColor = .secondaryLabel
+        note.lineBreakMode = .byTruncatingMiddle
+        addSubview(note)
         if #available(iOS 26, *) {
             for edge in [topEdgeEffect, bottomEdgeEffect, leftEdgeEffect, rightEdgeEffect] { edge.isHidden = true }
         }
@@ -270,7 +275,9 @@ final class ChangesRow: UIScrollView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ changes: [SegmentSnapshot.Change]) {
+    func show(_ changes: [SegmentSnapshot.Change], note text: String = "") {
+        note.text = text
+        note.isHidden = !changes.isEmpty
         guard changes != shown else { return }
         // 点一下换上去，字还是那几处：停在滑到的地方
         if changes.map(\.text) != shown.map(\.text) { contentOffset = .zero }
@@ -297,6 +304,7 @@ final class ChangesRow: UIScrollView {
             buttons[i].frame = CGRect(x: x, y: 0, width: w, height: bounds.height)
             x += w
         }
+        note.frame = CGRect(x: 8, y: 0, width: max(0, bounds.width - 8), height: bounds.height)
         contentSize = CGSize(width: x, height: bounds.height)
     }
 }

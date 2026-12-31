@@ -12,6 +12,9 @@
 //   连着时按了字母，过一会儿（echoDelay）还没有结果，就先把字母显示出来，结果到了再换成汉字
 //
 //   连着时没有段的键（空格、回车、英文状态的字母）直接进输入框
+//
+//   别的电脑转来的键（远程打字）当成自己键盘上按的，和手机上按的排在一起、先后不乱；那边不打了，没上屏的段照显示的上屏。
+//   中间断了，段和还没有结果的键都留着，连上接着打
 
 import Foundation
 import RemoteImeCore
@@ -41,7 +44,9 @@ public final class RemoteEngine: KeyboardEngine {
 
     private let client: ImeClient
     private let scheduler: Scheduler
-    private var held: [KeyAction] = []
+    private var held: [Held] = []
+    /// 现在的段里有电脑转来的键：那边不打了要上屏。手机上自己打的不动
+    private var remoteTyped = false
     private var state: SegmentState?
     private var startedAt: TimeInterval?
     /// 从什么时候起没连着；因为按键没有回复才断的，从按那个键算起
@@ -54,16 +59,35 @@ public final class RemoteEngine: KeyboardEngine {
     private var awakeUntil: TimeInterval = 0
     private var awakeTimer: Cancellable?
 
-    public init(transport: @escaping () -> Transport, password: @escaping () -> String?, scheduler: Scheduler = MainScheduler()) {
+    /// 排着的键：手机上按的，或者电脑转来的
+    private enum Held {
+        case touch(KeyAction)
+        case remote(KeyPress, at: TimeInterval)
+
+        var text: String? {
+            switch self {
+            case let .touch(key): return RemoteEngine.text(key)
+            case let .remote(press, _): return press.printable
+            }
+        }
+    }
+
+    /// device 是这台手机的编号和名字：给了就能接收别的电脑转来的按键
+    public init(transport: @escaping () -> Transport, password: @escaping () -> String?, device: (() -> RemoteDevice)? = nil,
+                scheduler: Scheduler = MainScheduler()) {
         var options = ImeClient.Options()
         options.name = "ios"
         options.reconnectDelays = [0.1, 0.5, 1]
+        options.device = device
         options.whereToSet = "打开 remote-ime 这个 App 填"
         self.scheduler = scheduler
         client = ImeClient(transport: transport, password: password, scheduler: scheduler, options: options)
         client.onChange = { [weak self] in self?.clientChanged() }
         client.onKeyReply = { [weak self] in self?.roundTrips.add($0, server: $1) }
         client.onUnsent = { [weak self] in self?.takeBack($0) }
+        client.onRemoteKey = { [weak self] in self?.remoteKey($0, at: $1) }
+        client.onRemoteStop = { [weak self] in self?.remoteStopped() }
+        client.onLateRemoteKey = { [weak self] in self?.passThrough($0) }
     }
 
     public var status: EngineStatus {
@@ -90,7 +114,8 @@ public final class RemoteEngine: KeyboardEngine {
         s.english = client.shownLang == .en
         s.semicolonKey = semicolonKey
         s.freshness = freshness
-        s.waiting = late + held.compactMap(RemoteEngine.text).joined()
+        s.receiving = client.receivingFrom
+        s.waiting = late + held.compactMap(\.text).joined()
         guard let state = state else { return s }
         s.parts = state.units.map { .init($0.display, locked: $0.locked, separated: $0.sep == true, converted: $0.keys != nil) }
         s.cursor = state.cursor
@@ -147,19 +172,10 @@ public final class RemoteEngine: KeyboardEngine {
     }
 
     public func press(_ key: KeyAction) {
+        if held.isEmpty, !client.hasSegment { remoteTyped = false }
         if client.link == .online && held.isEmpty {
             send(key)
-            if !client.unanswered.isEmpty {
-                _ = scheduler.after(RemoteEngine.echoDelay) { [weak self] in
-                    if let self = self, !self.late.isEmpty { self.onChange?() }
-                }
-            }
-            if client.waitingSince != nil {
-                _ = scheduler.after(RemoteEngine.busyAfter) { [weak self] in
-                    if let self = self, self.client.link == .online, self.freshness == .waiting { self.onChange?() }
-                }
-            }
-            stayAwake()
+            sent()
         } else {
             hold(key)
             // 人又开始打字了就马上试，不等下一次；最多一秒一次
@@ -169,6 +185,56 @@ public final class RemoteEngine: KeyboardEngine {
             }
         }
         onChange?()
+    }
+
+    /// 发了一个键：过一会儿还没有结果就先显示字母，再久就转圈。
+    private func sent() {
+        if !client.unanswered.isEmpty {
+            _ = scheduler.after(RemoteEngine.echoDelay) { [weak self] in
+                if let self = self, !self.late.isEmpty { self.onChange?() }
+            }
+        }
+        if client.waitingSince != nil {
+            _ = scheduler.after(RemoteEngine.busyAfter) { [weak self] in
+                if let self = self, self.client.link == .online, self.freshness == .waiting { self.onChange?() }
+            }
+        }
+        stayAwake()
+    }
+
+    // MARK: - 别的电脑转来的键
+
+    private func remoteKey(_ press: KeyPress, at: TimeInterval) {
+        flush() // 刚连上，手机上按的还排着：排在它们后面
+        remoteTyped = true
+        send(press, at: at)
+        sent()
+        onChange?()
+    }
+
+    private func remoteStopped() {
+        flush()
+        // 排在已经收到的键后面
+        if remoteTyped, client.hasSegment { send(.commit) }
+        remoteTyped = false
+    }
+
+    private func send(_ press: KeyPress, at: TimeInterval) {
+        if press.name == KeyName.toggle { return client.toggleLang() }
+        if !client.handle(press, owner: self, at: at) { passThrough(press) }
+    }
+
+    /// 没有段时：打字、删字、换行、左右挪一个字；别的（上下、Tab、快捷键）手机上没有对应的，不管。
+    private func passThrough(_ press: KeyPress) {
+        if let c = press.printable { return passThrough(.symbol(c)) }
+        guard press.mods.isEmpty else { return }
+        switch press.base {
+        case "DEL": passThrough(.delete)
+        case "RET": passThrough(.commit)
+        case "<left>": passThrough(.move(-1))
+        case "<right>": passThrough(.move(1))
+        default: break
+        }
     }
 
     // MARK: - 没连上时
@@ -184,7 +250,7 @@ public final class RemoteEngine: KeyboardEngine {
             passThrough(key)
         case .letter, .symbol,
              .space where !nothing:
-            if held.count < RemoteEngine.maxHeld { held.append(key) }
+            if held.count < RemoteEngine.maxHeld { held.append(.touch(key)) }
             flush()
         case .cancel:
             held = []
@@ -194,7 +260,7 @@ public final class RemoteEngine: KeyboardEngine {
         case .commit where !nothing:
             // 照看到的上屏：先是段的副本，再是排着的字母
             client.commitComposition(owner: self)
-            let text = held.compactMap(RemoteEngine.text).joined()
+            let text = held.compactMap(\.text).joined()
             held = []
             if !text.isEmpty { document?.insert(text) }
         case .space where nothing, .delete where nothing, .commit where nothing:
@@ -215,6 +281,12 @@ public final class RemoteEngine: KeyboardEngine {
         let later = held
         held = []
         for k in keys {
+            if k.press.remote {
+                // 收起来时的回车和下面的“上屏”一样不要；别的原样重来，C-g、选候选的数字也在内
+                if switching, k.press.base == "RET" { continue }
+                if held.count < RemoteEngine.maxHeld { held.append(.remote(k.press, at: k.at)) }
+                continue
+            }
             guard let action = RemoteEngine.typedAction(k.press) else { continue }
             // 键盘在收起来，这时往输入框里放字靠不住：段留着，下次弹出来再点上屏
             if switching, action == .commit { continue }
@@ -238,7 +310,12 @@ public final class RemoteEngine: KeyboardEngine {
     private func flush() {
         guard client.link == .online, !held.isEmpty else { return }
         flushedAt = scheduler.now()
-        while client.link == .online, !held.isEmpty { send(held.removeFirst()) }
+        while client.link == .online, !held.isEmpty {
+            switch held.removeFirst() {
+            case let .touch(key): send(key)
+            case let .remote(press, at): send(press, at: at)
+            }
+        }
     }
 
     private func clientChanged() {

@@ -200,6 +200,10 @@ final class KeyboardViewTests: XCTestCase {
         }
         view.show(s, status: .unavailable("连不上"))
         check("断了")
+        s.changes = []
+        s.receiving = String(repeating: "名字很长的电脑", count: 10)
+        view.show(s, status: .ready)
+        check("正在接收")
         view.message(String(repeating: "还没设好", count: 20))
         check("还没设好")
     }
@@ -661,6 +665,29 @@ final class KeyboardViewTests: XCTestCase {
     }
 
     /// 没连上：没有段时说明白会打成英文；有段时原因占候选的位置，段和 ✕ 还在
+    /// 正在接收：写在最上面那行，有改法时让给改法
+    func testReceiving() {
+        func note() -> String? {
+            let row = view.subviews.first { $0.accessibilityIdentifier == "changes" }!
+            return row.subviews.compactMap { $0 as? UILabel }.first { !$0.isHidden }?.text
+        }
+        var s = SegmentSnapshot()
+        view.show(s, status: .ready)
+        XCTAssertEqual(note(), "")
+        s.receiving = "公司的 Mac"
+        view.show(s, status: .ready)
+        XCTAssertEqual(note(), "正在接收 公司的 Mac 的按键")
+        s.changes = [.init("再说→在说")]
+        view.show(s, status: .ready)
+        XCTAssertNil(note())
+        s.changes = []
+        view.show(s, status: .ready)
+        XCTAssertEqual(note(), "正在接收 公司的 Mac 的按键")
+        s.receiving = nil
+        view.show(s, status: .ready)
+        XCTAssertEqual(note(), "")
+    }
+
     func testOffline() {
         func labels(_ v: UIView) -> [String] { ((v as? UILabel)?.text.map { [$0] } ?? []) + v.subviews.filter { !$0.isHidden }.flatMap(labels) }
         func shown() -> [String?] { buttons(view).filter { !$0.isHidden }.map { $0.title(for: .normal) } }
