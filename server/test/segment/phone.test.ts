@@ -91,6 +91,18 @@ describe('键上写什么就是什么', () => {
     assert.equal(r.type === 'committed' && r.text, '我 3./”——，3。', '结束标点照样提交整段');
   });
 
+  test('长按出来的二级符号夹在汉字中间：原样，两边不加空格', () => {
+    for (const ch of ['四', '①', '₽', '°', '⋯', '「', '２']) {
+      const s = createSegment();
+      type(s, 'wo');
+      s.key(ch, { literal: true });
+      type(s, 'ni');
+      assert.equal(shown(s.state()), `我${ch}你`);
+      const r = s.op({ op: 'commit' });
+      assert.equal(r.type === 'committed' && r.text, `我${ch}你`);
+    }
+  });
+
   test('中文里按了半角符号，删掉后面的字，接着打的还是中文', () => {
     const s = createSegment();
     type(s, 'wo');
