@@ -69,6 +69,8 @@ public struct SegmentSnapshot: Equatable, Sendable {
     public var receiving = false
     /// 接收时手机上的按键收起来，只留段、候选、改法三行
     public var keysHidden = false
+    /// 内嵌：没上屏的字在输入框里，键盘上不留那一行
+    public var inline = false
 
     /// 状态点：显示的是最新的结果、还在等、没连上、还没设好（没有地址、没开完全访问，引擎不会给这个）
     public enum Freshness: Sendable { case latest, waiting, offline, unset }
@@ -113,8 +115,12 @@ public protocol TextDocument: AnyObject {
     func deleteBackward()
     /// 光标挪几个字，负数往左
     func moveCursor(_ by: Int)
-    /// 光标前的文字；读不到是 nil
-    var before: String? { get }
+    /// 光标在哪
+    var place: Place { get }
+    /// 把还没上屏的字放进去，带着标记，换掉原来带标记的；cursor 是光标在里面的第几个 UTF-16 单位
+    func mark(_ text: String, cursor: Int)
+    /// 去掉标记，字留下，就是普通的字了
+    func unmark()
 }
 
 /// 都在主线程上调。
@@ -131,6 +137,8 @@ public protocol KeyboardEngine: AnyObject {
     func press(_ key: KeyAction)
     /// 网络变好了：没连上的马上再试
     func networkIsBack()
+    /// 输入框里自己变了，不是键盘改的：人点了别处、换了框、App 改了字
+    func boxChanged()
     /// 光标进了一个输入框；english 是网址、邮箱这种，从英文开始
     func enterField(english: Bool)
 }

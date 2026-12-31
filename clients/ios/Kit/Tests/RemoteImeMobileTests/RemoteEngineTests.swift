@@ -11,7 +11,9 @@ final class FakeDocument: TextDocument {
     func deleteBackward() { _ = text.popLast() }
     var moved = 0
     func moveCursor(_ by: Int) { moved += by }
-    var before: String? { text }
+    var place: Place { Place(before: text.isEmpty ? nil : text, hasText: !text.isEmpty) }
+    func mark(_ s: String, cursor: Int) { XCTFail("普通模式不放带标记的字") }
+    func unmark() { XCTFail("普通模式不放带标记的字") }
 }
 
 final class RemoteEngineTests: XCTestCase {

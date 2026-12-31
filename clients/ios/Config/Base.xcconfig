@@ -1,8 +1,8 @@
 // App 和键盘扩展共用的设置。签名用的（苹果账号的 Team ID）写在 Local.xcconfig，不进仓库，见 README.md。
 
 // 版本号用 pnpm set-version ios 改，不要手改
-MARKETING_VERSION = 0.10.0
-CURRENT_PROJECT_VERSION = 1000
+MARKETING_VERSION = 0.11.0
+CURRENT_PROJECT_VERSION = 1100
 
 // App 的标识；键盘是它加 .Keyboard，共用文件夹是 group. 加它。别人占用了就在 Local.xcconfig 里换一个
 REMOTE_IME_ID = com.github.lenic.RemoteIme

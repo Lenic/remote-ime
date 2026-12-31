@@ -59,25 +59,40 @@ function pickSimulator(): string {
   return found.udid;
 }
 
-/** 扮演远程打字的网页：名字是“测试手机”开头的设备一连上，就选它、按几个键、离开。每台只打一次。 */
+/**
+ * 扮演远程打字的网页：名字是“测试手机”开头的设备一连上，就选它、按几个键、离开。每台只打一次。
+ * 和真的网页一样，断了就重连：编译时机器太忙，这边几秒没回 ping，服务端会当它走了（typing.ts）。
+ */
 async function typeToPhones(port: number): Promise<() => void> {
-  const ws = typingSocket(port, await webLogin(port, PASSWORD));
-  const send = (m: TypingRequest) => ws.send(JSON.stringify(m));
+  const cookie = await webLogin(port, PASSWORD);
   const done = new Set<string>();
-  ws.on('message', (data) => {
-    const { devices } = JSON.parse((data as Buffer).toString()) as TypingState;
-    const phone = devices.find((d) => d.online && d.name.startsWith('测试手机') && !done.has(d.id));
-    if (!phone) return;
-    done.add(phone.id);
-    send({ type: 'choose', id: phone.id });
-    send({ type: 'focus' });
-    // 你好、上屏、换行、切成英文打 a、切回来打“我”，没上屏就离开
-    const keys = ['n', 'i', 'h', 'k', 'RET', 'RET', 'C-\\', 'a', 'C-\\', 'w', 'o'];
-    keys.forEach((key, i) => send({ type: 'key', key, at: 1000 + i * 100 }));
-    send({ type: 'blur' });
-  });
-  await once(ws, 'open');
-  return () => ws.terminate();
+  let ws: ReturnType<typeof typingSocket>;
+  let stopped = false;
+  const connect = () => {
+    ws = typingSocket(port, cookie);
+    const send = (m: TypingRequest) => ws.send(JSON.stringify(m));
+    ws.on('message', (data) => {
+      const { devices } = JSON.parse((data as Buffer).toString()) as TypingState;
+      const phone = devices.find((d) => d.online && d.name.startsWith('测试手机') && !done.has(d.id));
+      if (!phone) return;
+      done.add(phone.id);
+      send({ type: 'choose', id: phone.id });
+      send({ type: 'focus' });
+      // 你好、上屏、换行、切成英文打 a、切回来打“我”，没上屏就离开
+      const keys = ['n', 'i', 'h', 'k', 'RET', 'RET', 'C-\\', 'a', 'C-\\', 'w', 'o'];
+      keys.forEach((key, i) => send({ type: 'key', key, at: 1000 + i * 100 }));
+      send({ type: 'blur' });
+    });
+    ws.on('close', () => {
+      if (!stopped) connect();
+    });
+    return once(ws, 'open');
+  };
+  await connect();
+  return () => {
+    stopped = true;
+    ws.terminate();
+  };
 }
 
 describe('iOS 客户端', { skip: hasXcode ? false : isMac ? '没有能用的 Xcode' : '不是 macOS' }, () => {

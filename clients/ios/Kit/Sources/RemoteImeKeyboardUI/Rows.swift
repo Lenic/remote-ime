@@ -284,11 +284,18 @@ final class ChangesRow: UIScrollView {
     private var numbered = false
     /// 现在的字是按多宽排的；nil 是要重新排。滚的时候每一步都会重新布局，不用每次重排
     private var arranged: CGFloat?
+    /// 没有改法时写一句话
+    private let note = UILabel()
 
     init() {
         super.init(frame: .zero)
         showsHorizontalScrollIndicator = false
         accessibilityIdentifier = "changes"
+        note.font = .systemFont(ofSize: 12)
+        note.textColor = .secondaryLabel
+        note.adjustsFontSizeToFitWidth = true
+        note.minimumScaleFactor = 0.8
+        addSubview(note)
         if #available(iOS 26, *) {
             for edge in [topEdgeEffect, bottomEdgeEffect, leftEdgeEffect, rightEdgeEffect] { edge.isHidden = true }
         }
@@ -299,6 +306,7 @@ final class ChangesRow: UIScrollView {
 
     /// numbered：正在接收电脑的按键，写上按哪个数字。
     func show(_ changes: [SegmentSnapshot.Change], numbered: Bool = false) {
+        note.text = nil
         guard changes != shown || numbered != self.numbered else { return }
         self.numbered = numbered
         // 点一下换上去，字还是那几处：停在滑到的地方
@@ -312,11 +320,17 @@ final class ChangesRow: UIScrollView {
         setNeedsLayout()
     }
 
+    func message(_ text: String) {
+        show([])
+        note.text = text
+    }
+
     /// 按在字上也能滑
     override func touchesShouldCancel(in view: UIView) -> Bool { true }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        note.frame = CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height)
         guard arranged != bounds.width else { return }
         arranged = bounds.width
         // 眼睛看着手机、手在电脑上时没法滑：放不下先缩小字
