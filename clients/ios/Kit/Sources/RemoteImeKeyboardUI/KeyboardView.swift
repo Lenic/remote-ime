@@ -15,7 +15,7 @@ import RemoteImeMobile
 import UIKit
 
 public final class KeyboardView: UIView {
-    public static let height = keysTop + KeyLayout.height
+    public static func height(width: CGFloat) -> CGFloat { keysTop + KeyLayout.height(width: width) }
     static let changesHeight: CGFloat = 24
     static let segmentHeight: CGFloat = 32
     static let candidateHeight: CGFloat = 40
@@ -76,7 +76,7 @@ public final class KeyboardView: UIView {
     static let slideEdge: CGFloat = 28, slideRepeat: TimeInterval = 0.05
 
     public init(showsGlobe: Bool) {
-        super.init(frame: CGRect(x: 0, y: 0, width: 390, height: KeyboardView.height))
+        super.init(frame: CGRect(x: 0, y: 0, width: 390, height: KeyboardView.height(width: 390)))
         isMultipleTouchEnabled = true
         // 完全透明的地方，系统不把触摸交给键盘扩展：点在键缝、段后面的空白会没反应。铺一层看不出来的底色
         backgroundColor = UIColor(white: 0.5, alpha: 0.01)
@@ -391,6 +391,13 @@ final class KeyCap: UIView {
     }
 
     private static let radius: CGFloat = KeyColors.modern ? 8.5 : 5
+    /// 自带中文键盘的字母不在键的正中间，往上一些
+    private static let letterLift: CGFloat = 2.2
+    private static func icon(_ name: String) -> NSAttributedString {
+        let icon = NSMutableAttributedString(attachment: NSTextAttachment(image: UIImage(systemName: name)!.withTintColor(.label)))
+        icon.addAttribute(.font, value: UIFont.systemFont(ofSize: 19), range: NSRange(location: 0, length: icon.length)) // 图标跟着字号变大小
+        return icon
+    }
 
     init(_ kind: KeyLayout.Key.Kind) {
         self.kind = kind
@@ -402,25 +409,26 @@ final class KeyCap: UIView {
         layer.shadowRadius = 0
         layer.shadowOffset = CGSize(width: 0, height: 1)
         label.textAlignment = .center
-        label.font = .systemFont(ofSize: 16)
+        label.font = .systemFont(ofSize: 18)
         addSubview(label)
         isAccessibilityElement = true
         accessibilityTraits = .keyboardKey
         switch kind {
         case let .letter(c):
             label.text = c
-            label.font = .systemFont(ofSize: 25, weight: .light)
+            label.font = .systemFont(ofSize: 25)
         case let .symbol(c):
             label.text = c == "——" ? "—" : c == "……" ? "…" : c
-            label.font = .systemFont(ofSize: 22, weight: .light)
+            label.font = .systemFont(ofSize: 22)
         case .page(.numbers): label.text = "123"
-        case .page(.symbols): label.text = "#+="
+        case .page(.symbols):
+            label.text = "#+="
+            label.font = .systemFont(ofSize: 14)
         case .shift: accessibilityLabel = "大写"
-        case .space: label.text = "空格"
+        case .space: accessibilityLabel = "空格" // 和自带的一样不写字
         case .commit: label.text = "上屏"
         case .delete:
-            let icon = NSTextAttachment(image: UIImage(systemName: "delete.left")!.withTintColor(.label))
-            label.attributedText = NSAttributedString(attachment: icon)
+            label.attributedText = KeyCap.icon("delete.left")
             accessibilityLabel = "删除"
         case .lang, .globe, .page(.letters): break
         }
@@ -445,6 +453,7 @@ final class KeyCap: UIView {
             accessibilityLabel = english ? "英文，切换到中文" : "中文，切换到英文"
         case .page(.letters):
             label.text = english ? "ABC" : "拼音"
+            label.font = .systemFont(ofSize: 16)
             accessibilityLabel = label.text
         default: break
         }
@@ -455,7 +464,7 @@ final class KeyCap: UIView {
         case let .letter(c): label.text = s == .off ? c : c.uppercased()
         case .shift:
             let name = s == .off ? "shift" : s == .once ? "shift.fill" : "capslock.fill"
-            label.attributedText = NSAttributedString(attachment: NSTextAttachment(image: UIImage(systemName: name)!.withTintColor(.label)))
+            label.attributedText = KeyCap.icon(name)
             accessibilityValue = s == .off ? "关" : s == .once ? "下一个字母" : "锁住"
         default: break
         }
@@ -463,7 +472,7 @@ final class KeyCap: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        label.frame = bounds
+        if case .letter = kind { label.frame = bounds.offsetBy(dx: 0, dy: -KeyCap.letterLift) } else { label.frame = bounds }
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: KeyCap.radius).cgPath
         layer.shadowColor = KeyColors.shadow.resolvedColor(with: traitCollection).cgColor
     }
@@ -482,7 +491,7 @@ final class KeyPopup: UIView {
         layer.shadowRadius = 4
         layer.shadowOffset = CGSize(width: 0, height: 1)
         label.textAlignment = .center
-        label.font = .systemFont(ofSize: 36, weight: .light)
+        label.font = .systemFont(ofSize: 36)
         addSubview(label)
     }
 

@@ -9,6 +9,7 @@ import UIKit
 
 final class KeyboardViewController: UIInputViewController {
     private var keyboard: KeyboardView!
+    private var height: NSLayoutConstraint!
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -18,7 +19,8 @@ final class KeyboardViewController: UIInputViewController {
         inputView = box
         box.addSubview(keyboard)
         keyboard.translatesAutoresizingMaskIntoConstraints = false
-        let height = keyboard.heightAnchor.constraint(equalToConstant: KeyboardView.height)
+        // 这时还没有宽度，先按屏幕的算，免得弹出来以后再变高
+        height = keyboard.heightAnchor.constraint(equalToConstant: KeyboardView.height(width: UIScreen.main.bounds.width))
         height.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             height,
@@ -26,6 +28,12 @@ final class KeyboardViewController: UIInputViewController {
             keyboard.topAnchor.constraint(equalTo: box.topAnchor), keyboard.bottomAnchor.constraint(equalTo: box.bottomAnchor),
         ])
         keyboard.globe.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        let h = KeyboardView.height(width: view.bounds.width)
+        if view.bounds.width > 0, height.constant != h { height.constant = h }
     }
 
     override func viewWillAppear(_ animated: Bool) {

@@ -16,7 +16,7 @@ final class KeyboardViewTests: XCTestCase {
     override func setUp() {
         pressed = []
         view = KeyboardView(showsGlobe: false)
-        view.frame = CGRect(x: 0, y: 0, width: 393, height: KeyboardView.height)
+        view.frame = CGRect(x: 0, y: 0, width: 393, height: KeyboardView.height(width: 393))
         view.layoutIfNeeded()
         view.onKey = { [unowned self] in self.pressed.append($0) }
     }

@@ -104,17 +104,38 @@ final class PiecesTests: XCTestCase {
             for (i, a) in l.keys.enumerated() {
                 XCTAssertGreaterThanOrEqual(a.frame.minX, 0)
                 XCTAssertLessThanOrEqual(a.frame.maxX, width)
-                XCTAssertLessThanOrEqual(a.frame.maxY, KeyLayout.height)
+                XCTAssertLessThanOrEqual(a.frame.maxY, KeyLayout.height(width: width))
                 XCTAssertEqual(l.nearest(CGPoint(x: a.frame.midX, y: a.frame.midY)), i)
                 for b in l.keys[(i + 1)...] { XCTAssertFalse(a.frame.intersects(b.frame), "\(a) \(b)") }
             }
-            let bottom = l.keys.filter { $0.frame.minY > KeyLayout.rowHeight * 3 }.sorted { $0.frame.minX < $1.frame.minX }.map(\.kind)
+            let bottom = l.keys.filter { $0.frame.minY > KeyLayout.rowHeight(width: width) * 3 }.sorted { $0.frame.minX < $1.frame.minX }.map(\.kind)
             XCTAssertEqual(bottom, (globe ? [.globe] : []) + [.lang, .page(page == .letters ? .numbers : .letters), .space, .commit])
             // 缝里归近的：q 右边一点点还是 q；最左边的边缘是 q
             let q = l.keys[0].frame
             XCTAssertEqual(l.nearest(CGPoint(x: q.maxX + 1, y: q.midY)), 0)
             XCTAssertEqual(l.nearest(CGPoint(x: 0, y: 0)), 0)
         } } }
+    }
+
+    /// 在自带键盘上量到的位置，差不到 1 点（量的时候按像素取整，圆角也让边缘差一点）
+    func testSameSizesAsTheSystemKeyboard() {
+        for (width, rowHeight, tall, unit, z, wide) in [(CGFloat(390), CGFloat(54), CGFloat(43), CGFloat(32.27), CGFloat(64.1), CGFloat(43.6)),
+                                                        (440, 56, 45, 37.33, 71.7, 50)] {
+            let l = KeyLayout(width: width, globe: false)
+            func frame(_ kind: KeyLayout.Key.Kind) -> CGRect { l.keys.first { $0.kind == kind }!.frame }
+            let q = frame(.letter("q")), a = frame(.letter("a"))
+            XCTAssertEqual(q.minX, 6.67, accuracy: 0.1)
+            XCTAssertEqual(q.width, unit, accuracy: 0.1)
+            XCTAssertEqual(q.height, tall)
+            XCTAssertEqual(a.minY - q.minY, rowHeight)
+            XCTAssertEqual(frame(.letter("z")).minX, z, accuracy: 0.5)
+            XCTAssertEqual(frame(.shift).width, wide, accuracy: 0.5)
+            // 最后一行和上面的字母对齐
+            XCTAssertEqual(frame(.page(.numbers)).maxX, frame(.letter("z")).maxX, accuracy: 0.01)
+            XCTAssertEqual(frame(.space).minX, frame(.letter("x")).minX, accuracy: 0.01)
+            XCTAssertEqual(frame(.space).maxX, frame(.letter("n")).maxX, accuracy: 0.01)
+            XCTAssertEqual(frame(.commit).minX, frame(.letter("m")).minX, accuracy: 0.01)
+        }
     }
 
     /// 照自带的中文键盘：数字和这几个点完留着，别的回到字母页
