@@ -172,24 +172,30 @@ public final class RemoteEngine: KeyboardEngine {
 
     private var showsInline: Bool { inline && !receiving }
 
-    /// 放进输入框的就是上屏时该有的字：不画分隔符，也不标锁定的词（见 InlineBox）。还没有结果的字母在光标那里；
-    /// all 是连刚按下、还没显示的也算上。
-    private func shownText(all: Bool = false) -> (text: String, cursor: Int) {
-        let waiting = (all ? client.unanswered.map(\.text).joined() : late) + held.compactMap(\.text).joined()
+    /// 放进输入框的样子，和 macOS 内嵌一样：锁定的词用一对符号括起来，词之间有分隔符。还没有结果的字母在光标那里。
+    private var look: (text: String, cursor: Int) {
+        let waiting = late + held.compactMap(\.text).joined()
+        guard let state = state else { return (waiting, waiting.utf16.count) }
+        let m = Display.marked(state, config: client.config), text = m.text as NSString
+        return (text.replacingCharacters(in: NSRange(location: m.cursor, length: 0), with: waiting), m.cursor + waiting.utf16.count)
+    }
+
+    /// 照看到的上屏时该有的字：没有那些符号，刚按下、还没显示的字母也算上。
+    private var plainText: String {
+        let waiting = client.unanswered.map(\.text).joined() + held.compactMap(\.text).joined()
         let units = state?.units.map(\.text) ?? [], at = min(max(0, state?.cursor ?? 0), units.count)
-        let before = units[..<at].joined() + waiting
-        return (before + units[at...].joined(), before.utf16.count)
+        return units[..<at].joined() + waiting + units[at...].joined()
     }
 
     private func changed() {
-        let shown = showsInline ? shownText() : ("", 0)
+        let shown = showsInline ? look : ("", 0)
         box.mark(shown.0, cursor: shown.1)
         onChange?()
     }
 
     /// 照看到的上屏，一次放进去；服务端还连着的话照样学。
     private func commitShown(writing: Bool = true) {
-        let text = shownText(all: true).text
+        let text = plainText
         held = []
         inPlace = true
         client.commitComposition(owner: self)

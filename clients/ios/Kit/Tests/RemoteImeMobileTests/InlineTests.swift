@@ -110,7 +110,7 @@ final class InlineTests: XCTestCase {
         XCTAssertEqual(box.look, "前文(n|)")
         type("i")
         reply([hz("你", "ni", lock: 1), ["kind": "en", "text": "a", "sep": true]])
-        XCTAssertEqual(box.look, "前文(你a|)", "分隔符、锁定的记号都不放：人切走了，它们会留在字里")
+        XCTAssertEqual(box.look, "前文(‹你›a|)", "挨着括号的分隔符不画")
         engine.press(.commit)
         committed("你a")
         XCTAssertEqual(box.look, "前文你a|")
@@ -120,6 +120,42 @@ final class InlineTests: XCTestCase {
         engine.press(.commit)
         clock.advance(0)
         XCTAssertEqual(box.text, "前文你a\n", "没有段：换行")
+    }
+
+    /// 锁定的词括起来、词之间有分隔符，和 macOS 内嵌一样；不管怎么上屏，都不带这些符号
+    func testMarksAreOnlyForLooking() {
+        login()
+        let units: [[String: Any]] = [hz("我", "wo"), ["kind": "hanzi", "text": "想", "keys": "xd", "sep": true], hz("你", "ni", lock: 1), hz("好", "hk", lock: 1)]
+        func segment(_ id: String, cursor: Int? = nil) {
+            type("n")
+            reply(units, cursor: cursor, seg: id)
+        }
+        segment("s1", cursor: 2)
+        XCTAssertEqual(box.look, "前文(我ˌ想|‹你好›)")
+        type("k") // 还没有结果的字母在光标那里
+        clock.advance(0.05)
+        XCTAssertEqual(box.look, "前文(我ˌ想k|‹你好›)")
+        reply(units, cursor: 4)
+        XCTAssertEqual(box.look, "前文(我ˌ想‹你好›|)")
+        engine.press(.commit)
+        committed("我想你好")
+        clock.advance(0)
+        XCTAssertEqual(box.look, "前文我想你好|", "点上屏")
+        segment("s2")
+        server.drop()
+        type("w")
+        XCTAssertEqual(box.look, "前文我想你好(我ˌ想‹你好›w|)")
+        engine.press(.commit)
+        clock.advance(0)
+        XCTAssertEqual(box.look, "前文我想你好我想你好w|", "断线时照看到的上屏")
+        box.left = ""
+        clock.advance(0.1)
+        login()
+        committed("我想你好w", "s2")
+        segment("s3", cursor: 2)
+        XCTAssertEqual(box.look, "(我ˌ想|‹你好›)")
+        engine.stop()
+        XCTAssertEqual(box.look, "我想你好|", "收起键盘")
     }
 
     /// 按住空格挪光标：输入框里的光标跟着走
