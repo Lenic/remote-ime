@@ -36,6 +36,7 @@ public final class KeyboardView: UIView {
     private var layoutKeys: KeyLayout?
     private var caps: [KeyCap] = []
     private var english = false
+    private var semicolon = true
     private var page = KeyLayout.Page.letters
 
     /// 大写：按一下只管下一个字母，连按两下锁住，按着时打的都是
@@ -108,6 +109,11 @@ public final class KeyboardView: UIView {
             segment.show(s)
             bar.show(s)
         }
+        // 有键按着时先不换，免得手指底下的键变了；下一次显示时再换
+        if s.semicolonKey != semicolon, presses.isEmpty {
+            semicolon = s.semicolonKey
+            layOutKeys()
+        }
         if s.english != english {
             english = s.english
             if page != .letters { layOutKeys() }
@@ -136,7 +142,7 @@ public final class KeyboardView: UIView {
     private func layOutKeys() {
         guard bounds.width > 0 else { return }
         laidOutWidth = bounds.width
-        let l = KeyLayout(width: laidOutWidth, globe: !globe.isHidden, page: page, english: english)
+        let l = KeyLayout(width: laidOutWidth, globe: !globe.isHidden, page: page, english: english, semicolon: semicolon)
         layoutKeys = l
         caps.forEach { $0.removeFromSuperview() }
         caps = l.keys.map { key in

@@ -64,6 +64,31 @@ final class RemoteEngineTests: XCTestCase {
         XCTAssertEqual(engine.roundTrips.summary.count, 3)
     }
 
+    func testSemicolonKeyFollowsTheScheme() {
+        XCTAssertTrue(engine.snapshot.semicolonKey, "还不知道：先放着")
+        engine.semicolonKey = false // 上次存下的
+        XCTAssertFalse(engine.snapshot.semicolonKey, "没连上时照上次的")
+        login()
+        XCTAssertTrue(engine.snapshot.semicolonKey, "旧服务端不说：放着")
+        server.reply(["type": "config", "config": [:], "semicolonKey": false])
+        XCTAssertFalse(engine.snapshot.semicolonKey)
+        // 正打着时换方案：这一段还按原来的转，打完再换
+        type("n")
+        reply([["kind": "pending", "text": "n"]])
+        server.reply(["type": "config", "config": [:], "semicolonKey": true])
+        XCTAssertFalse(engine.snapshot.semicolonKey)
+        engine.press(.commit)
+        server.reply(["type": "seg.committed", "seq": server.lastSeq, "segId": "s1", "text": "n"])
+        XCTAssertEqual(doc.text, "n")
+        XCTAssertTrue(engine.snapshot.semicolonKey)
+        // 重连时跟着新的走
+        engine.stop()
+        engine.start()
+        server.open()
+        server.reply(["type": "hello.ok", "seq": server.lastSeq, "version": 2, "server": ["name": "x", "version": "1"], "config": [:], "semicolonKey": false])
+        XCTAssertFalse(engine.snapshot.semicolonKey)
+    }
+
     func testStillWaitsWhenTheFirstTryFails() {
         type("n")
         server.drop("连不上")

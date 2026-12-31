@@ -31,7 +31,7 @@ public struct KeyLayout {
     public static func rowHeight(width: CGFloat) -> CGFloat { (414 ... 500).contains(width) ? 56 : 54 }
     public static func height(width: CGFloat) -> CGFloat { rowHeight(width: width) * 4 }
 
-    /// 第二行末尾的分号：微软、搜狗、紫光双拼里它是 ing，不放就打不出“行”
+    /// 第二行末尾的分号：微软、搜狗、紫光双拼里它是 ing，不放就打不出“行”；别的方案用不着，不放
     static let letters = ["qwertyuiop", "asdfghjkl;", "zxcvbnm"]
     static let digits = "1234567890"
     static func symbolRows(_ page: Page, english: Bool) -> [String] {
@@ -58,7 +58,7 @@ public struct KeyLayout {
     /// 相邻两个字母键的中心隔多远
     private let pitch: CGFloat
 
-    public init(width: CGFloat, globe: Bool, page: Page = .letters, english: Bool = false) {
+    public init(width: CGFloat, globe: Bool, page: Page = .letters, english: Bool = false, semicolon: Bool = true) {
         let side: CGFloat = 20 / 3, gap: CGFloat = 6, top: CGFloat = 6
         let rowHeight = KeyLayout.rowHeight(width: width)
         let h = rowHeight - 11
@@ -69,6 +69,7 @@ public struct KeyLayout {
         func y(_ row: Int) -> CGFloat { CGFloat(row) * rowHeight + top }
         var keys: [Key] = []
         for (row, line) in KeyLayout.symbolRows(page, english: english).enumerated() {
+            let line = page == .letters && !semicolon ? line.filter { $0 != ";" } : line
             let n = CGFloat(line.count)
             // 符号页的第三行没有 7 个时，每个键宽一些，占一样大的地方
             let w = page != .letters && row == 2 ? (unit * 7 + gap * 6 - gap * (n - 1)) / n : unit

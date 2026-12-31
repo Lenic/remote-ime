@@ -392,6 +392,28 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertEqual(pressed, [.space, .letter("n")])
     }
 
+    func testSemicolonKeyComesAndGoes() {
+        func has() -> Bool { view.subviews.contains { ($0 as? KeyCap)?.text == ";" } }
+        var s = SegmentSnapshot()
+        view.show(s, status: .ready)
+        XCTAssertTrue(has())
+        s.semicolonKey = false
+        let f = finger()
+        view.down(f, at: center(.letter("l")))
+        view.show(s, status: .ready)
+        XCTAssertTrue(has(), "按着时不换")
+        view.up(f)
+        view.show(s, status: .ready)
+        XCTAssertFalse(has())
+        let edge = finger() // 原来分号在的地方现在归 l
+        view.down(edge, at: center(.letter(";")))
+        view.up(edge)
+        XCTAssertEqual(letters, ["l", "l"])
+        s.semicolonKey = true
+        view.show(s, status: .ready)
+        XCTAssertTrue(has())
+    }
+
     func testPreviewCanBeTurnedOff() {
         let popup = view.subviews.first { $0 is KeyPopup }!
         for on in [true, false] {

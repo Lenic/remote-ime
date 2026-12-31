@@ -58,6 +58,8 @@ public struct SegmentSnapshot: Equatable, Sendable {
     /// 可能转错的词的改法
     public var changes: [Change] = []
     public var english = false
+    /// 字母页放不放分号键：双拼方案拿它当编码才放
+    public var semicolonKey = true
     public var freshness = Freshness.latest
 
     /// 状态点：显示的是最新的结果、还在等、没连上、还没设好（没有地址、没开完全访问，引擎不会给这个）

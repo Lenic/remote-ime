@@ -50,6 +50,7 @@ import pkg from '../../../package.json' with { type: 'json' };
 
 import { handleApi, sessionId, WebSessions } from './api.ts';
 import { hasLongPassword, Lockout, MIN_REMOTE_PASSWORD_LENGTH, PasswordGate, passwordHash } from './auth.ts';
+import { schemeOf } from './config.ts';
 import { checkHost, checkSameOrigin, isEncrypted, isLoopback, NOT_LAN, sourceOf } from './origin.ts';
 import { MAX_MESSAGE_BYTES, parseClientMessage, PROTOCOL_VERSION, ProtocolError } from './protocol.ts';
 import { Session } from './session.ts';
@@ -317,6 +318,7 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
         version: PROTOCOL_VERSION,
         server: { name: SERVER_NAME, version: SERVER_VERSION, bar: BAR_VERSION },
         config: config.get(),
+        semicolonKey: schemeOf(config.get()).usesSemicolon,
       });
 
       // 之后的帧按顺序交给会话
@@ -361,7 +363,11 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
           }),
       );
       // 配置推送：第一份已经随 hello.ok 发过，只推之后的改动
-      conn.sub.add(config.changes.pipe(skip(1)).subscribe((c) => send(ws, { type: 'config', config: c })));
+      conn.sub.add(
+        config.changes
+          .pipe(skip(1))
+          .subscribe((c) => send(ws, { type: 'config', config: c, semicolonKey: schemeOf(c).usesSemicolon })),
+      );
       conn.sub.add(
         appChanges.subscribe((c) => {
           const m = 'app' in c ? session.appChanged(c.app) : session.siteChanged(c.site);

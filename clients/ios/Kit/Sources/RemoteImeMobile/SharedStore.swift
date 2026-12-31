@@ -37,6 +37,8 @@ public struct KeyboardReport: Codable, Equatable, Sendable {
     public var connectMs: Double?
     public var keys = RoundTrips.Summary()
     public var memory = MemoryUse()
+    /// 上次连上时放不放分号键，下次弹出来还没连上时照它。0.5 存下的没有这一项
+    public var semicolonKey: Bool?
 
     public init() {}
 }

@@ -180,6 +180,32 @@ describe('设置页的接口', () => {
     s.close();
   });
 
+  test('要不要分号键：连上时说，换了双拼方案马上再说；自己写的布局也算得出', async () => {
+    const semicolon = async () => {
+      const s = await TestSocket.open(ts.url);
+      const r = await s.request({ type: 'hello', version: 2, client: { name: 'test' }, password: PASSWORD });
+      s.close();
+      assert.ok(r.type === 'hello.ok');
+      return r.semicolonKey;
+    };
+    assert.equal(await semicolon(), true, '默认是微软');
+    const s = await TestSocket.login(ts.url);
+    const { builtin } = (await call(port, 'GET', '/api/shuangpin', undefined, { cookie })).body;
+    const layout = (id: string): string => builtin.find((b: { id: string }) => b.id === id).layout;
+    const change = async (patch: object) => {
+      assert.equal((await call(port, 'PATCH', '/api/config', patch, { cookie })).status, 200);
+      const m = await s.next();
+      assert.ok(m.type === 'config');
+      return m.semicolonKey;
+    };
+    assert.equal(await change({ shuangpin: 'ziranma' }), false);
+    assert.equal(await semicolon(), false);
+    assert.equal(await change({ shuangpin: 'custom', shuangpinLayout: layout('sogou') }), true);
+    assert.equal(await change({ shuangpinLayout: layout('flypy') }), false);
+    assert.equal(await change({ shuangpin: 'mspy', shuangpinLayout: '' }), true);
+    s.close();
+  });
+
   test('不合法的值是 400，什么都不改', async () => {
     for (const patch of [
       { perPage: 99 },

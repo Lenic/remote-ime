@@ -226,6 +226,8 @@ export interface HelloOkMsg {
   server: { name: string; version: string; bar: string };
   /** 全部配置，含默认键位表 */
   config: Config;
+  /** 现在的双拼方案拿不拿分号当编码：屏幕上的键盘据此决定放不放分号键 */
+  semicolonKey: boolean;
 }
 
 export type HelloErrCode = 'bad_password' | 'bad_version' | 'locked_out' | 'timeout' | 'bad_hello';
@@ -281,6 +283,8 @@ export interface AppLangOutMsg {
 export interface ConfigMsg {
   type: 'config';
   config: Config;
+  /** 同 hello.ok */
+  semicolonKey: boolean;
 }
 
 export interface PongMsg {

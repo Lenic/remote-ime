@@ -163,6 +163,8 @@ public struct Config: Decodable, Equatable, Sendable {
     public var notTerminals: [String] = []
     /// 切换中英的键（ToggleKey 的 rawValue），旧服务端没有这一项
     public var macosToggleKey = "shift"
+    /// 双拼方案拿不拿分号当编码，屏幕上的键盘据此放不放分号键。和 config 并排发来，不是配置项；旧服务端没有，是 nil
+    public var semicolonKey: Bool?
     /// 不认识的值（服务端比客户端新）按单按 Shift 算
     public var toggleKey: ToggleKey { ToggleKey(rawValue: macosToggleKey) ?? .shift }
     /// 段内操作 → 按键（Emacs 的 kbd 写法）
@@ -266,7 +268,7 @@ public enum ServerMessage: Equatable {
     private struct Head: Decodable { var type: String; var seq: Int?; var ms: Double? }
     private struct HelloOk: Decodable {
         struct Server: Decodable { var name: String; var version: String; var bar: String? }
-        var version: Int; var server: Server; var config: Config
+        var version: Int; var server: Server; var config: Config; var semicolonKey: Bool?
     }
     private struct HelloErr: Decodable { var code: String; var message: String }
     private struct SegStateBody: Decodable { var segId: String; var state: SegmentState }
@@ -274,7 +276,7 @@ public enum ServerMessage: Equatable {
     private struct SegIdBody: Decodable { var segId: String }
     private struct AppLangBody: Decodable { var app: String; var site: String?; var lang: Lang }
     private struct TypingStartBody: Decodable { var to: String }
-    private struct ConfigBody: Decodable { var config: Config }
+    private struct ConfigBody: Decodable { var config: Config; var semicolonKey: Bool? }
     private struct ErrorBody: Decodable { var segId: String?; var code: String; var message: String }
 
     /// 解析一帧。不是合法 JSON、缺字段时抛错（调用方丢掉这一帧）。
@@ -291,7 +293,8 @@ public enum ServerMessage: Equatable {
         let seq = head.seq ?? 0
         switch head.type {
         case "hello.ok":
-            let m = try dec.decode(HelloOk.self, from: data)
+            var m = try dec.decode(HelloOk.self, from: data)
+            m.config.semicolonKey = m.semicolonKey
             return .helloOk(version: m.version, serverName: m.server.name, serverVersion: m.server.version,
                             barVersion: m.server.bar, config: m.config)
         case "hello.err":
@@ -309,7 +312,9 @@ public enum ServerMessage: Equatable {
             let m = try dec.decode(AppLangBody.self, from: data)
             return .appLang(seq: head.seq, app: m.app, site: m.site, lang: m.lang)
         case "config":
-            return .config(try dec.decode(ConfigBody.self, from: data).config)
+            var m = try dec.decode(ConfigBody.self, from: data)
+            m.config.semicolonKey = m.semicolonKey
+            return .config(m.config)
         case "typing.start":
             return .typingStart(to: try dec.decode(TypingStartBody.self, from: data).to)
         case "typing.stop":
