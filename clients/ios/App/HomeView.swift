@@ -7,6 +7,7 @@ struct HomeView: View {
     let store: SharedStore
     @StateObject private var computers: Computers
     @State private var keyPreview: Bool
+    @State private var inline: Bool
     @State private var deviceName: String
     @State private var form: ComputerForm?
     @State private var renaming: Computer?
@@ -17,6 +18,7 @@ struct HomeView: View {
         self.store = store
         let s = store.settings
         _keyPreview = State(initialValue: s.keyPreview ?? true)
+        _inline = State(initialValue: s.inline)
         _deviceName = State(initialValue: s.deviceName.isEmpty ? UIDevice.current.name : s.deviceName)
         _computers = StateObject(wrappedValue: computers())
     }
@@ -48,6 +50,17 @@ struct HomeView: View {
                     Text("打开键盘")
                 } footer: {
                     Text("系统会提醒“完全访问”能让键盘把打的字传出去。remote-ime 只传给上面打勾的那台电脑，不记录打过的字。")
+                }
+                Section {
+                    Picker("显示在", selection: $inline) {
+                        Text("输入框里").tag(true)
+                        Text("键盘上方").tag(false)
+                    }
+                    .onChange(of: inline) { _, new in store.change { $0.inlineSegment = new } }
+                } header: {
+                    Text("没上屏的字")
+                } footer: {
+                    Text("在输入框里，键盘矮一行，改前面的词要按住空格挪光标过去。在键盘上方，可以直接点那个词。用电脑的键盘打字时总是在键盘上方。")
                 }
                 Section("按键") {
                     Toggle("按着时放大显示字符", isOn: $keyPreview)

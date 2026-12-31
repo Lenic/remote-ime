@@ -30,6 +30,9 @@ final class KeyboardSession {
     private var path: NWPathMonitor?
     private lazy var lockTest = LockTestTyper(engine: engine) { [weak self] in self?.document }
 
+    /// 设置里没上屏的字放在哪；没开“完全访问”读不到设置，照默认的
+    var inline: Bool { (store?.settings ?? ServerSettings()).inline }
+
     private init() {
         report.version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         engine.semicolonKey = store?.report?.semicolonKey ?? true
@@ -52,7 +55,7 @@ final class KeyboardSession {
             engine.stop()
             view.message(fullAccess
                 ? "读不到共用文件夹：重新装一次 remote-ime"
-                : "还没有“完全访问”，连不上电脑。在 设置 > 通用 > 键盘 > 键盘 > remote-ime 里打开“允许完全访问”")
+                : "还没有“完全访问”，连不上电脑。在 设置 > 通用 > 键盘 > 键盘 > remote-ime 里打开“允许完全访问”", inline: inline)
             view.onKey = nil
             return
         }
@@ -69,6 +72,8 @@ final class KeyboardSession {
         inEnglishField = english
         engine.enterField(english: english)
     }
+
+    func boxChanged() { engine.boxChanged() }
 
     /// 收起来了。新的键盘已经弹出来时（换了输入框），旧的收起不算。
     func hide(_ old: KeyboardView) {
@@ -95,12 +100,13 @@ final class KeyboardSession {
     private func connect() {
         settings = store?.settings ?? ServerSettings()
         view?.showsPreview = settings.keyPreview ?? true
+        engine.inline = settings.inline
         let awake = settings.keepAwake ?? false
         if awake != engine.keepAwake { engine.resetRoundTrips() } // 开着、关着的分开数
         engine.keepAwake = awake
         guard settings.url != nil else {
             engine.stop()
-            view?.message("还没连过电脑：打开 remote-ime 这个 App，点“添加电脑”")
+            view?.message("还没连过电脑：打开 remote-ime 这个 App，点“添加电脑”", inline: settings.inline)
             return
         }
         engine.start()

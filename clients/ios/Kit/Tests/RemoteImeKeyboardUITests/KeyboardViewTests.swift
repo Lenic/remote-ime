@@ -16,19 +16,22 @@ final class KeyboardViewTests: XCTestCase {
     override func setUp() {
         pressed = []
         view = KeyboardView(showsGlobe: false)
-        view.frame = CGRect(x: 0, y: 0, width: 393, height: KeyboardView.height(width: 393))
+        view.frame = CGRect(x: 0, y: 0, width: 393, height: fullHeight)
         view.layoutIfNeeded()
         view.onKey = { [unowned self] in self.pressed.append($0) }
     }
 
+    /// 普通模式、按键都在时多高
+    private let fullHeight = KeyboardView.threeRows + KeyLayout.height(width: 393)
+
     private func center(_ kind: KeyLayout.Key.Kind) -> CGPoint {
         let f = KeyLayout(width: 393, globe: false).keys.first { $0.kind == kind }!.frame
-        return CGPoint(x: f.midX, y: f.midY + KeyboardView.keysTop)
+        return CGPoint(x: f.midX, y: f.midY + view.keysTop)
     }
 
     private func center(_ kind: KeyLayout.Key.Kind, _ page: KeyLayout.Page, english: Bool = false) -> CGPoint {
         let f = KeyLayout(width: 393, globe: false, page: page, english: english).keys.first { $0.kind == kind }!.frame
-        return CGPoint(x: f.midX, y: f.midY + KeyboardView.keysTop)
+        return CGPoint(x: f.midX, y: f.midY + view.keysTop)
     }
 
     private func tap(_ kind: KeyLayout.Key.Kind, on page: KeyLayout.Page) {
@@ -173,7 +176,7 @@ final class KeyboardViewTests: XCTestCase {
         func check(_ what: String) {
             view.backgroundColor = .clear
             view.layoutIfNeeded()
-            let w = Int(view.bounds.width), h = Int(KeyboardView.keysTop), r: CGFloat = 27
+            let w = Int(view.bounds.width), h = Int(view.keysTop), r: CGFloat = 27
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
             let image = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: format).image { view.layer.render(in: $0.cgContext) }.cgImage!
@@ -216,6 +219,15 @@ final class KeyboardViewTests: XCTestCase {
         check("接收，断了")
         view.message(String(repeating: "还没设好", count: 20))
         check("还没设好")
+        s.receiving = false
+        s.keysHidden = false
+        s.inline = true
+        s.highlight = 0 // 高亮的底色也不能进去
+        s.changes = (0..<8).map { .init("再说\($0)→在说") }
+        view.show(s, status: .ready)
+        check("内嵌")
+        view.message(String(repeating: "还没设好", count: 20), inline: true)
+        check("内嵌，还没设好")
     }
 
     /// 改法放不下时自己左右滑，不出这一行、不碰状态点
@@ -341,7 +353,7 @@ final class KeyboardViewTests: XCTestCase {
         for k in [KeyLayout.Key.Kind.letter("q"), .letter(";"), .space, .delete, .lang, .commit] { tap(k) }
         XCTAssertEqual(pressed, [.letter("q"), .letter(";"), .space, .delete, .toggleLang, .commit])
         // 点在候选那一行不算按键
-        view.down(finger(), at: CGPoint(x: 100, y: KeyboardView.keysTop - 5))
+        view.down(finger(), at: CGPoint(x: 100, y: view.keysTop - 5))
         XCTAssertEqual(pressed.count, 6)
     }
 
@@ -704,11 +716,11 @@ final class KeyboardViewTests: XCTestCase {
         view.show(received(), status: .ready)
         view.layoutIfNeeded()
         XCTAssertEqual(view.bounds.height, KeyboardView.receivingHeight)
-        XCTAssertLessThan(KeyboardView.receivingHeight, KeyboardView.height(width: 393) / 2)
+        XCTAssertLessThan(KeyboardView.receivingHeight, fullHeight / 2)
         XCTAssertTrue(view.subviews.allSatisfy { !($0 is KeyCap) || $0.isHidden })
         XCTAssertFalse(texts(view).contains { $0.contains("正在接收") })
         XCTAssertEqual(Set(titles), ["键盘", "上屏"], "没有段时只有这两个")
-        for y in stride(from: CGFloat(2), to: KeyboardView.height(width: 393), by: 10) { // 原来有键的地方按不出东西
+        for y in stride(from: CGFloat(2), to: fullHeight, by: 10) { // 原来有键的地方按不出东西
             let f = finger()
             view.down(f, at: CGPoint(x: 100, y: y))
             view.up(f)
@@ -738,7 +750,7 @@ final class KeyboardViewTests: XCTestCase {
         // 不接收了：按键回来，数字没了
         view.show(SegmentSnapshot(), status: .ready)
         view.layoutIfNeeded()
-        XCTAssertEqual(view.bounds.height, KeyboardView.height(width: 393))
+        XCTAssertEqual(view.bounds.height, fullHeight)
         XCTAssertTrue(view.subviews.allSatisfy { !($0 is KeyCap) || !$0.isHidden })
         XCTAssertEqual(buttons(view).count, 0)
         pressed = []
@@ -827,7 +839,7 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertTrue(texts(view).contains("连不上"))
         XCTAssertFalse(texts(view).contains { $0.contains("直接打成英文") })
         view.message("还没连过电脑")
-        XCTAssertEqual(view.bounds.height, KeyboardView.height(width: 393))
+        XCTAssertEqual(view.bounds.height, fullHeight)
         XCTAssertTrue(view.keysButton.isHidden)
     }
 
@@ -854,6 +866,68 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertFalse(labels(view).contains { $0.contains("照看到的") })
     }
 
+    /// 内嵌：没上屏的字在输入框里，键盘少一行。候选和改法还在，按键跟着往上挪，字不进圆角
+    func testInlineHasNoSegmentRow() {
+        resizeLikeTheShell()
+        var s = SegmentSnapshot()
+        s.inline = true
+        s.parts = [.init("再"), .init("说")]
+        s.cursor = 2
+        s.candidates = ["再说", "在说"]
+        s.changes = [.init("再说→在说")]
+        view.show(s, status: .ready)
+        view.layoutIfNeeded()
+        XCTAssertEqual(view.bounds.height, fullHeight - KeyboardView.segmentHeight)
+        XCTAssertTrue(row("segment").isHidden)
+        let bar = view.subviews.first { $0 is CandidateRow }!
+        XCTAssertEqual(bar.frame.minY, row("changes").frame.maxY)
+        XCTAssertEqual(bar.frame.maxY, view.keysTop)
+        XCTAssertEqual(Set(titles), ["再说", "在说", "再说→在说"])
+        for c in "qp" { tap(.letter(String(c))) }
+        tap(.space)
+        XCTAssertEqual(pressed, [.letter("q"), .letter("p"), .space], "点的还是看到的那个键")
+        // 第一行的键上面放大的、长按出来的，都不超出键盘的上边
+        tap(.page(.numbers))
+        view.down(finger(), at: number("4"))
+        hold()
+        let variants = view.subviews.first { $0 is VariantsView }!
+        XCTAssertFalse(variants.isHidden)
+        XCTAssertGreaterThanOrEqual(variants.frame.minY, 0)
+        view.cancelTouches()
+
+        // 接收电脑的按键时总是普通：三行都在；停下以后又少一行
+        view.show(received(), status: .ready)
+        XCTAssertEqual(view.bounds.height, KeyboardView.receivingHeight)
+        XCTAssertFalse(row("segment").isHidden)
+        view.show(s, status: .ready)
+        XCTAssertEqual(view.bounds.height, fullHeight - KeyboardView.segmentHeight)
+        s.inline = false
+        view.show(s, status: .ready)
+        view.layoutIfNeeded()
+        XCTAssertEqual(view.bounds.height, fullHeight)
+        XCTAssertTrue(texts(row("segment")).contains("再说"))
+    }
+
+    /// 内嵌时没有字的那一行：没连上的原因写在候选那一行，要怎么办写在最上面
+    func testInlineMessages() {
+        var s = SegmentSnapshot()
+        s.inline = true
+        s.freshness = .offline
+        view.show(s, status: .unavailable("连不上"))
+        XCTAssertTrue(texts(view).contains("连不上"))
+        XCTAssertTrue(texts(row("changes")).contains { $0.contains("直接打成英文") })
+        s.parts = [.init("你")]
+        view.show(s, status: .unavailable("连不上"))
+        XCTAssertFalse(texts(view).contains { $0.contains("直接打成英文") })
+        XCTAssertTrue(texts(view).contains { $0.contains("照看到的") })
+        s.freshness = .latest
+        view.show(s, status: .ready)
+        XCTAssertFalse(texts(view).contains { $0.contains("连不上") })
+        view.message("还没连过电脑", inline: true)
+        XCTAssertTrue(texts(view).contains("还没连过电脑"))
+        XCTAssertEqual(view.keysTop, KeyboardView.keysTop(inline: true))
+    }
+
     private var dot: UIView { view.subviews.first { $0.accessibilityIdentifier == "status" }! }
 
     /// 截图给人看：打字时、没连上时，浅色深色各一张（CI 的 Artifacts 里下载 ios-screenshots）
@@ -872,6 +946,9 @@ final class KeyboardViewTests: XCTestCase {
         picking.changes = [.init("再说→在说")]
         var lost = SegmentSnapshot()
         lost.freshness = .offline
+        var inline = picking, inlineLost = lost // 没上屏的字在输入框里
+        inline.inline = true
+        inlineLost.inline = true
         var stuck = s
         stuck.freshness = .offline
         stuck.waiting = "ni"
@@ -904,6 +981,7 @@ final class KeyboardViewTests: XCTestCase {
         english.english = true
         for (name, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
             for (what, snapshot, status) in [("typing", s, EngineStatus.ready), ("picking", picking, .ready), ("moving", picking, .ready), ("numbers", picking, .ready), ("symbols", s, .ready), ("english", english, .ready), ("variants", picking, .ready), ("variants-row3", s, .ready), ("long", long, .ready), ("offline", lost, .unavailable(why)), ("stuck", stuck, .unavailable(why)),
+                                             ("inline", inline, .ready), ("inline-variants", inline, .ready), ("inline-offline", inlineLost, .unavailable(why)),
                                              ("receiving", receiving, .ready), ("receiving-nothing", receivingNothing, .ready), ("receiving-long", receivingLong, .ready),
                                              ("receiving-offline", receivingNothing, .unavailable(why)), ("receiving-keys", receivingKeys, .ready)] {
                 view.show(snapshot, status: status) // 先定下多高
@@ -914,12 +992,12 @@ final class KeyboardViewTests: XCTestCase {
                 window.isHidden = false
                 view.show(snapshot, status: status)
                 window.layoutIfNeeded()
-                if ["numbers", "symbols", "english", "variants", "variants-row3"].contains(what) { tap(.page(.numbers)) }
+                if ["numbers", "symbols", "english", "variants", "variants-row3", "inline-variants"].contains(what) { tap(.page(.numbers)) }
                 if what == "symbols" { tap(.page(.symbols), on: .numbers) }
                 window.layoutIfNeeded()
                 if what == "typing" { view.down(finger(), at: center(.letter("g"))) }
-                if what.hasPrefix("variants") {
-                    view.down(finger(), at: number(what == "variants" ? "4" : "。"))
+                if what.contains("variants") {
+                    view.down(finger(), at: number(what == "variants-row3" ? "。" : "4"))
                     hold()
                 }
                 if what == "moving" {
@@ -946,7 +1024,9 @@ final class KeyboardViewTests: XCTestCase {
             func insert(_ s: String) { text += s }
             func deleteBackward() { _ = text.popLast() }
             func moveCursor(_ by: Int) {}
-            var before: String? { text }
+            var place: Place { Place(before: text.isEmpty ? nil : text, hasText: !text.isEmpty) }
+            func mark(_ s: String, cursor: Int) {}
+            func unmark() {}
         }
         func wait(_ what: String, until cond: () -> Bool) {
             let end = Date().addingTimeInterval(8)

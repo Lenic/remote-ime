@@ -37,7 +37,22 @@ public final class RemoteEngine: KeyboardEngine {
     static let awakeEvery: TimeInterval = 0.04
 
     public var onChange: (() -> Void)?
-    public weak var document: TextDocument?
+    /// 换了输入框的，内嵌的段留在原来那个里面
+    public var document: TextDocument? {
+        get { box.document }
+        set {
+            guard newValue !== box.document else { return }
+            let hadText = !box.marked.isEmpty
+            leave(writing: false)
+            box.document = newValue
+            // 系统有时在同一个框里重建键盘：带标记的还在，不去掉的话，下一段会把它换掉。真换了框就什么都不会发生
+            if hadText { newValue?.unmark() }
+        }
+    }
+    /// 内嵌：没上屏的字放在输入框里。接收电脑的按键时不管它，总是画在键盘上
+    public var inline = false {
+        didSet { if inline != oldValue { changed() } }
+    }
     /// 从弹出来到能打字用了多久（秒）
     public private(set) var connectTime: TimeInterval?
     public private(set) var roundTrips = RoundTrips()
@@ -48,6 +63,11 @@ public final class RemoteEngine: KeyboardEngine {
 
     private let client: ImeClient
     private let scheduler: Scheduler
+    private let box: InlineBox
+    /// 段的字已经在输入框里了，不用再插
+    private var inPlace = false
+    /// 上次照看到的上屏是什么时候：在那以前按的都在里面了，断线收回来的不再重来
+    private var shownAt: TimeInterval = -.infinity
     private var held: [Held] = []
     /// 现在的段里有电脑转来的键：那边不打了要上屏。手机上自己打的不动
     private var remoteTyped = false
@@ -89,6 +109,7 @@ public final class RemoteEngine: KeyboardEngine {
         options.device = device
         options.whereToSet = "打开 remote-ime 这个 App 填"
         self.scheduler = scheduler
+        box = InlineBox(scheduler: scheduler)
         client = ImeClient(transport: transport, password: password, scheduler: scheduler, options: options)
         client.onChange = { [weak self] in self?.clientChanged() }
         client.onKeyReply = { [weak self] in self?.roundTrips.add($0, server: $1) }
@@ -124,6 +145,7 @@ public final class RemoteEngine: KeyboardEngine {
         s.freshness = freshness
         s.receiving = receiving
         s.keysHidden = receiving && !keysWanted
+        s.inline = showsInline
         s.waiting = late + held.compactMap(\.text).joined()
         guard let state = state else { return s }
         s.parts = state.units.map { .init($0.display, locked: $0.locked, separated: $0.sep == true, converted: $0.keys != nil) }
@@ -146,6 +168,53 @@ public final class RemoteEngine: KeyboardEngine {
         return client.unanswered.prefix { $0.at <= max(before, flushedAt) }.map(\.text).joined()
     }
 
+    // MARK: - 内嵌
+
+    private var showsInline: Bool { inline && !receiving }
+
+    /// 放进输入框的就是上屏时该有的字：不画分隔符，也不标锁定的词（见 InlineBox）。还没有结果的字母在光标那里；
+    /// all 是连刚按下、还没显示的也算上。
+    private func shownText(all: Bool = false) -> (text: String, cursor: Int) {
+        let waiting = (all ? client.unanswered.map(\.text).joined() : late) + held.compactMap(\.text).joined()
+        let units = state?.units.map(\.text) ?? [], at = min(max(0, state?.cursor ?? 0), units.count)
+        let before = units[..<at].joined() + waiting
+        return (before + units[at...].joined(), before.utf16.count)
+    }
+
+    private func changed() {
+        let shown = showsInline ? shownText() : ("", 0)
+        box.mark(shown.0, cursor: shown.1)
+        onChange?()
+    }
+
+    /// 照看到的上屏，一次放进去；服务端还连着的话照样学。
+    private func commitShown(writing: Bool = true) {
+        let text = shownText(all: true).text
+        held = []
+        inPlace = true
+        client.commitComposition(owner: self)
+        inPlace = false
+        shownAt = scheduler.now()
+        state = nil
+        if writing { box.commit(text) }
+    }
+
+    /// 键盘收起来、换了输入框：没上屏的字留在原来的框里，就是上屏了。和 macOS 点了别处一样，不带到下一个框里。
+    private func leave(writing: Bool) {
+        guard showsInline else { return }
+        if client.hasSegment || !held.isEmpty { commitShown(writing: writing) }
+        if writing { box.flush() }
+        box.letGo()
+        client.cursorMoved()
+    }
+
+    /// 系统说输入框里变了。自己放带标记的字，系统不会说；弹出来那一下会说，这时光标还在原处，不算。
+    public func boxChanged() {
+        guard showsInline, box.isElsewhere else { return }
+        leave(writing: false)
+        changed()
+    }
+
     public func start() {
         startedAt = scheduler.now()
         connectTime = nil
@@ -156,6 +225,7 @@ public final class RemoteEngine: KeyboardEngine {
     }
 
     public func stop() {
+        leave(writing: true)
         startedAt = nil
         switching = true
         client.stop()
@@ -171,20 +241,20 @@ public final class RemoteEngine: KeyboardEngine {
         downSince = since
         for t in [RemoteEngine.busyAfter, RemoteEngine.offlineAfter] {
             _ = scheduler.after(max(0, since + t - scheduler.now())) { [weak self] in
-                if let self = self, self.downSince == since { self.onChange?() }
+                if let self = self, self.downSince == since { self.changed() }
             }
         }
     }
 
     public func enterField(english: Bool) {
         client.enterField(english: english)
-        onChange?()
+        changed()
     }
 
     public func press(_ key: KeyAction) {
         if key == .showKeys {
             keysWanted = receiving && !keysWanted
-            onChange?()
+            changed()
             return
         }
         if held.isEmpty, !client.hasSegment { remoteTyped = false }
@@ -199,19 +269,19 @@ public final class RemoteEngine: KeyboardEngine {
                 client.retryNow()
             }
         }
-        onChange?()
+        changed()
     }
 
     /// 发了一个键：过一会儿还没有结果就先显示字母，再久就转圈。
     private func sent() {
         if !client.unanswered.isEmpty {
             _ = scheduler.after(RemoteEngine.echoDelay) { [weak self] in
-                if let self = self, !self.late.isEmpty { self.onChange?() }
+                if let self = self, !self.late.isEmpty { self.changed() }
             }
         }
         if client.waitingSince != nil {
             _ = scheduler.after(RemoteEngine.busyAfter) { [weak self] in
-                if let self = self, self.client.link == .online, self.freshness == .waiting { self.onChange?() }
+                if let self = self, self.client.link == .online, self.freshness == .waiting { self.changed() }
             }
         }
         stayAwake()
@@ -224,7 +294,7 @@ public final class RemoteEngine: KeyboardEngine {
         remoteTyped = true
         send(press, at: at)
         sent()
-        onChange?()
+        changed()
     }
 
     private func remoteStopped() {
@@ -273,11 +343,12 @@ public final class RemoteEngine: KeyboardEngine {
         case .delete where !held.isEmpty, .undo where !held.isEmpty:
             held.removeLast()
         case .commit where !nothing:
+            if showsInline { return commitShown() }
             // 照看到的上屏：先是段的副本，再是排着的字母
             client.commitComposition(owner: self)
             let text = held.compactMap(\.text).joined()
             held = []
-            if !text.isEmpty { document?.insert(text) }
+            if !text.isEmpty { box.insert(text) }
         case .space where nothing, .delete where nothing, .commit where nothing:
             passThrough(key)
         case .move where nothing:
@@ -296,6 +367,7 @@ public final class RemoteEngine: KeyboardEngine {
         let later = held
         held = []
         for k in keys {
+            if !k.press.remote, k.at <= shownAt { continue }
             if k.press.remote {
                 // 收起来时的回车和下面的“上屏”一样不要；别的原样重来，C-g、选候选的数字也在内
                 if switching, k.press.base == "RET" { continue }
@@ -344,7 +416,7 @@ public final class RemoteEngine: KeyboardEngine {
                 self.receivingEnds = nil
                 self.receiving = false
                 self.keysWanted = false
-                self.onChange?()
+                self.changed()
             }
         }
     }
@@ -362,13 +434,13 @@ public final class RemoteEngine: KeyboardEngine {
                 // 等状态机把登录这一步做完（有段时要先发回去接着编辑），再发排着的键
                 _ = scheduler.after(0) { [weak self] in
                     self?.flush()
-                    self?.onChange?()
+                    self?.changed()
                 }
             }
         } else if downSince == nil {
             down(since: scheduler.now())
         }
-        onChange?()
+        changed()
     }
 
     /// 正打着的段还按原来的方案转，等它没了再换。旧服务端不说：放着，多一个键不碍事，少了打不出“行”。
@@ -410,17 +482,17 @@ public final class RemoteEngine: KeyboardEngine {
             // 已经到头了就不发，手指还在往外滑时不白跑
             if let s = state, client.waitingSince == nil, n < 0 ? s.cursor == 0 : s.cursor >= s.units.count { return }
             let press = KeyPress(mods: [], base: n < 0 ? "<left>" : "<right>", op: n < 0 ? "left" : "right")
-            if !client.handle(press, owner: self) { document?.moveCursor(n < 0 ? -1 : 1) }
+            if !client.handle(press, owner: self) { box.moveCursor(n < 0 ? -1 : 1) }
         }
     }
 
     /// 没有段时键盘自己做的事。
     private func passThrough(_ key: KeyAction) {
         switch key {
-        case .delete: document?.deleteBackward()
-        case .commit: document?.insert("\n")
-        case let .move(n): document?.moveCursor(n)
-        default: RemoteEngine.text(key).map { document?.insert($0) }
+        case .delete: box.deleteBackward()
+        case .commit: box.insert("\n")
+        case let .move(n): box.moveCursor(n)
+        default: RemoteEngine.text(key).map { box.insert($0) }
         }
     }
 
@@ -460,26 +532,27 @@ public final class RemoteEngine: KeyboardEngine {
 }
 
 extension RemoteEngine: SegmentOwner {
-    public func contextBefore(max: Int) -> String? { document?.before.map { String($0.suffix(max)) } }
+    public func contextBefore(max: Int) -> String? { box.before.map { String($0.suffix(max)) } }
 
-    /// 段画在键盘上方，输入框里什么都不放，也就不用占位
+    /// 段画在键盘上方时，输入框里什么都不放，也不用占位
     public func hold() {}
 
     public func show(_ state: SegmentState, config: Config) {
         self.state = state
-        onChange?()
+        changed()
     }
 
     public func clear() {
         state = nil
         updateSemicolonKey()
-        onChange?()
+        changed()
     }
 
     public func insert(_ text: String) {
         state = nil
         updateSemicolonKey()
-        document?.insert(text)
-        onChange?()
+        if inPlace { return }
+        box.commit(text)
+        changed()
     }
 }

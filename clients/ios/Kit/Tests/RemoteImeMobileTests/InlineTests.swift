@@ -1,0 +1,344 @@
+// 内嵌：没上屏的字带着标记放在输入框里，怎么上屏、留下、挪走，都不丢字、不重复。
+
+import RemoteImeCore
+import RemoteImeTesting
+import XCTest
+@testable import RemoteImeMobile
+
+/// 照模拟器里量过的真输入框做的（docs/architecture.md 1.4 第 36 条）：去掉标记以后，同一轮里不能再改。
+private final class Box: TextDocument {
+    var left = "", marked = "", right = ""
+    var cursor = 0
+    private let clock: ManualScheduler
+    private var sealed = false
+
+    init(_ clock: ManualScheduler, _ text: String = "") {
+        self.clock = clock
+        left = text
+    }
+
+    var text: String { left + marked + right }
+    /// 看到的样子：带标记的用括号，光标写成 |
+    var look: String {
+        guard !marked.isEmpty else { return left + "|" + right }
+        let m = marked as NSString
+        return left + "(" + m.substring(to: cursor) + "|" + m.substring(from: cursor) + ")" + right
+    }
+
+    private func touch() { XCTAssertFalse(sealed, "同一轮里去掉标记以后又改了") }
+
+    func insert(_ s: String) {
+        touch()
+        left += s
+        marked = ""
+    }
+    func deleteBackward() {
+        touch()
+        if marked.isEmpty { _ = left.popLast() } else { _ = marked.popLast() }
+    }
+    func moveCursor(_ by: Int) { touch() }
+    let id = UUID()
+    var place: Place { Place(before: left.isEmpty ? nil : left, after: right.isEmpty ? nil : right, hasText: !text.isEmpty, box: id) }
+    func mark(_ s: String, cursor: Int) {
+        touch()
+        XCTAssertLessThanOrEqual(cursor, s.utf16.count)
+        marked = s
+        self.cursor = cursor
+    }
+    func unmark() {
+        touch()
+        left += marked
+        marked = ""
+        sealed = true
+        _ = clock.after(0) { [weak self] in self?.sealed = false }
+    }
+    /// 换到别的框：标记没了，字留下
+    func leave() {
+        left += marked
+        marked = ""
+    }
+    /// 人点了一下输入框：带标记的字整个消失，也不通知键盘
+    func tap() { marked = "" }
+}
+
+final class InlineTests: XCTestCase {
+    private var clock: ManualScheduler!
+    private var transports: [FakeTransport] = []
+    private var engine: RemoteEngine!
+    private var box: Box!
+    private var server: FakeTransport { transports.last! }
+
+    override func setUp() {
+        clock = ManualScheduler()
+        transports = []
+        engine = RemoteEngine(transport: { [unowned self] in
+            self.transports.append(FakeTransport())
+            return self.server
+        }, password: { "pw" }, device: { RemoteDevice(id: "id-1", name: "测试手机", fallback: "iPhone") }, scheduler: clock)
+        box = Box(clock, "前文")
+        engine.document = box
+        engine.inline = true
+        engine.start()
+    }
+
+    private func login() {
+        server.open()
+        server.reply(["type": "hello.ok", "seq": server.lastSeq, "version": 2, "server": ["name": "x", "version": "1"], "config": [:]])
+        clock.advance(0)
+    }
+
+    private func type(_ s: String) { for c in s { engine.press(c == " " ? .space : .letter(String(c))) } }
+    private func reply(_ units: [[String: Any]], cursor: Int? = nil, seg: String = "s1") {
+        server.reply(stateMsg(server.lastSeq, seg, units, cursor: cursor))
+    }
+    private func committed(_ text: String, _ seg: String = "s1") {
+        server.reply(["type": "seg.committed", "seq": server.lastSeq, "segId": seg, "text": text])
+    }
+    /// 打出“你好”，还没上屏
+    private func typeHello() {
+        login()
+        type("n")
+        reply([hz("你", "ni"), hz("好", "hk")])
+    }
+
+    func testTypingAndCommitting() {
+        XCTAssertTrue(engine.snapshot.inline)
+        login()
+        type("n")
+        XCTAssertEqual(server.last["context"] as? String, "前文")
+        reply([["kind": "pending", "text": "n"]])
+        XCTAssertEqual(box.look, "前文(n|)")
+        type("i")
+        reply([hz("你", "ni", lock: 1), ["kind": "en", "text": "a", "sep": true]])
+        XCTAssertEqual(box.look, "前文(你a|)", "分隔符、锁定的记号都不放：人切走了，它们会留在字里")
+        engine.press(.commit)
+        committed("你a")
+        XCTAssertEqual(box.look, "前文你a|")
+        clock.advance(0)
+        XCTAssertEqual(box.look, "前文你a|")
+        XCTAssertTrue(engine.snapshot.isEmpty)
+        engine.press(.commit)
+        clock.advance(0)
+        XCTAssertEqual(box.text, "前文你a\n", "没有段：换行")
+    }
+
+    /// 按住空格挪光标：输入框里的光标跟着走
+    func testTheCursorMovesInsideTheMarkedText() {
+        typeHello()
+        engine.press(.move(-1))
+        XCTAssertEqual(server.last["op"] as? String, "left")
+        reply([hz("你", "ni"), hz("好", "hk")], cursor: 1)
+        XCTAssertEqual(box.look, "前文(你|好)")
+        // emoji 按 UTF-16 数
+        engine.press(.letter("x"))
+        reply([hz("你", "ni"), ["kind": "emoji", "text": "👋🏻"], hz("好", "hk")], cursor: 2)
+        XCTAssertEqual(box.look, "前文(你👋🏻|好)")
+        // 等久了的字母出在光标那里
+        type("k")
+        clock.advance(0.05)
+        XCTAssertEqual(box.look, "前文(你👋🏻k|好)")
+    }
+
+    /// 上屏的回复后面马上又有新的一段：上文里有刚上屏的，没有带标记的；一轮只改一次
+    func testTypingOnRightAfterACommit() {
+        typeHello()
+        type(".w")
+        committed("你好。")
+        XCTAssertEqual(box.text, "前文你好。")
+        XCTAssertEqual(server.last["type"] as? String, "seg.start")
+        XCTAssertEqual(server.last["context"] as? String, "前文你好。")
+        reply([["kind": "pending", "text": "w"]], seg: "s2")
+        clock.advance(0)
+        XCTAssertEqual(box.look, "前文你好。(w|)")
+    }
+
+    func testDeletingTheLastLetter() {
+        login()
+        type("n")
+        reply([["kind": "pending", "text": "n"]])
+        engine.press(.delete)
+        server.reply(["type": "seg.cancelled", "seq": server.lastSeq, "segId": "s1"])
+        clock.advance(0)
+        XCTAssertEqual(box.look, "前文|")
+        clock.advance(0)
+        engine.press(.delete)
+        XCTAssertEqual(box.look, "前|")
+    }
+
+    /// 断线：字留在框里带着标记，接着打的字母也显示在里面；连上以后接着转。没连上时点上屏，一次放进去
+    func testDropping() {
+        typeHello()
+        type("w")
+        server.drop()
+        XCTAssertEqual(box.look, "前文(你好w|)")
+        type("o")
+        XCTAssertEqual(box.look, "前文(你好wo|)")
+        clock.advance(0.1)
+        login()
+        XCTAssertEqual(server.last["type"] as? String, "seg.resume")
+        XCTAssertEqual(server.last["context"] as? String, "前文")
+        reply([hz("你", "ni"), hz("好", "hk")])
+        XCTAssertEqual(server.last["key"] as? String, "w")
+        server.drop()
+        engine.press(.commit)
+        XCTAssertEqual(box.look, "前文你好wo|")
+        clock.advance(0)
+        XCTAssertEqual(box.look, "前文你好wo|")
+        XCTAssertTrue(engine.snapshot.isEmpty)
+    }
+
+    /// 只有还没转的字母时断了：收回来重新排，字母不闪、不重复
+    func testDropBeforeTheFirstAnswer() {
+        login()
+        type("ni")
+        clock.advance(0.05)
+        XCTAssertEqual(box.look, "前文(ni|)")
+        server.drop()
+        clock.advance(0)
+        XCTAssertEqual(box.look, "前文(ni|)")
+    }
+
+    /// 收起键盘：照看到的留在输入框里，就是上屏了；再弹出来是空的，不会又放一遍
+    func testHidingLeavesTheText() {
+        typeHello()
+        type("w")
+        engine.stop()
+        XCTAssertEqual(box.look, "前文你好w|")
+        XCTAssertTrue(engine.snapshot.isEmpty)
+        engine.start()
+        login()
+        XCTAssertEqual(server.last["op"] as? String, "commit", "连上以后让服务端也提交，照样学")
+        committed("你好w")
+        clock.advance(1)
+        XCTAssertEqual(box.look, "前文你好w|")
+        XCTAssertTrue(engine.snapshot.isEmpty)
+        // 没有在路上的键时，当场就让服务端提交
+        type("n")
+        reply([hz("你", "ni")], seg: "s2")
+        engine.stop()
+        XCTAssertEqual(server.last["op"] as? String, "commit")
+        XCTAssertEqual(box.look, "前文你好w你|")
+    }
+
+    /// 键盘没收起就换了一个框：原来的框里留着字，新的框里什么都没有
+    func testSwitchingBoxes() {
+        typeHello()
+        box.leave()
+        let other = Box(clock, "别的")
+        engine.document = other
+        clock.advance(1)
+        XCTAssertEqual(box.look, "前文你好|")
+        XCTAssertEqual(other.look, "别的|")
+        XCTAssertTrue(engine.snapshot.isEmpty)
+    }
+
+    /// 同一个框里键盘重建了一次：带标记的字还在框里，留下，不会被下一段换掉
+    func testTheKeyboardIsRebuiltInTheSameBox() {
+        final class Proxy: TextDocument {
+            let box: Box
+            init(_ box: Box) { self.box = box }
+            var place: Place { box.place }
+            func insert(_ s: String) { box.insert(s) }
+            func deleteBackward() { box.deleteBackward() }
+            func moveCursor(_ by: Int) { box.moveCursor(by) }
+            func mark(_ s: String, cursor: Int) { box.mark(s, cursor: cursor) }
+            func unmark() { box.unmark() }
+        }
+        var proxy: Proxy? = Proxy(box)
+        engine.document = proxy
+        typeHello()
+        proxy = nil // 旧的键盘已经没了，才接上新的
+        let next = Proxy(box)
+        engine.document = next
+        clock.advance(0)
+        XCTAssertEqual(box.look, "前文你好|")
+        committed("你好")
+        type("n")
+        XCTAssertEqual(server.last["context"] as? String, "前文你好")
+        reply([hz("你", "ni")], seg: "s2")
+        XCTAssertEqual(box.look, "前文你好(你|)")
+        withExtendedLifetime(next) {}
+    }
+
+    /// 点一下输入框，没上屏的字会消失：再按一个键就全部回来，上屏也是全的
+    func testTappingTheBox() {
+        typeHello()
+        box.tap()
+        XCTAssertEqual(box.look, "前文|")
+        type("w")
+        reply([hz("你", "ni"), hz("好", "hk"), ["kind": "pending", "text": "w"]])
+        XCTAssertEqual(box.look, "前文(你好w|)")
+        box.tap()
+        engine.press(.commit)
+        committed("你好w")
+        XCTAssertEqual(box.look, "前文你好w|")
+        // 消失以后马上收起键盘，也不丢
+        clock.advance(0)
+        type("n")
+        reply([hz("你", "ni")], seg: "s2")
+        box.tap()
+        engine.stop()
+        XCTAssertEqual(box.look, "前文你好w你|")
+    }
+
+    /// 输入框自己变了：点了“发送”被清空，或者光标换了地方。字已经归它了，键盘这边放手，不再放一遍
+    func testTheBoxChangesByItself() {
+        typeHello()
+        engine.boxChanged()
+        XCTAssertEqual(box.look, "前文(你好|)", "什么都没变，接着打")
+        box.left = "" // App 拿走了，清空
+        box.marked = ""
+        engine.boxChanged()
+        XCTAssertTrue(engine.snapshot.isEmpty)
+        clock.advance(1)
+        XCTAssertEqual(box.look, "|")
+        committed("你好")
+        type("n")
+        reply([hz("你", "ni")], seg: "s2")
+        clock.advance(0)
+        XCTAssertEqual(server.last["context"] as? String, "", "空的框：知道前面什么都没有")
+        engine.boxChanged()
+        XCTAssertEqual(box.look, "(你|)", "什么都没变")
+        box.marked = "" // 原来就是空的框，也看得出被拿走了
+        engine.boxChanged()
+        clock.advance(1)
+        XCTAssertEqual(box.look, "|")
+        XCTAssertTrue(engine.snapshot.isEmpty)
+        committed("你", "s2")
+        type("n")
+        reply([hz("你", "ni")], seg: "s3")
+        box.right = "后文" // 带标记的还在：去掉标记，留着
+        engine.boxChanged()
+        clock.advance(0)
+        XCTAssertEqual(box.look, "你|后文")
+        XCTAssertTrue(engine.snapshot.isEmpty)
+    }
+
+    /// 换成普通：带标记的字拿出来，画在键盘上；换回来再放进去
+    func testChangingTheSetting() {
+        typeHello()
+        engine.inline = false
+        clock.advance(0)
+        XCTAssertEqual(box.look, "前文|")
+        XCTAssertFalse(engine.snapshot.inline)
+        XCTAssertEqual(engine.snapshot.parts.map(\.text), ["你", "好"])
+        engine.inline = true
+        clock.advance(0)
+        XCTAssertEqual(box.look, "前文(你好|)")
+    }
+
+    /// 接收电脑的按键时总是普通
+    func testReceivingIsNeverInline() {
+        typeHello()
+        server.reply(["type": "remote.start", "from": "公司的 Mac"])
+        clock.advance(0)
+        XCTAssertFalse(engine.snapshot.inline)
+        XCTAssertEqual(box.look, "前文|")
+        server.reply(["type": "remote.key", "key": "RET", "at": clock.now() * 1000])
+        committed("你好")
+        XCTAssertEqual(box.look, "前文你好|")
+        server.reply(["type": "remote.stop"])
+        clock.advance(RemoteEngine.keysBackAfter + 0.1)
+        XCTAssertTrue(engine.snapshot.inline)
+    }
+}

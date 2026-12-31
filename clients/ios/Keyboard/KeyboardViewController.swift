@@ -13,7 +13,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        keyboard = KeyboardView(showsGlobe: needsInputModeSwitchKey)
+        keyboard = KeyboardView(showsGlobe: needsInputModeSwitchKey, inline: KeyboardSession.shared.inline)
         // 键盘要放在 inputView 里面撑开它：直接拿键盘当 inputView，系统不看它要多高，会按默认的压矮，最下面一行就没了
         let box = ClickingInputView(frame: .zero, inputViewStyle: .keyboard)
         inputView = box
@@ -36,7 +36,7 @@ final class KeyboardViewController: UIInputViewController {
         updateHeight()
     }
 
-    /// 屏幕宽度变了，或者接收电脑的按键时按键收起来、放出来了。
+    /// 屏幕宽度变了，接收电脑的按键时按键收起来、放出来了，或者没上屏的字换了地方。
     private func updateHeight() {
         let w = view.bounds.width, h = keyboard.height(width: w > 0 ? w : UIScreen.main.bounds.width)
         if height.constant != h { height.constant = h }
@@ -57,6 +57,7 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         guard isViewLoaded, view.window != nil else { return }
+        KeyboardSession.shared.boxChanged()
         KeyboardSession.shared.field(textDocumentProxy.keyboardType, isNew: false)
     }
 
@@ -72,6 +73,11 @@ private final class ClickingInputView: UIInputView, UIInputViewAudioFeedback {
     var enableInputClicksWhenVisible: Bool { true }
 }
 
+private extension UITextDocumentProxy {
+    /// 换框的那一刻系统会给空的，而 documentIdentifier 写着一定有，直接读键盘会崩
+    var box: UUID? { (self as AnyObject).value(forKey: "documentIdentifier") as? UUID }
+}
+
 /// 光标所在的输入框。
 private final class ProxyDocument: TextDocument {
     private weak var controller: UIInputViewController?
@@ -80,9 +86,12 @@ private final class ProxyDocument: TextDocument {
     func insert(_ text: String) { controller?.textDocumentProxy.insertText(text) }
     func deleteBackward() { controller?.textDocumentProxy.deleteBackward() }
     func moveCursor(_ by: Int) { controller?.textDocumentProxy.adjustTextPosition(byCharacterOffset: by) }
-    var before: String? {
-        guard let proxy = controller?.textDocumentProxy else { return nil }
-        // 空的输入框也读不到，这时知道前面什么都没有
-        return proxy.documentContextBeforeInput ?? (proxy.hasText ? nil : "")
+    func mark(_ text: String, cursor: Int) {
+        controller?.textDocumentProxy.setMarkedText(text, selectedRange: NSRange(location: cursor, length: 0))
+    }
+    func unmark() { controller?.textDocumentProxy.unmarkText() }
+    var place: Place {
+        guard let proxy = controller?.textDocumentProxy else { return Place(before: nil, hasText: true) }
+        return Place(before: proxy.documentContextBeforeInput, after: proxy.documentContextAfterInput, hasText: proxy.hasText, box: proxy.box)
     }
 }
