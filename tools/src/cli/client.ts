@@ -14,6 +14,8 @@
 //   日志    每个操作一行（按了什么 → 段、候选、上屏、延迟），排版在 log.ts；界面和日志文件（logfile.ts）从 onLog 拿
 //   粘贴    段里按 C-v、C-y（键位表里的 paste）读剪贴板，或者在终端里直接粘贴（paste()）；没有段时直接粘贴的进文档。
 //           内容不写进日志，只写有几个字
+//   接收    给了 receive 时，当远程打字的接收方（3.4）：remote.key 当成自己键盘上按的，按下的时刻照电脑上的算；
+//           remote.stop 时照显示的上屏
 //   查询    query()：客户端这边的（段、候选、锁定、上下文、配置、连接、应用）直接答，服务端的发 query 消息
 //
 // 按键名用 Emacs 的写法（见 keys.ts）。终端里没法单按 Shift，切换中英文用 C-\（Emacs 的 toggle-input-method）；
@@ -61,6 +63,7 @@ const SWITCH_APP = '<<switch-app>>';
 const FOCUS = '<<focus>>';
 const QUERY = '<<query>>';
 const PASTE = '<<paste>>';
+const FINISH = '<<finish>>';
 
 /** 离上一个键不到这么久（毫秒）的数字算接着打字，不选候选：人来不及看清刚变的候选。三个客户端一样。 */
 export const FAST_DIGIT_MS = 300;
@@ -98,6 +101,8 @@ export interface ClientOptions {
   apps?: string[];
   /** 读系统剪贴板；读不了时抛错，说明为什么 */
   readClipboard?: () => string;
+  /** 当远程打字的接收方：设备的编号，和列在网页上的名字 */
+  receive?: { id: string; name: string };
   /** 毫秒时间，测试用 */
   now?: () => number;
   /** 每条日志（也存在 logs 里） */
@@ -164,6 +169,8 @@ export class ImeClient {
   readonly apps: AppDoc[];
   /** 前台应用是 apps 里的第几个 */
   appIndex = 0;
+  /** 正在接收哪台电脑的按键；没有就是 null */
+  receivingFrom: string | null = null;
   /** 最近的日志，最多 MAX_LOGS 行 */
   readonly logs: string[] = [];
 
@@ -184,6 +191,8 @@ export class ImeClient {
   /** 上一个键是什么时候按的；翻看候选的键不算（记成 -Infinity） */
   private lastKeyAt = -Infinity;
   private lastUndoLockAt = -Infinity;
+  /** 电脑上的时刻加上它，就是这边的时刻；收到这一次的第一个键时定 */
+  private remoteOffset: number | null = null;
   /** 上屏后退格撤回学习：最近一次提交的段、从它末尾删了几个字、上次按退格（或上屏）的时间 */
   private undo: { segId: string; length: number; deleted: number; at: number } | null = null;
   private pingOutstanding = false;
@@ -266,7 +275,11 @@ export class ImeClient {
       this.sendRaw({
         type: 'hello',
         version: PROTOCOL_VERSION,
-        client: { name: 'cli', version: SERVER_VERSION },
+        client: {
+          name: 'cli',
+          version: SERVER_VERSION,
+          ...(this.opts.receive ? { id: this.opts.receive.id, device: this.opts.receive.name, receive: true } : {}),
+        },
         password: this.opts.password,
       });
     };
@@ -322,6 +335,7 @@ export class ImeClient {
     this.clearTimers();
     this.pending = null;
     this.resuming = false;
+    this.receivingFrom = null;
     this.link = 'offline';
     this.notice = `${why}，${Math.round(this.reconnectDelay / 100) / 10} 秒后重连`;
     this.log(`断开：${this.notice}${this.seg ? `；段留着：${segLine(this.seg.state)}` : ''}`);
@@ -460,6 +474,28 @@ export class ImeClient {
         this.log(`设置页改了 ${m.site ?? m.app} → 现在${m.lang === 'zh' ? '中文' : '英文'}`);
         this.changed();
         return;
+      case 'remote.start':
+        this.receivingFrom = m.from;
+        this.remoteOffset = null;
+        this.notice = `正在接收 ${m.from} 的按键`;
+        this.log(this.notice);
+        this.changed();
+        return;
+      case 'remote.key':
+        if (this.receivingFrom === null) return;
+        this.remoteOffset ??= this.now() - m.at;
+        this.key(m.key, m.at + this.remoteOffset);
+        return;
+      case 'remote.stop':
+        if (this.receivingFrom === null) return;
+        this.log(`${this.receivingFrom} 不打了`);
+        this.receivingFrom = null;
+        this.notice = '';
+        // 排在已经收到的键后面
+        this.queue.push({ name: FINISH, at: this.now() });
+        this.drain();
+        this.changed();
+        return;
       default:
         break;
     }
@@ -552,9 +588,8 @@ export class ImeClient {
 
   // ---------- 按键 ----------
 
-  /** 按了一个键（按键名见 keys.ts）。 */
-  key(name: string): void {
-    const at = this.now();
+  /** 按了一个键（按键名见 keys.ts）；at 是什么时候按的，不给就是现在。 */
+  key(name: string, at = this.now()): void {
     this.queue.push({ name, at, unseen: this.fastDigit(name, at) });
     this.drain();
   }
@@ -742,6 +777,10 @@ export class ImeClient {
       return;
     }
     if (name === SWITCH_APP) return this.doSwitchApp();
+    if (name === FINISH) {
+      if (this.seg) this.commitShown('不打了，提交段');
+      return;
+    }
     if (name === QUERY) {
       const text = this.queries.shift()!;
       if (this.link !== 'online') {
@@ -921,19 +960,22 @@ export class ImeClient {
     return LOCAL_KEYS[name] ?? null;
   }
 
+  /** 照显示的提交这一段：在线时让服务端提交（会学习），断线时按副本上屏。 */
+  private commitShown(why: string): void {
+    const { id, state } = this.seg!;
+    if (this.online) return this.request({ type: 'seg.op', segId: id, op: 'commit' }, true, why);
+    this.seg = null;
+    this.notePasted(state);
+    this.insert(state.text, true);
+    this.log(`${why}（断线）→ 按显示的上屏「${redactText(state.text, state)}」`);
+  }
+
   private doSwitchApp(): void {
     if (this.seg) {
-      // 失去焦点时按显示的提交：在线时让服务端提交（会学习），回来以后再切；断线时按副本上屏
-      if (this.online) {
-        this.queue.unshift({ name: SWITCH_APP, at: this.now() });
-        this.request({ type: 'seg.op', segId: this.seg.id, op: 'commit' }, true, '切换应用前提交段');
-        return;
-      }
-      const { state } = this.seg;
-      this.seg = null;
-      this.notePasted(state);
-      this.insert(state.text, true);
-      this.log(`切换应用（断线）→ 按显示的上屏「${redactText(state.text, state)}」`);
+      // 失去焦点时按显示的提交；在线时等服务端提交完，回来以后再切
+      if (this.online) this.queue.unshift({ name: SWITCH_APP, at: this.now() });
+      this.commitShown('切换应用前提交段');
+      if (this.seg) return;
     }
     this.undo = null;
     for (const a of this.apps) a.last = null; // 换了应用，上次提交的那段不再当上下文（架构 6.2）

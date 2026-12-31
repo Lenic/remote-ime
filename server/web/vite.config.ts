@@ -1,4 +1,4 @@
-// 设置页的构建和开发服务器。候选条（bar.html 那几个文件）不归它管，原样发给客户端。
+// 设置页和远程打字的网页的构建、开发服务器。候选条（bar.html 那几个文件）不归它管，原样发给客户端。
 
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
@@ -19,7 +19,7 @@ export default defineConfig({
     // 手工跑 build 时放这里；服务端自己构建时另给位置（server/src/net/settings-page.ts）
     outDir: 'dist/manual',
     rolldownOptions: {
-      input: 'settings.html',
+      input: ['settings.html', 'typing.html'],
       output: {
         entryFileNames: 'settings/[name]-[hash].js',
         chunkFileNames: 'settings/[name]-[hash].js',
@@ -39,6 +39,6 @@ export default defineConfig({
     // 别的网页读不到这里的源码和接口
     cors: false,
     // 不改 Host：服务端看到的 Host 和 Origin 都是 127.0.0.1:17322，同源检查照常通过，别的网页照常被拦
-    proxy: { '/api': { target: `http://127.0.0.1:${serverPort}`, changeOrigin: false } },
+    proxy: { '/api': { target: `http://127.0.0.1:${serverPort}`, changeOrigin: false, ws: true } },
   },
 });

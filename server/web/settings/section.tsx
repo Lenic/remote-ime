@@ -50,7 +50,7 @@ export function ErrorText({ text }: { text: string }) {
   );
 }
 
-/** 到别的网站去的链接，在新标签页打开。 */
+/** 到别的网页去的链接，在新标签页打开。 */
 export function Link({ href, children }: { href: string; children: ReactNode }) {
   return (
     <a className="text-primary underline-offset-4 hover:underline" href={href} target="_blank" rel="noreferrer">

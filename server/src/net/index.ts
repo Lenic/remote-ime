@@ -42,4 +42,4 @@ export {
   type ServerOptions,
 } from './server.ts';
 export { lastChars, Session } from './session.ts';
-export { BAR_VERSION, serveWeb, SETTINGS_PATH, settingsPage, WEB_PREFIX } from './web.ts';
+export { BAR_VERSION, serveWeb, SETTINGS_PATH, settingsPage, TYPING_PATH, WEB_PREFIX } from './web.ts';

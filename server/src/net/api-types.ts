@@ -8,7 +8,7 @@ import type { AppRow } from '../learn/store.ts';
 import type { WordPage } from '../learn/words.ts';
 import type { RerankStatus } from '../rerank/index.ts';
 
-import type { Config, CONFIG_LIMITS, Keymap } from './config.ts';
+import type { Config, CONFIG_LIMITS, Keymap, MACOS_TOGGLE_KEYS } from './config.ts';
 
 /** GET /api/config */
 export interface ConfigReply {
@@ -105,6 +105,45 @@ export interface CloudReply extends CloudView {
 /** GET /api/cloud/backups */
 export interface CloudBackupsReply {
   devices: DeviceBackups[];
+}
+
+// ---------- 远程打字的网页（typing.ts），走 /api/typing 上的 WebSocket ----------
+
+/** 网页 → 服务端 */
+export type TypingRequest =
+  /** 选一台设备，服务端记着 */
+  | { type: 'choose'; id: string }
+  /** 点进输入框、离开输入框 */
+  | { type: 'focus' }
+  | { type: 'blur' }
+  /** 一个键（protocol.ts 的 RemoteKeyMsg） */
+  | { type: 'key'; key: string; at: number };
+
+export interface TypingDevice {
+  id: string;
+  name: string;
+  online: boolean;
+  /** 会不会接收按键；不会的列出来，但选不了 */
+  receive: boolean;
+}
+
+export interface TypingKeys {
+  /** 段里用得上的键，统一写法（C-a、M-S-d）：带修饰键的只收这些，别的留给浏览器 */
+  ops: string[];
+  /** 粘贴的键：剪贴板在这台电脑上，送不过去 */
+  paste: string[];
+  /** 单按哪个修饰键切换中英 */
+  toggle: (typeof MACOS_TOGGLE_KEYS)[number];
+}
+
+/** 服务端 → 网页：有变化就整份发一次 */
+export interface TypingState {
+  /** 最近连上的在最前面 */
+  devices: TypingDevice[];
+  chosen: string | null;
+  /** 现在谁在打字：这个网页、另一个网页、没有 */
+  typing: 'you' | 'other' | 'no';
+  keys: TypingKeys;
 }
 
 /** 出错时回的 */

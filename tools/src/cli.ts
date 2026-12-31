@@ -7,6 +7,7 @@
 //                                    连开了局域网连接的服务端；指纹看它的启动日志，对不上就不连
 //   pnpm cli --no-context            模拟读不到光标前文字：开段时改发 lastCommit，让服务端用上次提交的那段
 //   pnpm cli --app A --app B         模拟 macOS 的几个应用：每个应用一份文档，C-o 切换，发 app.focus / app.lang
+//   pnpm cli --receive 测试手机      当远程打字的接收方：在网页上选“测试手机”，那边按的键打到这里
 //   pnpm cli --keys "vhsjfg M-b 1 RET" [--query "word vhsjfg"]
 //                                    不进画面：按这串键（按键名用空格分开，连着的小写字母逐个按），
 //                                    日志打到标准输出，最后执行查询、打印文档后退出（复现问题用）
@@ -17,6 +18,7 @@
 // 日志在画面里显示，同时写进日志文件（logfile.ts）。按键见画面最下面的说明；逻辑在 cli/client.ts，画面在 cli/render.ts。
 
 import { execFileSync } from 'node:child_process';
+import { hostname } from 'node:os';
 import { resolve } from 'node:path';
 import { stdin, stdout } from 'node:process';
 import { parseArgs } from 'node:util';
@@ -30,6 +32,7 @@ import { defaultLogFile, LogFile } from './cli/logfile.ts';
 import { HELP, renderScreen } from './cli/render.ts';
 
 const USAGE = `用法：pnpm cli [--url ws://127.0.0.1:17321] [--fingerprint <指纹>] [--no-context] [--app <bundle id>]...
+              [--receive <名字>]
               [--log-file <文件> | --no-log-file] [--keys "<按键>" [--query "<查询>"]...]`;
 
 /** pnpm cli --help 的全文：参数、按键、查询、日志。 */
@@ -46,6 +49,7 @@ export function helpText(): string {
     '  --no-context         模拟读不到光标前文字：开段时不发光标前的文字，改发 lastCommit',
     '  --app <bundle id>    模拟 macOS 的一个应用，可以给几次；每个应用一份文档，C-o 切换，按应用记中英',
     '                       浏览器里的网站写成 <bundle id>@<域名>，按域名记',
+    '  --receive <名字>     当远程打字的接收方：在网页 /web/typing.html 上选这个名字，那边按的键打到这里',
     '  --log-file <文件>    日志另写到这个文件（默认 ~/.config/remote-ime/logs/cli.log，满 5 MB 轮换，留 3 个旧的）',
     '  --no-log-file        不写日志文件',
     '  --keys "<按键>"      不进画面：按这串键，日志打到标准输出，执行 --query、打印文档后退出',
@@ -75,6 +79,7 @@ interface Values {
   fingerprint?: string;
   'no-context': boolean;
   app: string[];
+  receive?: string;
   keys?: string;
   query: string[];
   'log-file'?: string;
@@ -120,6 +125,7 @@ async function main(): Promise<void> {
       fingerprint: { type: 'string' },
       'no-context': { type: 'boolean', default: false },
       app: { type: 'string', multiple: true, default: [] },
+      receive: { type: 'string' },
       keys: { type: 'string' },
       query: { type: 'string', multiple: true, default: [] },
       'log-file': { type: 'string' },
@@ -141,6 +147,18 @@ async function main(): Promise<void> {
   }
   interactive(url, password, values);
 }
+
+/** 参数里给客户端的那几样，两种模式一样。 */
+const clientOptions = (url: string, password: string, values: Values) => ({
+  url,
+  password,
+  ...(values.fingerprint ? { fingerprint: values.fingerprint } : {}),
+  noContext: values['no-context'],
+  apps: values.app,
+  // 编号由电脑名和名字拼成：再开一次还是同一台，换个名字就是另一台
+  ...(values.receive ? { receive: { id: `cli:${hostname()}:${values.receive}`, name: values.receive } } : {}),
+  readClipboard,
+});
 
 /** 画面模式：备用屏幕，原始按键。 */
 function interactive(url: string, password: string, values: Values): void {
@@ -174,12 +192,7 @@ function interactive(url: string, password: string, values: Values): void {
     else fileError = m;
   });
   const client: ImeClient = new ImeClient({
-    url,
-    password,
-    ...(values.fingerprint ? { fingerprint: values.fingerprint } : {}),
-    noContext: values['no-context'],
-    apps: values.app,
-    readClipboard,
+    ...clientOptions(url, password, values),
     onLog: (line) => file?.write(line),
     onChange: draw,
     onFatal: (message) => {
@@ -267,12 +280,7 @@ async function runBatch(url: string, password: string, values: Values): Promise<
   const file = openLogFile(values, url, (m) => console.error(m));
   if (file) console.error(`日志另写到 ${file.path}`);
   const client = new ImeClient({
-    url,
-    password,
-    ...(values.fingerprint ? { fingerprint: values.fingerprint } : {}),
-    noContext: values['no-context'],
-    apps: values.app,
-    readClipboard,
+    ...clientOptions(url, password, values),
     onLog: (line) => {
       console.log(line);
       file?.write(line);

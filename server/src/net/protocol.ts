@@ -1,7 +1,7 @@
 // 客户端和服务端之间的协议（docs/architecture.md 第 3 节）：WebSocket，一帧一条 JSON 消息，协议主版本 2。
 //
 // 通用约定：
-//   - 客户端发的每条消息带 type 和递增的 seq，服务端的回复原样带回 seq；服务端主动推的 config、app.lang 不带 seq
+//   - 客户端发的每条消息带 type 和递增的 seq，服务端的回复原样带回 seq；服务端主动推的 config、app.lang、remote.* 不带 seq
 //   - 只加字段、不改已有字段的含义；收到不认识的字段就忽略
 //   - 单条消息上限 64 KB，超过就断开连接
 //
@@ -35,8 +35,17 @@ export interface HelloMsg {
   type: 'hello';
   seq: number;
   version: number;
-  /** 客户端名字和版本，只用来打日志：如 { name: 'emacs', version: '0.2.0' } */
-  client: { name: string; version?: string };
+  client: {
+    /** 是哪种客户端、什么版本：如 { name: 'emacs', version: '0.2.0' } */
+    name: string;
+    version?: string;
+    /** 这台设备的编号：第一次运行时自己编一个，以后不变。服务端靠它认出重连的是同一台；不带就按名字和地址认 */
+    id?: string;
+    /** 给人看的设备名，如“我的 iPhone”；不带就写客户端的名字和地址 */
+    device?: string;
+    /** 会接收别的电脑转来的按键（remote.start、remote.key、remote.stop） */
+    receive?: boolean;
+  };
   password: string;
 }
 
@@ -290,6 +299,32 @@ export interface QueryResultMsg {
   result: unknown;
 }
 
+/**
+ * 远程打字（docs/architecture.md 3.4）：有人在电脑的网页上选中了这台设备，点进了输入框。只发给 hello 里写了 receive 的。
+ * 断线就算结束；重连以后还在打，会再发一次。
+ */
+export interface RemoteStartMsg {
+  type: 'remote.start';
+  /** 按键从哪台电脑来：电脑的名字，不知道时是地址 */
+  from: string;
+}
+
+/**
+ * 电脑上按了一个键，当成这台设备自己的键盘上按的来处理，包括查键位表。
+ * key 是键位表的写法：a、A、，、SPC、RET、C-a、M-S-d、<left>；C-\ 是切换中英。粘贴的键不会发来：剪贴板在电脑上。
+ */
+export interface RemoteKeyMsg {
+  type: 'remote.key';
+  key: string;
+  /** 在电脑上按下的时刻（毫秒）：只能和同一次里别的键比，算隔了多久。网络忽快忽慢，用收到的时间算不准 */
+  at: number;
+}
+
+/** 不打了：还开着的段照显示的上屏。 */
+export interface RemoteStopMsg {
+  type: 'remote.stop';
+}
+
 export type ServerMessage =
   | HelloOkMsg
   | HelloErrMsg
@@ -301,6 +336,9 @@ export type ServerMessage =
   | PongMsg
   | AckMsg
   | QueryResultMsg
+  | RemoteStartMsg
+  | RemoteKeyMsg
+  | RemoteStopMsg
   | ErrorMsg;
 
 // ---------- 检查收到的消息 ----------
@@ -368,6 +406,9 @@ const isNear = (v: unknown): v is NearKey =>
   typeof v.gap === 'number' &&
   v.gap >= 0 &&
   v.gap <= 1;
+/** 编号、名字：不空、不太长、没有控制字符。 */
+const isLabel = (v: unknown): v is string =>
+  typeof v === 'string' && v.trim() !== '' && v.length <= 128 && !/\p{C}/u.test(v);
 const isNat = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 
 /**
@@ -395,7 +436,10 @@ export function parseClientMessage(raw: string): ClientMessage {
   switch (v.type) {
     case 'hello':
       if (!isNat(v.version)) bad('version 应是整数');
-      if (!isObj(v.client) || typeof v.client.name !== 'string') bad('client.name 应是字符串');
+      if (!isObj(v.client) || typeof v.client.name !== 'string') return bad('client.name 应是字符串');
+      if (v.client.id !== undefined && !isLabel(v.client.id)) bad('client.id 应是 1 到 128 个字符的字符串');
+      if (v.client.device !== undefined && !isLabel(v.client.device)) bad('client.device 应是 1 到 128 个字符的字符串');
+      if (v.client.receive !== undefined && typeof v.client.receive !== 'boolean') bad('client.receive 应是布尔值');
       if (typeof v.password !== 'string') bad('password 应是字符串');
       break;
     case 'seg.start':

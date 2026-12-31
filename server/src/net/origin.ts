@@ -14,6 +14,7 @@ import type { X509Certificate } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 
 import { BlockList, isIP } from 'node:net';
+import { networkInterfaces } from 'node:os';
 
 /** 只在本机的地址。别的地址要加密，走另一个入口（server.ts 的 remote）。 */
 export function isLoopback(host: string): boolean {
@@ -40,6 +41,11 @@ export const isEncrypted = (req: IncomingMessage): boolean => 'encrypted' in req
 
 /** 对方的地址。 */
 export const sourceOf = (req: IncomingMessage): string => req.socket.remoteAddress ?? '?';
+
+/** 对方是不是就在服务端这台电脑上：走 127.0.0.1，或者从自己的局域网地址绕回来。 */
+export const isThisComputer = (source: string): boolean =>
+  isLoopback(source) ||
+  Object.values(networkInterfaces()).some((list) => list?.some((a) => a.address === source) ?? false);
 
 /** Host 是允许的地址就返回 null，不是就返回原因。cert 只在加密的入口上给。 */
 export function checkHost(req: IncomingMessage, cert?: X509Certificate): string | null {
