@@ -1,6 +1,6 @@
 // 客户端和服务端之间的协议（docs/architecture.md 第 3、3.1 节；类型以 server/src/net/protocol.ts 为准）：
 // WebSocket，一帧一条 JSON 消息，协议主版本 2。客户端发的每条消息带 type 和递增的 seq，回复原样带回 seq；
-// 服务端主动推的 config、app.lang 不带 seq。收到不认识的字段就忽略（Codable 本来就这样）。
+// 服务端主动推的 config、app.lang、typing.* 不带 seq。收到不认识的字段就忽略（Codable 本来就这样）。
 
 import Foundation
 
@@ -243,6 +243,9 @@ public enum ServerMessage: Equatable {
     /// site 是浏览器里的域名；不是在说网站时没有
     case appLang(seq: Int?, app: String, site: String?, lang: Lang)
     case config(Config)
+    /// 这台电脑的网页上有人在远程打字，打到叫 to 的设备上：可以接管按键了
+    case typingStart(to: String)
+    case typingStop
     case pong(seq: Int)
     case ack(seq: Int)
     case queryResult(seq: Int)
@@ -253,7 +256,7 @@ public enum ServerMessage: Equatable {
     /// 回复带的 seq（服务端主动推的 config、app.lang 没有）。
     public var seq: Int? {
         switch self {
-        case .helloOk, .helloErr, .config: return nil
+        case .helloOk, .helloErr, .config, .typingStart, .typingStop: return nil
         case let .segState(seq, _, _), let .segCommitted(seq, _, _), let .segCancelled(seq, _): return seq
         case let .pong(seq), let .ack(seq), let .queryResult(seq): return seq
         case let .appLang(seq, _, _, _), let .error(seq, _, _, _), let .unknown(_, seq): return seq
@@ -270,6 +273,7 @@ public enum ServerMessage: Equatable {
     private struct SegCommittedBody: Decodable { var segId: String; var text: String }
     private struct SegIdBody: Decodable { var segId: String }
     private struct AppLangBody: Decodable { var app: String; var site: String?; var lang: Lang }
+    private struct TypingStartBody: Decodable { var to: String }
     private struct ConfigBody: Decodable { var config: Config }
     private struct ErrorBody: Decodable { var segId: String?; var code: String; var message: String }
 
@@ -306,6 +310,10 @@ public enum ServerMessage: Equatable {
             return .appLang(seq: head.seq, app: m.app, site: m.site, lang: m.lang)
         case "config":
             return .config(try dec.decode(ConfigBody.self, from: data).config)
+        case "typing.start":
+            return .typingStart(to: try dec.decode(TypingStartBody.self, from: data).to)
+        case "typing.stop":
+            return .typingStop
         case "pong":
             return .pong(seq: seq)
         case "ack":
@@ -324,8 +332,8 @@ public enum ServerMessage: Equatable {
 // MARK: - 客户端 → 服务端
 
 public enum ClientMessage: Equatable {
-    /// client 是客户端的名字（macos、ios），服务端只用来写日志
-    case hello(password: String, clientVersion: String, client: String = "macos")
+    /// client 是客户端的名字（macos、ios）；capture 是能替网页收键
+    case hello(password: String, clientVersion: String, client: String = "macos", capture: Bool = false)
     case segStart(segId: String, lang: Lang?, context: String?, lastCommit: Int?, keys: String?, near: NearKey? = nil)
     /// unseen：紧接着上一个键按的数字，照打不选；literal、near 是手机键盘的（server/src/net/protocol.ts）
     case segKey(segId: String, key: String, unseen: Bool = false, literal: Bool = false, near: NearKey? = nil)
@@ -337,6 +345,9 @@ public enum ClientMessage: Equatable {
     /// name 是应用的名字，给设置页显示
     case appFocus(app: String, site: String?, name: String?)
     case appLang(app: String, site: String?, lang: Lang)
+    /// 远程打字：接管了按键没有；截下的一个键，at 是按下的时刻（毫秒）
+    case typingCapture(on: Bool)
+    case typingKey(String, at: Double)
     case ping
 
     public var type: String {
@@ -350,6 +361,8 @@ public enum ClientMessage: Equatable {
         case .commitUndo: return "commit.undo"
         case .appFocus: return "app.focus"
         case .appLang: return "app.lang"
+        case .typingCapture: return "typing.capture"
+        case .typingKey: return "typing.key"
         case .ping: return "ping"
         }
     }
@@ -358,9 +371,11 @@ public enum ClientMessage: Equatable {
     public func object(seq: Int) -> [String: Any] {
         var o: [String: Any] = ["type": type, "seq": seq]
         switch self {
-        case let .hello(password, clientVersion, client):
+        case let .hello(password, clientVersion, client, capture):
             o["version"] = protocolVersion
-            o["client"] = ["name": client, "version": clientVersion]
+            var c: [String: Any] = ["name": client, "version": clientVersion]
+            if capture { c["capture"] = true }
+            o["client"] = c
             o["password"] = password
         case let .segStart(segId, lang, context, lastCommit, keys, near):
             o["segId"] = segId
@@ -406,6 +421,11 @@ public enum ClientMessage: Equatable {
             o["app"] = app
             if let site = site { o["site"] = site }
             o["lang"] = lang.rawValue
+        case let .typingCapture(on):
+            o["on"] = on
+        case let .typingKey(key, at):
+            o["key"] = key
+            o["at"] = at
         case .ping:
             break
         }

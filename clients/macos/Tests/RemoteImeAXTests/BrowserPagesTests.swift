@@ -220,6 +220,18 @@ final class BrowserPagesTests: XCTestCase {
         key(37, .maskCommand, pid) // ⌘L
         wait(b, pages, pid, "⌘L", for: .addressBar)
         waitForChange(b, "进地址栏") { notified }
+
+        // 远程打字的框：不能编辑的元素也问得到它在哪、多大
+        XCTAssertNil(BrowserPages.findBox(pid: pid, id: "typing-box"))
+        open(b, "http://localhost:\(port)/box")
+        var rect: CGRect?
+        let until = Date(timeIntervalSinceNow: 30)
+        while rect == nil, Date() < until {
+            pages.box(pid: pid, id: "typing-box") { rect = $0 }
+            pump(0.3)
+        }
+        log("\(b.name)：框在 \(String(describing: rect))")
+        XCTAssertEqual(rect.map { [$0.width.rounded(), $0.height.rounded()] }, [300, 40], "\(b.name)\n\(dump(pid))")
         pages.stop()
     }
 }

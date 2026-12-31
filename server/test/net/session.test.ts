@@ -4,7 +4,8 @@
 import type { Core } from '../../src/core.ts';
 import type { Scheme } from '../../src/engine/index.ts';
 import type { Learner } from '../../src/learn/learner.ts';
-import type { ClientMessage, ServerMessage } from '../../src/net/index.ts';
+import type { ServerMessage } from '../../src/net/index.ts';
+import type { SessionMessage } from '../../src/net/session.ts';
 import type { SegmentState } from '../../src/segment/index.ts';
 
 import assert from 'node:assert/strict';
@@ -25,7 +26,7 @@ function make(now = () => 0) {
 /** 发一串消息，seq 自动加。 */
 function driver(s: Session) {
   let seq = 0;
-  return (m: Record<string, unknown>): ServerMessage => s.handle({ seq: ++seq, ...m } as unknown as ClientMessage);
+  return (m: Record<string, unknown>): ServerMessage => s.handle({ seq: ++seq, ...m } as unknown as SessionMessage);
 }
 
 const stateOf = (r: ServerMessage): SegmentState => {

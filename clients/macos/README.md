@@ -45,6 +45,7 @@ remote-ime 的 macOS 客户端：Swift 写的 IMK 输入法，连服务端，截
 | 2026-12-25 | 边打边出的候选马上出，不再等 0.5 秒，紧接着打的数字还是数字；光标在段中间时能打空格、收起候选；粘贴的内容画成 `[开头...结尾]`；没有段时按标点直接上屏 |
 | 2026-12-27 | 候选条下面提示可能转错的词，按数字换；按键重新分工；悬浮条的几块之间画分隔线；客户端有自己的版本号 |
 | 2026-12-31 | 管协议和按键的部分挪到 `clients/core`，和 iOS 客户端共用，行为不变：第 4、5 节改路径 |
+| 2026-12-31 | 替远程打字的网页收键：第 2、4、5 节 |
 
 ## 目录
 
@@ -291,6 +292,7 @@ node tools/src/macos-icon.ts   # 重新生成上面两个文件，一起提交
   - 没有这一行，说明这个浏览器不在名单里（`Sources/RemoteImeSystem/PageFinder.swift` 的 `browsers`）。
 - **连接状态**：输入法菜单第一行写着连上没有和最近的提示；“重新连接”马上重连。断线后按 0.5、1、2、4、8 秒的间隔自动重连。密码不对或没设时不自动重连，设好后马上连。
 - **设置页**：输入法菜单（和菜单栏“中/英”的菜单）里选“打开设置页”，用默认浏览器打开服务端的设置页，用服务端密码登录后改配置，改完马上生效。它和“设置服务端…”是两回事：后者只管这台 Mac 连哪个服务端、用什么密码。
+- **远程打字**：在这台 Mac 的浏览器里打开远程打字的网页（设置页右上角有链接），点进框里，按键就由输入法收、送到选中的设备，⌘N 也行；框旁边一直亮着“正在 某某 上打字”，点别的地方就停。⌘W、⌘R 这些段里用不上的照旧归浏览器。要键盘拦截的权限（1.1 节），没有时由网页自己收。现在用的是哪个输入法都一样，只要 remote-ime 开着（菜单栏有“中/英”）。
 - **断线时**：没有段时按键原样当英文给应用；有段时段留着，回车按显示的文字上屏，按一次 ⌃G 或 Esc 丢掉，别的键不起作用；重连后接着编辑。
 
 ## 3. 现在能做什么
@@ -316,8 +318,8 @@ node tools/src/macos-icon.ts   # 重新生成上面两个文件，一起提交
 | `../core` 的 `Sources/RemoteImeCore` | 只用 Foundation，和 iOS 客户端共用：协议（`Protocol.swift`）、按键名和键位表比较（`KeyName.swift`）、段怎么画（`Display.swift`）、客户端状态机（`ImeClient.swift`，照命令行模拟客户端的分工）、紧接着打字按的数字（`FastDigit.swift`）、粘贴的内容怎么整理（`Clipboard.swift`）、WebSocket 连接和计时器（`Runtime.swift`）。改了它，iOS 的版本号也要升 |
 | `Sources/RemoteImeSystem` | 只有 macOS 用、也不碰 AppKit 的：密码怎么存（`PasswordDefaults.swift`）、键盘拦截缺哪个权限（`TapAccess.swift`）、收不收得到键（`TapHealth.swift`）、浏览器里现在在哪个网站上（`PageFinder.swift`、`PageTracker.swift`） |
 | `Sources/RemoteImeUI` | 浮在应用上面的窗口：候选条面板（`CandidatePanel.swift`，页面是服务端的 `server/web/bar.html`）、垫在它底下的液态玻璃（`BarGlass.swift`）、光标旁的中英提示（`HintPanel.swift`）、候选条放在哪、怎么跟着光标走（`BarPlace.swift`）、应用报的位置能不能用（`LineRect.swift`）、“设置服务端…”的窗口（`SettingsPanel.swift`） |
-| `Sources/RemoteImeAX` | 用系统的辅助功能接口读浏览器（`BrowserPages.swift`） |
-| `Sources/RemoteIme` | 输入法本身：IMK 输入控制器（`Controller.swift`）、键盘拦截（`KeyTap.swift`）、共用的连接（`Ime.swift`）、偏好设置（`Settings.swift`）、量候选条的开销（`BarTest.swift`）、启动和命令行参数（`main.swift`） |
+| `Sources/RemoteImeAX` | 用系统的辅助功能接口读浏览器：现在在哪个网站、远程打字的框在屏幕哪里（`BrowserPages.swift`） |
+| `Sources/RemoteIme` | 输入法本身：IMK 输入控制器（`Controller.swift`）、键盘拦截（`KeyTap.swift`）、替远程打字的网页收键（`Typing.swift`）、共用的连接（`Ime.swift`）、偏好设置（`Settings.swift`）、量候选条的开销（`BarTest.swift`）、启动和命令行参数（`main.swift`） |
 
 键盘拦截分两处：开关和截键在 `RemoteIme/KeyTap.swift`；缺哪个权限、什么时候试着开、什么算被收回在 `RemoteImeSystem/TapAccess.swift`，不碰系统接口，方便测。粘贴也一样：真的读剪贴板在 `RemoteImeUI/PasteboardReader.swift`，整理内容和权限怎么写在共用包的 `Clipboard.swift`。
 
@@ -335,6 +337,7 @@ node tools/src/macos-icon.ts   # 重新生成上面两个文件，一起提交
 - **中英文**：单按 Shift 和别的切换键的认法（只认一边、中间夹着快捷键、修饰键的变化晚到）、按应用记中英（`app.focus` / `app.lang`）、段里切换、断线时切换不起作用、什么时候提示，都有单元测试。
 - **浏览器里的网站**：怎么认、什么时候读、状态怎么跟着变，有单元测试（`PageTests`、`ImeClientTests`）。`tools/test/macos-browsers.test.ts` 在 CI 上开真的 Safari、Chrome、Edge、Firefox，试打开网站、换标签页、进地址栏。名单里别的浏览器（Arc、Brave、Vivaldi、Opera、Zen 等）没有试过。
   - 真的浏览器那项试的是读得对不对：CI 的 Mac 刚开机很忙，限时比平时宽，快慢只记在日志里。
+- **远程打字**：截哪些键、什么时候截、单按切换键、断线放手，有单元测试（`TypingCaptureTests`）；上面那项真的浏览器还试找不找得到框。真的截键、提示好不好看，要在 Mac 上试。
 - **图标**：`IconTests` 用系统的画法把菜单栏图标按 1x、2x 画在浅色和深色底上，看两个键分不分得开；CI 上画出来的图在 Artifacts 的 `macos-icons-…` 里。`tools/test/macos-icon.test.ts` 查两个文件和脚本画的一致、`Info.plist` 指的文件都打进了 .app。
 - **打字时的样子**：`LookTests` 在真的输入框里放一段没上屏的字，下面是真的候选条，内嵌和普通两种模式各截两张图；只在 CI 上跑，图和图标放在一起（`look-*.png`）。文字是测试放进去的，不经过系统的输入法那一层。
 - **候选条和提示**：`Tests/RemoteImeUITests` 用真的 WebKit 从这个服务端加载候选条页面，交一份候选进去，看画出来的候选、高亮、页码、竖排和回报的大小，换了皮肤以后面板给阴影留的空白、和光标的对齐；终端里段画在悬浮条里（粗细线、分隔符、光标）；光标旁的提示显示后会淡出；应用给不出位置时放在鼠标旁边、不跑到屏幕左下角。

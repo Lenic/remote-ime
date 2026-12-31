@@ -21,7 +21,7 @@ import type { Scorer } from '../rerank/index.ts';
 import type { Lang, PlainOp, SegmentResult } from '../segment/index.ts';
 
 import type { Config } from './config.ts';
-import type { ClientMessage, SegStartMsg, ServerMessage } from './protocol.ts';
+import type { ClientMessage, SegStartMsg, ServerMessage, TypingCaptureMsg, TypingKeyMsg } from './protocol.ts';
 
 import { RecentText } from '../rerank/index.ts';
 import { committedContext, openQuotes, Segment, SegmentClosedError } from '../segment/index.ts';
@@ -60,6 +60,9 @@ interface LastCommit {
   quotes: string;
 }
 
+/** 归会话管的消息；远程打字的由 typing.ts 处理。 */
+export type SessionMessage = Exclude<ClientMessage, TypingCaptureMsg | TypingKeyMsg>;
+
 export class Session {
   private readonly deps: SessionDeps;
   private readonly now: () => number;
@@ -82,7 +85,7 @@ export class Session {
   }
 
   /** 处理一条鉴权之后的消息，回一条消息；出错时回 error（连接不断）。 */
-  handle(msg: ClientMessage): ServerMessage {
+  handle(msg: SessionMessage): ServerMessage {
     try {
       return this.dispatch(msg);
     } catch (err) {
@@ -164,7 +167,7 @@ export class Session {
     return reranker?.ready ? reranker : undefined;
   }
 
-  private dispatch(msg: ClientMessage): ServerMessage {
+  private dispatch(msg: SessionMessage): ServerMessage {
     const { core } = this.deps;
     switch (msg.type) {
       case 'hello':

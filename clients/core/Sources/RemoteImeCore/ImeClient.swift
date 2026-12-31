@@ -60,6 +60,8 @@ public final class ImeClient {
         public var version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         /// 客户端的名字，hello 里带上
         public var name = "macos"
+        /// 能替这台电脑上远程打字的网页收键（TypingCapture）
+        public var capturesTyping = false
         /// 没设密码、密码不对时，告诉人去哪里填
         public var whereToSet = "在输入法菜单里选“设置服务端…”"
         /// 断线后重连的间隔，之后一直用最后一个
@@ -83,6 +85,11 @@ public final class ImeClient {
     /// 没连上时会不会自己接着试；密码不对这种要人来改的不会
     public var retrying: Bool { !stopped }
     public private(set) var config = Config()
+    /// 这台电脑的网页上有人在远程打字：打到哪台设备上；没有、断线时是 nil
+    public private(set) var typingTo: String? { didSet { if typingTo != oldValue { onTyping?(typingTo) } } }
+    public var onTyping: ((String?) -> Void)?
+    /// 截下、送走了还没回话的键
+    private var typingSent: [(seq: Int, at: TimeInterval)] = []
     /// 服务端现在的候选条页面是哪一版（hello.ok 带来），旧服务端没有；外壳据此决定要不要重新加载页面
     public private(set) var barVersion: String?
     /// 前台应用（bundle id）；外壳在应用切换时调 focus(app:)
@@ -338,6 +345,7 @@ public final class ImeClient {
             t.close()
         }
         clearTimers()
+        stopTyping()
         link = .offline
         handBack()
         pending = nil
@@ -354,6 +362,7 @@ public final class ImeClient {
         let t = transport
         transport = nil
         t?.close()
+        stopTyping()
         link = .offline
         handBack()
         changed()
@@ -408,7 +417,8 @@ public final class ImeClient {
         transport = t
         t.onOpen = { [weak self, weak t] in
             guard let self = self, let t = t, t === self.transport else { return }
-            self.sendRaw(.hello(password: pw, clientVersion: self.options.version, client: self.options.name))
+            self.sendRaw(.hello(password: pw, clientVersion: self.options.version, client: self.options.name,
+                                capture: self.options.capturesTyping))
         }
         t.onText = { [weak self, weak t] text in
             guard let self = self, let t = t, t === self.transport else { return }
@@ -427,11 +437,18 @@ public final class ImeClient {
         timers = []
     }
 
+    /// 断开了：不能再截键，截下也没处送。
+    private func stopTyping() {
+        typingSent = []
+        typingTo = nil
+    }
+
     private func goOffline(_ why: String) {
         let t = transport
         transport = nil
         t?.close()
         clearTimers()
+        stopTyping()
         let wasOnline = link == .online
         link = .offline
         failure = why
@@ -474,8 +491,9 @@ public final class ImeClient {
         })
         let kt = TimeInterval(config.keyTimeoutMs) / 1000
         timers.append(scheduler.every(max(0.05, kt / 4)) { [weak self] in
-            guard let self = self, let p = self.pending, p.key else { return }
-            if self.scheduler.now() - p.at > kt {
+            guard let self = self else { return }
+            let waiting = [self.pending.flatMap { $0.key ? $0.at : nil }, self.typingSent.first?.at].compactMap { $0 }.min()
+            if let at = waiting, self.scheduler.now() - at > kt {
                 self.goOffline("按键 \(self.config.keyTimeoutMs) 毫秒没有回复")
             }
         })
@@ -491,6 +509,19 @@ public final class ImeClient {
     private func request(_ m: ClientMessage, key: Bool) {
         let s = sendRaw(m)
         pending = Pending(seq: s, at: scheduler.now(), key: key)
+    }
+
+    // MARK: - 远程打字
+
+    /// 告诉服务端真的在截键了没有，没有时网页自己收。
+    public func captureTyping(_ on: Bool) {
+        if link == .online { sendRaw(.typingCapture(on: on)) }
+    }
+
+    /// 截下的键（KeyName.typing 的写法）送给服务端；at 是按下的时刻，秒。
+    public func sendTyping(_ key: String, at: TimeInterval) {
+        guard link == .online else { return }
+        typingSent.append((sendRaw(.typingKey(key, at: (at * 1000).rounded())), scheduler.now()))
     }
 
     private var online: Bool { link == .online && !resuming }
@@ -547,6 +578,15 @@ public final class ImeClient {
         case .pong:
             pingOutstanding = false
             missed = 0
+            return
+        case let .typingStart(to):
+            typingTo = to
+            return
+        case .typingStop:
+            typingTo = nil
+            return
+        case let .ack(s) where typingSent.contains { $0.seq == s }:
+            typingSent.removeAll { $0.seq <= s }
             return
         case let .config(c):
             let restart = c.heartbeatMs != config.heartbeatMs || c.keyTimeoutMs != config.keyTimeoutMs

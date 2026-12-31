@@ -1,6 +1,7 @@
 // 会话怎么等小模型（server/src/net/session.ts 的 refine）：等多久、等不到怎么办、给它看哪些上文、停了怎么办。
 
-import type { ClientMessage, ServerMessage } from '../../src/net/index.ts';
+import type { ServerMessage } from '../../src/net/index.ts';
+import type { SessionMessage } from '../../src/net/session.ts';
 import type { Scorer } from '../../src/rerank/index.ts';
 
 import assert from 'node:assert/strict';
@@ -48,7 +49,7 @@ function driver(reranker: Scorer) {
   let seq = 0;
   const send = async (m: Record<string, unknown>): Promise<ServerMessage> => {
     const started = performance.now();
-    const r = s.handle({ seq: ++seq, ...m } as unknown as ClientMessage);
+    const r = s.handle({ seq: ++seq, ...m } as unknown as SessionMessage);
     return s.needsModel(r) ? s.refine(r, started) : r;
   };
   const type = async (segId: string, keys: string) => {

@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 
 import { TYPING_PATH } from '../../../server/src/net/index.ts';
-import { PASSWORD, startTestServer, until } from '../../../server/test/net/fixtures.ts';
+import { PASSWORD, startTestServer, TestSocket, until } from '../../../server/test/net/fixtures.ts';
 import { Chrome, chromePath } from '../../../server/test/web/chrome.ts';
 import { ImeClient } from '../../src/cli/client.ts';
 
@@ -191,6 +191,27 @@ describe(
       await until(() => second.seg?.state.text === '你');
       assert.equal(again.seg, null);
       assert.deepEqual(page.errors, []);
+    });
+
+    test('macOS 客户端接管了：写明白，单按 Shift 归它认，没接管时照旧', async () => {
+      const c = clients.find((x) => x.receivingFrom !== null)!;
+      await press('Enter', 'Enter');
+      await until(() => c.seg === null);
+      const mac = await TestSocket.open(ts.url);
+      await mac.request({ type: 'hello', version: 2, client: { name: 'macos', capture: true }, password: PASSWORD });
+      const start = await mac.next();
+      assert.equal(start.type, 'typing.start');
+      await mac.request({ type: 'typing.capture', on: true });
+      await page.waitFor(`document.body.innerText.includes('按键由 macOS 客户端接管')`);
+      await shot('captured');
+      const { mode } = c;
+      await press('ShiftLeft', 'Shift'); // 中间的字母被截走了，网页看着像单按
+      await mac.request({ type: 'typing.key', key: 'C-\\', at: 1 });
+      await until(() => c.mode !== mode);
+      await mac.request({ type: 'typing.key', key: 'C-\\', at: 2 });
+      await until(() => c.mode === mode);
+      mac.close();
+      await page.waitFor(`document.body.innerText.includes('⌘N 归浏览器')`);
     });
 
     test('另一个网页点进去了：这边写明白，再点一下换回来', async () => {

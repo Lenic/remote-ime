@@ -23,6 +23,8 @@ final class Ime {
     private let browserPages: BrowserPages
     /// 最近一次读到的（输入法菜单里写出来）；前台不是浏览器时是 nil
     private var page: PageFocus?
+    /// 远程打字时替网页收键
+    let typing: Typing
     /// 光标旁的中英提示
     let hint = HintPanel()
     /// 段里粘贴时读剪贴板
@@ -41,17 +43,21 @@ final class Ime {
     private init() {
         let reader = PasteboardReader()
         pasteboard = reader
+        var options = ImeClient.Options()
+        options.capturesTyping = true
         client = ImeClient(
             transport: {
                 // 地址不合法时用一个必然连不上的地址，状态机按连不上处理、提示重连
                 WebSocketTransport(url: URL(string: Settings.serverURL) ?? URL(string: "ws://127.0.0.1:1")!)
             },
             password: { Settings.password },
-            clipboard: { reader.read($0) }
+            clipboard: { reader.read($0) },
+            options: options
         )
         let browser = BrowserPages()
         browserPages = browser
         pages = PageTracker { _, pid, done in browser.read(pid: pid, done) }
+        typing = Typing(client: client, pages: browser)
     }
 
     func start() {
@@ -81,6 +87,7 @@ final class Ime {
         // 点了鼠标：光标可能挪到别处了，上次提交的那段不再当上下文（全局监听，不要权限；第 0 步实测每个应用都记得到）
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             self?.client.cursorMoved()
+            self?.typing.clicked(at: event.timestamp)
             self?.modifierTap.sawOther(at: event.timestamp) // 按着 Shift 点鼠标（选文字）不算单按
         }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -92,14 +99,18 @@ final class Ime {
         keyTap.onKey = { [weak self] in self?.client.handleIntercepted($0) ?? false }
         // 单按右 ⌘、右 ⌥ 切换时，要知道中间有没有按别的键；别的切换键用不着，不看
         keyTap.watchKeys = { [weak self] in self?.toggleKey.needsTap ?? false }
+        keyTap.onTyping = { [weak self] in self?.typing.key($0, at: $1) ?? false }
+        keyTap.onFlags = { [weak self] in self?.typing.flagsChanged($0, keyCode: $1, at: $2) }
         keyTap.onSeen = { [weak self] in self?.modifierTap.sawOther(at: $0) }
         // 拦截开着时 M- 按配置 macosMeta（默认 ⌘）；没开时自动改用 ⌥
         keyTap.onStatus = { [weak self] s in
             guard let self = self else { return }
             self.client.metaOverride = s == .running ? nil : .option
+            self.typing.tapChanged(working: s == .running)
             self.updateStatusItem()
         }
         if !KeyTap.access.all { KeyTap.requestPermission() }
+        typing.start()
         keyTap.start()
         client.reconnect()
     }

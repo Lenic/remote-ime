@@ -1,7 +1,7 @@
 // 客户端和服务端之间的协议（docs/architecture.md 第 3 节）：WebSocket，一帧一条 JSON 消息，协议主版本 2。
 //
 // 通用约定：
-//   - 客户端发的每条消息带 type 和递增的 seq，服务端的回复原样带回 seq；服务端主动推的 config、app.lang、remote.* 不带 seq
+//   - 客户端发的每条消息带 type 和递增的 seq，服务端的回复原样带回 seq；服务端主动推的 config、app.lang、remote.*、typing.start、typing.stop 不带 seq
 //   - 只加字段、不改已有字段的含义；收到不认识的字段就忽略
 //   - 单条消息上限 64 KB，超过就断开连接
 //
@@ -45,6 +45,8 @@ export interface HelloMsg {
     device?: string;
     /** 会接收别的电脑转来的按键（remote.start、remote.key、remote.stop） */
     receive?: boolean;
+    /** 能替这台电脑上远程打字的网页收键（typing.start、typing.stop）：macOS 客户端有键盘拦截，⌘N 也拿得到 */
+    capture?: boolean;
   };
   password: string;
 }
@@ -179,6 +181,24 @@ export interface QueryMsg {
   arg?: string;
 }
 
+/**
+ * 远程打字时接管了按键没有（docs/architecture.md 3.5）：收到 typing.start 以后，真的在拦了才发 true；
+ * 权限没了、前台不是浏览器了发 false，网页就自己收。
+ */
+export interface TypingCaptureMsg {
+  type: 'typing.capture';
+  seq: number;
+  on: boolean;
+}
+
+/** 接管时截下的一个键，服务端当成网页上按的转给设备。key、at 同 RemoteKeyMsg。 */
+export interface TypingKeyMsg {
+  type: 'typing.key';
+  seq: number;
+  key: string;
+  at: number;
+}
+
 export type ClientMessage =
   | HelloMsg
   | SegStartMsg
@@ -190,7 +210,9 @@ export type ClientMessage =
   | AppFocusMsg
   | AppLangInMsg
   | PingMsg
-  | QueryMsg;
+  | QueryMsg
+  | TypingCaptureMsg
+  | TypingKeyMsg;
 
 export type ClientMessageType = ClientMessage['type'];
 
@@ -266,7 +288,7 @@ export interface PongMsg {
   seq: number;
 }
 
-/** 没有别的回复内容的请求（commit.undo、客户端发来的 app.lang）回这个。 */
+/** 没有别的回复内容的请求（commit.undo、客户端发来的 app.lang、typing.*）回这个。 */
 export interface AckMsg {
   type: 'ack';
   seq: number;
@@ -325,6 +347,20 @@ export interface RemoteStopMsg {
   type: 'remote.stop';
 }
 
+/**
+ * 这台电脑上，远程打字的网页里有人点进了输入框，设备也在线：客户端可以接管按键了。只发给 hello 里写了 capture 的、
+ * 和网页在同一台电脑上的。to 是设备的名字；打着的时候换了名字会再发一次。断线就算结束。
+ */
+export interface TypingStartMsg {
+  type: 'typing.start';
+  to: string;
+}
+
+/** 离开了输入框，或者设备不在线了：别再拦了。 */
+export interface TypingStopMsg {
+  type: 'typing.stop';
+}
+
 export type ServerMessage =
   | HelloOkMsg
   | HelloErrMsg
@@ -339,6 +375,8 @@ export type ServerMessage =
   | RemoteStartMsg
   | RemoteKeyMsg
   | RemoteStopMsg
+  | TypingStartMsg
+  | TypingStopMsg
   | ErrorMsg;
 
 // ---------- 检查收到的消息 ----------
@@ -440,6 +478,7 @@ export function parseClientMessage(raw: string): ClientMessage {
       if (v.client.id !== undefined && !isLabel(v.client.id)) bad('client.id 应是 1 到 128 个字符的字符串');
       if (v.client.device !== undefined && !isLabel(v.client.device)) bad('client.device 应是 1 到 128 个字符的字符串');
       if (v.client.receive !== undefined && typeof v.client.receive !== 'boolean') bad('client.receive 应是布尔值');
+      if (v.client.capture !== undefined && typeof v.client.capture !== 'boolean') bad('client.capture 应是布尔值');
       if (typeof v.password !== 'string') bad('password 应是字符串');
       break;
     case 'seg.start':
@@ -507,6 +546,13 @@ export function parseClientMessage(raw: string): ClientMessage {
       if (v.type === 'app.lang' && !isLang(v.lang)) bad("lang 应是 'zh' 或 'en'");
       break;
     case 'ping':
+      break;
+    case 'typing.capture':
+      if (typeof v.on !== 'boolean') bad('on 应是布尔值');
+      break;
+    case 'typing.key':
+      if (typeof v.key !== 'string') bad('key 应是字符串');
+      if (typeof v.at !== 'number' || !Number.isFinite(v.at)) bad('at 应是数字');
       break;
     case 'query':
       if (typeof v.what !== 'string' || !(QUERY_KINDS as readonly string[]).includes(v.what))

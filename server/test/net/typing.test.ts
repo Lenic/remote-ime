@@ -121,7 +121,14 @@ describe('远程打字：设备列表', () => {
   });
 
   test('hello 里的编号、名字写得不对就不让登录', async () => {
-    for (const extra of [{ id: '' }, { id: 1 }, { device: 'a\nb' }, { device: 'x'.repeat(129) }, { receive: 'yes' }]) {
+    for (const extra of [
+      { id: '' },
+      { id: 1 },
+      { device: 'a\nb' },
+      { device: 'x'.repeat(129) },
+      { receive: 'yes' },
+      { capture: 1 },
+    ]) {
       const s = await TestSocket.open(ts.url);
       open.push(s);
       const r = await s.request({ type: 'hello', version: 2, client: { name: 'x', ...extra }, password: PASSWORD });
@@ -247,6 +254,88 @@ describe('远程打字：转发', () => {
     ts.config.set({ macosToggleKey: 'right-command', keymap: { deleteWord: ['M-D'] } });
     await until(() => page.state.keys.toggle === 'right-command');
     assert.ok(page.state.keys.ops.includes('M-S-d'), '写法统一过');
+  });
+});
+
+describe('远程打字：macOS 客户端替网页收键', () => {
+  const mac = () => device({ name: 'macos', capture: true });
+
+  test('点进去就告诉它、离开就叫停；它截的键转给设备；真的接管了网页才知道', async () => {
+    const [m, a] = [await mac(), await phone('a', '甲')];
+    const old = await device({ name: 'macos', version: '0.7.3' });
+    const page = await Page.open(await login());
+    assert.equal((await m.request({ type: 'typing.key', key: 'x', at: 1 })).type, 'ack'); // 没人在打，不送
+    page.send({ type: 'focus' });
+    assert.equal((await a.next()).type, 'remote.start');
+    assert.deepEqual(await m.next(), { type: 'typing.start', to: '甲' });
+    await until(() => page.state.typing === 'you');
+    assert.equal(page.state.captured, false, '还没说接管了');
+    assert.equal((await m.request({ type: 'typing.capture', on: true })).type, 'ack');
+    await until(() => page.state.captured);
+
+    for (const [i, key] of ['n', 'M-n', '乱写的'].entries())
+      assert.equal((await m.request({ type: 'typing.key', key, at: i })).type, 'ack');
+    page.send({ type: 'key', key: 'y', at: 9 }); // 它没截的，网页照样能送
+    for (const [key, at] of [
+      ['n', 0],
+      ['M-n', 1],
+      ['y', 9],
+    ] as const)
+      assert.deepEqual(await a.next(), { type: 'remote.key', key, at });
+
+    await m.request({ type: 'typing.capture', on: false });
+    await until(() => !page.state.captured);
+    await m.request({ type: 'typing.capture', on: true });
+    page.send({ type: 'blur' });
+    assert.deepEqual(await m.next(), { type: 'typing.stop' });
+    assert.equal((await a.next()).type, 'remote.stop');
+    await m.request({ type: 'typing.key', key: 'z', at: 10 }); // 晚到的
+    await until(() => page.state.typing === 'no');
+    page.send({ type: 'focus' });
+    assert.equal((await a.next()).type, 'remote.start');
+    await until(() => page.state.typing === 'you');
+    assert.equal(page.state.captured, false, '再点进来要重新说');
+    await assert.rejects(old.next(50), /超时/, '旧客户端收不到');
+  });
+
+  test('设备不在线、网页关了、退出登录：都叫停；客户端断开后网页接着收', async () => {
+    const [m, a] = [await mac(), await phone('a', '甲')];
+    const cookie = await login();
+    const page = await Page.open(cookie);
+    page.send({ type: 'focus' });
+    assert.equal((await m.next()).type, 'typing.start');
+    await gone(a);
+    assert.equal((await m.next()).type, 'typing.stop');
+    const back = await phone('a', '甲二');
+    assert.deepEqual(await m.next(), { type: 'typing.start', to: '甲二' });
+    page.ws.terminate();
+    assert.equal((await m.next()).type, 'typing.stop');
+
+    const two = await Page.open(cookie);
+    two.send({ type: 'focus' });
+    assert.equal((await m.next()).type, 'typing.start');
+    await m.request({ type: 'typing.capture', on: true });
+    await until(() => two.state.captured);
+    await gone(m);
+    await until(() => !two.state.captured && two.state.typing === 'you');
+
+    const again = await mac();
+    assert.equal((await again.next()).type, 'typing.start');
+    await fetch(`${origin()}/api/session`, { method: 'DELETE', headers: { origin: origin(), cookie } });
+    await again.send({ type: 'typing.key', key: 'x', at: 1 });
+    await until(() => two.closed === 4001);
+    const got = [await back.next(), await back.next(), await back.next(), await back.next()].map((r) => r.type);
+    assert.deepEqual(got, ['remote.start', 'remote.stop', 'remote.start', 'remote.stop'], '退出登录后的键没有送');
+  });
+
+  test('写得不对的消息：回错误', async () => {
+    const m = await mac();
+    for (const bad of [
+      { type: 'typing.capture' },
+      { type: 'typing.key', key: 1, at: 1 },
+      { type: 'typing.key', key: 'x' },
+    ])
+      assert.equal((await m.request(bad)).type, 'error', JSON.stringify(bad));
   });
 });
 
