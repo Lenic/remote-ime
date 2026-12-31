@@ -234,6 +234,7 @@ function interactive(url: string, password: string, values: Values): void {
   stdout.write(`\x1b[?1049h${PASTE_ON}`); // 换到备用屏幕，退出时恢复
   stdin.setRawMode(true);
   stdin.setEncoding('utf8');
+  stdin.resume(); // 手动输密码的，输完时停了；不接着读，什么键都收不到，C-c 也退不出
   const onKeys = (names: string[]) => {
     for (const name of names) {
       if (name === 'C-c') return quit();
