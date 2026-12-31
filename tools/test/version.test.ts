@@ -1,4 +1,4 @@
-// 版本号：三个项目各有各的，一个项目里几处写的一致，CHANGELOG.md 里有现在这一版；
+// 版本号：四个项目各有各的，一个项目里几处写的一致，CHANGELOG.md 里有现在这一版；
 // 改了项目没升版本号时自动检查会失败（CONTRIBUTING.md 第 7 节）。
 
 import type { ProjectId } from '../src/version.ts';
@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 import { SERVER_VERSION } from '../../server/src/net/index.ts';
-import { checkRepo, checkVersions, projectOf } from '../src/version-check.ts';
+import { checkRepo, checkVersions, projectsOf } from '../src/version-check.ts';
 import {
   buildNumber,
   currentVersion,
@@ -45,7 +45,7 @@ test('仓库里一个项目的几处版本号一致', () => {
   }
 });
 
-test('CHANGELOG.md：标题写明是哪个项目的哪一版，三个项目现在的版本都有，新的在上面，每版都写了更新时要做什么', () => {
+test('CHANGELOG.md：标题写明是哪个项目的哪一版，每个项目现在的版本都有，新的在上面，每版都写了更新时要做什么', () => {
   const [, ...sections] = readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8').split(/^## /m);
   const seen = new Map<string, string[]>(PROJECT_IDS.map((id) => [PROJECTS[id].name, []]));
   for (const section of sections) {
@@ -53,7 +53,7 @@ test('CHANGELOG.md：标题写明是哪个项目的哪一版，三个项目现�
     const list = /^(.+)（\d{4}-\d{2}-\d{2}）$/.exec(title)?.[1];
     assert.ok(list, `标题要写成“服务端 0.7.1、Emacs 0.7.1（2026-12-31）”这样：${title}`);
     assert.match(section, /^\n\*\*更新时要做：\*\*/m, `${title}：开头写更新时要做什么`);
-    if (list === '0.6.0') continue; // 三个项目共用一个版本号的时候
+    if (list === '0.6.0') continue; // 所有项目共用一个版本号的时候
     for (const one of list.split('、')) {
       const [, name, version] = /^(\S+) (\S+)$/.exec(one) ?? [];
       assert.ok(name && version && seen.has(name), `不认识：${one}`);
@@ -74,15 +74,20 @@ test('CHANGELOG.md：标题写明是哪个项目的哪一版，三个项目现�
 
 test('升版本：只动说到的项目，它的几处一起变，构建号变大', (t) => {
   const dir = copy(t);
-  const [server, , emacs] = versions(dir);
+  const [server, , emacs, ios] = versions(dir);
   setVersion(['macos'], '98.7.12', dir);
-  assert.deepEqual(versions(dir), [server, '98.7.12', emacs]);
+  assert.deepEqual(versions(dir), [server, '98.7.12', emacs, ios]);
   assert.match(
     readFileSync(join(dir, 'clients/macos/Info.plist'), 'utf8'),
     /<string>98\.7\.12<\/string>\s*<key>CFBundleVersion<\/key>\s*<string>980712<\/string>/,
   );
   setVersion(['server', 'emacs'], '97.0.1', dir);
-  assert.deepEqual(versions(dir), ['97.0.1', '98.7.12', '97.0.1']);
+  assert.deepEqual(versions(dir), ['97.0.1', '98.7.12', '97.0.1', ios]);
+  setVersion(['ios'], '96.0.2', dir);
+  assert.match(
+    readFileSync(join(dir, 'clients/ios/Config/Base.xcconfig'), 'utf8'),
+    /^MARKETING_VERSION = 96\.0\.2\nCURRENT_PROJECT_VERSION = 960002$/m,
+  );
   assert.deepEqual(mismatches(dir), []);
   const el = readFileSync(join(dir, 'clients/emacs/ime.el'), 'utf8');
   assert.match(el, /^;; Version: 97\.0\.1$/m);
@@ -113,8 +118,8 @@ test('写错的版本号、往回退、找不到要改的地方：报错，一�
   assert.equal(currentVersion('server', readFrom(dir)), currentVersion('server'));
 });
 
-test('命令行：项目写错时列出三个项目现在的版本', () => {
-  for (const args of [[], ['0.7.0'], ['server'], ['ios', '0.7.0']]) {
+test('命令行：项目写错时列出每个项目现在的版本', () => {
+  for (const args of [[], ['0.7.0'], ['server'], ['android', '0.7.0']]) {
     const r = spawnSync(process.execPath, [join(ROOT, 'tools/src/version.ts'), ...args], { encoding: 'utf8' });
     assert.equal(r.status, 1, args.join(' '));
     for (const id of PROJECT_IDS) assert.match(r.stderr, new RegExp(`${id} +${currentVersion(id)}`));
@@ -127,7 +132,7 @@ test('构建号按版本先后变大', () => {
 });
 
 test('哪个文件算哪个项目的', () => {
-  const list: Record<string, ProjectId | undefined> = {
+  const list: Record<string, ProjectId | ProjectId[] | undefined> = {
     'server/src/main.ts': 'server',
     'server/package.json': 'server',
     'server/web/bar.html': 'server',
@@ -136,6 +141,10 @@ test('哪个文件算哪个项目的', () => {
     'tools/src/cli/client.ts': 'server',
     'clients/macos/Sources/RemoteIme/main.swift': 'macos',
     'clients/macos/build.sh': 'macos',
+    'clients/core/Sources/RemoteImeCore/ImeClient.swift': ['macos', 'ios'], // 两个客户端共用
+    'clients/ios/Keyboard/KeyboardSession.swift': 'ios',
+    'clients/ios/Kit/Sources/RemoteImeMobile/RemoteEngine.swift': 'ios',
+    'clients/ios/install.sh': 'ios',
     'clients/emacs/ime.el': 'emacs',
     'server/test/net/session.test.ts': undefined,
     'server/web/README.md': undefined,
@@ -148,13 +157,17 @@ test('哪个文件算哪个项目的', () => {
     'tools/package.json': undefined,
     'clients/macos/Tests/RemoteImeUITests/CandidatePanelTests.swift': undefined,
     'clients/macos/README.md': undefined,
+    'clients/core/Tests/RemoteImeCoreTests/ImeClientTests.swift': undefined,
+    'clients/core/Sources/RemoteImeTesting/Fakes.swift': undefined,
+    'clients/ios/Kit/Tests/RemoteImeMobileTests/PiecesTests.swift': undefined,
+    'clients/ios/README.md': undefined,
     'clients/emacs/test/ime-test.el': undefined,
     'docs/faq.md': undefined,
     'package.json': undefined,
     'pnpm-lock.yaml': undefined,
     '.github/workflows/ci.yml': undefined,
   };
-  for (const [file, id] of Object.entries(list)) assert.equal(projectOf(file), id, file);
+  for (const [file, id] of Object.entries(list)) assert.deepEqual(projectsOf(file), [id ?? []].flat(), file);
 });
 
 test('改了却没升、升了一个漏了另一个、往回退：说出是哪个项目，给出要跑的命令', (t) => {
@@ -175,6 +188,13 @@ test('改了却没升、升了一个漏了另一个、往回退：说出是哪�
   assert.equal(both.length, 1);
   assert.match(both[0]!, /^Emacs：代码改了/);
   assert.equal(checkVersions(['server/src/a.ts'], readFrom(dir), readFrom(old)).length, 1, '往回退也不行');
+
+  // 两个客户端共用的代码：两个都要升
+  const shared = check('clients/core/Sources/RemoteImeCore/Protocol.swift');
+  assert.deepEqual(
+    shared.map((p) => p.split('：')[0]),
+    ['macOS', 'iOS'],
+  );
 });
 
 test('真的仓库里：从分叉的地方比起，main 上后来的改动不算；没升时命令以失败结束', (t) => {
@@ -211,6 +231,18 @@ test('真的仓库里：从分叉的地方比起，main 上后来的改动不算
   setVersion(['server'], '99.0.0', dir);
   r = run();
   assert.equal(r.status, 0, r.stderr);
+
+  // main 上还没有的项目：第一次加进来不用比，合进去以后才比
+  git('checkout', '-q', 'main');
+  git('rm', '-rq', 'clients/ios');
+  git('commit', '-qm', '还没有 iOS');
+  git('checkout', '-qb', 'ios');
+  cpSync(join(ROOT, 'clients/ios/Config/Base.xcconfig'), join(dir, 'clients/ios/Config/Base.xcconfig'));
+  write('clients/ios/App/a.swift', '1');
+  assert.deepEqual(checkRepo('main', dir), []);
+  git('branch', '-f', 'main', 'ios');
+  write('clients/ios/App/a.swift', '2');
+  assert.match(checkRepo('main', dir).join(), /^iOS：代码改了/);
 
   r = spawnSync(process.execPath, [join(dir, 'tools/src/version-check.ts'), '没有'], { cwd: dir, encoding: 'utf8' });
   assert.equal(r.status, 1);

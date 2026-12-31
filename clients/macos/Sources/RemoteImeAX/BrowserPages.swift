@@ -6,6 +6,7 @@
 import ApplicationServices
 import Foundation
 import RemoteImeCore
+import RemoteImeSystem
 
 public final class BrowserPages {
     /// 每问一次最多等多久、读一次总共最多多久（秒）

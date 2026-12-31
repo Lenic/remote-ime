@@ -84,7 +84,7 @@ jobs:
         run: pnpm lint
 
   versions:
-    # 改了服务端、macOS 或 Emacs 客户端，它的版本号就要跟着升，见 CONTRIBUTING.md 第 7 节
+    # 改了服务端或者哪个客户端，它的版本号就要跟着升，见 CONTRIBUTING.md 第 7 节
     name: 版本号
     runs-on: ubuntu-latest
     steps:
@@ -147,6 +147,52 @@ jobs:
         with:
           name: macos-icons-${{ matrix.os }}
           path: ${{ runner.temp }}/macos-icons
+          if-no-files-found: ignore
+          retention-days: 14
+
+  ios:
+    name: iOS 客户端
+    # 用 Intel 的机器，原因同上；自带 Xcode 26 和 iOS 26 的模拟器
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: 启用 corepack
+        run: corepack enable
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      # 照装到手机上的那种编译，只是不签名：这里没有苹果账号
+      - name: 编译 App 和键盘
+        run: >-
+          xcodebuild build -quiet -project clients/ios/RemoteIme.xcodeproj -scheme RemoteIme -configuration Release
+          -destination generic/platform=iOS -derivedDataPath clients/ios/build/DerivedData CODE_SIGNING_ALLOWED=NO
+
+      # 连真的服务端（小样本数据）：先在 Mac 上直接跑，再在模拟器里从按键打到上屏
+      - name: 测试
+        run: node --test tools/test/ios.test.ts
+        env:
+          # 缺 Xcode 时算失败，不跳过
+          REMOTE_IME_IOS_E2E: '1'
+          REMOTE_IME_IOS_SIMULATOR: '1'
+          REMOTE_IME_SCREENSHOT_DIR: ${{ runner.temp }}/ios-screenshots
+
+      # 在 Artifacts 里下载 ios-screenshots，就能看到键盘的样子
+      - name: 上传键盘的截图
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: ios-screenshots
+          path: ${{ runner.temp }}/ios-screenshots
           if-no-files-found: ignore
           retention-days: 14
 

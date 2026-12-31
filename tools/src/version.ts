@@ -1,4 +1,4 @@
-// 改版本号。服务端、macOS 客户端、Emacs 客户端各有各的，写在各自的文件里，由这里改：
+// 改版本号。服务端、macOS 客户端、Emacs 客户端、iOS 客户端各有各的，写在各自的文件里，由这里改：
 //
 //   pnpm set-version server 0.7.1
 //   pnpm set-version server macos 0.8.0
@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 /**
- * macOS 的构建号（CFBundleVersion），系统靠它比新旧，每版都要变大：0.6.0 是 600，1.2.3 是 10203。
+ * macOS 和 iOS 的构建号（CFBundleVersion），系统靠它比新旧，每版都要变大：0.6.0 是 600，1.2.3 是 10203。
  * 所以后两位都不能到 100。
  */
 export function buildNumber(version: string): number {
@@ -39,6 +39,7 @@ export interface Project {
 const same = (version: string) => version;
 const PLIST = 'clients/macos/Info.plist';
 const EMACS = 'clients/emacs/ime.el';
+const IOS = 'clients/ios/Config/Base.xcconfig';
 export const PROJECTS = {
   /** 服务端运行时读根目录的 package.json；tools/ 里的命令行客户端和建词库的脚本也算服务端的 */
   server: {
@@ -61,6 +62,14 @@ export const PROJECTS = {
     spots: [
       { file: EMACS, pattern: /(^;; Version: )(.*)($)/m, value: same },
       { file: EMACS, pattern: /(^\(defconst ime-version ")([^"]*)(")/m, value: same },
+    ],
+  },
+  /** App 和键盘扩展的 Info.plist 都从这里取 */
+  ios: {
+    name: 'iOS',
+    spots: [
+      { file: IOS, pattern: /(^MARKETING_VERSION = )(.*)($)/m, value: same },
+      { file: IOS, pattern: /(^CURRENT_PROJECT_VERSION = )(.*)($)/m, value: (v) => String(buildNumber(v)) },
     ],
   },
 } as const satisfies Record<string, Project>;

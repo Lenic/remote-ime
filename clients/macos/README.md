@@ -44,6 +44,7 @@ remote-ime 的 macOS 客户端：Swift 写的 IMK 输入法，连服务端，截
 | 2026-12-24 | 真机试过以后改写 1.7 节：现在的系统多半不问，直接按 ⌃V；菜单里的权限提示只在系统问过、还会拦的时候才有 |
 | 2026-12-25 | 边打边出的候选马上出，不再等 0.5 秒，紧接着打的数字还是数字；光标在段中间时能打空格、收起候选；粘贴的内容画成 `[开头...结尾]`；没有段时按标点直接上屏 |
 | 2026-12-27 | 候选条下面提示可能转错的词，按数字换；按键重新分工；悬浮条的几块之间画分隔线；客户端有自己的版本号 |
+| 2026-12-31 | 管协议和按键的部分挪到 `clients/core`，和 iOS 客户端共用，行为不变：第 4、5 节改路径 |
 
 ## 目录
 
@@ -287,7 +288,7 @@ node tools/src/macos-icon.ts   # 重新生成上面两个文件，一起提交
 - **点了别处、换了应用**：按现在显示的文字上屏，服务端照常学习。
 - **浏览器里按域名记中英**：每个网站各记各的，第一次去是英文，单按 Shift 切过就记住，在设置页里能改成每次都从中文或英文开始，也能删掉。地址栏、没有域名的页面总是从英文开始，能切但不记。规则见需求第 8 节。输入法菜单里“网站：…”那一行写着认出来的是哪个网站：
   - 写着“没有辅助功能权限”时，照 1.1 节给权限；没给之前浏览器里默认英文，切了也不记；
-  - 没有这一行，说明这个浏览器不在名单里（`Sources/RemoteImeCore/PageFinder.swift` 的 `browsers`）。
+  - 没有这一行，说明这个浏览器不在名单里（`Sources/RemoteImeSystem/PageFinder.swift` 的 `browsers`）。
 - **连接状态**：输入法菜单第一行写着连上没有和最近的提示；“重新连接”马上重连。断线后按 0.5、1、2、4、8 秒的间隔自动重连。密码不对或没设时不自动重连，设好后马上连。
 - **设置页**：输入法菜单（和菜单栏“中/英”的菜单）里选“打开设置页”，用默认浏览器打开服务端的设置页，用服务端密码登录后改配置，改完马上生效。它和“设置服务端…”是两回事：后者只管这台 Mac 连哪个服务端、用什么密码。
 - **断线时**：没有段时按键原样当英文给应用；有段时段留着，回车按显示的文字上屏，按一次 ⌃G 或 Esc 丢掉，别的键不起作用；重连后接着编辑。
@@ -308,22 +309,23 @@ node tools/src/macos-icon.ts   # 重新生成上面两个文件，一起提交
 
 ## 4. 代码
 
-一个 Swift 包（`Package.swift`），四个模块：
+一个 Swift 包（`Package.swift`），用到旁边和 iOS 客户端共用的包 `../core`：
 
 | 模块 | 内容 |
 | --- | --- |
-| `Sources/RemoteImeCore` | 只用 Foundation，不碰 AppKit：协议（`Protocol.swift`）、按键名和键位表比较（`KeyName.swift`）、段怎么画（`Display.swift`）、客户端状态机（`ImeClient.swift`，照命令行模拟客户端的分工）、紧接着打字按的数字（`FastDigit.swift`）、WebSocket 连接和计时器（`Runtime.swift`）、密码怎么存（`PasswordDefaults.swift`）、键盘拦截收不收得到键（`TapHealth.swift`）、浏览器里现在在哪个网站上（`PageFinder.swift`、`PageTracker.swift`） |
+| `../core` 的 `Sources/RemoteImeCore` | 只用 Foundation，和 iOS 客户端共用：协议（`Protocol.swift`）、按键名和键位表比较（`KeyName.swift`）、段怎么画（`Display.swift`）、客户端状态机（`ImeClient.swift`，照命令行模拟客户端的分工）、紧接着打字按的数字（`FastDigit.swift`）、粘贴的内容怎么整理（`Clipboard.swift`）、WebSocket 连接和计时器（`Runtime.swift`）。改了它，iOS 的版本号也要升 |
+| `Sources/RemoteImeSystem` | 只有 macOS 用、也不碰 AppKit 的：密码怎么存（`PasswordDefaults.swift`）、键盘拦截缺哪个权限（`TapAccess.swift`）、收不收得到键（`TapHealth.swift`）、浏览器里现在在哪个网站上（`PageFinder.swift`、`PageTracker.swift`） |
 | `Sources/RemoteImeUI` | 浮在应用上面的窗口：候选条面板（`CandidatePanel.swift`，页面是服务端的 `server/web/bar.html`）、垫在它底下的液态玻璃（`BarGlass.swift`）、光标旁的中英提示（`HintPanel.swift`）、候选条放在哪、怎么跟着光标走（`BarPlace.swift`）、应用报的位置能不能用（`LineRect.swift`）、“设置服务端…”的窗口（`SettingsPanel.swift`） |
 | `Sources/RemoteImeAX` | 用系统的辅助功能接口读浏览器（`BrowserPages.swift`） |
 | `Sources/RemoteIme` | 输入法本身：IMK 输入控制器（`Controller.swift`）、键盘拦截（`KeyTap.swift`）、共用的连接（`Ime.swift`）、偏好设置（`Settings.swift`）、量候选条的开销（`BarTest.swift`）、启动和命令行参数（`main.swift`） |
 
-键盘拦截分两处：开关和截键在 `RemoteIme/KeyTap.swift`；缺哪个权限、什么时候试着开、什么算被收回在 `RemoteImeCore/TapAccess.swift`，不碰系统接口，方便测。粘贴也一样：真的读剪贴板在 `RemoteImeUI/PasteboardReader.swift`，整理内容和权限怎么写在 `RemoteImeCore/Clipboard.swift`。
+键盘拦截分两处：开关和截键在 `RemoteIme/KeyTap.swift`；缺哪个权限、什么时候试着开、什么算被收回在 `RemoteImeSystem/TapAccess.swift`，不碰系统接口，方便测。粘贴也一样：真的读剪贴板在 `RemoteImeUI/PasteboardReader.swift`，整理内容和权限怎么写在共用包的 `Clipboard.swift`。
 
 ## 5. 测试
 
 跟着根目录的 `pnpm test` 一起跑（`tools/test/macos.test.ts`），只在 macOS 上跑：
 
-- **单元测试**：`Tests/RemoteImeCoreTests`，连接换成假的、时钟手动拨，测按键名、段的画法、协议、状态机（开段、排队、提交、连按两次取消、断线规则、重连接着编辑、服务端没有这一段时重建、失焦提交、回车后马上打的字、心跳、登录失败）。
+- **单元测试**：状态机这些在 `../core/Tests/RemoteImeCoreTests`，权限、密码、网站在 `Tests/RemoteImeSystemTests`。连接换成假的、时钟手动拨，测按键名、段的画法、协议、状态机（开段、排队、提交、连按两次取消、断线规则、重连接着编辑、服务端没有这一段时重建、失焦提交、回车后马上打的字、心跳、登录失败）。
 - **端到端**：起一个用小样本数据的服务端，`swift test` 里的 `E2ETests` 连上去：打字上屏、连按两次 ⌃G、断线重连接着编辑、断线时回车上屏、失焦提交、英文段。
 - **键盘拦截的权限**：缺哪个开关怎么写、各个系统版本里开关的名字、检查说没有时照样隔几秒试一次、什么算权限被收回，都有单元测试（`TapAccessTests`）。
 - **上下文和撤回**：读不到光标前文字时发 `lastCommit`、什么键让它不算数、上屏后退格撤回学习（时间窗、删完为止、断线上屏的不撤）、什么时候是普通模式，都有单元测试。
@@ -348,6 +350,6 @@ build/RemoteIme.app/Contents/MacOS/RemoteIme --bar-test
 
 它另开一个进程，用同样的面板和页面，把 macOS、液态玻璃、液态玻璃加亮光三种样子各显示、收起 30 次，量多久露出来；再各停 5 秒，背后放一块一直在滚的文字，量 WindowServer（系统里画屏幕的那个进程）、输入法自己和显卡忙不忙。大约半分钟，跑的时候别动电脑。不改任何设置。
 
-也可以单独跑单元测试：`cd clients/macos && swift test`（没有服务端的环境变量时端到端测试跳过）。
+也可以单独跑单元测试：在 `clients/core` 和 `clients/macos` 里各跑一次 `swift test`（没有服务端的环境变量时端到端测试跳过）。
 
 CI 的 macOS 任务在 macOS 15 和 macOS 26 两台机器上各跑一遍（GitHub 的机器）：跑 `build.sh` 编出 .app，再跑上面两种测试，缺 swift 算失败。CI 测不了输入法装进系统以后在各个应用里的表现（截键、键盘拦截和权限、marked text 的下划线和光标、上屏、失焦、候选条在光标下的位置和显示快不快），要在真的 Mac 上试。拦截要截哪些键、截下后怎么交给段有单元测试。

@@ -3,6 +3,7 @@
 import Cocoa
 import RemoteImeAX
 import RemoteImeCore
+import RemoteImeSystem
 import RemoteImeUI
 
 final class Ime {

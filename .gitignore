@@ -12,3 +12,10 @@ clients/macos/build/
 
 # 设置页的构建产物，pnpm server 需要时自己做
 server/web/dist/
+
+# iOS 客户端、两个客户端共用的包的编译产物；签名用的 Team ID
+clients/core/.build/
+clients/ios/build/
+clients/ios/Kit/.build/
+clients/ios/Config/Local.xcconfig
+xcuserdata/

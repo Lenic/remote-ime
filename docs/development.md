@@ -6,7 +6,7 @@
 | --- | --- |
 | 状态 | 现行 |
 | 本文职责 | 本机开发的环境和命令，准备数据、评测、命令行模拟客户端、量延迟的细节 |
-| 相邻文档 | 第一次安装见[根目录 README](../README.md#1-安装和使用)；改设置页见 [server/web/README.md](../server/web/README.md)；客户端各自的测试见 [macOS](../clients/macos/README.md#5-测试) 和 [Emacs](../clients/emacs/README.md#4-测试) 的说明；代码风格和提交约定见 [CONTRIBUTING.md](../CONTRIBUTING.md) |
+| 相邻文档 | 第一次安装见[根目录 README](../README.md#1-安装和使用)；改设置页见 [server/web/README.md](../server/web/README.md)；客户端各自的测试见 [macOS](../clients/macos/README.md#5-测试) 、[Emacs](../clients/emacs/README.md#4-测试) 和 [iOS](../clients/ios/README.md#52-测试) 的说明；代码风格和提交约定见 [CONTRIBUTING.md](../CONTRIBUTING.md) |
 
 ### 修订记录
 
@@ -16,6 +16,7 @@
 | 2026-12-30 | 第 4 节加 `pnpm server --remote` 和 `pnpm cli --fingerprint` |
 | 2026-12-29 | 第 2 节加 `pnpm data model`，第 3 节加 `pnpm eval --rerank` |
 | 2026-12-25 | 建立：根目录 README 第 3 节的细节搬到这里（Lenic 要把 README 整理给访客看），内容没有改 |
+| 2026-12-31 | 第 1 节加 iOS 客户端的测试 |
 
 ## 目录
 
@@ -44,8 +45,9 @@ pnpm lint:fix    # 能自动修的都修好
 - **测试还会顺带跑**：
   - 本机有 Emacs 时，Emacs 客户端的测试；连真服务端的那个还要 websocket 包。
   - 在 macOS 上，Swift 单元测试和连真服务端的端到端测试。
+  - 有 Xcode 时，iOS 客户端里不碰界面的部分；模拟器里的那些慢，平时跳过，加 `REMOTE_IME_IOS_SIMULATOR=1` 才跑。
   - 本机有 Chrome 时，把设置页点一遍（无界面、临时的用户目录）；没装就跳过，`CHROME_PATH` 可以指定别的位置。
-- **自动检查**：推到 GitHub 后，CI 跑同样的类型检查、测试和代码风格检查，macOS 客户端有单独的任务。
+- **自动检查**：推到 GitHub 后，CI 跑同样的类型检查、测试和代码风格检查，macOS 和 iOS 客户端有单独的任务。
 - **旧代码**：第一版（v1）的代码已从 main 删掉，要看就查 git 历史，删除前的最后一个提交是 `8ef1f52`。
 
 ## 2. 准备数据
