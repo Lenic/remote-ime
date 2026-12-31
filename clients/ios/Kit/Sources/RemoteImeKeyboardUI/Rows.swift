@@ -1,4 +1,4 @@
-// 键盘上面三行：可能转错的词的改法和状态点，没上屏的整段，候选。
+// 键盘上面三行：可能转错的词的改法和状态点，没上屏的整段，候选。接收电脑的按键时，改法和候选前面写上按哪个数字。
 
 #if os(iOS)
 import CoreText
@@ -235,13 +235,37 @@ private func textWidth(_ text: String, _ size: CGFloat) -> CGFloat {
     ceil((text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: size)]).width)
 }
 
+/// 前面的数字用几号字，和后面的字隔多远
+private let digitSize: CGFloat = 12, digitGap: CGFloat = 3
+
+/// 按钮上的字。有 digit 时前面写上它，小一些、浅一些，和 macOS 的候选条一样；放不下时从中间省略，数字总看得见。
+private func setTitle(_ b: UIButton, _ text: String, digit: Int?, size: CGFloat, color: UIColor = .label) {
+    b.setTitle(text, for: .normal)
+    b.setTitleColor(color, for: .normal)
+    b.titleLabel?.font = .systemFont(ofSize: size)
+    b.titleLabel?.lineBreakMode = .byTruncatingTail
+    guard let digit = digit else { return b.setAttributedTitle(nil, for: .normal) }
+    let line = NSMutableParagraphStyle()
+    line.lineBreakMode = .byTruncatingMiddle
+    let title = NSMutableAttributedString(string: "\(digit)", attributes: [
+        .font: UIFont.systemFont(ofSize: digitSize), .foregroundColor: UIColor.secondaryLabel, .kern: digitGap,
+    ])
+    title.append(NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: size), .foregroundColor: color]))
+    title.addAttribute(.paragraphStyle, value: line, range: NSRange(location: 0, length: title.length))
+    b.setAttributedTitle(title, for: .normal)
+    b.titleLabel?.lineBreakMode = .byTruncatingMiddle
+}
+
+/// 带数字的字多宽
+private func numberedWidth(_ text: String, _ size: CGFloat) -> CGFloat {
+    textWidth("8", digitSize) + digitGap + textWidth(text, size)
+}
+
 /// 点一下就做一件事的一排字。不够就加，多的藏起来。
-private func fill(_ buttons: inout [UIButton], _ count: Int, size: CGFloat, in parent: UIView, _ tap: @escaping (Int) -> Void) {
+private func fill(_ buttons: inout [UIButton], _ count: Int, in parent: UIView, _ tap: @escaping (Int) -> Void) {
     while buttons.count < count {
         let i = buttons.count
         let b = UIButton(type: .custom)
-        b.setTitleColor(.label, for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: size)
         b.layer.cornerRadius = 7
         b.addAction(UIAction { _ in tap(i) }, for: .touchUpInside)
         buttons.append(b)
@@ -251,22 +275,20 @@ private func fill(_ buttons: inout [UIButton], _ count: Int, size: CGFloat, in p
 }
 
 /// 最上面那行：可能转错的词的改法，点一下换上去，再点换回来；放不下就左右滑。
-/// 键盘上面两个角是圆的，这一行两头让开（KeyboardView 摆的）。没有改法时空着，或者写一句话（正在接收哪台电脑的按键）。
+/// 键盘上面两个角是圆的，这一行两头让开（KeyboardView 摆的）。没有改法时空着。
 final class ChangesRow: UIScrollView {
-    static let fontSize: CGFloat = 14
+    static let fontSize: CGFloat = 14, smallSize: CGFloat = 11.5
     var onTap: ((KeyAction) -> Void)?
     private var buttons: [UIButton] = []
     private var shown: [SegmentSnapshot.Change] = []
-    let note = UILabel()
+    private var numbered = false
+    /// 现在的字是按多宽排的；nil 是要重新排。滚的时候每一步都会重新布局，不用每次重排
+    private var arranged: CGFloat?
 
     init() {
         super.init(frame: .zero)
         showsHorizontalScrollIndicator = false
         accessibilityIdentifier = "changes"
-        note.font = .systemFont(ofSize: 12)
-        note.textColor = .secondaryLabel
-        note.lineBreakMode = .byTruncatingMiddle
-        addSubview(note)
         if #available(iOS 26, *) {
             for edge in [topEdgeEffect, bottomEdgeEffect, leftEdgeEffect, rightEdgeEffect] { edge.isHidden = true }
         }
@@ -275,21 +297,18 @@ final class ChangesRow: UIScrollView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ changes: [SegmentSnapshot.Change], note text: String = "") {
-        note.text = text
-        note.isHidden = !changes.isEmpty
-        guard changes != shown else { return }
+    /// numbered：正在接收电脑的按键，写上按哪个数字。
+    func show(_ changes: [SegmentSnapshot.Change], numbered: Bool = false) {
+        guard changes != shown || numbered != self.numbered else { return }
+        self.numbered = numbered
         // 点一下换上去，字还是那几处：停在滑到的地方
         if changes.map(\.text) != shown.map(\.text) { contentOffset = .zero }
         shown = changes
-        fill(&buttons, changes.count, size: ChangesRow.fontSize, in: self) { [weak self] i in
+        fill(&buttons, changes.count, in: self) { [weak self] i in
             guard let self = self, self.shown.indices.contains(i) else { return }
             self.onTap?(.change(i, self.shown[i].text))
         }
-        for (i, c) in changes.enumerated() {
-            buttons[i].setTitle(c.text, for: .normal)
-            buttons[i].setTitleColor(c.applied ? .tintColor : .secondaryLabel, for: .normal)
-        }
+        arranged = nil
         setNeedsLayout()
     }
 
@@ -298,21 +317,30 @@ final class ChangesRow: UIScrollView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        guard arranged != bounds.width else { return }
+        arranged = bounds.width
+        // 眼睛看着手机、手在电脑上时没法滑：放不下先缩小字
+        func widths(_ size: CGFloat) -> [CGFloat] { shown.map { numbered ? numberedWidth($0.text, size) + 10 : textWidth($0.text, size) + 16 } }
+        let small = numbered && widths(ChangesRow.fontSize).reduce(0, +) > bounds.width
+        let size = small ? ChangesRow.smallSize : ChangesRow.fontSize
         var x: CGFloat = 0
-        for (i, c) in shown.enumerated() {
-            let w = textWidth(c.text, ChangesRow.fontSize) + 16
+        for (i, w) in widths(size).enumerated() {
+            setTitle(buttons[i], shown[i].text, digit: numbered ? shown[i].digit : nil, size: size, color: shown[i].applied ? .tintColor : .secondaryLabel)
             buttons[i].frame = CGRect(x: x, y: 0, width: w, height: bounds.height)
             x += w
         }
-        note.frame = CGRect(x: 8, y: 0, width: max(0, bounds.width - 8), height: bounds.height)
         contentSize = CGSize(width: x, height: bounds.height)
     }
 }
 
 /// 候选那一行：点一下选中，滑一下翻一页；最右边是撤销，长按取消整段。
 /// 一页是服务端给的那几个（设置里的每页个数），不缩小字；太长放不下就分成几屏，滑一下先看这一页剩下的。
+/// 接收电脑的按键时不一样：手在电脑上，滑不了，一页要一屏看全。放不下先缩小字，再从中间缩短最长的几个；
+/// 右边写第几页，按键收起来时没有撤销（电脑上按 C-g）。
 final class CandidateRow: UIView {
     static let fontSize: CGFloat = 20
+    /// 接收时从大到小试
+    static let numberedSizes: [CGFloat] = [20, 18, 16, 15]
     var onTap: ((KeyAction) -> Void)?
     private var words: [UIButton] = []
     private var lines: [UIView] = []
@@ -321,6 +349,8 @@ final class CandidateRow: UIView {
     let undo = UIButton(type: .system)
     /// 没连上时写在候选的位置上
     let note = UILabel()
+    /// 第几页，只在接收时写
+    let page = UILabel()
     private var shown = SegmentSnapshot()
     /// 每一屏是第几个到第几个候选
     private(set) var screens: [Range<Int>] = []
@@ -334,13 +364,16 @@ final class CandidateRow: UIView {
         note.numberOfLines = 2
         note.font = .systemFont(ofSize: 12)
         note.textColor = .secondaryLabel
+        page.font = .systemFont(ofSize: 12)
+        page.textColor = .secondaryLabel
+        page.textAlignment = .center
         undo.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15)), for: .normal)
         undo.tintColor = .label
         undo.accessibilityLabel = "撤销一步，长按取消整段"
         undo.addAction(UIAction { [weak self] _ in self?.onTap?(.undo) }, for: .touchUpInside)
         undo.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(held)))
         undo.isHidden = true
-        for v in [strip, note, undo] { addSubview(v) }
+        for v in [strip, note, page, undo] { addSubview(v) }
         for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
             let g = UISwipeGestureRecognizer(target: self, action: #selector(swiped))
             g.direction = direction
@@ -385,23 +418,23 @@ final class CandidateRow: UIView {
         if !text.isEmpty {
             s.candidates = []
             s.highlight = nil
+            s.page = ""
         }
         note.text = text
         let old = shown
         shown = s
-        undo.isHidden = s.isEmpty
-        guard s.candidates != old.candidates || s.highlight != old.highlight else { return }
+        undo.isHidden = s.isEmpty || s.keysHidden
+        page.text = s.receiving && !s.candidates.isEmpty ? s.page : ""
+        if s.keysHidden != old.keysHidden { setNeedsLayout() }
+        guard s.candidates != old.candidates || s.highlight != old.highlight || s.page != old.page
+            || s.receiving != old.receiving || s.keysHidden != old.keysHidden else { return }
         let turned = s.candidates != old.candidates ? turning : nil
         if s.candidates != old.candidates { turning = nil }
-        fill(&words, s.candidates.count, size: CandidateRow.fontSize, in: strip) { [weak self] i in
+        fill(&words, s.candidates.count, in: strip) { [weak self] i in
             guard let self = self, self.shown.candidates.indices.contains(i) else { return }
             self.onTap?(.pick(i, self.shown.candidates[i]))
         }
-        for (i, text) in s.candidates.enumerated() {
-            words[i].setTitle(text, for: .normal)
-            words[i].titleLabel?.lineBreakMode = .byTruncatingTail
-            words[i].backgroundColor = i == s.highlight ? KeyColors.letter : .clear
-        }
+        for i in s.candidates.indices { words[i].backgroundColor = i == s.highlight ? KeyColors.letter : .clear }
         split()
         // 高亮的要看得见，空格选的是它；往前翻过来的从最后一屏看起
         screen = s.highlight.flatMap { h in screens.firstIndex { $0.contains(h) } } ?? (turned == .pagePrev ? max(0, screens.count - 1) : 0)
@@ -409,17 +442,52 @@ final class CandidateRow: UIView {
         setNeedsLayout()
     }
 
-    private static let undoWidth: CGFloat = 44, side: CGFloat = 6
-    private var room: CGFloat { max(0, bounds.width - CandidateRow.undoWidth - CandidateRow.side) }
+    static let side: CGFloat = 6
+    private var undoWidth: CGFloat { shown.keysHidden ? CandidateRow.side : 44 }
+    private var pageWidth: CGFloat { page.text?.isEmpty == false ? textWidth(page.text!, 12) + 8 : 0 }
+    private var room: CGFloat { max(0, bounds.width - undoWidth - pageWidth - CandidateRow.side) }
 
-    /// 按字的宽度分屏；一个词自己就超过一屏的，末尾变成省略号。
-    private var widths: [CGFloat] { shown.candidates.map { min(room, max(44, textWidth($0, CandidateRow.fontSize) + 22)) } }
+    /// 每个候选占多宽，字多大
+    private(set) var widths: [CGFloat] = []
+    private(set) var size = CandidateRow.fontSize
 
+    /// 量宽度，把字写上。平常一个词自己就超过一屏的，末尾变成省略号。
+    private func measure() {
+        let texts = shown.candidates, room = self.room
+        if shown.receiving {
+            for s in CandidateRow.numberedSizes {
+                size = s
+                widths = texts.map { numberedWidth($0, s) + 10 }
+                if widths.reduce(0, +) <= room { break }
+            }
+            // 短到只剩三个字宽还放不下，才分成几屏
+            let cap = max(CandidateRow.cap(widths, room: room), numberedWidth("", size) + 10 + size * 3)
+            widths = widths.map { min($0, cap, room) }
+        } else {
+            size = CandidateRow.fontSize
+            widths = texts.map { min(room, max(44, textWidth($0, size) + 22)) }
+        }
+        for (i, text) in texts.enumerated() { setTitle(words[i], text, digit: shown.receiving ? i + 1 : nil, size: size) }
+    }
+
+    /// 每个最多多宽，加起来才不超过 room：短的不动，只缩最长的几个。
+    static func cap(_ widths: [CGFloat], room: CGFloat) -> CGFloat {
+        var left = room
+        for (i, w) in widths.sorted().enumerated() {
+            let each = left / CGFloat(widths.count - i)
+            if w > each { return each }
+            left -= w
+        }
+        return .infinity
+    }
+
+    /// 按宽度分屏。
     private func split() {
+        measure()
         screens = []
         var start = 0, x: CGFloat = 0
         for (i, w) in widths.enumerated() {
-            if x > 0, x + w > room {
+            if x > 0, x + w > room + 0.5 {
                 screens.append(start..<i)
                 start = i
                 x = 0
@@ -433,15 +501,16 @@ final class CandidateRow: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        undo.frame = CGRect(x: bounds.width - CandidateRow.undoWidth, y: 0, width: CandidateRow.undoWidth, height: bounds.height)
-        note.frame = CGRect(x: SegmentRow.margin, y: 0, width: bounds.width - CandidateRow.undoWidth - SegmentRow.margin, height: bounds.height)
+        undo.frame = CGRect(x: bounds.width - undoWidth, y: 0, width: undoWidth, height: bounds.height)
+        note.frame = CGRect(x: SegmentRow.margin, y: 0, width: bounds.width - undoWidth - SegmentRow.margin, height: bounds.height)
+        page.frame = CGRect(x: undo.frame.minX - pageWidth, y: 0, width: pageWidth, height: bounds.height)
         strip.frame = CGRect(x: CandidateRow.side, y: 0, width: room, height: bounds.height)
         if splitWidth != bounds.width {
             splitWidth = bounds.width
             split()
             screen = min(screen, max(0, screens.count - 1))
         }
-        let widths = widths, now = screens.indices.contains(screen) ? screens[screen] : 0..<0
+        let now = screens.indices.contains(screen) ? screens[screen] : 0..<0
         while lines.count < shown.candidates.count {
             let v = UIView()
             v.backgroundColor = .separator

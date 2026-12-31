@@ -24,6 +24,8 @@ public enum KeyAction: Equatable, Sendable {
     case move(Int)
     /// 撤销一步、取消整段
     case undo, cancel
+    /// 接收电脑的按键时，把手机上的按键放出来，再点收回去；接收不断
+    case showKeys
 }
 
 /// 一段现在是什么样。
@@ -55,14 +57,18 @@ public struct SegmentSnapshot: Equatable, Sendable {
     public var highlight: Int?
     /// 前后还有没有候选
     public var hasPrevious = false, hasNext = false
+    /// 第几页、共几页，写成 2/9；只有一页时是空的
+    public var page = ""
     /// 可能转错的词的改法
     public var changes: [Change] = []
     public var english = false
     /// 字母页放不放分号键：双拼方案拿它当编码才放
     public var semicolonKey = true
     public var freshness = Freshness.latest
-    /// 正在接收哪台电脑的按键
-    public var receiving: String?
+    /// 正在接收电脑的按键，刚停下的几秒也算：候选和改法前面写上电脑上按哪个数字
+    public var receiving = false
+    /// 接收时手机上的按键收起来，只留段、候选、改法三行
+    public var keysHidden = false
 
     /// 状态点：显示的是最新的结果、还在等、没连上、还没设好（没有地址、没开完全访问，引擎不会给这个）
     public enum Freshness: Sendable { case latest, waiting, offline, unset }
@@ -71,9 +77,12 @@ public struct SegmentSnapshot: Equatable, Sendable {
         public var text: String
         /// 已经换上去了
         public var applied: Bool
-        public init(_ text: String, applied: Bool = false) {
+        /// 在电脑的键盘上按哪个数字换；是服务端算的
+        public var digit: Int
+        public init(_ text: String, applied: Bool = false, digit: Int = 0) {
             self.text = text
             self.applied = applied
+            self.digit = digit
         }
     }
 

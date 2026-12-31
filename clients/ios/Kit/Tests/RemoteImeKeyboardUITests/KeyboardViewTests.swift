@@ -201,9 +201,19 @@ final class KeyboardViewTests: XCTestCase {
         view.show(s, status: .unavailable("连不上"))
         check("断了")
         s.changes = []
-        s.receiving = String(repeating: "名字很长的电脑", count: 10)
         view.show(s, status: .ready)
-        check("正在接收")
+        s.receiving = true
+        s.changes = (0..<4).map { .init("再说\($0)→在说", digit: $0 + 6) }
+        view.show(s, status: .ready)
+        check("接收，按键放出来")
+        s.keysHidden = true
+        for cursor in [60, 30, 0] {
+            s.cursor = cursor
+            view.show(s, status: .ready)
+            check("接收，光标在 \(cursor)")
+        }
+        view.show(s, status: .unavailable("连不上"))
+        check("接收，断了")
         view.message(String(repeating: "还没设好", count: 20))
         check("还没设好")
     }
@@ -664,30 +674,164 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertEqual(text(s), "我ˌni|时间s", "还没有结果的字母在光标那里")
     }
 
-    /// 没连上：没有段时说明白会打成英文；有段时原因占候选的位置，段和 ✕ 还在
-    /// 正在接收：写在最上面那行，有改法时让给改法
-    func testReceiving() {
-        func note() -> String? {
-            let row = view.subviews.first { $0.accessibilityIdentifier == "changes" }!
-            return row.subviews.compactMap { $0 as? UILabel }.first { !$0.isHidden }?.text
-        }
+    // MARK: 接收电脑的按键
+
+    /// 正在接收、按键收起来的样子
+    private func received(_ change: (inout SegmentSnapshot) -> Void = { _ in }) -> SegmentSnapshot {
         var s = SegmentSnapshot()
-        view.show(s, status: .ready)
-        XCTAssertEqual(note(), "")
-        s.receiving = "公司的 Mac"
-        view.show(s, status: .ready)
-        XCTAssertEqual(note(), "正在接收 公司的 Mac 的按键")
-        s.changes = [.init("再说→在说")]
-        view.show(s, status: .ready)
-        XCTAssertNil(note())
-        s.changes = []
-        view.show(s, status: .ready)
-        XCTAssertEqual(note(), "正在接收 公司的 Mac 的按键")
-        s.receiving = nil
-        view.show(s, status: .ready)
-        XCTAssertEqual(note(), "")
+        s.receiving = true
+        s.keysHidden = true
+        change(&s)
+        return s
     }
 
+    /// 照外壳那样，高度变了就改
+    private func resizeLikeTheShell() {
+        view.onResize = { [unowned self] in self.view.frame.size.height = self.view.height(width: 393) }
+    }
+
+    private func texts(_ v: UIView) -> [String] {
+        guard !v.isHidden else { return [] }
+        let own = (v as? UILabel)?.text
+        return (own.map { [$0] } ?? []) + v.subviews.flatMap { texts($0) }
+    }
+    /// 按钮上看到的字，带数字
+    private func faces(_ v: UIView) -> [String] { buttons(v).compactMap { $0.attributedTitle(for: .normal)?.string } }
+    private func row(_ id: String) -> UIView { view.subviews.first { $0.accessibilityIdentifier == id }! }
+
+    func testReceivingHidesTheKeys() {
+        resizeLikeTheShell()
+        view.show(received(), status: .ready)
+        view.layoutIfNeeded()
+        XCTAssertEqual(view.bounds.height, KeyboardView.receivingHeight)
+        XCTAssertLessThan(KeyboardView.receivingHeight, KeyboardView.height(width: 393) / 2)
+        XCTAssertTrue(view.subviews.allSatisfy { !($0 is KeyCap) || $0.isHidden })
+        XCTAssertFalse(texts(view).contains { $0.contains("正在接收") })
+        XCTAssertEqual(Set(titles), ["键盘", "上屏"], "没有段时只有这两个")
+        for y in stride(from: CGFloat(2), to: KeyboardView.height(width: 393), by: 10) { // 原来有键的地方按不出东西
+            let f = finger()
+            view.down(f, at: CGPoint(x: 100, y: y))
+            view.up(f)
+        }
+        XCTAssertEqual(pressed, [])
+        for b in [view.keysButton, view.commitButton] { b.sendActions(for: .touchUpInside) }
+        XCTAssertEqual(pressed, [.showKeys, .commit])
+
+        // 有没有字、候选、改法，都一样高；先后照 macOS 的悬浮条：段、候选、改法
+        view.show(received {
+            $0.parts = [.init("再"), .init("说")]
+            $0.cursor = 2
+            $0.candidates = ["再说", "在说"]
+            $0.changes = [.init("再说→在说", digit: 6)]
+        }, status: .ready)
+        view.layoutIfNeeded()
+        XCTAssertEqual(view.bounds.height, KeyboardView.receivingHeight)
+        let bar = view.subviews.first { $0 is CandidateRow }!
+        XCTAssertLessThanOrEqual(row("segment").frame.maxY, bar.frame.minY)
+        XCTAssertLessThanOrEqual(bar.frame.maxY, row("changes").frame.minY)
+        for v in [row("segment"), bar, row("changes"), dot, view.keysButton, view.commitButton] {
+            XCTAssertTrue(view.bounds.contains(v.frame), "\(v.frame)")
+        }
+        XCTAssertLessThanOrEqual(max(bar.frame.maxX, row("changes").frame.maxX, dot.frame.maxX), view.keysButton.frame.minX)
+        XCTAssertFalse(row("segment").frame.intersects(dot.frame))
+
+        // 不接收了：按键回来，数字没了
+        view.show(SegmentSnapshot(), status: .ready)
+        view.layoutIfNeeded()
+        XCTAssertEqual(view.bounds.height, KeyboardView.height(width: 393))
+        XCTAssertTrue(view.subviews.allSatisfy { !($0 is KeyCap) || !$0.isHidden })
+        XCTAssertEqual(buttons(view).count, 0)
+        pressed = []
+        tap(.letter("n"))
+        XCTAssertEqual(pressed, [.letter("n")])
+    }
+
+    /// 数字和电脑上按的一样：候选是这一页的第几个，改法是服务端说的那个。手指点也还能选
+    func testDigitsWhileReceiving() {
+        func fill(_ s: inout SegmentSnapshot) {
+            s.parts = [.init("再"), .init("说")]
+            s.cursor = 2
+            s.candidates = ["时间", "实践", "事件", "时", "是"]
+            s.page = "2/9"
+            s.changes = [.init("再说→在说", digit: 6), .init("时间→事件", applied: true, digit: 7)]
+        }
+        view.show(received(fill), status: .ready)
+        XCTAssertEqual(Set(faces(view)), ["1时间", "2实践", "3事件", "4时", "5是", "6再说→在说", "7时间→事件"])
+        XCTAssertTrue(texts(view).contains("2/9"))
+        XCTAssertFalse(buttons(view).contains { $0.accessibilityLabel?.hasPrefix("撤销") == true })
+        for b in buttons(view) where ["实践", "时间→事件"].contains(b.title(for: .normal)) { b.sendActions(for: .touchUpInside) }
+        XCTAssertEqual(Set(pressed.map { "\($0)" }), Set([KeyAction.pick(1, "实践"), .change(1, "时间→事件")].map { "\($0)" }))
+
+        // 点了“键盘”：按键回来了，电脑还在打，数字留着；右上角能收回去
+        var s = received(fill)
+        s.keysHidden = false
+        view.show(s, status: .ready)
+        view.layoutIfNeeded()
+        XCTAssertTrue(view.commitButton.isHidden)
+        XCTAssertFalse(view.keysButton.isHidden)
+        XCTAssertFalse(view.keysButton.frame.intersects(row("changes").frame))
+        XCTAssertFalse(view.keysButton.frame.intersects(dot.frame))
+        XCTAssertEqual(faces(view).filter { "12345".contains($0.prefix(1)) }.count, 5)
+
+        // 自己打字时没有数字
+        s.receiving = false
+        view.show(s, status: .ready)
+        XCTAssertEqual(faces(view), [])
+        XCTAssertFalse(texts(view).contains("2/9"))
+        XCTAssertEqual(Set(titles), ["时间", "实践", "事件", "时", "是", "再说→在说", "时间→事件"])
+    }
+
+    /// 手在电脑上滑不了：一页的候选一屏看全，放不下先缩小字，再缩短最长的几个
+    func testAWholePageFitsWhileReceiving() {
+        let row = CandidateRow()
+        row.frame = CGRect(x: 0, y: 0, width: 317, height: KeyboardView.candidateHeight) // 393 宽的屏幕上
+        func show(_ words: [String]) {
+            row.show(received {
+                $0.parts = [.init("i")]
+                $0.candidates = words
+                $0.page = "1/9"
+            })
+            row.layoutIfNeeded()
+            XCTAssertEqual(buttons(row).count, words.count, "\(words)")
+            XCTAssertEqual(row.screens.count, 1, "\(words)")
+            for b in buttons(row) { XCTAssertLessThanOrEqual(b.frame.maxX, row.page.frame.minX + 0.5, "\(words)") }
+        }
+        show(["时间", "实践", "事件", "时", "是"])
+        XCTAssertEqual(row.size, CandidateRow.fontSize, "平常的不缩小")
+        show(["时间", "实践", "事件", "十件", "石剑"])
+        XCTAssertLessThan(row.size, CandidateRow.fontSize)
+        for (w, t) in zip(row.widths, ["时间", "实践", "事件", "十件", "石剑"]) {
+            XCTAssertGreaterThan(w, (t as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: row.size)]).width + 8, "没有缩短")
+        }
+        show(["internationalization", "international", "internet", "in", "是"])
+        XCTAssertEqual(row.widths[0], row.widths[1], accuracy: 0.5, "最长的缩到一样长")
+        XCTAssertGreaterThan(row.widths[0], row.widths[3])
+    }
+
+    func testCap() {
+        XCTAssertEqual(CandidateRow.cap([10, 20], room: 30), .infinity)
+        XCTAssertEqual(CandidateRow.cap([10, 40, 50], room: 70), 30)
+        XCTAssertEqual(CandidateRow.cap([50, 50], room: 60), 30)
+        XCTAssertEqual(CandidateRow.cap([], room: 60), .infinity)
+    }
+
+    /// 接收时断了：原因照样写，不提手机上的按键；按着键时按键收起来，不算按
+    func testReceivingEdges() {
+        resizeLikeTheShell()
+        let f = finger()
+        view.down(f, at: center(.letter("n")))
+        view.show(received(), status: .ready)
+        view.up(f)
+        XCTAssertEqual(pressed, [])
+        view.show(received(), status: .unavailable("连不上"))
+        XCTAssertTrue(texts(view).contains("连不上"))
+        XCTAssertFalse(texts(view).contains { $0.contains("直接打成英文") })
+        view.message("还没连过电脑")
+        XCTAssertEqual(view.bounds.height, KeyboardView.height(width: 393))
+        XCTAssertTrue(view.keysButton.isHidden)
+    }
+
+    /// 没连上：没有段时说明白会打成英文；有段时原因占候选的位置，段和 ✕ 还在
     func testOffline() {
         func labels(_ v: UIView) -> [String] { ((v as? UILabel)?.text.map { [$0] } ?? []) + v.subviews.filter { !$0.isHidden }.flatMap(labels) }
         func shown() -> [String?] { buttons(view).filter { !$0.isHidden }.map { $0.title(for: .normal) } }
@@ -737,11 +881,32 @@ final class KeyboardViewTests: XCTestCase {
         long.candidates = ["international", "internet", "internal", "interest", "interview"]
         long.changes = [.init("再说→在说"), .init("时间→事件", applied: true), .init("以后→一会"), .init("做到→坐到"), .init("他们→她们")]
         long.freshness = .waiting
+        var receiving = picking // 接收电脑的按键
+        receiving.receiving = true
+        receiving.keysHidden = true
+        receiving.page = "1/9"
+        receiving.changes = [.init("再说→在说", digit: 6), .init("我们→我门", applied: true, digit: 7)]
+        var receivingKeys = receiving
+        receivingKeys.keysHidden = false
+        var receivingLong = receiving
+        receivingLong.parts = "我们换个时间再说这件事情应该怎么安排才比较好".enumerated().map { .init(String($1), separated: $0 > 0 && $0 % 2 == 0) }
+        receivingLong.cursor = receivingLong.parts.count
+        receivingLong.picking = false
+        receivingLong.highlight = nil
+        receivingLong.candidates = ["international", "internet", "internal", "interest", "interview"]
+        receivingLong.changes = ["再说→在说", "时间→事件", "以后→一会", "做到→坐到"].enumerated().map { .init($1, digit: $0 + 6) }
+        var receivingNothing = SegmentSnapshot()
+        receivingNothing.receiving = true
+        receivingNothing.keysHidden = true
+        resizeLikeTheShell()
         let why = "连不上 192.168.1.5:17323：服务端没在跑？先在终端里 pnpm server --remote"
         var english = SegmentSnapshot()
         english.english = true
         for (name, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
-            for (what, snapshot, status) in [("typing", s, EngineStatus.ready), ("picking", picking, .ready), ("moving", picking, .ready), ("numbers", picking, .ready), ("symbols", s, .ready), ("english", english, .ready), ("variants", picking, .ready), ("variants-row3", s, .ready), ("long", long, .ready), ("offline", lost, .unavailable(why)), ("stuck", stuck, .unavailable(why))] {
+            for (what, snapshot, status) in [("typing", s, EngineStatus.ready), ("picking", picking, .ready), ("moving", picking, .ready), ("numbers", picking, .ready), ("symbols", s, .ready), ("english", english, .ready), ("variants", picking, .ready), ("variants-row3", s, .ready), ("long", long, .ready), ("offline", lost, .unavailable(why)), ("stuck", stuck, .unavailable(why)),
+                                             ("receiving", receiving, .ready), ("receiving-nothing", receivingNothing, .ready), ("receiving-long", receivingLong, .ready),
+                                             ("receiving-offline", receivingNothing, .unavailable(why)), ("receiving-keys", receivingKeys, .ready)] {
+                view.show(snapshot, status: status) // 先定下多高
                 let window = UIWindow(frame: view.frame)
                 window.overrideUserInterfaceStyle = style
                 window.backgroundColor = style == .dark ? UIColor(white: 0.17, alpha: 1) : UIColor(red: 0.82, green: 0.83, blue: 0.86, alpha: 1)
