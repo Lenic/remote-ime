@@ -25,6 +25,7 @@
 //           点了鼠标、按了别的键、换了应用就不算了，docs/architecture.md 6.2）
 //   屏幕键盘 手机上的键直接说是哪个操作（KeyPress.op），点的是哪个候选、改法、词按看到的认（target）；
 //           “撤销一步”连点两下就是撤两步，不会变成取消整段，取消另有自己的操作
+//           断线、收起键盘时，还没有结果的键还给外壳（onUnsent），连上再按顺序重新发；不设 onUnsent 就按上面“副本”的规则
 //   粘贴    段里按键位表里 paste 的键（⌃V ⌃Y ⌘V）：让外壳去读剪贴板（系统可能弹窗问，不能在这里等），后面的键先排着，
 //           读回来再发 seg.paste。超过 pasteWait 还没读回来、后面又有键在等，就不等它了，这一次不粘
 //   终端    上屏的文字里的换行、Tab（只有粘贴的内容里才有）换成空格，免得命令马上执行（Clip.forTerminal）
@@ -77,6 +78,10 @@ public final class ImeClient {
     /// 为什么没连上（没设密码、密码不对、连不上服务端……）；连上或正在连时是空的。
     /// 和 notice 分开：断线时按 Shift 之类的提示不会把真正的原因盖掉
     public private(set) var offlineReason = ""
+    /// 上一次为什么没连上，不带“几秒后重连”；重连的时候还留着，连上了才清掉
+    public private(set) var failure = ""
+    /// 没连上时会不会自己接着试；密码不对这种要人来改的不会
+    public var retrying: Bool { !stopped }
     public private(set) var config = Config()
     /// 服务端现在的候选条页面是哪一版（hello.ok 带来），旧服务端没有；外壳据此决定要不要重新加载页面
     public private(set) var barVersion: String?
@@ -200,10 +205,21 @@ public final class ImeClient {
     /// 一个按键的回复到了：从发出去到收到用了多久，其中服务端算了多久（秒），不算前面排队的时间。旧服务端不说算了多久
     public var onKeyReply: ((_ total: TimeInterval, _ server: TimeInterval?) -> Void)?
 
+    /// 断了、停下时，还没有结果的键（路上的和排着的，按先后）还给外壳，由它排着，连上再重新按。
+    /// 只有这几个键的段也收回，重新按的时候再开。不设的话按断线的规则处理：回车上屏，C-g 丢掉，别的不起作用
+    public var onUnsent: (([(press: KeyPress, at: TimeInterval)]) -> Void)?
+
+    /// 最早那个还没有结果的键是什么时候按的
+    public var waitingSince: TimeInterval? {
+        if let p = pending { return p.press?.at ?? p.at }
+        for case let .key(_, _, at, _) in queue { return at }
+        return nil
+    }
+
     /// 按了、还没收到结果的字，按先后：在路上的和排着的。at 是按下的时刻
     public var unanswered: [(text: String, at: TimeInterval)] {
         func typed(_ p: KeyPress, _ at: TimeInterval) -> (String, TimeInterval)? { p.op == nil ? p.printable.map { ($0, at) } : nil }
-        let sent = pending?.typed.flatMap { typed($0.press, $0.at) }
+        let sent = pending?.press.flatMap { typed($0.key, $0.at) }
         return [sent].compactMap { $0 } + queue.compactMap { if case let .key(p, _, at, _) = $0 { return typed(p, at) } else { return nil } }
     }
 
@@ -250,8 +266,8 @@ public final class ImeClient {
         var key: Bool
         /// 段里按了切换键：回复回来时不管语言变没变都马上提示一下
         var toggle = false
-        /// 打的是哪个键、什么时候按的
-        var typed: (press: KeyPress, at: TimeInterval)?
+        /// 是哪个键、什么时候按的
+        var press: (key: KeyPress, at: TimeInterval)?
     }
 
     private let makeTransport: () -> Transport
@@ -322,6 +338,8 @@ public final class ImeClient {
             t.close()
         }
         clearTimers()
+        link = .offline
+        handBack()
         pending = nil
         resuming = false
         connect()
@@ -337,7 +355,38 @@ public final class ImeClient {
         transport = nil
         t?.close()
         link = .offline
+        handBack()
         changed()
+    }
+
+    /// 正等着下一次重连的话，不等了，马上试（网络回来了、人又开始打字）。
+    public func retryNow() {
+        guard let t = reconnectTimer else { return }
+        t.cancel()
+        reconnectTimer = nil
+        connect()
+    }
+
+    /// 发一个很小的包，让手机的 Wi-Fi 别睡。
+    public func nudge() {
+        if link == .online { sendRaw(.ping) }
+    }
+
+    /// 还没有结果的键还给外壳，见 onUnsent。
+    private func handBack() {
+        guard let give = onUnsent else { return }
+        var keys = [pending?.press].compactMap { $0.map { (press: $0.key, at: $0.at) } }
+        queue.removeAll {
+            guard case let .key(press, _, at, _) = $0 else { return false }
+            keys.append((press, at))
+            return true
+        }
+        pending = nil
+        if let s = seg, s.state.units.isEmpty {
+            seg = nil
+            s.owner?.clear()
+        }
+        if !keys.isEmpty { give(keys) }
     }
 
     private func connect() {
@@ -346,6 +395,7 @@ public final class ImeClient {
             stopped = true
             link = .offline
             offlineReason = "还没设密码：\(options.whereToSet)"
+            failure = offlineReason
             notice = offlineReason
             changed()
             return
@@ -382,10 +432,12 @@ public final class ImeClient {
         transport = nil
         t?.close()
         clearTimers()
-        pending = nil
-        resuming = false
         let wasOnline = link == .online
         link = .offline
+        failure = why
+        handBack()
+        pending = nil
+        resuming = false
         if wasOnline { hintNow() }
         if stopped {
             changed()
@@ -453,6 +505,7 @@ public final class ImeClient {
             link = .online
             notice = ""
             offlineReason = ""
+            failure = ""
             missed = 0
             pingOutstanding = false
             reconnectIndex = 0
@@ -481,6 +534,7 @@ public final class ImeClient {
             default: notice = "登录失败：\(message)"
             }
             offlineReason = notice
+            failure = notice
             let t = transport
             transport = nil
             t?.close()
@@ -1026,7 +1080,7 @@ public final class ImeClient {
             seg!.keys = cur.lang == .zh && isLetter ? first : nil
             seg!.near = press.near
             sendStart(seg!)
-            if isLetter { pending?.typed = (press, at) }
+            if isLetter { pending?.press = (press, at) }
             // 标点开的段：开段时不带字母，标点本身等开段的回复回来后作为第一个键发（排在最前面）
             if cur.lang == .zh && !isLetter {
                 queue.insert(.key(press, segId: segId, at: at, owner: owner), at: 0)
@@ -1099,8 +1153,8 @@ public final class ImeClient {
             if op == "toggleLang" { pending?.toggle = true }
         } else if let ch = press.printable, press.mods.isSubset(of: ["S"]) {
             request(.segKey(segId: segId, key: ch, unseen: press.unseen, literal: press.literal, near: press.near), key: true)
-            pending?.typed = (press, at)
         }
+        pending?.press = (press, at)
         // 其他键（别的快捷键）在段里不起作用
     }
 

@@ -1,4 +1,4 @@
-// 键盘上面两行：没上屏的整段，和候选。
+// 键盘上面两行：没上屏的整段和状态点，和候选。
 
 #if os(iOS)
 import CoreText
@@ -154,6 +154,63 @@ final class SegmentRow: UIScrollView {
     }
 }
 
+/// 状态点：实心是最新的结果，转圈是在等，空心是没连上。在 ✕ 的正上方。
+final class StatusDot: UIView {
+    static let width: CGFloat = 34
+    private let ring = CAShapeLayer()
+    private(set) var shown = SegmentSnapshot.Freshness.latest
+
+    init() {
+        super.init(frame: .zero)
+        isAccessibilityElement = true
+        accessibilityIdentifier = "status"
+        ring.lineWidth = 1.5
+        layer.addSublayer(ring)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (dot: StatusDot, _: UITraitCollection) in dot.draw() }
+        draw()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ f: SegmentSnapshot.Freshness) {
+        guard f != shown else { return }
+        shown = f
+        draw()
+    }
+
+    private func draw() {
+        let waiting = shown == .waiting, r: CGFloat = waiting ? 4.5 : 3.5
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ring.path = UIBezierPath(arcCenter: .zero, radius: r, startAngle: 0, endAngle: waiting ? .pi * 1.5 : .pi * 2, clockwise: true).cgPath
+        let color = UIColor.secondaryLabel.resolvedColor(with: traitCollection).cgColor
+        ring.strokeColor = color
+        ring.fillColor = shown == .latest ? color : nil
+        CATransaction.commit()
+        accessibilityLabel = ["已连上", "正在等电脑", "没连上"][shown == .latest ? 0 : waiting ? 1 : 2]
+        spin(waiting)
+    }
+
+    private func spin(_ on: Bool) {
+        guard on else { return ring.removeAnimation(forKey: "spin") }
+        let a = CABasicAnimation(keyPath: "transform.rotation.z")
+        a.toValue = CGFloat.pi * 2
+        a.duration = 0.8
+        a.repeatCount = .infinity
+        a.isRemovedOnCompletion = false
+        ring.add(a, forKey: "spin")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ring.position = CGPoint(x: bounds.width - 22, y: bounds.midY)
+        CATransaction.commit()
+    }
+}
+
 /// 候选那一行：点一下选中，左右滑翻页；接着是改法，点一下换上去，再点换回来；最右边是撤销，长按取消整段。
 final class CandidateRow: UIView {
     var onTap: ((KeyAction) -> Void)?
@@ -161,11 +218,17 @@ final class CandidateRow: UIView {
     private(set) var changes: [UIButton] = []
     let undo = UIButton(type: .system)
     private let divider = UIView()
+    /// 没连上时写在候选的位置上
+    let note = UILabel()
     private var shown = SegmentSnapshot()
 
     init() {
         super.init(frame: .zero)
         divider.backgroundColor = .separator
+        note.numberOfLines = 2
+        note.font = .systemFont(ofSize: 12)
+        note.textColor = .secondaryLabel
+        addSubview(note)
         undo.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15)), for: .normal)
         undo.tintColor = .label
         undo.accessibilityLabel = "撤销一步，长按取消整段"
@@ -197,7 +260,15 @@ final class CandidateRow: UIView {
         if g.state == .began { onTap?(.cancel) }
     }
 
-    func show(_ s: SegmentSnapshot) {
+    /// note 不是空的时候写它，候选和改法都不显示。
+    func show(_ s: SegmentSnapshot, note text: String = "") {
+        var s = s
+        if !text.isEmpty {
+            s.candidates = []
+            s.changes = []
+            s.highlight = nil
+        }
+        note.text = text
         let old = shown
         shown = s
         undo.isHidden = s.isEmpty
@@ -242,6 +313,7 @@ final class CandidateRow: UIView {
         super.layoutSubviews()
         let h = bounds.height - 6, undoWidth: CGFloat = 44
         undo.frame = CGRect(x: bounds.width - undoWidth, y: 0, width: undoWidth, height: bounds.height)
+        note.frame = CGRect(x: SegmentRow.margin, y: 0, width: bounds.width - undoWidth - SegmentRow.margin, height: bounds.height)
         func width(_ text: String, _ size: CGFloat, _ padding: CGFloat) -> CGFloat {
             ceil((text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: size)]).width) + padding
         }

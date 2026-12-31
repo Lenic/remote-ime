@@ -278,6 +278,31 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertEqual(SegmentRow.draw(s).text.string, "我ˌni|时间s", "还没有结果的字母在光标那里")
     }
 
+    /// 没连上：没有段时说明白会打成英文；有段时原因占候选的位置，段和 ✕ 还在
+    func testOffline() {
+        func labels(_ v: UIView) -> [String] { ((v as? UILabel)?.text.map { [$0] } ?? []) + v.subviews.filter { !$0.isHidden }.flatMap(labels) }
+        func shown() -> [String?] { buttons(view).filter { !$0.isHidden }.map { $0.title(for: .normal) } }
+        var s = SegmentSnapshot()
+        s.freshness = .offline
+        view.show(s, status: .unavailable("连不上"))
+        XCTAssertTrue(labels(view).contains("连不上"))
+        XCTAssertTrue(labels(view).contains { $0.contains("直接打成英文") })
+        XCTAssertEqual(dot.accessibilityLabel, "没连上")
+        s.parts = [.init("你")]
+        s.cursor = 1
+        s.candidates = ["你", "呢"]
+        view.show(s, status: .unavailable("连不上"))
+        XCTAssertFalse(shown().contains("呢"))
+        XCTAssertTrue(labels(view).contains { $0.contains("照看到的") })
+        s.freshness = .waiting
+        view.show(s, status: .connecting)
+        XCTAssertEqual(dot.accessibilityLabel, "正在等电脑")
+        XCTAssertTrue(shown().contains("呢"), "候选回来了")
+        XCTAssertFalse(labels(view).contains { $0.contains("照看到的") })
+    }
+
+    private var dot: UIView { view.subviews.first { $0.accessibilityIdentifier == "status" }! }
+
     /// 截图给人看：打字时、没连上时，浅色深色各一张（CI 的 Artifacts 里下载 ios-screenshots）
     func testScreenshots() throws {
         guard let dir = ProcessInfo.processInfo.environment["REMOTE_IME_SCREENSHOT_DIR"], !dir.isEmpty else { throw XCTSkip("没有 REMOTE_IME_SCREENSHOT_DIR") }
@@ -292,10 +317,16 @@ final class KeyboardViewTests: XCTestCase {
         picking.candidates = ["时间", "实践", "事件", "时", "是"]
         picking.highlight = 0
         picking.changes = [.init("再说→在说")]
+        var lost = SegmentSnapshot()
+        lost.freshness = .offline
+        var stuck = s
+        stuck.freshness = .offline
+        stuck.waiting = "ni"
+        let why = "连不上 192.168.1.5:17323：服务端没在跑？先在终端里 pnpm server --remote"
         var english = SegmentSnapshot()
         english.english = true
         for (name, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
-            for (what, snapshot, status) in [("typing", s, EngineStatus.ready), ("picking", picking, .ready), ("numbers", picking, .ready), ("symbols", s, .ready), ("english", english, .ready), ("offline", .init(), .unavailable("连不上 192.168.1.5:17323：服务端没在跑？先在终端里 pnpm server --remote"))] {
+            for (what, snapshot, status) in [("typing", s, EngineStatus.ready), ("picking", picking, .ready), ("numbers", picking, .ready), ("symbols", s, .ready), ("english", english, .ready), ("offline", lost, .unavailable(why)), ("stuck", stuck, .unavailable(why))] {
                 let window = UIWindow(frame: view.frame)
                 window.overrideUserInterfaceStyle = style
                 window.backgroundColor = style == .dark ? UIColor(white: 0.17, alpha: 1) : UIColor(red: 0.82, green: 0.83, blue: 0.86, alpha: 1)

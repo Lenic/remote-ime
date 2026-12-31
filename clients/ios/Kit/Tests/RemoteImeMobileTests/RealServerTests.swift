@@ -106,6 +106,18 @@ final class RealServerTests: XCTestCase {
             wait("\(kind) 我喜欢") { shows("我喜欢") }
             engine.press(.commit)
             wait("\(kind) 上屏") { doc.text == "你好我喜欢" }
+            // 键还在路上就断开重连：一个不丢，也不重复。开着唤醒的小包一起跑
+            engine.keepAwake = true
+            for c in "wo" { engine.press(.letter(String(c))) }
+            engine.stop()
+            engine.start()
+            for c in "xi" { engine.press(.letter(String(c))) }
+            engine.start()
+            for c in "hr" { engine.press(.letter(String(c))) }
+            wait("\(kind) 断开重连后的我喜欢") { shows("我喜欢") }
+            XCTAssertEqual(engine.snapshot.freshness, .latest)
+            engine.press(.cancel)
+            wait("\(kind) 取消") { engine.snapshot.isEmpty }
             print("\(kind)：连上 \(Int(engine.connectTime! * 1000)) 毫秒，按键一半在 \(String(format: "%.1f", summary.total.medianMs)) 毫秒以内")
             engine.stop()
         }

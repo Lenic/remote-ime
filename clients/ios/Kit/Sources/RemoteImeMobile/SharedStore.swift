@@ -14,6 +14,8 @@ public struct ServerSettings: Codable, Equatable, Sendable {
     /// 这台手机叫什么，以后给电脑上的网页列设备用
     public var deviceName = ""
     public var network = NetworkKind.urlSession
+    /// 打字时不让 Wi-Fi 睡着（测试页的开关）。0.2 存下的设置里没有这一项，所以可以是 nil
+    public var keepAwake: Bool?
 
     public init() {}
 
@@ -115,6 +117,8 @@ public enum Signal: String, CaseIterable {
     case settings
     /// 锁屏测试开始、结束
     case lockTestStart, lockTestStop
+    /// 按键来回的数字清零
+    case resetCounts
 
     private var name: String { "\(SharedStore.groupID() ?? "remote-ime").\(rawValue)" }
     private static var handlers: [String: () -> Void] = [:]

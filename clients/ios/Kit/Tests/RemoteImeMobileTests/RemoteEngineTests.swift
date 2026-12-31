@@ -49,7 +49,7 @@ final class RemoteEngineTests: XCTestCase {
         login()
         XCTAssertEqual(engine.status, .ready)
         XCTAssertEqual(engine.connectTime!, 0.1, accuracy: 0.001)
-        XCTAssertEqual(engine.snapshot.waiting, "")
+        XCTAssertEqual(engine.snapshot.waiting, "ni", "发出去了也接着显示，等结果来换")
         XCTAssertEqual(server.last["keys"] as? String, "n")
         type("h") // 后面按的排在后面
         reply([["kind": "pending", "text": "n"]])
@@ -65,7 +65,7 @@ final class RemoteEngineTests: XCTestCase {
     func testStillWaitsWhenTheFirstTryFails() {
         type("n")
         server.drop("连不上")
-        XCTAssertEqual(engine.status, .unavailable("连不上，0.5 秒后重连"))
+        XCTAssertEqual(engine.status, .connecting, "刚开始连，先不说连不上")
         type("i")
         XCTAssertEqual(doc.text, "")
         clock.advance(0.6)
@@ -260,7 +260,172 @@ final class RemoteEngineTests: XCTestCase {
         server.open()
         server.reply(["type": "hello.err", "code": "bad_password", "message": "密码不对"])
         XCTAssertEqual(engine.status, .unavailable("密码不对：打开 remote-ime 这个 App 填"))
+        XCTAssertEqual(engine.snapshot.freshness, .offline, "要人来改的，不等那一秒")
         type("n")
+        XCTAssertEqual(doc.text, "n", "没连上就照英文出")
+    }
+
+    /// 一直连不上：头一秒按的排着，过了一秒没有在打的字就照英文出；连上以后又是中文
+    func testLettersGoInAsEnglishOnceItIsClearlyOffline() {
+        server.drop("连不上")
+        XCTAssertEqual(engine.snapshot.freshness, .latest)
+        clock.advance(0.15)
+        XCTAssertEqual(engine.snapshot.freshness, .waiting)
+        server.drop("连不上")
+        var redrawn = 0
+        engine.onChange = { redrawn += 1 }
+        clock.advance(0.85)
+        XCTAssertGreaterThan(redrawn, 0, "到时间自己换掉状态点")
+        XCTAssertEqual(engine.status, .unavailable("连不上"))
+        XCTAssertEqual(engine.snapshot.freshness, .offline)
+        type("ab")
+        XCTAssertEqual(doc.text, "ab")
+        XCTAssertTrue(engine.snapshot.isEmpty)
+        XCTAssertEqual(engine.status, .unavailable("连不上"), "正在重连时原因还在，不闪")
+        login()
+        XCTAssertEqual(engine.snapshot.freshness, .latest)
+        type("n")
+        XCTAssertEqual(doc.text, "ab")
+        XCTAssertEqual(server.last["keys"] as? String, "n")
+    }
+
+    /// 排着的字母还在时，过了一秒也接着排：不能一段里前半是排着的、后半已经进了输入框
+    func testKeepsWaitingWhenSomethingIsWaiting() {
+        type("n")
+        clock.advance(2)
+        XCTAssertEqual(engine.snapshot.freshness, .offline)
+        type("i")
+        XCTAssertEqual(engine.snapshot.waiting, "ni")
         XCTAssertEqual(doc.text, "")
+    }
+
+    func testTypingWhileOfflineTriesAgainAtOnce() {
+        for _ in 0..<5 {
+            server.drop("连不上")
+            clock.advance(4)
+        }
+        server.drop("连不上")
+        let before = transports.count
+        type("a")
+        XCTAssertEqual(transports.count, before + 1)
+        server.drop("连不上")
+        type("b")
+        XCTAssertEqual(transports.count, before + 1, "一秒最多一次")
+        engine.networkIsBack()
+        XCTAssertEqual(transports.count, before + 2)
+        engine.networkIsBack()
+        XCTAssertEqual(transports.count, before + 2, "正在连的不打断")
+    }
+
+    /// 连着打字时断了：路上的和排着的都收回来，连上从断的地方接着，不丢也不重复
+    func testKeysOnTheWayComeBackWhenTheConnectionDrops() {
+        login()
+        type("n")
+        reply([["kind": "pending", "text": "n"]])
+        type("ihk")
+        XCTAssertEqual(server.last["key"] as? String, "i")
+        server.drop("连接断了")
+        XCTAssertEqual(engine.snapshot.parts.map(\.text), ["n"])
+        XCTAssertEqual(engine.snapshot.waiting, "ihk")
+        clock.advance(0.1)
+        login()
+        XCTAssertEqual(server.types, ["hello", "seg.resume"])
+        reply([["kind": "pending", "text": "n"]])
+        XCTAssertEqual(server.last["key"] as? String, "i")
+        reply([hz("你", "ni")])
+        XCTAssertEqual(server.last["key"] as? String, "h")
+        reply([hz("你", "ni"), ["kind": "pending", "text": "h"]])
+        XCTAssertEqual(server.last["key"] as? String, "k")
+        XCTAssertEqual(doc.text, "")
+    }
+
+    /// 第一个字母的回复还没到就断了：段重新开，字母不重复
+    func testDropBeforeTheFirstAnswer() {
+        login()
+        type("ni")
+        server.drop("连接断了")
+        XCTAssertEqual(engine.snapshot.waiting, "ni")
+        clock.advance(0.1)
+        login()
+        XCTAssertEqual(server.types, ["hello", "seg.start"])
+        XCTAssertEqual(server.last["keys"] as? String, "n")
+        server.reply(stateMsg(server.lastSeq, "s2", [["kind": "pending", "text": "n"]]))
+        XCTAssertEqual(server.last["key"] as? String, "i")
+        XCTAssertEqual(doc.text, "")
+    }
+
+    /// 上屏的回复没到就断了：照看到的上屏，只上一次；后面打的接着排
+    func testDropWhileCommitting() {
+        login()
+        type("n")
+        reply([hz("你", "ni")])
+        engine.press(.commit)
+        type("h")
+        server.drop("连接断了")
+        XCTAssertEqual(doc.text, "你")
+        XCTAssertEqual(engine.snapshot.waiting, "h")
+        clock.advance(0.1)
+        login()
+        XCTAssertEqual(server.last["keys"] as? String, "h")
+        XCTAssertEqual(doc.text, "你")
+    }
+
+    /// 键盘收起来时还没有结果的键：留着，下次弹出来接着；这时不往输入框里放字
+    func testHidingKeepsKeysOnTheWay() {
+        login()
+        type("n")
+        reply([hz("你", "ni")])
+        type("hk")
+        engine.press(.commit)
+        engine.stop()
+        XCTAssertEqual(doc.text, "")
+        XCTAssertEqual(engine.snapshot.parts.map(\.text), ["你"])
+        XCTAssertEqual(engine.snapshot.waiting, "hk")
+        engine.start()
+        login()
+        XCTAssertEqual(server.types, ["hello", "seg.resume"])
+        reply([hz("你", "ni")])
+        XCTAssertEqual(server.last["key"] as? String, "h")
+    }
+
+    /// 等结果等久了转圈，一秒没有回复就是没连上
+    func testStatusDotWhileWaitingForAnAnswer() {
+        login()
+        type("n")
+        reply([hz("你", "ni")])
+        engine.press(.end)
+        XCTAssertEqual(engine.snapshot.freshness, .latest)
+        clock.advance(0.16)
+        XCTAssertEqual(engine.snapshot.freshness, .waiting)
+        reply([hz("你", "ni")])
+        XCTAssertEqual(engine.snapshot.freshness, .latest)
+        type("h")
+        clock.advance(1.3)
+        XCTAssertEqual(engine.snapshot.freshness, .offline)
+        XCTAssertEqual(engine.snapshot.waiting, "h")
+        login()
+        XCTAssertEqual(engine.snapshot.waiting, "h", "先把段发回去")
+        XCTAssertEqual(engine.snapshot.freshness, .latest)
+    }
+
+    /// 打字时发小包，停手一会儿就停；开关关着时不发
+    func testKeepsTheWiFiAwakeOnlyWhileTyping() {
+        func pings() -> Int { server.types.filter { $0 == "ping" }.count }
+        login()
+        type("n")
+        reply([hz("你", "ni")])
+        clock.advance(1)
+        XCTAssertEqual(pings(), 0)
+        engine.keepAwake = true
+        type("h")
+        reply([hz("你", "ni")])
+        clock.advance(1)
+        XCTAssertEqual(Double(pings()), 25, accuracy: 2)
+        clock.advance(1)
+        let stopped = pings()
+        XCTAssertLessThan(stopped, 40)
+        clock.advance(2)
+        XCTAssertLessThanOrEqual(pings(), stopped + 1, "只剩平常的心跳")
+        XCTAssertEqual(engine.roundTrips.summary.count, 2, "小包不算按键")
     }
 }

@@ -1,5 +1,6 @@
 // 整个键盘进程一份：转换引擎、连接设置，和报给测试页的数字。
 
+import Network
 import RemoteImeKeyboardUI
 import RemoteImeMobile
 import UIKit
@@ -22,6 +23,8 @@ final class KeyboardSession {
     private var report = KeyboardReport()
     private var timer: Timer?
     private var inEnglishField = false
+    /// 键盘开着时看着网络：Wi-Fi 回来了马上重连，不等下一次
+    private var path: NWPathMonitor?
     private lazy var lockTest = LockTestTyper(engine: engine) { [weak self] in self?.document }
 
     private init() {
@@ -31,6 +34,7 @@ final class KeyboardSession {
             guard let self = self, self.view != nil else { return }
             self.connect()
         }
+        Signal.resetCounts.observe { [weak self] in self?.engine.resetRoundTrips() }
         Signal.lockTestStart.observe { [weak self] in if self?.view != nil { self?.lockTest.start() } }
         Signal.lockTestStop.observe { [weak self] in self?.lockTest.stop() }
     }
@@ -49,6 +53,7 @@ final class KeyboardSession {
             return
         }
         connect()
+        watchNetwork()
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.save() }
     }
@@ -66,6 +71,8 @@ final class KeyboardSession {
         guard view === old else { return }
         lockTest.stop()
         engine.stop()
+        path?.cancel()
+        path = nil
         timer?.invalidate()
         timer = nil
         save()
@@ -73,8 +80,19 @@ final class KeyboardSession {
         document = nil
     }
 
+    private func watchNetwork() {
+        path?.cancel()
+        let p = NWPathMonitor()
+        p.pathUpdateHandler = { [weak self] in if $0.status == .satisfied { self?.engine.networkIsBack() } }
+        p.start(queue: .main)
+        path = p
+    }
+
     private func connect() {
         settings = store?.settings ?? ServerSettings()
+        let awake = settings.keepAwake ?? false
+        if awake != engine.keepAwake { engine.resetRoundTrips() } // 开着、关着的分开数
+        engine.keepAwake = awake
         guard settings.url != nil else {
             engine.stop()
             view?.message("还没连过电脑：打开 remote-ime 这个 App，填地址和密码")
