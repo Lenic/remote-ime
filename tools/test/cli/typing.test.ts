@@ -203,6 +203,13 @@ describe(
       assert.equal(start.type, 'typing.start');
       await mac.request({ type: 'typing.capture', on: true });
       await page.waitFor(`document.body.innerText.includes('按键由 macOS 客户端接管')`);
+      // 客户端的提示浮在框下面 10 到 34 点（HintPanel.pinGap），网页在那里不放字
+      const gap = `(() => {
+        const box = document.querySelector('#typing-box').getBoundingClientRect();
+        const texts = [...document.querySelectorAll('main p')].map((p) => p.getBoundingClientRect().top);
+        return Math.min(...texts.filter((top) => top > box.top)) - box.bottom;
+      })()`;
+      assert.equal(await page.eval(gap), 44);
       await shot('captured');
       const { mode } = c;
       await press('ShiftLeft', 'Shift'); // 中间的字母被截走了，网页看着像单按
