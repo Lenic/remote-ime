@@ -1,7 +1,8 @@
-// 键盘的样子和触摸。上面两行一直留着，有没有候选高度都一样：
+// 键盘的样子和触摸。上面三行一直留着，有没有候选高度都一样：
 //
-//   没上屏的字（或者没连上的原因）：点一个词去改它，点后面的空白回到段尾（SegmentRow）；最右边是状态点（StatusDot）
-//   候选，左右滑翻页；右边是可能转错的词的改法，和撤销（CandidateRow）
+//   可能转错的词的改法（ChangesRow），右边是状态点（StatusDot）；iOS 26 起键盘上面两个角是圆的，两头让开
+//   没上屏的字（或者没连上的原因）：点一个词去改它，点后面的空白回到段尾（SegmentRow）
+//   候选，滑一下翻一页；最右边是撤销（CandidateRow）
 //   四行按键：字母、123、符号三页，大小、颜色、按下时放大的样子照 iOS 自带的键盘
 //
 // 触摸自己管，不用按钮：两个拇指交替很快时，后一个键按下就算前一个键打完了；键之间的缝归最近的键。
@@ -14,9 +15,12 @@ import RemoteImeMobile
 import UIKit
 
 public final class KeyboardView: UIView {
-    public static let height = segmentHeight + candidateHeight + KeyLayout.height
-    static let segmentHeight: CGFloat = 34
-    static let candidateHeight: CGFloat = 42
+    public static func height(width: CGFloat) -> CGFloat { keysTop + KeyLayout.height(width: width) }
+    static let changesHeight: CGFloat = 24
+    static let segmentHeight: CGFloat = 32
+    static let candidateHeight: CGFloat = 40
+    /// 最上面那行两头各空多少：圆角的半径约 27 点
+    static let cornerInset: CGFloat = 28
 
     public var onKey: ((KeyAction) -> Void)?
     /// 换键盘的地球键，由外壳接上系统的动作；系统自己画了就不放
@@ -24,6 +28,7 @@ public final class KeyboardView: UIView {
     /// 按着字母、符号时在上面放大显示
     public var showsPreview = true
 
+    private let changes = ChangesRow()
     private let segment = SegmentRow()
     private let bar = CandidateRow()
     private let dot = StatusDot()
@@ -71,7 +76,7 @@ public final class KeyboardView: UIView {
     static let slideEdge: CGFloat = 28, slideRepeat: TimeInterval = 0.05
 
     public init(showsGlobe: Bool) {
-        super.init(frame: CGRect(x: 0, y: 0, width: 390, height: KeyboardView.height))
+        super.init(frame: CGRect(x: 0, y: 0, width: 390, height: KeyboardView.height(width: 390)))
         isMultipleTouchEnabled = true
         // 完全透明的地方，系统不把触摸交给键盘扩展：点在键缝、段后面的空白会没反应。铺一层看不出来的底色
         backgroundColor = UIColor(white: 0.5, alpha: 0.01)
@@ -81,7 +86,8 @@ public final class KeyboardView: UIView {
         globe.accessibilityLabel = "下一个键盘"
         segment.onTap = { [weak self] in self?.onKey?($0) }
         bar.onTap = { [weak self] in self?.onKey?($0) }
-        for v in [segment, dot, bar, globe, popup] { addSubview(v) }
+        changes.onTap = { [weak self] in self?.onKey?($0) }
+        for v in [changes, segment, dot, bar, globe, popup] { addSubview(v) }
         popup.isHidden = true
     }
 
@@ -95,8 +101,10 @@ public final class KeyboardView: UIView {
         if case let .unavailable(why) = status {
             // 有段时原因写在候选那一行：没连上，候选点了也没用
             if s.isEmpty { segment.message(why) } else { segment.show(s) }
+            changes.show([])
             bar.show(s, note: s.isEmpty ? (s.english ? "" : "现在按字母直接打成英文；要打中文，先换别的键盘") : "\(why)。点“上屏”照看到的放进去")
         } else {
+            changes.show(s.changes)
             segment.show(s)
             bar.show(s)
         }
@@ -107,18 +115,21 @@ public final class KeyboardView: UIView {
         }
     }
 
-    /// 在字的那一行写一句话。
+    /// 还没设好，用不了：在字的那一行写一句话。
     public func message(_ text: String) {
+        changes.show([])
         segment.message(text)
-        dot.show(.offline)
+        dot.show(.unset)
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
         let w = bounds.width
-        segment.frame = CGRect(x: 0, y: 0, width: w - StatusDot.width, height: KeyboardView.segmentHeight)
-        dot.frame = CGRect(x: w - StatusDot.width, y: 0, width: StatusDot.width, height: KeyboardView.segmentHeight)
-        bar.frame = CGRect(x: 0, y: KeyboardView.segmentHeight, width: w, height: KeyboardView.candidateHeight)
+        let inset = KeyboardView.cornerInset, top = KeyboardView.changesHeight
+        dot.frame = CGRect(x: w - inset - StatusDot.width, y: 0, width: StatusDot.width, height: top)
+        changes.frame = CGRect(x: inset, y: 0, width: max(0, dot.frame.minX - 8 - inset), height: top)
+        segment.frame = CGRect(x: 0, y: top, width: w, height: KeyboardView.segmentHeight)
+        bar.frame = CGRect(x: 0, y: segment.frame.maxY, width: w, height: KeyboardView.candidateHeight)
         if w > 0, laidOutWidth != w { layOutKeys() }
     }
 
@@ -150,7 +161,7 @@ public final class KeyboardView: UIView {
     }
 
     private var laidOutWidth: CGFloat = 0
-    static let keysTop = segmentHeight + candidateHeight
+    static let keysTop = changesHeight + segmentHeight + candidateHeight
 
     // MARK: - 触摸
 
@@ -380,6 +391,13 @@ final class KeyCap: UIView {
     }
 
     private static let radius: CGFloat = KeyColors.modern ? 8.5 : 5
+    /// 自带中文键盘的字母不在键的正中间，往上一些
+    private static let letterLift: CGFloat = 2.2
+    private static func icon(_ name: String) -> NSAttributedString {
+        let icon = NSMutableAttributedString(attachment: NSTextAttachment(image: UIImage(systemName: name)!.withTintColor(.label)))
+        icon.addAttribute(.font, value: UIFont.systemFont(ofSize: 19), range: NSRange(location: 0, length: icon.length)) // 图标跟着字号变大小
+        return icon
+    }
 
     init(_ kind: KeyLayout.Key.Kind) {
         self.kind = kind
@@ -391,25 +409,26 @@ final class KeyCap: UIView {
         layer.shadowRadius = 0
         layer.shadowOffset = CGSize(width: 0, height: 1)
         label.textAlignment = .center
-        label.font = .systemFont(ofSize: 16)
+        label.font = .systemFont(ofSize: 18)
         addSubview(label)
         isAccessibilityElement = true
         accessibilityTraits = .keyboardKey
         switch kind {
         case let .letter(c):
             label.text = c
-            label.font = .systemFont(ofSize: 25, weight: .light)
+            label.font = .systemFont(ofSize: 25)
         case let .symbol(c):
             label.text = c == "——" ? "—" : c == "……" ? "…" : c
-            label.font = .systemFont(ofSize: 22, weight: .light)
+            label.font = .systemFont(ofSize: 22)
         case .page(.numbers): label.text = "123"
-        case .page(.symbols): label.text = "#+="
+        case .page(.symbols):
+            label.text = "#+="
+            label.font = .systemFont(ofSize: 14)
         case .shift: accessibilityLabel = "大写"
-        case .space: label.text = "空格"
+        case .space: accessibilityLabel = "空格" // 和自带的一样不写字
         case .commit: label.text = "上屏"
         case .delete:
-            let icon = NSTextAttachment(image: UIImage(systemName: "delete.left")!.withTintColor(.label))
-            label.attributedText = NSAttributedString(attachment: icon)
+            label.attributedText = KeyCap.icon("delete.left")
             accessibilityLabel = "删除"
         case .lang, .globe, .page(.letters): break
         }
@@ -434,6 +453,7 @@ final class KeyCap: UIView {
             accessibilityLabel = english ? "英文，切换到中文" : "中文，切换到英文"
         case .page(.letters):
             label.text = english ? "ABC" : "拼音"
+            label.font = .systemFont(ofSize: 16)
             accessibilityLabel = label.text
         default: break
         }
@@ -444,7 +464,7 @@ final class KeyCap: UIView {
         case let .letter(c): label.text = s == .off ? c : c.uppercased()
         case .shift:
             let name = s == .off ? "shift" : s == .once ? "shift.fill" : "capslock.fill"
-            label.attributedText = NSAttributedString(attachment: NSTextAttachment(image: UIImage(systemName: name)!.withTintColor(.label)))
+            label.attributedText = KeyCap.icon(name)
             accessibilityValue = s == .off ? "关" : s == .once ? "下一个字母" : "锁住"
         default: break
         }
@@ -452,7 +472,7 @@ final class KeyCap: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        label.frame = bounds
+        if case .letter = kind { label.frame = bounds.offsetBy(dx: 0, dy: -KeyCap.letterLift) } else { label.frame = bounds }
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: KeyCap.radius).cgPath
         layer.shadowColor = KeyColors.shadow.resolvedColor(with: traitCollection).cgColor
     }
@@ -471,7 +491,7 @@ final class KeyPopup: UIView {
         layer.shadowRadius = 4
         layer.shadowOffset = CGSize(width: 0, height: 1)
         label.textAlignment = .center
-        label.font = .systemFont(ofSize: 36, weight: .light)
+        label.font = .systemFont(ofSize: 36)
         addSubview(label)
     }
 
