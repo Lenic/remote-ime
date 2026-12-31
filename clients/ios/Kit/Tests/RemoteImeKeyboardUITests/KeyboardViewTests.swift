@@ -139,6 +139,37 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertEqual(row.contentOffset.x, 0)
     }
 
+    /// 键盘上面两个角是圆的：滚到边上的字不能画在圆角上
+    func testLongSegmentStaysInsideTheRoundedCorners() {
+        let row = SegmentRow()
+        row.frame = CGRect(x: 0, y: 0, width: 440, height: 34)
+        /// 离左、右边 10 点以内有没有画东西
+        func inked() -> (left: Bool, right: Bool) {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(size: row.bounds.size, format: format).image { c in
+                c.cgContext.translateBy(x: -row.bounds.minX, y: 0)
+                row.layer.render(in: c.cgContext)
+            }.cgImage!
+            var px = [UInt8](repeating: 0, count: 440 * 34 * 4)
+            let c = CGContext(data: &px, width: 440, height: 34, bitsPerComponent: 8, bytesPerRow: 440 * 4,
+                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            c.draw(image, in: CGRect(x: 0, y: 0, width: 440, height: 34))
+            func any(_ xs: Range<Int>) -> Bool { xs.contains { x in (0..<34).contains { px[($0 * 440 + x) * 4 + 3] > 8 } } }
+            XCTAssertTrue(any(40..<400), "中间总有字")
+            return (any(0..<10), any(430..<440))
+        }
+        var s = SegmentSnapshot()
+        s.parts = Array(repeating: .init("长"), count: 60)
+        for cursor in [60, 30, 0] {
+            s.cursor = cursor
+            row.show(s)
+            row.layoutIfNeeded()
+            XCTAssertTrue(row.more == (cursor > 0, cursor < 60), "光标在 \(cursor)")
+            XCTAssertTrue(inked() == (false, false), "光标在 \(cursor)")
+        }
+    }
+
     private func finger() -> ObjectIdentifier {
         fingers.append(Finger())
         return ObjectIdentifier(fingers.last!)

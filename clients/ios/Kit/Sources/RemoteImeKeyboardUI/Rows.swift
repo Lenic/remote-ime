@@ -6,14 +6,20 @@ import RemoteImeMobile
 import UIKit
 
 /// 没上屏的整段。放不下时跟着光标左右滚；也能用手指左右拨着看，拨过去就停在那里，文字或光标变了才回到光标那里。
+/// iOS 26 起键盘上面两个角是圆的：哪一边还有字没显示，那一边就在圆角以内淡出，不压在圆角上。
 final class SegmentRow: UIScrollView {
     var onTap: ((KeyAction) -> Void)?
     private let line = UILabel()
     private let note = UILabel()
     private var shown = SegmentSnapshot()
     private var drawn = Drawn()
+    private let fade = CAGradientLayer()
 
     static let margin: CGFloat = 12
+    /// 离屏幕边多远以内看不见、多远以外照常显示。圆角在字顶那么高的地方占 7 点左右
+    static let fadeFrom: CGFloat = 10, fadeTo: CGFloat = 26
+    /// 连不上的原因有两行，第一行更靠上，圆角占得更宽
+    static let noteMargin: CGFloat = 20
 
     /// 画出来的一行字，和每个 part、光标在里面的位置
     struct Drawn {
@@ -30,6 +36,9 @@ final class SegmentRow: UIScrollView {
             for edge in [topEdgeEffect, bottomEdgeEffect, leftEdgeEffect, rightEdgeEffect] { edge.isHidden = true }
         }
         note.numberOfLines = 2
+        fade.startPoint = CGPoint(x: 0, y: 0.5)
+        fade.endPoint = CGPoint(x: 1, y: 0.5)
+        layer.mask = fade
         accessibilityIdentifier = "segment"
         for v in [line, note] { addSubview(v) }
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
@@ -48,8 +57,10 @@ final class SegmentRow: UIScrollView {
         setNeedsLayout()
         layoutIfNeeded()
         guard moved, !isDragging else { return }
-        let x = position(drawn.caret)
-        scrollRectToVisible(CGRect(x: x - 30, y: 0, width: 60, height: 1), animated: false)
+        // 光标离两边至少留这么宽，不落在淡出的地方；到头了就滚到底
+        let x = SegmentRow.margin + position(drawn.caret), room = SegmentRow.fadeTo + 10
+        let shift = min(max(contentOffset.x, x + room - bounds.width), x - room)
+        contentOffset.x = max(0, min(shift, contentSize.width - bounds.width))
     }
 
     /// 写一句话。
@@ -118,8 +129,28 @@ final class SegmentRow: UIScrollView {
         super.layoutSubviews()
         let w = ceil(line.intrinsicContentSize.width)
         line.frame = CGRect(x: SegmentRow.margin, y: 0, width: max(0, w), height: bounds.height)
-        note.frame = CGRect(x: SegmentRow.margin, y: 0, width: bounds.width - SegmentRow.margin * 2, height: bounds.height)
+        note.frame = CGRect(x: SegmentRow.noteMargin, y: 0, width: bounds.width - SegmentRow.noteMargin * 2, height: bounds.height)
         contentSize = CGSize(width: note.text == nil ? line.frame.maxX + SegmentRow.margin : bounds.width, height: bounds.height)
+        fadeEdges()
+    }
+
+    /// 左、右边还有没有字没显示
+    var more: (left: Bool, right: Bool) {
+        (contentOffset.x > 0.5, contentOffset.x + bounds.width < contentSize.width - 0.5)
+    }
+
+    /// 滚的时候每一步都会重新布局，跟着更新。
+    private func fadeEdges() {
+        guard bounds.width > 0 else { return }
+        let (left, right) = more
+        let from = SegmentRow.fadeFrom / bounds.width, to = SegmentRow.fadeTo / bounds.width
+        func color(_ gone: Bool) -> CGColor { UIColor(white: 0, alpha: gone ? 0 : 1).cgColor }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fade.frame = bounds
+        fade.locations = [from, to, 1 - to, 1 - from].map { NSNumber(value: Double($0)) }
+        fade.colors = [color(left), color(false), color(false), color(right)]
+        CATransaction.commit()
     }
 }
 
