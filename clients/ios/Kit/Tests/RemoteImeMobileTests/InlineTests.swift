@@ -38,7 +38,9 @@ private final class Box: TextDocument {
     }
     func moveCursor(_ by: Int) { touch() }
     let id = UUID()
-    var place: Place { Place(before: left.isEmpty ? nil : left, after: right.isEmpty ? nil : right, hasText: !text.isEmpty, box: id) }
+    /// 刚放进去，读到的还是以前的
+    var stale = false
+    var place: Place { Place(before: left.isEmpty ? nil : left, after: right.isEmpty ? nil : right, hasText: !stale && !text.isEmpty, box: id) }
     func mark(_ s: String, cursor: Int) {
         touch()
         XCTAssertLessThanOrEqual(cursor, s.utf16.count)
@@ -349,6 +351,50 @@ final class InlineTests: XCTestCase {
         clock.advance(0)
         XCTAssertEqual(box.look, "你|后文")
         XCTAssertTrue(engine.snapshot.isEmpty)
+    }
+
+    /// 点了“发送”，系统没告诉键盘：下一次按键时看出来，不再放一遍
+    func testSentWithoutNotice() {
+        box.left = ""
+        login()
+        let keys: [KeyAction] = [.commit, .space, .delete, .cancel, .pick(0, "你好"), .end]
+        for (i, key) in keys.enumerated() {
+            type("n")
+            reply([hz("你", "ni"), hz("好", "hk")], seg: "s\(i + 1)")
+            XCTAssertEqual(box.look, "(你好|)")
+            box.marked = ""
+            engine.press(key)
+            XCTAssertEqual(server.last["op"] as? String, "commit", "照样学：\(key)")
+            committed("你好", "s\(i + 1)")
+            clock.advance(1)
+            XCTAssertEqual(box.look, "|", "\(key)")
+            XCTAssertTrue(engine.snapshot.isEmpty, "\(key)")
+        }
+        // 接着打的是新的一段，不带着发出去的
+        type("n")
+        reply([hz("你", "ni"), hz("好", "hk")], seg: "s7")
+        box.marked = ""
+        type("w")
+        committed("你好", "s7")
+        clock.advance(0)
+        reply([hz("我", "wo")], seg: "s8")
+        clock.advance(0)
+        XCTAssertEqual(box.look, "(我|)")
+    }
+
+    /// 刚放进去，读到的还是空的：不是被拿走了，接着打不能丢
+    func testStaleEmptyBoxWhileTyping() {
+        box.left = ""
+        box.stale = true
+        typeHello()
+        type("w")
+        reply([hz("你", "ni"), hz("好", "hk"), hz("我", "wo")])
+        clock.advance(0.1)
+        XCTAssertEqual(box.look, "(你好我|)")
+        box.stale = false
+        clock.advance(1)
+        type("w")
+        XCTAssertFalse(engine.snapshot.isEmpty)
     }
 
     /// 换成普通：带标记的字拿出来，画在键盘上；换回来再放进去

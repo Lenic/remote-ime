@@ -278,6 +278,14 @@ public final class RemoteEngine: KeyboardEngine {
         changed()
     }
 
+    /// 没上屏的字已经被 App 拿走了（点了“发送”）：当作上屏了，不再放一遍。
+    private func letGoIfTaken() -> Bool {
+        guard showsInline, box.isTaken else { return false }
+        leave(writing: false)
+        changed()
+        return true
+    }
+
     public func start() {
         startedAt = scheduler.now()
         connectTime = nil
@@ -401,6 +409,14 @@ public final class RemoteEngine: KeyboardEngine {
     }
 
     public func press(_ key: KeyAction) {
+        // 点了“发送”，系统不一定告诉键盘，所以每次按键也看
+        if letGoIfTaken() {
+            // 打字的键算新的一段；上屏、删除、选候选这些是冲着已经发出去的那段按的，不做
+            switch key {
+            case .letter, .symbol, .toggleLang, .showKeys: break
+            default: return
+            }
+        }
         // 电脑已经连好了：新的一段从第一个键起就用电脑的
         if case .letter = key, onPhone, let s = standby, s.isReady, !client.hasSegment, held.isEmpty, client.idle {
             switchTimer?.cancel()

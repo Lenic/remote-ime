@@ -8,6 +8,7 @@
 // 所以动了标记以后，后面的都等到下一轮，按顺序来。
 //
 // 点一下输入框，带标记的字会整个消失，系统也不告诉键盘。每次放的都是整段，所以再按一个键就全部回来，不丢也不重复。
+// 框里原来就没有别的字时，这和点了“发送”分不出来，当作发出去了，不再回来：重复发一遍更常见。
 
 import Foundation
 import RemoteImeCore
@@ -38,6 +39,8 @@ final class InlineBox {
     private var cursor = 0
     /// 开始放带标记的字时光标在哪
     private var place: Place?
+    /// 放了以后看到过框里有字。刚放进去那一会儿读到的可能还是空的，不能当成被拿走了
+    private var seen = false
 
     private enum Write {
         case mark(String, Int)
@@ -93,6 +96,13 @@ final class InlineBox {
         return !now.hasText || moved || another
     }
 
+    /// App 把字拿走了，系统却没说：看到过有字，现在框里空了。
+    var isTaken: Bool {
+        guard !marked.isEmpty, let now = document?.place else { return false }
+        if now.hasText { seen = true }
+        return seen && !now.hasText
+    }
+
     /// 排着的不等了，马上做完：键盘要收起来了。
     func flush() {
         while !queue.isEmpty {
@@ -103,10 +113,12 @@ final class InlineBox {
 
     /// 带标记的字不管了：留在哪个框里就归哪个框。还在这个框里的，去掉标记。
     func letGo() {
-        if !marked.isEmpty { document?.unmark() }
+        let unmarks = !marked.isEmpty
+        if unmarks { document?.unmark() }
         queue = []
         marked = ""
         cursor = 0
+        if unmarks { wait() }
     }
 
     private func add(_ w: Write) {
@@ -127,8 +139,12 @@ final class InlineBox {
         switch w {
         case let .mark(text, at):
             guard text != marked || at != cursor else { return }
-            if marked.isEmpty { place = document?.place }
+            if marked.isEmpty {
+                place = document?.place
+                seen = false
+            }
             put(text, cursor: at)
+            _ = isTaken // 看到有字了就记下来
             if text.isEmpty {
                 document?.unmark()
                 wait()
