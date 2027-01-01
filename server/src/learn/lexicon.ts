@@ -14,6 +14,7 @@ import type { Completion, Entry, Lexicon, SysDict } from '../engine/sysdict.ts';
 
 import type { UserStore, UserWord } from './store.ts';
 
+import { prefixStates } from '../engine/prefixes.ts';
 import { entryWeight, readingsOf } from '../engine/sysdict.ts';
 
 // 打分参数（设计选择，docs/architecture.md 第 5 节）：写成有名字的常量，以后放进配置文件，不在设置页公开。
@@ -65,6 +66,8 @@ export class UserLexicon implements Lexicon {
   private readonly cache = new Map<string, readonly Entry[]>();
   private readonly completeCache = new Map<string, readonly Completion[]>();
   private readonly ownUseCache = new Map<string, number>();
+  /** 自造词的每种开头 */
+  private madePrefixes: { version: number; states: ReadonlySet<number> } | null = null;
   private cacheVersion = -1;
   private cacheHour = -1;
 
@@ -202,6 +205,17 @@ export class UserLexicon implements Lexicon {
       }
     }
     return [...best.values()].sort((a, b) => b.weight - a.weight).slice(0, limit);
+  }
+
+  /** 系统词库里有，或者有自造词这样开头；学到过的系统词已经在系统词库里了。 */
+  begins(state: number): boolean {
+    if (this.sys.begins(state)) return true;
+    const { version } = this.store;
+    if (this.madePrefixes?.version !== version) {
+      const made = this.store.wordsFrom('').filter((w) => w.made);
+      this.madePrefixes = { version, states: new Set(made.flatMap((w) => prefixStates(w.pinyin))) };
+    }
+    return this.madePrefixes.states.has(state);
   }
 
   /** 只看两个字以上的词：单字到处都有，学过说明不了什么。 */

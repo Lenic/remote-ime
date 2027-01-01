@@ -192,9 +192,9 @@ describe('会话', () => {
 
   test('手机键盘：点词、照打的数字、带落点', () => {
     const send = driver(make());
-    send({ type: 'seg.start', segId: 'p', keys: 'n', near: { key: 'b', gap: 0.1 } });
-    const st = stateOf(send({ type: 'seg.key', segId: 'p', key: 'i', near: { key: 'u', gap: 0.3 } }));
-    assert.ok(!JSON.stringify(st).includes('near'));
+    send({ type: 'seg.start', segId: 'p', keys: 'n', also: [{ key: 'b', cost: 3 }] });
+    const st = stateOf(send({ type: 'seg.key', segId: 'p', key: 'i', also: [{ key: 'u', cost: 3 }] }));
+    assert.ok(!JSON.stringify(st).includes('also'));
     assert.equal(stateOf(send({ type: 'seg.key', segId: 'p', key: '1', literal: true })).text, '你 1');
     const at = stateOf(send({ type: 'seg.op', segId: 'p', op: 'toWord', index: 1 }));
     assert.deepEqual([at.cursor, at.picking], [0, true]);

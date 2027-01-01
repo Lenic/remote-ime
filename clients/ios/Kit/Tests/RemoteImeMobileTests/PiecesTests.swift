@@ -76,6 +76,7 @@ final class PiecesTests: XCTestCase {
         XCTAssertEqual(s.deviceName, "x")
         XCTAssertNil(s.keepAwake)
         XCTAssertNil(s.keyPreview)
+        XCTAssertTrue(s.corrects, "没动过就是开着")
         try store.save(s)
         XCTAssertEqual(store.settings, s, "存过以后读新的写法")
         // 填了地址、没核对过指纹的不算连过
@@ -132,6 +133,10 @@ final class PiecesTests: XCTestCase {
         // 分得出慢在哪：一次慢在网络，一次慢在服务端
         r.add(0.15, server: 0.01)
         r.add(0.15, server: 0.12)
+        XCTAssertNil(r.summary.chars)
+        r.add(0.03, server: 0.02, char: true)
+        XCTAssertEqual(r.summary.chars?.medianMs ?? 0, 30, accuracy: 0.01)
+        XCTAssertEqual(r.summary.convert?.medianMs ?? 0, 20, accuracy: 0.01)
         XCTAssertEqual(r.summary.slow, 2)
         XCTAssertEqual(r.summary.slowByNetwork, 1)
         XCTAssertEqual(r.summary.network!.maxMs, 140, accuracy: 0.01)
@@ -194,7 +199,11 @@ final class PiecesTests: XCTestCase {
         // 左手的在左边，右手的在右边
         let l = KeyLayout(width: 724, globe: false)
         for k in l.keys { if case let .letter(c) = k.kind { XCTAssertEqual(k.frame.midX < 362, "qwertasdfgzxcv".contains(c), c) } }
-        XCTAssertNil(l.near(CGPoint(x: 0, y: 0), pressed: l.keys.firstIndex { $0.kind == .space }!))
+        XCTAssertEqual(l.also(.zero, pressed: l.keys.firstIndex { $0.kind == .space }!), [])
+        // 中间隔开了，t 和 y 不算隔壁
+        let t = l.keys.firstIndex { $0.kind == .letter("t") }!
+        XCTAssertEqual(l.also(CGPoint(x: l.keys[t].frame.midX, y: l.keys[t].frame.midY), pressed: t).first?.key, "r")
+        XCTAssertFalse(l.also(CGPoint(x: l.keys[t].frame.maxX, y: l.keys[t].frame.midY), pressed: t).contains { $0.key == "y" })
     }
 
     /// 在自带键盘上量到的位置，差不到 1 点（量的时候按像素取整，圆角也让边缘差一点）
@@ -276,14 +285,24 @@ final class PiecesTests: XCTestCase {
         XCTAssertEqual(Variants.of("￥", english: false)!.widthMark(5), "半")
     }
 
-    func testNearbyKey() {
-        let l = KeyLayout(width: 393, globe: false)
-        let q = l.keys[0].frame, w = l.keys[1].frame
-        XCTAssertNil(l.near(CGPoint(x: q.midX, y: q.midY), pressed: 0), "正中间：旁边的都远")
-        XCTAssertEqual(l.near(CGPoint(x: (q.maxX + w.minX) / 2, y: q.midY), pressed: 0), NearKey(key: "w", gap: 0))
-        let some = l.near(CGPoint(x: q.maxX - 4, y: q.midY), pressed: 0)!
-        XCTAssertEqual(some.key, "w")
-        XCTAssertTrue(some.gap > 0.2 && some.gap < 0.5, "\(some)")
-        XCTAssertNil(l.near(.zero, pressed: l.keys.firstIndex { $0.kind == .space }!))
+    /// 和 tools/test/touch.test.ts 是同一组落点、同一组数：电脑上评测用的键盘和真的要一样
+    func testAlso() {
+        let l = KeyLayout(width: 390, globe: false)
+        let cases: [(CGFloat, CGFloat, String, [(String, Double)])] = [
+            (99.33, 27.5, "e", [("w", 3.5), ("r", 3.5)]),
+            (76, 27.5, "w", [("e", 1.12), ("q", 3.5)]),
+            (76, 48, "w", [("e", 1.12), ("s", 2.44), ("q", 3.5), ("d", 3.55)]),
+            (350, 81.5, ";", [("l", 0.51)]),
+            (200, 160, "v", [("c", 3.5), ("b", 3.5)]),
+        ]
+        for (x, y, pressed, want) in cases {
+            let p = CGPoint(x: x, y: y), i = l.nearest(p)
+            XCTAssertEqual(l.keys[i].kind, .letter(pressed))
+            let got = l.also(p, pressed: i)
+            XCTAssertEqual(Set(got.map(\.key)), Set(want.map(\.0)), "\(x), \(y)")
+            for (key, cost) in want { XCTAssertEqual(got.first { $0.key == key }?.cost ?? -1, cost, accuracy: 0.011, "\(x), \(y)：\(key)") }
+            XCTAssertEqual(got.map(\.cost), got.map(\.cost).sorted(), "最像的在前")
+        }
+        XCTAssertEqual(l.also(.zero, pressed: l.keys.firstIndex { $0.kind == .space }!), [])
     }
 }

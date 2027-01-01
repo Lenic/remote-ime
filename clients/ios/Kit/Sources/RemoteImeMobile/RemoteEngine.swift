@@ -159,7 +159,7 @@ public final class RemoteEngine: KeyboardEngine {
         client.onChange = { [weak self] in self?.clientChanged() }
         client.onKeyReply = { [weak self] in
             guard let self = self else { return }
-            if self.onPhone { self.phoneTrips.add($0, server: $1) } else { self.roundTrips.add($0, server: $1) }
+            if self.onPhone { self.phoneTrips.add($0, server: $1, char: $2) } else { self.roundTrips.add($0, server: $1, char: $2) }
         }
         client.onConfig = { [weak self] in
             guard let self = self, !self.onPhone else { return }
@@ -538,7 +538,7 @@ public final class RemoteEngine: KeyboardEngine {
     /// 重新按有意义的键；选候选、点词这些是照当时看到的点的，不重来。
     private static func typedAction(_ p: KeyPress) -> KeyAction? {
         switch p.op {
-        case nil: return p.printable.map { p.literal ? .symbol($0) : .letter($0, near: p.near) }
+        case nil: return p.printable.map { p.literal ? .symbol($0) : .letter($0, also: p.also) }
         case "space": return .space
         case "deleteLeft": return .delete
         case "commit": return .commit
@@ -661,9 +661,9 @@ public final class RemoteEngine: KeyboardEngine {
 
     private func keyPress(_ key: KeyAction) -> KeyPress? {
         switch key {
-        case let .letter(c, near):
+        case let .letter(c, also):
             var p = KeyPress(mods: [], base: c, printable: c)
-            p.near = near
+            p.also = also
             return p
         case let .symbol(c):
             var p = KeyPress(mods: [], base: c, printable: c)

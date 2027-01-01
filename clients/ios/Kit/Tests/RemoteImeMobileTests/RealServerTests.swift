@@ -239,6 +239,45 @@ final class RealServerTests: XCTestCase {
         }
     }
 
+    /// 手机自己转换时也纠正按偏的键，用的是同一份引擎；换回照按的也行
+    func testCorrectsOnPhone() throws {
+        let local = LocalEngine(files: try madeFiles())
+        local.configure(computer: "", scheme: "mspy")
+        let engine = RemoteEngine(transport: { FakeLine() }, password: { nil }, phone: { LocalTransport(local) }, hasComputer: { false })
+        let doc = FakeDocument()
+        engine.document = doc
+        func text() -> String { engine.snapshot.waiting.isEmpty ? engine.snapshot.parts.map(\.text).joined() : "" }
+        engine.start()
+        wait("打开") { engine.status == .ready }
+        let layout = KeyLayout(width: 390, globe: false)
+        /// 想按 want，手指往右偏了 off 个键宽（负的往左）
+        func tap(_ want: String, _ off: CGFloat = 0) {
+            let f = layout.keys.first { $0.kind == .letter(want) }!.frame
+            let p = CGPoint(x: f.midX + off * (f.width + 6), y: f.midY), i = layout.nearest(p)
+            guard case let .letter(pressed) = layout.keys[i].kind else { return XCTFail("\(want) 按到了别的键上") }
+            engine.press(.letter(pressed, also: layout.also(p, pressed: i)))
+        }
+        tap("k"); tap("e", -0.9); tap("y"); tap("i")
+        wait("kwyi") { text() == "可以" }
+        XCTAssertEqual(engine.snapshot.changes.first?.text.hasPrefix("可以→"), true)
+        engine.press(.change(0, engine.snapshot.changes[0].text))
+        wait("换回照按的") { text() != "可以" && !text().isEmpty }
+        engine.press(.cancel)
+        wait("取消") { engine.snapshot.isEmpty }
+        tap("x"); tap(";", -0.7)
+        wait("xl") { text() == "行" }
+        engine.press(.cancel)
+        wait("取消") { engine.snapshot.isEmpty }
+        // 长句子：每个键都偏一点，看一个字要多久
+        engine.resetRoundTrips()
+        for c in "womfxmzlxdykyixxifhkdeuiqkyijnjijiuywfuideshihodejieguo" { tap(String(c), 0.3) }
+        wait("长句子") { engine.snapshot.waiting.isEmpty && engine.snapshot.parts.count > 20 }
+        if let c = engine.phoneTrips.summary.chars { print("手机的引擎在 Mac 上，打完一个字：中位 \(c.medianMs)，95% \(c.p95Ms)，最慢 \(c.maxMs) 毫秒") }
+        engine.press(.cancel)
+        engine.stop()
+        local.unload()
+    }
+
     /// 手机自己的引擎（Engine/build.mjs 做出来的）先打，后台连上电脑换过去，再对词库；断了换回来接着打。没做过就跳过。
     func testPhoneThenComputer() throws {
         let server = try TestServer.fromEnvironment()

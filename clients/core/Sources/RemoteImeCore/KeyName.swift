@@ -49,7 +49,7 @@ public struct KeyPress: Equatable, Sendable {
     /// 键上写的就是这个字（手机的 123 页）：数字永远是数字，半角符号不换成全角，没有段时也不开段
     public var literal = false
     /// 手指落点旁边的另一个键，跟着键发给服务端
-    public var near: NearKey?
+    public var also: [AlsoKey] = []
     /// 别的电脑转来的（远程打字）
     public internal(set) var remote = false
 

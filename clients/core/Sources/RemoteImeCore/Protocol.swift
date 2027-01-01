@@ -19,6 +19,8 @@ public struct Unit: Codable, Equatable, Sendable {
     public var shown: String?
     /// 音节的两个双拼键
     public var keys: String?
+    /// 按偏的键改过的，照按的是哪两个键；没改过的没有
+    public var typed: String?
     /// 同一个数的字是一个锁定词，越大越晚
     public var lockId: Int?
     public var lockStart: Bool?
@@ -27,11 +29,12 @@ public struct Unit: Codable, Equatable, Sendable {
     public var sep: Bool?
 
     public init(kind: String, text: String, keys: String? = nil, lockId: Int? = nil, lockStart: Bool? = nil,
-                edited: Bool? = nil, sep: Bool? = nil, shown: String? = nil) {
+                edited: Bool? = nil, sep: Bool? = nil, shown: String? = nil, typed: String? = nil) {
         self.kind = kind
         self.text = text
         self.shown = shown
         self.keys = keys
+        self.typed = typed
         self.lockId = lockId
         self.lockStart = lockStart
         self.edited = edited
@@ -43,22 +46,22 @@ public struct Unit: Codable, Equatable, Sendable {
     /// 段里画的文字
     public var display: String { shown ?? text }
 
-    /// 认是不是同一个单元：转换出来的字会跟着后面打的变，打的键不变
-    var identity: String { keys ?? text }
+    /// 认是不是同一个单元：转换出来的字、改好的编码会跟着后面打的变，按的键不变
+    var identity: String { typed ?? keys ?? text }
 }
 
-/// 手指落点旁边的另一个键（server/src/segment/segment.ts 的 NearKey），给以后的智能纠正用。
-public struct NearKey: Equatable, Sendable {
+/// 手指也可能是想按的另一个键（server/src/engine/spelling.ts 的 AlsoKey）：纠正按偏的键用。
+public struct AlsoKey: Equatable, Sendable {
     public var key: String
-    /// 落点到它的中心比到按下的那个键的中心远多少，单位是键宽，0 到 1
-    public var gap: Double
+    /// 比按下的那个键不像多少：两种可能的比取自然对数，0 是一样像
+    public var cost: Double
 
-    public init(key: String, gap: Double) {
+    public init(key: String, cost: Double) {
         self.key = key
-        self.gap = gap
+        self.cost = cost
     }
 
-    var object: [String: Any] { ["key": key, "gap": gap] }
+    var object: [String: Any] { ["key": key, "cost": cost] }
 }
 
 public struct CandidateItem: Codable, Equatable, Sendable {
@@ -376,9 +379,9 @@ public struct RemoteDevice: Equatable, Sendable {
 public enum ClientMessage: Equatable {
     /// client 是客户端的名字（macos、ios）；capture 是能替网页收键；device 是会接收远程打字
     case hello(password: String, clientVersion: String, client: String = "macos", capture: Bool = false, device: RemoteDevice? = nil)
-    case segStart(segId: String, lang: Lang?, context: String?, lastCommit: Int?, keys: String?, near: NearKey? = nil)
-    /// unseen：紧接着上一个键按的数字，照打不选；literal、near 是手机键盘的（server/src/net/protocol.ts）
-    case segKey(segId: String, key: String, unseen: Bool = false, literal: Bool = false, near: NearKey? = nil)
+    case segStart(segId: String, lang: Lang?, context: String?, lastCommit: Int?, keys: String?, also: [AlsoKey] = [])
+    /// unseen：紧接着上一个键按的数字，照打不选；literal、also 是手机键盘的（server/src/net/protocol.ts）
+    case segKey(segId: String, key: String, unseen: Bool = false, literal: Bool = false, also: [AlsoKey] = [])
     case segOp(segId: String, op: String, index: Int?)
     /// 把一块文字粘贴进段里
     case segPaste(segId: String, text: String)
@@ -420,19 +423,19 @@ public enum ClientMessage: Equatable {
             if let d = device { c.merge(["id": d.id, "device": d.name, "receive": true]) { $1 } }
             o["client"] = c
             o["password"] = password
-        case let .segStart(segId, lang, context, lastCommit, keys, near):
+        case let .segStart(segId, lang, context, lastCommit, keys, also):
             o["segId"] = segId
             if let lang = lang { o["lang"] = lang.rawValue }
             if let context = context { o["context"] = Self.wellFormed(context) }
             if let lastCommit = lastCommit { o["lastCommit"] = lastCommit }
             if let keys = keys { o["keys"] = keys }
-            if let near = near { o["near"] = near.object }
-        case let .segKey(segId, key, unseen, literal, near):
+            if !also.isEmpty { o["also"] = also.map(\.object) }
+        case let .segKey(segId, key, unseen, literal, also):
             o["segId"] = segId
             o["key"] = key
             if unseen { o["unseen"] = true }
             if literal { o["literal"] = true }
-            if let near = near { o["near"] = near.object }
+            if !also.isEmpty { o["also"] = also.map(\.object) }
         case let .segOp(segId, op, index):
             o["segId"] = segId
             o["op"] = op

@@ -25,6 +25,9 @@ export const JUDGED_CANDIDATES = 16;
 /** 加了小模型以后，两句的分数差拉大了多少倍：配置 fixGap 的意思照旧，比的时候乘上它。 */
 export const FIX_GAP_SCALE = 3.5;
 
+/** 一个键都没改的每一句多给几分：手按得准的时候多，没有把握就别改（4.9）。用模拟的落点调出来的（pnpm eval --touch）。 */
+export const TYPED_BONUS = 3;
+
 /** 要问模型的一件事：这几种转法，接在 context 后面各有多顺。 */
 export interface Question {
   context: string;
@@ -63,8 +66,14 @@ export class Judge {
    * 从引擎给的转法里挑几种去问：一句的开头多半在打前面的字时问过了，拿那时的分数估一估，好的在前；
    * 接着往下打时，要新看的字够 MAX_FRESH 个就不再加，句子再长也不会越来越慢。
    * 选了候选、改了中间、一次转一长串的不设上限：那时后面的字大多没看过，设了只问得了一两句。
+   * typed 是照按的那一句，总要问。
    */
-  shortlist(context: string, sentences: readonly Decoded[], own: (d: Decoded) => number): readonly Decoded[] {
+  shortlist(
+    context: string,
+    sentences: readonly Decoded[],
+    own: (d: Decoded) => number,
+    typed: Decoded | null = null,
+  ): readonly Decoded[] {
     const from = sentences.map((d) => `${d.text} ${d.weight}`).join('\n');
     const last = this.chosen.get(context);
     if (last?.from === from) return last.list;
@@ -80,7 +89,10 @@ export class Judge {
       return (score ?? 0) + UNSEEN * (chars.length - n);
     };
     const order = sentences
-      .map((d) => ({ d, score: d.weight + MODEL_WEIGHT * (guess(d.text) + own(d)) }))
+      .map((d) => ({
+        d,
+        score: d.text === typed?.text ? Infinity : d.weight + MODEL_WEIGHT * (guess(d.text) + own(d)),
+      }))
       .sort((a, b) => b.score - a.score);
     const read = new Set(this.read.get(context));
     const list: Decoded[] = [];
@@ -104,14 +116,22 @@ export class Judge {
 
   /**
    * 按两边加起来的分数排好，好的在前；有还没问过的就是 null。
-   * own 是一句里的词你自己用得比一般人多多少（自然对数，和模型的分数同一种单位）。
+   * own 是一句里的词你自己用得比一般人多多少（自然对数，和模型的分数同一种单位）。带落点时（有 typed），没改键的每一句都多给 TYPED_BONUS：只给 typed 一句，会压过模型本来要挑的同音的句子。
    */
-  rank(context: string, sentences: readonly Decoded[], own: (d: Decoded) => number): Ranked[] | null {
+  rank(
+    context: string,
+    sentences: readonly Decoded[],
+    own: (d: Decoded) => number,
+    typed: Decoded | null = null,
+  ): Ranked[] | null {
     const scores = this.scoresOf({ context, texts: sentences.map((d) => d.text) });
     return (
       scores &&
       sentences
-        .map((d, i) => ({ sentence: d, score: d.weight + MODEL_WEIGHT * (scores[i]! + own(d)) }))
+        .map((d, i) => ({
+          sentence: d,
+          score: d.weight + (typed && asPressed(d) ? TYPED_BONUS : 0) + MODEL_WEIGHT * (scores[i]! + own(d)),
+        }))
         .sort((a, b) => b.score - a.score)
     );
   }
@@ -127,6 +147,9 @@ export class Judge {
     return scores && candidates.map((c, i) => ({ ...c, score: c.score + weight * (scores[i]! + own(c)) }));
   }
 }
+
+/** 一个按偏的键都没改的。 */
+const asPressed = (d: Decoded) => d.words.every((w) => !w.pairs);
 
 /** 给一句打分时模型要看的：它的每个开头，不算整句（最后一个字后面没有要猜的）。 */
 function headsOf(text: string): string[] {

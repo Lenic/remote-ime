@@ -16,7 +16,6 @@ export {
   type DeletedWord,
   type KeyOptions,
   type Lang,
-  type NearKey,
   type SegmentDeps,
   type SegmentOp,
   type PlainOp,

@@ -13,6 +13,7 @@ import type { Scheme } from './scheme.ts';
 
 import { DatabaseSync } from 'node:sqlite';
 
+import { PrefixFilter } from './prefixes.ts';
 import { PairTable } from './shuangpin.ts';
 
 /** sysdict.db 的表结构版本，和 tools/src/build.ts 的 SCHEMA_VERSION 一致。 */
@@ -24,6 +25,8 @@ export interface Entry {
   weight: number;
   /** 用户自造词（server/src/learn/）：整段正好是它时，压过同音的系统词 */
   made?: true;
+  /** 按改过的编码查到的（手指按偏，见 spelling.ts）：实际用的是哪几个两键；照按的没有 */
+  pairs?: readonly string[];
 }
 
 /** 往后猜的词：以打出来的几个音节开头、比它们长。 */
@@ -56,6 +59,11 @@ export interface Lexicon {
    * 不实现就不往后猜。
    */
   complete?(pairs: readonly string[], limit: number): readonly Completion[];
+  /**
+   * 有没有词以这串音节开头（prefixes.ts 的编号，两个音节以上）：没有的一定说没有，说有的偶尔会错。
+   * 不实现就当都有，纠正按偏的键时多查几次词库。
+   */
+  begins?(state: number): boolean;
 }
 
 const LN_1E8 = Math.log(1e8);
@@ -103,6 +111,8 @@ class SysDb {
   readonly enPrefixStmt: StatementSync;
   readonly enStmt: StatementSync;
   readonly emojis = new Map<string, readonly string[]>();
+  /** 旧库没有这张表 */
+  readonly prefixes: PrefixFilter | undefined;
 
   constructor(path: string) {
     this.db = new DatabaseSync(path, { readOnly: true });
@@ -133,7 +143,12 @@ class SysDb {
         "SELECT text, freq FROM english WHERE lower >= ? AND lower < ? AND text NOT GLOB '* *[.!?]' ORDER BY lower = ? DESC, freq DESC, length(text), text LIMIT ?",
       );
       this.enStmt = this.db.prepare('SELECT freq FROM english WHERE text = ?');
-      if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'emoji'").get()) {
+      const table = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?");
+      if (table.get('prefix')) {
+        const row = this.db.prepare('SELECT bits FROM prefix').get() as { bits: Uint8Array } | undefined;
+        if (row) this.prefixes = new PrefixFilter(row.bits);
+      }
+      if (table.get('emoji')) {
         // 五千来条，全放内存里
         for (const r of this.db.prepare('SELECT word, emoji FROM emoji').all() as { word: string; emoji: string }[]) {
           this.emojis.set(r.word, r.emoji.split(' '));
@@ -241,6 +256,10 @@ export class SysDict implements Lexicon {
   /** 词库里有没有 emoji：旧库没有，重跑一次 pnpm data 才有。 */
   get hasEmoji(): boolean {
     return this.sys.emojis.size > 0;
+  }
+
+  begins(state: number): boolean {
+    return this.sys.prefixes?.has(state) ?? true;
   }
 
   /** 这个词的 emoji，好的在前；没有是空数组。 */

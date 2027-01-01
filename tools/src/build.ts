@@ -5,6 +5,7 @@
 //   syllable(pinyin)           词库里出现过的音节，引擎据此建双拼两键到音节的表
 //   english(text, lower, freq) 英文词，保留大小写；lower 用来做不分大小写的前缀查询
 //   emoji(word, emoji)         词 → 它的 emoji，空格分隔，好的在前（emoji.ts）。后加的表，旧库没有时服务端只是不出 emoji
+//   prefix(bits)               一行：词库里有哪些开头，见 server/src/engine/prefixes.ts。后加的表，旧库没有时纠正按偏的键会慢一些
 //   meta(key, value)           版本、来源、授权、条数
 //
 // 不改原始数据，只做去声调、去重和过滤：音节数和字数对不上、或有不合法音节的条目跳过
@@ -14,6 +15,8 @@
 import { readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+
+import { PrefixFilter, prefixStates } from '../../server/src/engine/prefixes.ts';
 
 import { parseDictYaml, parseWeight } from './dict-yaml.ts';
 import { parseEmoji } from './emoji.ts';
@@ -135,6 +138,7 @@ export function buildSysDict(input: BuildInput): BuildStats {
       CREATE TABLE syllable (pinyin TEXT PRIMARY KEY) WITHOUT ROWID;
       CREATE TABLE english (text TEXT PRIMARY KEY, lower TEXT NOT NULL, freq REAL NOT NULL) WITHOUT ROWID;
       CREATE TABLE emoji (word TEXT PRIMARY KEY, emoji TEXT NOT NULL) WITHOUT ROWID;
+      CREATE TABLE prefix (bits BLOB NOT NULL);
     `);
     db.exec('BEGIN');
     const insWord = db.prepare('INSERT INTO word (pinyin, text, freq) VALUES (?, ?, ?)');
@@ -145,6 +149,9 @@ export function buildSysDict(input: BuildInput): BuildStats {
     for (const w of en.words) insEn.run(w.text, w.text.toLowerCase(), w.freq);
     const insEmoji = db.prepare('INSERT INTO emoji (word, emoji) VALUES (?, ?)');
     for (const [word, list] of emoji) insEmoji.run(word, list.join(' '));
+    const prefixes = new Set<number>();
+    for (const w of zh.words) for (const state of prefixStates(w.pinyin)) prefixes.add(state);
+    db.prepare('INSERT INTO prefix (bits) VALUES (?)').run(PrefixFilter.from(prefixes).bytes);
 
     const stats: BuildStats = {
       zhLines: zh.lines,

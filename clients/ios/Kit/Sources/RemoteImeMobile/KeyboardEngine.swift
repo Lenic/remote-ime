@@ -6,8 +6,8 @@ import RemoteImeCore
 
 /// 键盘上按了什么。
 public enum KeyAction: Equatable, Sendable {
-    /// near 是手指落点旁边的另一个键
-    case letter(String, near: NearKey? = nil)
+    /// also 是手指也可能想按的别的键
+    case letter(String, also: [AlsoKey] = [])
     /// 123 页和符号页上的：键上写什么就是什么，数字不会选候选
     case symbol(String)
     case space, delete, commit, toggleLang

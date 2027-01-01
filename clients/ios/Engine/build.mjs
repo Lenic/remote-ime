@@ -11,6 +11,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
 const here = import.meta.dirname;
@@ -180,8 +181,11 @@ writeFileSync(
   }),
 );
 
-cpSync(
-  join(process.env.REMOTE_IME_DATA ?? join(homedir(), '.config/remote-ime'), 'sysdict.db'),
-  join(out, 'sysdict.db'),
-);
+const sysdict = join(process.env.REMOTE_IME_DATA ?? join(homedir(), '.config/remote-ime'), 'sysdict.db');
+const db = new DatabaseSync(sysdict, { readOnly: true });
+// 没有它，手机上每个字要查几百次词库
+if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'prefix'").get())
+  throw new Error('系统词库是旧的，先跑一次 pnpm data build');
+db.close();
+cpSync(sysdict, join(out, 'sysdict.db'));
 console.log(`放进了 ${out}`);

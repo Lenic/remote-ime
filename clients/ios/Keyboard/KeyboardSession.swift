@@ -141,6 +141,9 @@ final class KeyboardSession {
     private func connect() {
         settings = store?.settings ?? ServerSettings()
         view?.showsPreview = settings.keyPreview ?? true
+        if corrects != settings.corrects { engine.resetRoundTrips() } // 开着、关着的分开数
+        corrects = settings.corrects
+        view?.corrects = corrects
         engine.inline = settings.inline && !split
         let awake = settings.keepAwake ?? false
         if awake != engine.keepAwake { engine.resetRoundTrips() } // 开着、关着的分开数
@@ -156,6 +159,9 @@ final class KeyboardSession {
         if !settings.convertsOnPhone, localOpened { local?.unload() }
         localOpened = settings.convertsOnPhone
     }
+
+    /// 上次是不是在纠正按偏的键
+    private var corrects = true
 
     /// 手机自己的引擎可能开着（没开过就不用为了放掉它去建一个）
     private var localOpened = false

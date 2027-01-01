@@ -27,6 +27,7 @@ export {
   type Scheme,
 } from './scheme.ts';
 export { splitKeys } from './shuangpin.ts';
+export type { AlsoKey } from './spelling.ts';
 export { readingsOf, SysDict, type Lexicon } from './sysdict.ts';
 
 /** 数据目录里系统词库的文件名，和 tools/src/data.ts 一致。 */

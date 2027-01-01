@@ -7,6 +7,7 @@ struct HomeView: View {
     let store: SharedStore
     @StateObject private var computers: Computers
     @State private var keyPreview: Bool
+    @State private var corrects: Bool
     @State private var inline: Bool
     @State private var onPhone: Bool
     /// 空的是和电脑一样
@@ -23,6 +24,7 @@ struct HomeView: View {
         self.store = store
         let s = store.settings
         _keyPreview = State(initialValue: s.keyPreview ?? true)
+        _corrects = State(initialValue: s.corrects)
         _inline = State(initialValue: s.inline)
         _onPhone = State(initialValue: s.convertsOnPhone)
         _offlineScheme = State(initialValue: s.offlineScheme ?? "")
@@ -87,9 +89,15 @@ struct HomeView: View {
                 } footer: {
                     Text("在输入框里，键盘矮一行，改前面的词要按住空格挪光标过去。在键盘上方，可以直接点那个词。用电脑的键盘打字时总是在键盘上方。")
                 }
-                Section("按键") {
+                Section {
                     Toggle("按着时放大显示字符", isOn: $keyPreview)
                         .onChange(of: keyPreview) { _, new in store.change { $0.keyPreview = new } }
+                    Toggle("纠正按偏的键", isOn: $corrects)
+                        .onChange(of: corrects) { _, new in store.change { $0.correctsTouch = new } }
+                } header: {
+                    Text("按键")
+                } footer: {
+                    Text("手指按偏到旁边的键上时，看整句通不通，猜出本来要按哪个。改错了，点“改法”那一行的第一个就换回照按的。不记录手指按在哪里。")
                 }
                 Section {
                     TextField("这台手机的名字", text: $deviceName)

@@ -6,6 +6,7 @@
 //   pnpm eval --skip-edit              不量段中间编辑的延迟
 //   pnpm eval --beam 3                 改解码参数做对照实验
 //   pnpm eval --changes                只量可能转错的词：几个门槛（配置 fixGap）各能改对多少句、多打扰多少
+//   pnpm eval --touch                  只量手机上按偏的键纠正得怎么样：几种造出来的落点，各对多少句、改坏多少句
 //   pnpm eval --json <文件>            把完整结果（含转错的句子）写成 JSON
 //
 // 评测语料第一次跑时下载到数据目录的 eval/ 下并校验 SHA-256。
@@ -15,6 +16,7 @@ import type { Candidate, Engine, SentenceDecoder } from '../../server/src/engine
 import type { Item } from './eval/annotate.ts';
 import type { ChangesResult } from './eval/changes.ts';
 import type { Stats } from './eval/score.ts';
+import type { TouchOptions, TouchResult } from './eval/touch.ts';
 
 import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -30,9 +32,11 @@ import { changesAccuracy } from './eval/changes.ts';
 import { CORPUS_FILE, EVAL_DIR } from './eval/corpus.ts';
 import { rerankAccuracy } from './eval/rerank.ts';
 import { levenshtein, normalize, pct, round, stats } from './eval/score.ts';
+import { remembering, touchAccuracy } from './eval/touch.ts';
 import { fetchFiles } from './fetch.ts';
 
-const USAGE = '用法：pnpm eval [--data-dir <目录>] [--engine] [--skip-edit] [--beam <n>] [--changes] [--json <文件>]';
+const USAGE =
+  '用法：pnpm eval [--data-dir <目录>] [--engine] [--skip-edit] [--beam <n>] [--changes] [--touch] [--json <文件>]';
 
 const rssMB = () => Math.round(process.memoryUsage().rss / 1048576);
 
@@ -236,6 +240,40 @@ async function changesReport(engine: Engine, reranker: Reranker | null, items: r
   return rows;
 }
 
+/** 几种造出来的落点各量一遍。 */
+async function touchReport(engine: Engine, reranker: Reranker | null, items: readonly Item[]) {
+  const model = reranker && remembering(reranker);
+  const cases: [string, TouchOptions][] = [
+    ['一个键都没按错', { mm: 1.5, clean: true }],
+    ['抖 1 毫米', { mm: 1 }],
+    ['抖 1.5 毫米', { mm: 1.5 }],
+    ['抖 2 毫米（论文里量的）', { mm: 2 }],
+    ['抖 1.5 毫米，再加 2% 按在隔壁正中间', { mm: 1.5, centre: 2 }],
+    ['抖 1.5 毫米，一直往外偏 1 毫米', { mm: 1.5, drift: 1 }],
+    ['抖 1.5 毫米，一直往外偏 1.8 毫米', { mm: 1.5, drift: 1.8 }],
+  ];
+  const rows: ({ name: string } & TouchResult)[] = [];
+  // 改坏几句最要紧，没按错的全部跑；别的每三句抽一句，差别大，够看了，全跑要三分多钟
+  const some = items.filter((_, i) => i % 3 === 0);
+  for (const [name, o] of cases)
+    rows.push({ name, ...(await touchAccuracy(engine, model, o.clean ? items : some, o)) });
+  console.table(
+    rows.map((r) => ({
+      落点: r.name,
+      句: r.sentences,
+      '按错的键（%）': round((100 * r.wrongKeys) / r.keys),
+      '不纠正，对（句）': r.before,
+      '纠正，对（句）': r.after,
+      '改坏（句）': r.broken,
+      '改好（句）': r.fixed,
+      '改坏的点一下就对（句）': r.back,
+      '引擎中位（毫秒）': r.engineMs.median,
+      '引擎 95%（毫秒）': r.engineMs.p95,
+    })),
+  );
+  return rows;
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -244,6 +282,7 @@ async function main(): Promise<void> {
       'skip-edit': { type: 'boolean', default: false },
       beam: { type: 'string' },
       changes: { type: 'boolean', default: false },
+      touch: { type: 'boolean', default: false },
       json: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -273,14 +312,16 @@ async function main(): Promise<void> {
     console.log(
       `引擎加载 ${Math.round(loadMs)} 毫秒，常驻内存 ${rssLoaded} MB（加载前 ${rssBefore} MB，评测工具自己也占一些）`,
     );
-    const result = values.changes
-      ? await changesReport(engine, reranker, items)
-      : {
-          node: process.version,
-          evaluated: items.length,
-          engine: engineReport(engine, items, values['skip-edit']),
-          ...(reranker ? { model: await modelReport(engine, reranker, items) } : {}),
-        };
+    const result = values.touch
+      ? await touchReport(engine, reranker, items)
+      : values.changes
+        ? await changesReport(engine, reranker, items)
+        : {
+            node: process.version,
+            evaluated: items.length,
+            engine: engineReport(engine, items, values['skip-edit']),
+            ...(reranker ? { model: await modelReport(engine, reranker, items) } : {}),
+          };
     if (values.json) {
       await writeFile(values.json, JSON.stringify(result, null, 1) + '\n');
       console.log(`完整结果：${values.json}`);
