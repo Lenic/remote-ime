@@ -98,9 +98,24 @@ public struct SegmentSnapshot: Equatable, Sendable {
     /// 正在选的那个词是哪几个 part
     public var pickedWord: Range<Int>? {
         guard picking, parts.indices.contains(cursor) else { return nil }
-        var end = cursor + 1
-        while parts[cursor].converted, end < parts.count, parts[end].converted, !parts[end].separated { end += 1 }
-        return cursor..<end
+        return cursor..<wordEnd(cursor)
+    }
+
+    /// 一个词一个词地分开；标点、英文字母各算各的
+    public var words: [Range<Int>] {
+        var out: [Range<Int>] = []
+        var i = 0
+        while i < parts.count {
+            out.append(i..<wordEnd(i))
+            i = out.last!.upperBound
+        }
+        return out
+    }
+
+    private func wordEnd(_ i: Int) -> Int {
+        var end = i + 1
+        while parts[i].converted, end < parts.count, parts[end].converted, !parts[end].separated { end += 1 }
+        return end
     }
 }
 

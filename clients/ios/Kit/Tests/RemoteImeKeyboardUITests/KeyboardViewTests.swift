@@ -96,6 +96,42 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertEqual(letters.suffix(3), ["C", "D", "e"])
     }
 
+    /// 大写比小写小几号，底边对齐，和自带键盘一样；分号不跟着变小
+    func testCapitalsAreSmallerOnTheSameLine() {
+        for small in [false, true] {
+            func look(_ c: String, _ shift: KeyboardView.Shift) -> (size: CGFloat, bottom: CGFloat) {
+                let cap = KeyCap(.letter(c), small: small)
+                cap.frame = CGRect(x: 0, y: 0, width: 38, height: 45)
+                cap.setShift(shift)
+                cap.layoutIfNeeded()
+                let l = cap.subviews.compactMap { $0 as? UILabel }.first { $0.text?.isEmpty == false }!
+                return (l.font.pointSize, l.frame.midY + (l.font.ascender + l.font.descender) / 2)
+            }
+            let (lower, upper) = (look("m", .off), look("m", .once))
+            XCTAssertEqual(lower.size, small ? 22 : 25)
+            XCTAssertEqual(upper.size, small ? 19 : 22)
+            XCTAssertEqual(upper.bottom, lower.bottom, accuracy: 0.01)
+            XCTAssertEqual(look(";", .locked).size, lower.size)
+        }
+    }
+
+    /// 按下去看得出来，深色浅色都是
+    func testPressedKeysLookDifferent() {
+        let cap = KeyCap(.letter("m"))
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            func white() -> CGFloat {
+                var (w, a): (CGFloat, CGFloat) = (0, 0)
+                cap.backgroundColor!.resolvedColor(with: traits).getWhite(&w, alpha: &a)
+                return style == .dark ? a : w
+            }
+            cap.isDown = false
+            let up = white()
+            cap.isDown = true
+            XCTAssertGreaterThan(abs(white() - up), 0.15)
+        }
+    }
+
     /// 落点偏了，旁边的键一起报上去；滑过去的是看准了的，不报
     func testReportsNearbyKey() {
         view.corrects = true
@@ -206,6 +242,122 @@ final class KeyboardViewTests: XCTestCase {
         row.message("一句话")
         XCTAssertNil(row.action(at: 5))
         XCTAssertEqual(row.contentOffset.x, 0)
+    }
+
+    /// 手指拨着看时，光标跟着留在看得见的地方；手指停了才告诉引擎
+    func testTheCursorFollowsTheScroll() {
+        let row = SegmentRow()
+        row.frame = CGRect(x: 0, y: 0, width: 393, height: 34)
+        var told: [KeyAction] = []
+        row.onTap = { told.append($0) }
+        var s = SegmentSnapshot()
+        s.parts = (0..<60).map { .init("长", separated: $0 > 0 && $0 % 2 == 0) } // 两个字一个词
+        s.cursor = 60
+        row.show(s)
+        /// 拨到这里
+        func drag(_ x: CGFloat) {
+            row.contentOffset.x = x
+            row.layoutIfNeeded()
+            row.follow()
+            row.layoutIfNeeded()
+        }
+        func seen() -> ClosedRange<CGFloat> { row.contentOffset.x...row.contentOffset.x + row.bounds.width }
+
+        let end = row.contentOffset.x
+        drag(end - 10)
+        XCTAssertNil(row.followed, "光标还看得见，不动")
+        drag(300)
+        let right = row.followed!
+        XCTAssertEqual(right % 2, 0, "停在词的前面")
+        XCTAssertTrue(seen().contains(row.caret.frame.minX))
+        XCTAssertLessThanOrEqual(row.caret.frame.minX + 19 * 2, seen().upperBound - SegmentRow.fadeTo + 2, "右边那个词整个看得见")
+        XCTAssertGreaterThan(row.caret.frame.minX + 19 * 4.5, seen().upperBound - SegmentRow.fadeTo, "是最右边的一个")
+        drag(200)
+        XCTAssertLessThan(row.followed!, right)
+        XCTAssertEqual(told, [], "还在拨，不告诉引擎")
+        row.tell()
+        let at = row.followed!
+        XCTAssertEqual(told, [.word(at)])
+        row.tell()
+        XCTAssertEqual(told.count, 1, "只说一次")
+        s.cursor = at
+        s.picking = true
+        s.candidates = ["长"]
+        row.show(s)
+        XCTAssertNil(row.followed)
+        XCTAssertEqual(row.contentOffset.x, 200, "停在拨到的地方")
+        XCTAssertTrue(seen().contains(row.caret.frame.minX))
+
+        drag(0)
+        let first = row.followed ?? at
+        drag(-120)
+        XCTAssertEqual(row.followed ?? at, first, "到头了还拉，弹回去那一下不带走光标")
+
+        drag(600) // 看右边的：停在左边第一个完整的词前面
+        let left = row.followed!
+        XCTAssertGreaterThan(left, at)
+        XCTAssertEqual(left % 2, 0)
+        XCTAssertLessThan(row.caret.frame.minX, seen().lowerBound + SegmentRow.fadeTo + 19 * 2 + 2)
+        XCTAssertGreaterThanOrEqual(row.caret.frame.minX, seen().lowerBound + SegmentRow.fadeTo - 2)
+
+        // 滑到底：到段尾，右边空着半屏
+        drag(row.contentSize.width - row.bounds.width)
+        XCTAssertEqual(row.followed, 60)
+        XCTAssertEqual(row.caret.frame.midX - row.contentOffset.x, row.bounds.width / 2, accuracy: 3)
+        row.tell()
+        XCTAssertEqual(told.last, .end)
+        s.cursor = 60
+        s.picking = false
+        row.show(s)
+        // 接着打字：往空白里填，到右边了才滚
+        let stay = row.contentOffset.x
+        for n in 1...20 {
+            s.parts.append(.init("新"))
+            s.cursor += 1
+            row.show(s)
+            if n <= 7 { XCTAssertEqual(row.contentOffset.x, stay, "第 \(n) 个字") }
+            XCTAssertTrue(seen().contains(row.caret.frame.maxX))
+        }
+        XCTAssertGreaterThan(row.contentOffset.x, stay)
+    }
+
+    /// 拨着看的时候又打了字：以打的字为准；要按键了，先让引擎知道光标在哪
+    func testTypingWhileTheCursorFollows() {
+        let row = SegmentRow()
+        row.frame = CGRect(x: 0, y: 0, width: 393, height: 34)
+        var told: [KeyAction] = []
+        row.onTap = { told.append($0) }
+        var s = SegmentSnapshot()
+        s.parts = Array(repeating: .init("长", separated: true), count: 60)
+        s.cursor = 60
+        row.show(s)
+        row.contentOffset.x = 100
+        row.follow()
+        row.settle()
+        XCTAssertEqual(told, [.word(row.followed!)])
+        row.contentOffset.x = 0
+        row.follow()
+        s.parts.append(.init("短"))
+        s.cursor = 61
+        row.show(s)
+        XCTAssertNil(row.followed)
+        row.tell()
+        XCTAssertEqual(told.count, 1, "不再把光标带走")
+        XCTAssertGreaterThan(row.contentOffset.x, 300, "回到光标那里")
+        // 还有字母没结果：不动
+        s.waiting = "n"
+        row.show(s)
+        row.contentOffset.x = 0
+        row.follow()
+        XCTAssertNil(row.followed)
+        // 一行放得下：没有空白，也不动
+        s.parts = [.init("短"), .init("句")]
+        s.cursor = 0
+        s.waiting = ""
+        row.show(s)
+        row.follow()
+        XCTAssertNil(row.followed)
+        XCTAssertLessThanOrEqual(row.contentSize.width, row.bounds.width)
     }
 
     /// 键盘上面两个角是圆的（半径约 27）：什么时候都不往圆角里画东西

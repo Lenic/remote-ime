@@ -5,9 +5,15 @@ import CoreText
 import RemoteImeMobile
 import UIKit
 
-/// 没上屏的整段。放不下时跟着光标左右滚；也能用手指左右拨着看，拨过去就停在那里，文字或光标变了才回到光标那里。
+/// 没上屏的整段。放不下时跟着光标左右滚；也能用手指左右拨着看，这时反过来，光标跟着走，总留在看得见的地方：
+/// 两行候选说的是光标那里的词，光标看不见就不知道在改哪里。
+///
+/// - 从右边出去了，停在右边最后一个完整看得见的词前面（出的是光标右边那个词的候选）；从左边出去了，停在左边第一个。
+/// - 最后面留半屏空白，像编辑器滚到底那样；滑到底，光标就到段尾。接着打字往空白里填，到右边了才滚。
+/// - 光标马上画过去，手指停一下、或者滚完了才告诉引擎，不会一路换候选。
+///
 /// 哪一边还有字没显示，那一边就淡出。
-final class SegmentRow: UIScrollView {
+final class SegmentRow: UIScrollView, UIScrollViewDelegate {
     var onTap: ((KeyAction) -> Void)?
     private let line = UILabel()
     /// 没连上的原因
@@ -17,6 +23,11 @@ final class SegmentRow: UIScrollView {
     private var shown = SegmentSnapshot()
     private var drawn = Drawn()
     private let fade = CAGradientLayer()
+    /// 拨着看时光标跟到了第几个 part 前面；引擎还没说到了那里
+    private(set) var followed: Int?
+    /// 还没告诉引擎，等手指停一下
+    private var telling: Timer?
+    static let tellDelay: TimeInterval = 0.12
 
     static let margin: CGFloat = 12
     /// 空格比字体里的宽这么多，光标前面有没有空格一眼看得出来
@@ -47,6 +58,7 @@ final class SegmentRow: UIScrollView {
         caret.layer.cornerRadius = 1
         for v in [line, note, caret] { addSubview(v) }
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        delegate = self
     }
 
     @available(*, unavailable)
@@ -55,14 +67,19 @@ final class SegmentRow: UIScrollView {
     func show(_ s: SegmentSnapshot) {
         note.text = nil
         guard s != shown else { return }
-        let moved = s.parts != shown.parts || s.cursor != shown.cursor || s.waiting != shown.waiting
+        let typed = s.parts.map(\.text) != shown.parts.map(\.text) || s.waiting != shown.waiting
+        let moved = typed || s.cursor != shown.cursor
+        // 是拨着看带过去的：停在拨到的地方，不再滚
+        let byHand = !typed && followed != nil
+        if typed { stopTelling() }
+        if typed || moved && telling == nil { followed = nil }
         shown = s
         drawn = SegmentRow.draw(s)
         line.attributedText = drawn.text
         setNeedsLayout()
         layoutIfNeeded()
-        guard moved, !isDragging else { return }
-        // 光标离两边至少留这么宽，不落在淡出的地方；到头了就滚到底
+        guard moved, !byHand, !isDragging else { return }
+        // 光标离两边至少留这么宽，不落在淡出的地方
         let x = SegmentRow.margin + position(drawn.caret), room = SegmentRow.fadeTo + 10
         let shift = min(max(contentOffset.x, x + room - bounds.width), x - room)
         contentOffset.x = max(0, min(shift, contentSize.width - bounds.width))
@@ -70,6 +87,8 @@ final class SegmentRow: UIScrollView {
 
     /// 写一句话。
     func message(_ text: String) {
+        stopTelling()
+        followed = nil
         shown = SegmentSnapshot()
         drawn = Drawn()
         line.attributedText = nil
@@ -123,7 +142,76 @@ final class SegmentRow: UIScrollView {
         return spans.indices.min { away($0) < away($1) }.map { .word($0) }
     }
 
+    /// 现在滚到的地方，光标该在第几个 part 前面；不用动就是 nil。
+    func cursorInView() -> Int? {
+        // 还有字母没结果时，光标前后的字马上要变
+        guard !shown.parts.isEmpty, shown.waiting.isEmpty, overflows else { return nil }
+        let count = shown.parts.count, now = followed ?? shown.cursor
+        if contentOffset.x >= contentSize.width - bounds.width - 1 { return now == count ? nil : count }
+        // 拉过头、正在弹回去的那一截不算，不然光标会被多带走几个词
+        let (left, right) = more(at: max(0, contentOffset.x))
+        let from = max(0, contentOffset.x) + (left ? SegmentRow.fadeTo : 0), to = max(0, contentOffset.x) + bounds.width - (right ? SegmentRow.fadeTo : 0)
+        let words = shown.words.map { w in
+            (at: w.lowerBound, from: SegmentRow.margin + position(drawn.parts[w.lowerBound].location),
+             to: SegmentRow.margin + position(NSMaxRange(drawn.parts[w.upperBound - 1])))
+        }
+        let caret = SegmentRow.margin + position(caretIndex)
+        // 正在选的词要整个看得见；在打字时看得见光标就行
+        let picked = followed != nil || shown.picking ? words.first { $0.at == now } : nil
+        if caret >= from, picked?.to ?? caret <= to { return nil }
+        let seen = words.filter { $0.from >= from && $0.to <= to }
+        let target = caret < from ? seen.first?.at ?? (right ? nil : count) : seen.last?.at
+        return target == now ? nil : target
+    }
+
+    /// 手指在拨、或者松手后还在滚：光标跟着走。
+    func follow() {
+        guard let to = cursorInView() else { return }
+        followed = to
+        setNeedsLayout()
+        telling?.invalidate()
+        telling = Timer.scheduledTimer(withTimeInterval: SegmentRow.tellDelay, repeats: false) { [weak self] _ in self?.tell() }
+        RunLoop.main.add(telling!, forMode: .common) // 手指按着滚的时候也要走
+    }
+
+    /// 光标跟到了哪里，告诉引擎。
+    func tell() {
+        guard telling != nil, let to = followed else { return }
+        stopTelling()
+        if to == shown.cursor { followed = nil } else { onTap?(to < shown.parts.count ? .word(to) : .end) }
+    }
+
+    /// 要按键了：还在滚就停下，光标先到看到的地方，字才打在那里。
+    func settle() {
+        if isDecelerating { setContentOffset(contentOffset, animated: false) }
+        tell()
+    }
+
+    private func stopTelling() {
+        telling?.invalidate()
+        telling = nil
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if isTracking || isDragging || isDecelerating { follow() }
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { tell() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { tell() }
+
+    /// 光标画在第几个字符左边
+    private var caretIndex: Int {
+        guard let f = followed, f != shown.cursor else { return drawn.caret }
+        return f < drawn.parts.count ? drawn.parts[f].location : drawn.text.length
+    }
+
     @objc private func tapped(_ g: UITapGestureRecognizer) {
+        stopTelling()
+        followed = nil
+        setNeedsLayout()
         if let a = action(at: g.location(in: line).x) { onTap?(a) }
     }
 
@@ -134,16 +222,22 @@ final class SegmentRow: UIScrollView {
         line.frame = CGRect(x: SegmentRow.margin, y: 0, width: max(0, w), height: bounds.height)
         caret.isHidden = shown.isEmpty
         let h: CGFloat = 23
-        caret.frame = CGRect(x: SegmentRow.margin + position(drawn.caret) - 1, y: (bounds.height - h) / 2, width: 2, height: h)
+        caret.frame = CGRect(x: SegmentRow.margin + position(caretIndex) - 1, y: (bounds.height - h) / 2, width: 2, height: h)
         note.frame = CGRect(x: SegmentRow.margin, y: 0, width: bounds.width - SegmentRow.margin * 2, height: bounds.height)
-        contentSize = CGSize(width: note.text == nil ? line.frame.maxX + SegmentRow.margin : bounds.width, height: bounds.height)
+        let blank = overflows ? bounds.width / 2 : SegmentRow.margin
+        contentSize = CGSize(width: note.text == nil ? line.frame.maxX + blank : bounds.width, height: bounds.height)
         fadeEdges()
     }
 
     /// 左、右边还有没有字没显示
-    var more: (left: Bool, right: Bool) {
-        (contentOffset.x > 0.5, contentOffset.x + bounds.width < contentSize.width - 0.5)
+    var more: (left: Bool, right: Bool) { more(at: contentOffset.x) }
+
+    private func more(at x: CGFloat) -> (left: Bool, right: Bool) {
+        (x > 0.5, note.text == nil && x + bounds.width < line.frame.maxX - 0.5)
     }
+
+    /// 一行放不下
+    private var overflows: Bool { note.text == nil && line.frame.maxX + SegmentRow.margin > bounds.width }
 
     /// 滚的时候每一步都会重新布局，跟着更新。
     private func fadeEdges() {

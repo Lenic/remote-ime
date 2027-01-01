@@ -38,7 +38,9 @@ private final class Box: TextDocument {
     }
     func moveCursor(_ by: Int) { touch() }
     let id = UUID()
-    var place: Place { Place(before: left.isEmpty ? nil : left, after: right.isEmpty ? nil : right, hasText: !text.isEmpty, box: id) }
+    /// 刚放进去，读到的还是以前的
+    var stale = false
+    var place: Place { Place(before: left.isEmpty ? nil : left, after: right.isEmpty ? nil : right, hasText: !stale && !text.isEmpty, box: id) }
     func mark(_ s: String, cursor: Int) {
         touch()
         XCTAssertLessThanOrEqual(cursor, s.utf16.count)
@@ -110,7 +112,7 @@ final class InlineTests: XCTestCase {
         XCTAssertEqual(box.look, "前文(n|)")
         type("i")
         reply([hz("你", "ni", lock: 1), ["kind": "en", "text": "a", "sep": true]])
-        XCTAssertEqual(box.look, "前文(‹你›a|)", "挨着括号的分隔符不画")
+        XCTAssertEqual(box.look, "前文(你a|)", "锁定的词不括起来")
         engine.press(.commit)
         committed("你a")
         XCTAssertEqual(box.look, "前文你a|")
@@ -122,8 +124,8 @@ final class InlineTests: XCTestCase {
         XCTAssertEqual(box.text, "前文你a\n", "没有段：换行")
     }
 
-    /// 锁定的词括起来、词之间有分隔符，和 macOS 内嵌一样；不管怎么上屏，都不带这些符号
-    func testMarksAreOnlyForLooking() {
+    /// 锁定的词、词的分界都不标：没上屏就点 App 自己的“发送”，框里有什么就发出去什么
+    func testTheBoxHoldsOnlyWhatWouldBeCommitted() {
         login()
         let units: [[String: Any]] = [hz("我", "wo"), ["kind": "hanzi", "text": "想", "keys": "xd", "sep": true], hz("你", "ni", lock: 1), hz("好", "hk", lock: 1)]
         func segment(_ id: String, cursor: Int? = nil) {
@@ -131,12 +133,12 @@ final class InlineTests: XCTestCase {
             reply(units, cursor: cursor, seg: id)
         }
         segment("s1", cursor: 2)
-        XCTAssertEqual(box.look, "前文(我ˌ想|‹你好›)")
+        XCTAssertEqual(box.look, "前文(我想|你好)")
         type("k") // 还没有结果的字母在光标那里
         clock.advance(0.05)
-        XCTAssertEqual(box.look, "前文(我ˌ想k|‹你好›)")
+        XCTAssertEqual(box.look, "前文(我想k|你好)")
         reply(units, cursor: 4)
-        XCTAssertEqual(box.look, "前文(我ˌ想‹你好›|)")
+        XCTAssertEqual(box.look, "前文(我想你好|)")
         engine.press(.commit)
         committed("我想你好")
         clock.advance(0)
@@ -144,7 +146,7 @@ final class InlineTests: XCTestCase {
         segment("s2")
         server.drop()
         type("w")
-        XCTAssertEqual(box.look, "前文我想你好(我ˌ想‹你好›w|)")
+        XCTAssertEqual(box.look, "前文我想你好(我想你好w|)")
         engine.press(.commit)
         clock.advance(0)
         XCTAssertEqual(box.look, "前文我想你好我想你好w|", "断线时照看到的上屏")
@@ -153,7 +155,8 @@ final class InlineTests: XCTestCase {
         login()
         committed("我想你好w", "s2")
         segment("s3", cursor: 2)
-        XCTAssertEqual(box.look, "(我ˌ想|‹你好›)")
+        XCTAssertEqual(engine.snapshot.parts.map(\.separated), [false, true, false, false], "界面还是知道怎么分的词")
+        XCTAssertEqual(box.look, "(我想|你好)")
         engine.stop()
         XCTAssertEqual(box.look, "我想你好|", "收起键盘")
     }
@@ -348,6 +351,50 @@ final class InlineTests: XCTestCase {
         clock.advance(0)
         XCTAssertEqual(box.look, "你|后文")
         XCTAssertTrue(engine.snapshot.isEmpty)
+    }
+
+    /// 点了“发送”，系统没告诉键盘：下一次按键时看出来，不再放一遍
+    func testSentWithoutNotice() {
+        box.left = ""
+        login()
+        let keys: [KeyAction] = [.commit, .space, .delete, .cancel, .pick(0, "你好"), .end]
+        for (i, key) in keys.enumerated() {
+            type("n")
+            reply([hz("你", "ni"), hz("好", "hk")], seg: "s\(i + 1)")
+            XCTAssertEqual(box.look, "(你好|)")
+            box.marked = ""
+            engine.press(key)
+            XCTAssertEqual(server.last["op"] as? String, "commit", "照样学：\(key)")
+            committed("你好", "s\(i + 1)")
+            clock.advance(1)
+            XCTAssertEqual(box.look, "|", "\(key)")
+            XCTAssertTrue(engine.snapshot.isEmpty, "\(key)")
+        }
+        // 接着打的是新的一段，不带着发出去的
+        type("n")
+        reply([hz("你", "ni"), hz("好", "hk")], seg: "s7")
+        box.marked = ""
+        type("w")
+        committed("你好", "s7")
+        clock.advance(0)
+        reply([hz("我", "wo")], seg: "s8")
+        clock.advance(0)
+        XCTAssertEqual(box.look, "(我|)")
+    }
+
+    /// 刚放进去，读到的还是空的：不是被拿走了，接着打不能丢
+    func testStaleEmptyBoxWhileTyping() {
+        box.left = ""
+        box.stale = true
+        typeHello()
+        type("w")
+        reply([hz("你", "ni"), hz("好", "hk"), hz("我", "wo")])
+        clock.advance(0.1)
+        XCTAssertEqual(box.look, "(你好我|)")
+        box.stale = false
+        clock.advance(1)
+        type("w")
+        XCTAssertFalse(engine.snapshot.isEmpty)
     }
 
     /// 换成普通：带标记的字拿出来，画在键盘上；换回来再放进去

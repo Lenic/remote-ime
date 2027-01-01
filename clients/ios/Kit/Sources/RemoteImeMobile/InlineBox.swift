@@ -1,13 +1,14 @@
 // 内嵌时往输入框里放字：没上屏的带着标记，上屏就是把标记去掉。普通模式时没有带标记的字，照原样转给输入框。
 // 下面说的都在模拟器里试过，试了哪些版本和哪些框见 docs/architecture.md 1.4 第 36 条。
 //
-// 带标记的字里有给人看的符号：括着锁定的词的 ‹›、词之间的分隔符。上屏、收起键盘时先换成干净的，再去掉标记。
-// 没上屏就点了别的框、点了 App 自己的“发送”，系统当场把字留下，来不及换，符号也跟着留下。
+// 带标记的字就是上屏时会有的字，没有给人看的符号：没上屏就点了别的框、点了 App 自己的“发送”，
+// 系统当场把字留下、发出去，键盘来不及换。
 //
 // 一轮里只改一次：同一轮里连着改标记、去标记、插字，输入框会先插字，再只做最后一次改标记，前面上屏的那几个字就没了。
 // 所以动了标记以后，后面的都等到下一轮，按顺序来。
 //
 // 点一下输入框，带标记的字会整个消失，系统也不告诉键盘。每次放的都是整段，所以再按一个键就全部回来，不丢也不重复。
+// 框里原来就没有别的字时，这和点了“发送”分不出来，当作发出去了，不再回来：重复发一遍更常见。
 
 import Foundation
 import RemoteImeCore
@@ -38,6 +39,8 @@ final class InlineBox {
     private var cursor = 0
     /// 开始放带标记的字时光标在哪
     private var place: Place?
+    /// 放了以后看到过框里有字。刚放进去那一会儿读到的可能还是空的，不能当成被拿走了
+    private var seen = false
 
     private enum Write {
         case mark(String, Int)
@@ -93,6 +96,13 @@ final class InlineBox {
         return !now.hasText || moved || another
     }
 
+    /// App 把字拿走了，系统却没说：看到过有字，现在框里空了。
+    var isTaken: Bool {
+        guard !marked.isEmpty, let now = document?.place else { return false }
+        if now.hasText { seen = true }
+        return seen && !now.hasText
+    }
+
     /// 排着的不等了，马上做完：键盘要收起来了。
     func flush() {
         while !queue.isEmpty {
@@ -103,10 +113,12 @@ final class InlineBox {
 
     /// 带标记的字不管了：留在哪个框里就归哪个框。还在这个框里的，去掉标记。
     func letGo() {
-        if !marked.isEmpty { document?.unmark() }
+        let unmarks = !marked.isEmpty
+        if unmarks { document?.unmark() }
         queue = []
         marked = ""
         cursor = 0
+        if unmarks { wait() }
     }
 
     private func add(_ w: Write) {
@@ -127,8 +139,12 @@ final class InlineBox {
         switch w {
         case let .mark(text, at):
             guard text != marked || at != cursor else { return }
-            if marked.isEmpty { place = document?.place }
+            if marked.isEmpty {
+                place = document?.place
+                seen = false
+            }
             put(text, cursor: at)
+            _ = isTaken // 看到有字了就记下来
             if text.isEmpty {
                 document?.unmark()
                 wait()
