@@ -66,18 +66,27 @@ public struct KeyLayout {
     public let page: Page
     public let keys: [Key]
     /// 相邻两个字母键的中心隔多远
-    private let pitch: CGFloat
+    public let pitch: CGFloat
+    /// 一行多高，连着缝
+    public let rowHeight: CGFloat
+    /// 横屏，按键分在左右两边
+    public let isSplit: Bool
+    /// 竖屏、没有分号键：第二行只有 9 个键，往右挪了半个键
+    private let isShifted: Bool
 
     public init(width: CGFloat, globe: Bool, page: Page = .letters, english: Bool = false, semicolon: Bool = true) {
         self.page = page
-        if KeyLayout.isSplit(width: width) {
+        isSplit = KeyLayout.isSplit(width: width)
+        rowHeight = KeyLayout.rowHeight(width: width)
+        isShifted = !isSplit && !semicolon
+        if isSplit {
             let s = Split(width: width)
             keys = s.keys(globe: globe, page: page, english: english, semicolon: semicolon)
             pitch = s.pitch
             return
         }
         let side: CGFloat = 20 / 3, gap: CGFloat = 6, top: CGFloat = 6
-        let rowHeight = KeyLayout.rowHeight(width: width)
+        let rowHeight = self.rowHeight
         let h = rowHeight - 11
         let unit = (width - side * 2 - gap * 9) / 10
         let wide = unit * 1.34
@@ -188,6 +197,12 @@ public struct KeyLayout {
         return keys.indices.min { distance(keys[$0].frame) < distance(keys[$1].frame) }!
     }
 
+    /// 字母键记习惯时叫什么：就是键上的字母；第二行挪了位置的是另一处，后面加一撇。别的键没有
+    func spot(_ kind: Key.Kind) -> String? {
+        guard case let .letter(c) = kind else { return nil }
+        return isShifted && KeyLayout.letters[1].contains(c) ? c + "'" : c
+    }
+
     /// 手指抖动有多大（点）：约 2 毫米，论文里量的。大小不同的 iPhone，一点差不多一样大
     private static let spread: CGFloat = 12
     /// 左右隔壁的键最多差这么多：正正按在隔壁键中间的，整句不通时也救得回来
@@ -195,15 +210,21 @@ public struct KeyLayout {
     /// 差得比这多的不带；最多带几个
     private static let maxCost = 6.0, maxAlso = 4
 
-    /// 按下的是字母键 i，从落点 p 看还可能是想按哪几个字母键，最像的在前。坐标不出这里，报出去的只有键和差多少。
+    /// 按下的是字母键 i，从落点 p 看还可能是想按哪几个字母键，最像的在前；habits 是手一直往哪边偏，照它算，
+    /// 旁边的键可能比按下的还像，差多少就是负的。坐标不出这里，报出去的只有键和差多少。
     /// 电脑上评测用的 tools/src/eval/touch.ts 照着它写，两边用同一组数测。
-    public func also(_ p: CGPoint, pressed i: Int) -> [AlsoKey] {
+    public func also(_ p: CGPoint, pressed i: Int, habits: TouchHabits.Hold = .init()) -> [AlsoKey] {
         guard case .letter = keys[i].kind else { return [] }
-        func distance(_ r: CGRect) -> CGFloat { (r.midX - p.x) * (r.midX - p.x) + (r.midY - p.y) * (r.midY - p.y) }
-        let at = keys[i].frame
+        let shifts = habits.shifts(self)
+        /// 离想按这个键时平均落在的地方多远
+        func distance(_ j: Int) -> CGFloat {
+            let dx = keys[j].frame.midX + shifts[j].dx - p.x, dy = keys[j].frame.midY + shifts[j].dy - p.y
+            return dx * dx + dy * dy
+        }
+        let at = keys[i].frame, pressed = distance(i)
         let others = keys.enumerated().compactMap { j, k -> AlsoKey? in
             guard j != i, case let .letter(c) = k.kind else { return nil }
-            var cost = max(0, Double((distance(k.frame) - distance(at)) / (2 * KeyLayout.spread * KeyLayout.spread)))
+            var cost = Double((distance(j) - pressed) / (2 * KeyLayout.spread * KeyLayout.spread))
             if k.frame.midY == at.midY, abs(k.frame.midX - at.midX) < pitch * 1.5 { cost = min(cost, KeyLayout.sideCost) }
             return cost <= KeyLayout.maxCost ? AlsoKey(key: c, cost: (cost * 100).rounded() / 100) : nil
         }

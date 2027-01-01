@@ -144,6 +144,7 @@ final class KeyboardSession {
         if corrects != settings.corrects { engine.resetRoundTrips() } // 开着、关着的分开数
         corrects = settings.corrects
         view?.corrects = corrects
+        view?.habits = store?.habits ?? TouchHabits()
         engine.inline = settings.inline && !split
         let awake = settings.keepAwake ?? false
         if awake != engine.keepAwake { engine.resetRoundTrips() } // 开着、关着的分开数

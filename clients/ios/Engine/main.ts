@@ -11,9 +11,11 @@ import type { Scorer } from '../../../server/src/rerank/index.ts';
 
 import { openCore } from '../../../server/src/core.ts';
 import { parseFile, phoneStamp, toFile } from '../../../server/src/learn/merge.ts';
-import { checkConfig, DEFAULT_CONFIG, schemeOf } from '../../../server/src/net/config.ts';
+import { DEFAULT_CONFIG, schemeOf } from '../../../server/src/net/config.ts';
 import { parseClientMessage, PROTOCOL_VERSION, ProtocolError } from '../../../server/src/net/protocol.ts';
 import { Session } from '../../../server/src/net/session.ts';
+
+import { phoneConfig } from './config.ts';
 
 declare const nativeScore: (id: number, context: string, texts: readonly string[]) => void;
 declare const nativeSend: (text: string) => void;
@@ -90,32 +92,10 @@ class Dropped extends Map<string, Scheme> {
 }
 const dropped = new Dropped();
 
-/** 电脑的版本可能和这里的不同：认得的、合法的才用。 */
 function configure(raw: string, scheme: string): void {
-  const given = raw ? ((JSON.parse(raw) as { config?: Partial<Config> }).config ?? {}) : {};
-  const next = { ...DEFAULT_CONFIG };
-  for (const [k, v] of Object.entries(given)) {
-    if (!(k in DEFAULT_CONFIG)) continue;
-    try {
-      checkConfig({ [k]: v });
-      Object.assign(next, { [k]: v });
-    } catch {
-      // 不认识的值：用默认的
-    }
-  }
-  const choose = (id: string): Config => {
-    const c = { ...next, shuangpin: id } as Config;
-    try {
-      checkConfig({ shuangpin: c.shuangpin });
-      if (id !== 'custom' || c.shuangpinLayout) return c;
-    } catch {
-      // 以后去掉了的方案
-    }
-    return { ...next, shuangpin: DEFAULT_CONFIG.shuangpin };
-  };
-  const computer = choose(next.shuangpin);
+  const { computer, phone } = phoneConfig(raw, scheme);
   computerScheme = schemeOf(computer);
-  config = scheme ? choose(scheme) : computer;
+  config = phone;
 }
 
 // ---------- 打字 ----------

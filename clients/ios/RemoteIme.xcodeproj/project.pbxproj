@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		A10000000000000000000001 /* RemoteImeMobile in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000002 /* RemoteImeMobile */; };
+		A10000000000000000000029 /* RemoteImeKeyboardUI in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000002A /* RemoteImeKeyboardUI */; };
 		A10000000000000000000003 /* RemoteImeMobile in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000004 /* RemoteImeMobile */; };
 		A10000000000000000000005 /* RemoteImeKeyboardUI in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000006 /* RemoteImeKeyboardUI */; };
 		A10000000000000000000007 /* Keyboard.appex in Embed */ = {isa = PBXBuildFile; fileRef = A10000000000000000000008 /* Keyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -79,6 +80,7 @@
 			relativePath = Kit;
 		};
 		A10000000000000000000002 /* RemoteImeMobile */ = {isa = XCSwiftPackageProductDependency; package = A10000000000000000000018 /* Kit */; productName = RemoteImeMobile; };
+		A1000000000000000000002A /* RemoteImeKeyboardUI */ = {isa = XCSwiftPackageProductDependency; package = A10000000000000000000018 /* Kit */; productName = RemoteImeKeyboardUI; };
 		A10000000000000000000019 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -91,6 +93,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000001 /* RemoteImeMobile in Frameworks */,
+				A10000000000000000000029 /* RemoteImeKeyboardUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -146,6 +149,7 @@
 			name = App;
 			packageProductDependencies = (
 				A10000000000000000000002 /* RemoteImeMobile */,
+				A1000000000000000000002A /* RemoteImeKeyboardUI */,
 			);
 			productName = App;
 			productReference = A10000000000000000000012 /* App.app */;

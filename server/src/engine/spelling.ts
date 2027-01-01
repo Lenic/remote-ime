@@ -7,7 +7,7 @@ import type { PairTable } from './shuangpin.ts';
 /** 手指也可能是想按的另一个键。 */
 export interface AlsoKey {
   key: string;
-  /** 比按下的那个键不像多少：两种可能的比取自然对数，0 是一样像 */
+  /** 比按下的那个键不像多少：两种可能的比取自然对数，0 是一样像；手一直往一边偏时，旁边的可能更像，是负的 */
   cost: number;
 }
 
@@ -17,7 +17,7 @@ export type AlsoKeys = readonly [readonly AlsoKey[] | undefined, readonly AlsoKe
 /** 一个音节的一种编码。 */
 export interface Spelling {
   pair: string;
-  /** 比照按的那种不像多少，照按的是 0 */
+  /** 比照按的那种不像多少，照按的是 0，更像的是负的 */
   cost: number;
 }
 

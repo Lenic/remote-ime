@@ -59,13 +59,18 @@ export function pressedAt(p: Point): string {
   return KEYS.reduce((a, b) => (far(b) < far(a) ? b : a)).key;
 }
 
+/** 手一直往哪边偏：想按一个键时，平均落在离它中心多远的地方。 */
+export type Habit = (key: string) => Point;
+const NONE: Point = { x: 0, y: 0 };
+const none: Habit = () => NONE;
+
 /** 除了按下的，还可能是哪几个键。 */
-export function alsoAt(p: Point, pressed: string): AlsoKey[] {
-  const far2 = (k: Key) => (k.x - p.x) ** 2 + (k.y - p.y) ** 2;
+export function alsoAt(p: Point, pressed: string, habit: Habit = none): AlsoKey[] {
+  const far2 = (k: Key) => (k.x + habit(k.key).x - p.x) ** 2 + (k.y + habit(k.key).y - p.y) ** 2;
   const at = keyOf(pressed);
   return KEYS.filter((k) => k !== at)
     .map((k) => {
-      const cost = Math.max(0, (far2(k) - far2(at)) / (2 * SPREAD ** 2));
+      const cost = (far2(k) - far2(at)) / (2 * SPREAD ** 2);
       const beside = k.y === at.y && Math.abs(k.x - at.x) < PITCH * 1.5;
       return { key: k.key, cost: Math.round((beside ? Math.min(cost, SIDE_COST) : cost) * 100) / 100 };
     })
@@ -94,6 +99,8 @@ export interface TouchOptions {
   centre?: number;
   /** 只要没按错的：按到别的键上就重来 */
   clean?: boolean;
+  /** 先照着打过一遍，每个键这么多次，量出手往哪边偏 */
+  practice?: number;
   seed?: number;
 }
 
@@ -102,7 +109,32 @@ interface Tap {
   also: AlsoKey[];
 }
 
-export function tapsOf(keys: string, o: TouchOptions, rand: () => number): Tap[] {
+/** 左手按的键，别的归右手。 */
+const LEFT = new Set('qwertasdfgzxcv');
+/** 一只手、一个键按得少的时候往 0、往这只手的平均靠多少，当作多按了这么多次。 */
+const HAND_PRIOR = 10;
+const KEY_PRIOR = 3;
+
+/** 照着打一遍以后知道的习惯，和 Kit 的 TouchHabits.swift 一样算。 */
+export function habitOf(samples: ReadonlyMap<string, readonly Point[]>): Habit {
+  const mean = (ps: readonly Point[], toward: Point, prior: number): Point => {
+    const sum = (f: (p: Point) => number) => ps.reduce((a, p) => a + f(p), f(toward) * prior) / (ps.length + prior);
+    return { x: sum((p) => p.x), y: sum((p) => p.y) };
+  };
+  const hand = (left: boolean) =>
+    mean(
+      [...samples].filter(([k]) => LEFT.has(k) === left).flatMap(([, ps]) => ps),
+      NONE,
+      HAND_PRIOR,
+    );
+  const [left, right] = [hand(true), hand(false)];
+  const habits = new Map(
+    KEYS.map(({ key }) => [key, mean(samples.get(key) ?? [], LEFT.has(key) ? left : right, KEY_PRIOR)]),
+  );
+  return (key) => habits.get(key)!;
+}
+
+export function tapsOf(keys: string, o: TouchOptions, rand: () => number, habit: Habit = none): Tap[] {
   const gauss = () => Math.sqrt(-2 * Math.log(1 - rand())) * Math.cos(2 * Math.PI * rand());
   return Array.from(keys, (want) => {
     for (;;) {
@@ -115,7 +147,7 @@ export function tapsOf(keys: string, o: TouchOptions, rand: () => number): Tap[]
       const p = { x: aim.x + (gauss() * o.mm + side) * PER_MM, y: aim.y + gauss() * o.mm * PER_MM };
       const key = pressedAt(p);
       if (o.clean && key !== want) continue;
-      return { key, also: alsoAt(p, key) };
+      return { key, also: alsoAt(p, key, habit) };
     }
   });
 }
@@ -176,11 +208,24 @@ export async function touchAccuracy(
   const ms: number[] = [];
   const examples: TouchResult['examples'] = [];
   let back = 0;
+  // 先照着打一遍：落点和后面打字时一样造，每个键偏多少也一样
+  let habit = none;
+  if (o.practice) {
+    const gauss = () => Math.sqrt(-2 * Math.log(1 - rand())) * Math.cos(2 * Math.PI * rand()) * o.mm;
+    const samples = KEYS.map(({ key, x }): [string, Point[]] => [
+      key,
+      Array.from({ length: o.practice! }, () => ({
+        x: (gauss() + (x < WIDTH / 2 ? -1 : 1) * (o.drift ?? 0)) * PER_MM,
+        y: gauss() * PER_MM,
+      })),
+    ]);
+    habit = habitOf(new Map(samples));
+  }
   let previous = '';
   for (const item of items) {
     const gold = normalize(item.gold);
     const want = item.pairs.join('');
-    const taps = tapsOf(want, o, rand);
+    const taps = tapsOf(want, o, rand, habit);
     const wrong = taps.filter((t, i) => t.key !== want[i]).length;
     const right = (s: Segment | null) => !!s && normalize(s.state().text) === gold;
     const type = async (touch: boolean) => {
