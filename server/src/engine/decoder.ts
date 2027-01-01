@@ -9,10 +9,15 @@
 //   我们没有，照搬的话单独打一个词只能靠短词和单字拼。
 // - 锁定：一段 [start, end) 固定成某段文字，搜索里经过这段的边只能是它本身，所以重新转换时锁定的字不变。
 //   引擎只管“哪些位置固定成什么字”，锁定词的分组、锁定顺序和撤销由段状态机管。
+// - 手机上按偏的键（docs/architecture.md 4.9）：一个音节可以带几种编码（spelling.ts），查词时几种都查，改过的扣分，
+//   拼接和挑选照旧。不带的时候和以前完全一样。
 // - 不合法的两键（比如 fq）找不到任何字：这个音节原样显示两个字母，也不算“前一个词”。
 
+import type { AlsoKeys, Spelling } from './spelling.ts';
 import type { Entry, Lexicon } from './sysdict.ts';
 
+import { addSyllable, NO_SYLLABLES } from './prefixes.ts';
+import { spellingsOf } from './spelling.ts';
 import { UNKNOWN_WORD_WEIGHT } from './sysdict.ts';
 
 export interface DecoderOptions {
@@ -44,6 +49,11 @@ const GUESS_WORDS = 30;
 /** 找备选整句时，每个位置留分数最高的几条部分句子。 */
 const WIDE_BEAM = 32;
 
+/** 手机说的“不像多少”乘上它，就是改一个键要扣的分。模拟的落点上调出来的（pnpm eval --touch）。 */
+const TOUCH_WEIGHT = 4.2;
+/** 一个词里几个音节的猜法乘起来，最多留最像的这么多种去查。 */
+const MAX_COMBOS = 12;
+
 /** 不合法两键原样显示时的分数：比任何词都低得多，有别的路就不走它。 */
 const RAW_PAIR_WEIGHT = -100;
 
@@ -60,6 +70,8 @@ export interface Word {
   end: number;
   /** 不合法两键原样显示的字母 */
   raw?: true;
+  /** 改过按偏的键时，实际用的是哪几个两键；照按的没有 */
+  pairs?: readonly string[];
 }
 
 export interface Decoded {
@@ -83,6 +95,8 @@ export interface Candidate {
   /** 以它开头、把候选范围剩下的编码整段解码的最好分数 */
   score: number;
   kind: CandidateKind;
+  /** 占的那几个音节实际用的两键，和照按的不同时才有 */
+  pairs?: readonly string[];
   /** guess：还没打的那几个音节的两键，选中后接在光标处；end 算上它们 */
   rest?: readonly string[];
 }
@@ -94,8 +108,26 @@ interface Line {
   end: number;
   weight: number;
   raw: boolean;
+  pairs?: readonly string[] | undefined;
   /** 起点用：搭配加分时当作“前一个词”的词（候选打分时是候选本身）；段开头没有 */
   tail?: string;
+}
+
+/** 段里的一个音节：照按的两键，按偏时还可能是哪几种。 */
+interface Code {
+  pair: string;
+  /** 合法的几种编码；没带落点的是 null，只按 pair 查 */
+  spellings: readonly Spelling[] | null;
+  /** 缓存用的名字：编码和差多少都一样才一样 */
+  id: string;
+}
+
+/** 一串音节的一种猜法。 */
+interface Combo {
+  pairs: readonly string[];
+  cost: number;
+  /** 每种读音的编号（prefixes.ts） */
+  states: readonly number[];
 }
 
 type State = Map<string, Line>;
@@ -112,17 +144,25 @@ const WIDE_START: WideLine = { prev: null, word: '', start: 0, end: 0, weight: 0
 
 const START: Line = { prev: null, word: '', start: 0, end: 0, weight: 0, raw: false };
 
+/** 照按的就是一个自造词。 */
+const isOwnWord = (e: Entry) => !!e.made && !e.pairs;
+
 const byScore = (a: Candidate, b: Candidate): number => b.score - a.score;
 
 function charCount(s: string): number {
   return Array.from(s).length;
 }
 
+/** 一个音节缓存用的名字；没带落点的就是两键本身。 */
+export function codeId(pair: string, also?: AlsoKeys): string {
+  return also ? `${pair}(${also.map((a) => (a ?? []).map((k) => k.key + k.cost).join()).join('/')})` : pair;
+}
+
 export class SentenceDecoder {
   private readonly lexicon: Lexicon;
   private readonly opts: DecoderOptions;
 
-  private codes: string[] = [];
+  private codes: Code[] = [];
   private spans: Lock[] = [];
 
   /** tops[p]：到位置 p 的部分句子里分数最高的 beam 条；tops[0..valid] 已算好 */
@@ -136,15 +176,37 @@ export class SentenceDecoder {
   /** 从 sentences() 里另挑的一句；内容一变就不算了 */
   private preferred: { version: number; result: Decoded } | null = null;
   private readonly edgeCache = new Map<string, readonly Entry[]>();
+  private readonly comboCache = new Map<string, readonly Combo[]>();
 
   constructor(lexicon: Lexicon, opts: Partial<DecoderOptions> = {}) {
     this.lexicon = lexicon;
     this.opts = { ...DEFAULT_DECODER_OPTIONS, ...opts };
   }
 
-  /** 段里的两键编码，一个音节一项。 */
+  /** 段里照按的两键编码，一个音节一项。 */
   get pairs(): readonly string[] {
-    return this.codes;
+    return this.typed(0, this.codes.length);
+  }
+
+  /** 每个音节的名字（codeId），一个音节一项；没带落点的就是两键。 */
+  get ids(): readonly string[] {
+    return this.codes.map((c) => c.id);
+  }
+
+  private code(pair: string, also?: AlsoKeys): Code {
+    return { pair, spellings: also ? spellingsOf(pair, also, this.lexicon.pairs) : null, id: codeId(pair, also) };
+  }
+
+  /** 照按的两键。 */
+  private typed(start: number, end: number): string[] {
+    return this.codes.slice(start, end).map((c) => c.pair);
+  }
+
+  /** 现在显示的这一句，每个音节用的是哪两个键：改过的是改好以后的。 */
+  shownPairs(): readonly string[] {
+    const out = this.typed(0, this.codes.length);
+    for (const w of this.decode().words) w.pairs?.forEach((p, k) => (out[w.start + k] = p));
+    return out;
   }
 
   get locks(): readonly Lock[] {
@@ -164,16 +226,16 @@ export class SentenceDecoder {
     if (!Number.isInteger(pos) || pos < 0 || pos > max) throw new RangeError(`位置 ${pos} 超出 0..${max}`);
   }
 
-  /** 在段尾加一个音节。 */
-  push(pair: string): void {
-    this.codes.push(pair);
+  /** 在段尾加一个音节；also 是两个键各自还可能是什么。 */
+  push(pair: string, also?: AlsoKeys): void {
+    this.codes.push(this.code(pair, also));
     this.version++;
   }
 
   /** 在 pos 处插入一个音节；跨过 pos 的锁定段解除，右边的锁定段跟着右移。 */
-  insert(pos: number, pair: string): void {
+  insert(pos: number, pair: string, also?: AlsoKeys): void {
     this.checkPos(pos, this.codes.length);
-    this.codes.splice(pos, 0, pair);
+    this.codes.splice(pos, 0, this.code(pair, also));
     const from = this.dropLock((s) => s.start < pos && pos < s.end, pos);
     this.spans = this.spans.map((s) => (s.start >= pos ? { ...s, start: s.start + 1, end: s.end + 1 } : s));
     this.invalidate(from);
@@ -227,36 +289,79 @@ export class SentenceDecoder {
    */
   refreshLexicon(): void {
     this.edgeCache.clear();
+    this.comboCache.clear();
     this.invalidate(0);
   }
 
   // ---------- 词格 ----------
 
-  private lexiconLookup(i: number, j: number, limit: number): readonly Entry[] {
-    const code = this.codes.slice(i, j);
-    const key = code.join('') + '#' + limit;
-    let e = this.edgeCache.get(key);
-    if (!e) {
-      e = this.lexicon.lookup(code, limit);
-      this.edgeCache.set(key, e);
-      if (this.edgeCache.size > 20000) this.edgeCache.delete(this.edgeCache.keys().next().value!);
+  private remember<T>(cache: Map<string, T>, key: string, make: () => T): T {
+    let v = cache.get(key);
+    if (v === undefined) {
+      v = make();
+      cache.set(key, v);
+      if (cache.size > 20000) cache.delete(cache.keys().next().value!);
     }
-    return e;
+    return v;
   }
 
-  /** 从 i 到 j 的边上的词；spans 是要遵守的锁定段。 */
-  private edges(i: number, j: number, spans: readonly Lock[]): readonly Entry[] {
+  /** 照这几个两键查词。 */
+  private lookup(pairs: readonly string[], limit: number): readonly Entry[] {
+    return this.remember(this.edgeCache, `${pairs.join('')}#${limit}`, () => this.lexicon.lookup(pairs, limit));
+  }
+
+  /** 从 i 到 j 的编码按几种猜法查词，同一个词留分数高的。没带落点时就是照按的查。 */
+  private lookupAny(i: number, j: number, limit: number): readonly Entry[] {
+    const codes = this.codes.slice(i, j);
+    if (!codes.some((c) => c.spellings)) return this.lookup(this.typed(i, j), limit);
+    return this.remember(this.edgeCache, `${codes.map((c) => c.id).join(' ')}#${limit}`, () => {
+      const best = new Map<string, Entry>();
+      for (const { pairs, cost } of this.combos(i, j)) {
+        for (const e of this.lookup(pairs, limit)) {
+          const weight = e.weight - TOUCH_WEIGHT * cost;
+          if ((best.get(e.text)?.weight ?? -Infinity) < weight) best.set(e.text, cost ? { ...e, weight, pairs } : e);
+        }
+      }
+      return [...best.values()].sort((a, b) => b.weight - a.weight).slice(0, limit);
+    });
+  }
+
+  /** 从 i 到 j 的几种猜法，最像的在前。在前一个音节留下的上面接着猜，没有词这样开头的当场去掉。 */
+  private combos(i: number, j: number): readonly Combo[] {
+    const key = this.codes
+      .slice(i, j)
+      .map((c) => c.id)
+      .join(' ');
+    return this.remember(this.comboCache, key, () => {
+      const { pair, spellings } = this.codes[j - 1]!;
+      const before = j - 1 > i ? this.combos(i, j - 1) : [{ pairs: [], cost: 0, states: [NO_SYLLABLES] }];
+      const out: Combo[] = [];
+      for (const b of before) {
+        for (const s of spellings ?? [{ pair, cost: 0 }]) {
+          const syllables = this.lexicon.pairs.syllables(s.pair) ?? [];
+          let states = b.states.flatMap((state) => syllables.map((x) => addSyllable(state, x)));
+          if (j - i > 1 && this.lexicon.begins) states = states.filter((x) => this.lexicon.begins!(x));
+          if (states.length) out.push({ pairs: [...b.pairs, s.pair], cost: b.cost + s.cost, states });
+        }
+      }
+      return out.sort((a, b) => a.cost - b.cost).slice(0, MAX_COMBOS);
+    });
+  }
+
+  /** 从 i 到 j 的边上的词；spans 是要遵守的锁定段。给了 exact 就只照它查。 */
+  private edges(i: number, j: number, spans: readonly Lock[], exact?: readonly string[]): readonly Entry[] {
     for (const s of spans) {
       if (s.end <= i || s.start >= j) continue;
       if (s.start !== i || s.end !== j) return [];
-      const hit = this.lexiconLookup(i, j, 64).find((e) => e.text === s.text);
+      const hit = this.lookup(this.typed(i, j), 64).find((e) => e.text === s.text);
       return [{ text: s.text, weight: hit ? hit.weight : UNKNOWN_WORD_WEIGHT }];
     }
-    return this.lexiconLookup(i, j, this.opts.maxHomophones);
+    const { maxHomophones } = this.opts;
+    return exact ? this.lookup(exact.slice(i, j), maxHomophones) : this.lookupAny(i, j, maxHomophones);
   }
 
-  private isRaw(i: number, j: number, spans: readonly Lock[]): boolean {
-    if (j !== i + 1 || this.lexicon.pairs.has(this.codes[i]!)) return false;
+  private isRaw(i: number, j: number, spans: readonly Lock[], exact?: readonly string[]): boolean {
+    if (j !== i + 1 || this.lexicon.pairs.has(exact?.[i] ?? this.codes[i]!.pair)) return false;
     return !spans.some((s) => s.start <= i && i < s.end);
   }
 
@@ -282,34 +387,40 @@ export class SentenceDecoder {
   /**
    * 到位置 j 的各条部分句子，按最后一个词各留最好的一条。
    * tops(i) 给出位置 i 的前 beam 条；从 wholeFrom 起的词盖住整段，其中有用户自造词时只看自造词
-   * （设计选择：你改字造出来的人名，单独打时不该又变回同音的常用词）。
+   * （设计选择：你改字造出来的人名，单独打时不该又变回同音的常用词）；改过按偏的键才对上的自造词不算。
+   * 给了 exact 就只照这些两键查（一个音节一项），不猜按偏的键。
    */
-  private stateAt(j: number, from: number, tops: Tops, spans: readonly Lock[], wholeFrom = -1): State {
+  private stateAt(
+    j: number,
+    from: number,
+    tops: Tops,
+    spans: readonly Lock[],
+    { wholeFrom = -1, exact }: { wholeFrom?: number; exact?: readonly string[] } = {},
+  ): State {
     const st: State = new Map();
     const lo = Math.max(from, j - this.lexicon.maxSyllables);
     for (let i = j - 1; i >= lo; i--) {
       const lines = tops(i);
       if (!lines || lines.length === 0) continue;
-      if (this.isRaw(i, j, spans)) {
-        // 不合法的两键：每条部分句子原样接上两个字母
+      if (this.isRaw(i, j, spans, exact)) {
+        // 不合法的两键：每条部分句子原样接上两个字母；按偏的，下面还有别的猜法
+        const word = exact?.[i] ?? this.codes[i]!.pair;
         for (const line of lines) {
           const weight = line.weight + RAW_PAIR_WEIGHT;
-          const key = '\u0000' + this.codes[i]!;
+          const key = '\u0000' + word;
           const cur = st.get(key);
-          if (!cur || cur.weight < weight)
-            st.set(key, { prev: line, word: this.codes[i]!, start: i, end: j, weight, raw: true });
+          if (!cur || cur.weight < weight) st.set(key, { prev: line, word, start: i, end: j, weight, raw: true });
         }
-        continue;
       }
-      let entries = this.edges(i, j, spans);
-      if (i === wholeFrom && entries.some((e) => e.made)) entries = entries.filter((e) => e.made);
+      let entries = this.edges(i, j, spans, exact);
+      if (i === wholeFrom && entries.some(isOwnWord)) entries = entries.filter(isOwnWord);
       if (entries.length === 0) continue;
       for (const line of lines) {
         for (const e of entries) {
           const weight = this.extend(line, e);
           const cur = st.get(e.text);
           if (!cur || cur.weight < weight)
-            st.set(e.text, { prev: line, word: e.text, start: i, end: j, weight, raw: false });
+            st.set(e.text, { prev: line, word: e.text, start: i, end: j, weight, raw: false, pairs: e.pairs });
         }
       }
     }
@@ -329,9 +440,8 @@ export class SentenceDecoder {
   private static toDecoded(line: Line | null): Decoded {
     const words: Word[] = [];
     for (let l = line; l && l.word; l = l.prev) {
-      words.unshift(
-        l.raw ? { text: l.word, start: l.start, end: l.end, raw: true } : { text: l.word, start: l.start, end: l.end },
-      );
+      const { word: text, start, end, pairs } = l;
+      words.unshift({ text, start, end, ...(l.raw ? { raw: true as const } : {}), ...(pairs ? { pairs } : {}) });
     }
     const units: string[] = [];
     for (const w of words) {
@@ -364,7 +474,7 @@ export class SentenceDecoder {
     if (n === 0) return { text: '', units: [], words: [], weight: 0 };
     this.ensureStates();
     const tops: Tops = (i) => this.tops[i] ?? null;
-    const fin = this.stateAt(n, 0, tops, this.spans, 0);
+    const fin = this.stateAt(n, 0, tops, this.spans, { wholeFrom: 0 });
     let best: Line | null = null;
     for (const l of fin.values()) if (!best || l.weight > best.weight) best = l;
     return SentenceDecoder.toDecoded(best);
@@ -387,17 +497,24 @@ export class SentenceDecoder {
       if (!lines.length) continue;
       const common = { start: i, end: j };
       if (this.isRaw(i, j, this.spans)) {
-        const word = this.codes[i]!;
+        const word = this.codes[i]!.pair;
         for (const l of lines)
           put({ ...common, prev: l, word, raw: true, weight: l.weight + RAW_PAIR_WEIGHT, text: l.text + word });
-        continue;
       }
       let entries = this.edges(i, j, this.spans);
-      if (whole && i === 0 && entries.some((e) => e.made)) entries = entries.filter((e) => e.made);
+      if (whole && i === 0 && entries.some(isOwnWord)) entries = entries.filter(isOwnWord);
       if (entries.length === 0) continue;
       for (const l of lines)
         for (const e of entries)
-          put({ ...common, prev: l, word: e.text, raw: false, weight: this.extend(l, e), text: l.text + e.text });
+          put({
+            ...common,
+            prev: l,
+            word: e.text,
+            raw: false,
+            weight: this.extend(l, e),
+            text: l.text + e.text,
+            pairs: e.pairs,
+          });
     }
     return [...best.values()].sort((a, b) => b.weight - a.weight).slice(0, WIDE_BEAM);
   }
@@ -425,8 +542,14 @@ export class SentenceDecoder {
   }
 
   /** 一个词或一个候选，和 ownUse() 一样。 */
-  wordOwnUse({ text, start, end, rest = [] }: Pick<Candidate, 'text' | 'start' | 'end' | 'rest'>): number {
-    return this.lexicon.ownUse?.([...this.codes.slice(start, end), ...rest], text) ?? 0;
+  wordOwnUse({
+    text,
+    start,
+    end,
+    rest = [],
+    pairs,
+  }: Pick<Candidate, 'text' | 'start' | 'end' | 'rest' | 'pairs'>): number {
+    return this.lexicon.ownUse?.([...(pairs ?? this.typed(start, end)), ...rest], text) ?? 0;
   }
 
   private wideAll(): readonly Decoded[] {
@@ -450,18 +573,42 @@ export class SentenceDecoder {
     return this.codes.length;
   }
 
-  /** 从 from 到 to 的最好接续分数，前一个词是 tail（搭配加分用）。 */
-  private suffixBest(from: number, to: number, tail: string, spans: readonly Lock[]): number {
-    if (from >= to) return 0;
+  /** 只照 exact 这些两键，从 from 到 to 最好的接法，前一个词是 tail（搭配加分用）。 */
+  private bestWithin(
+    from: number,
+    to: number,
+    tail: string,
+    spans: readonly Lock[],
+    exact: readonly string[],
+  ): Line | null {
     const local: (readonly Line[] | null)[] = [];
     local[from] = [{ ...START, start: from, end: from, tail }];
     const tops: Tops = (i) => local[i] ?? null;
     for (let j = from + 1; j <= to; j++) {
-      const st = this.stateAt(j, from, tops, spans);
+      const st = this.stateAt(j, from, tops, spans, { exact });
       local[j] = st.size ? SentenceDecoder.topOf(st, this.opts.beam) : null;
     }
-    const end = local[to];
-    return end && end.length ? end[0]!.weight : -1e9;
+    return local[to]?.[0] ?? null;
+  }
+
+  /** [start, end) 照按的是什么，不改按偏的键；前一个词还是现在显示的那个。 */
+  asTyped(start: number, end: number): readonly Word[] {
+    const before = this.decode().words.find((w) => w.end === start && !w.raw);
+    const line = this.bestWithin(start, end, before?.text ?? '', [], this.typed(0, this.codes.length));
+    return SentenceDecoder.toDecoded(line).words;
+  }
+
+  /** [start, end) 显示时用的两键，和照按的不同才有。 */
+  private corrected(shown: readonly string[], start: number, end: number): { pairs?: readonly string[] } {
+    const pairs = shown.slice(start, end);
+    return pairs.some((p, k) => p !== this.codes[start + k]!.pair) ? { pairs } : {};
+  }
+
+  /** 改过的键一共扣了多少分。 */
+  private correctionCost(shown: readonly string[], start: number, end: number): number {
+    let cost = 0;
+    for (let i = start; i < end; i++) cost += this.codes[i]!.spellings?.find((s) => s.pair === shown[i])?.cost ?? 0;
+    return TOUCH_WEIGHT * cost;
   }
 
   /**
@@ -469,6 +616,7 @@ export class SentenceDecoder {
    * 其余的词和单字各按分数排。分数 = 以它开头、把候选范围剩下的编码整段解码的最好结果，
    * 左边只看前一个词（搭配加分），不看范围右边。
    * 范围里的锁定段在打分时不算，因为选中候选会改掉它们。
+   * 按偏的键改过的，照改好以后的编码出候选，不再猜别的：要照按的，改法那一行的第一个就是。
    */
   candidates(cursor: number, end = this.candidateEnd(cursor)): Candidate[] {
     const n = this.codes.length;
@@ -480,26 +628,32 @@ export class SentenceDecoder {
     const before = cur.words.find((w) => w.end === cursor && !w.raw);
     const prevText = before && cursor > 0 ? before.text : '';
     const spans = this.spans.filter((s) => s.end <= cursor || s.start >= end);
+    const exact = this.shownPairs();
+    const used = (from: number, to: number) => this.corrected(exact, from, to);
     const scored: Candidate[] = [];
     let restChars: Candidate[] = [];
     let longestLen = 0;
     for (let len = end - cursor; len >= 1; len--) {
-      if (this.codes.slice(cursor, cursor + len).some((p) => !this.lexicon.pairs.has(p))) continue;
-      const entries = this.lexiconLookup(cursor, cursor + len, ALL_ENTRIES);
+      if (exact.slice(cursor, cursor + len).some((p) => !this.lexicon.pairs.has(p))) continue;
+      const entries = this.lookup(exact.slice(cursor, cursor + len), ALL_ENTRIES);
       if (entries.length === 0) continue;
       if (!longestLen) longestLen = len;
       const isEnd = cursor + len === end;
       // 先只看左边
       let own = entries.map((e): Candidate => {
         const score = e.weight - WORD_COST + this.pairBonus(prevText, e.text);
-        return { text: e.text, start: cursor, end: cursor + len, score, kind: len === 1 ? 'char' : 'word' };
+        const kind = len === 1 ? 'char' : 'word';
+        return { text: e.text, start: cursor, end: cursor + len, score, kind, ...used(cursor, cursor + len) };
       });
       if (len === 1 && !isEnd && own.length > FULL_SCORE_CHARS) {
         own.sort(byScore);
         restChars = own.slice(FULL_SCORE_CHARS);
         own = own.slice(0, FULL_SCORE_CHARS);
       }
-      for (const c of own) scored.push({ ...c, score: c.score + this.suffixBest(c.end, end, c.text, spans) });
+      for (const c of own) {
+        const rest = c.end < end ? (this.bestWithin(c.end, end, c.text, spans, exact)?.weight ?? -1e9) : 0;
+        scored.push({ ...c, score: c.score + rest });
+      }
     }
     if (!longestLen) return [];
     let longest: Candidate | undefined;
@@ -528,30 +682,42 @@ export class SentenceDecoder {
     let chars: Candidate[] = [];
     let restChars: Candidate[] = [];
     const guessed: Candidate[] = [];
-    const score = (i: number, e: Entry, lines = this.tops[i]!) => Math.max(...lines.map((l) => this.extend(l, e)));
+    const exact = this.shownPairs();
+    // tops 里前面几个音节改过的已经扣了分，这几个也要扣，不然短的词吃亏
+    const score = (i: number, e: Entry, lines = this.tops[i]!) =>
+      Math.max(...lines.map((l) => this.extend(l, e))) - this.correctionCost(exact, i, n);
     /** 从光标往左 max 个音节以内、能接在前面的起点；碰到不合法的两键就停 */
     const starts = (max: number) => {
       const out: number[] = [];
-      for (let i = n - 1; i >= Math.max(from, n - max) && this.lexicon.pairs.has(this.codes[i]!); i--)
+      for (let i = n - 1; i >= Math.max(from, n - max) && this.lexicon.pairs.has(exact[i]!); i--)
         if (this.tops[i]?.length) out.push(i);
       return out;
     };
     for (const i of starts(this.lexicon.maxSyllables)) {
       const shown = cur.units.slice(i, n).join('');
-      const entries = this.lexiconLookup(i, n, ALL_ENTRIES).filter((e) => e.text !== shown);
+      const used = this.corrected(exact, i, n);
+      const entries = this.lookup(exact.slice(i, n), ALL_ENTRIES).filter((e) => e.text !== shown);
       if (i < n - 1) {
-        for (const e of entries) words.push({ text: e.text, start: i, end: n, score: score(i, e), kind: 'word' });
+        for (const e of entries)
+          words.push({ text: e.text, start: i, end: n, score: score(i, e), kind: 'word', ...used });
         continue;
       }
       const best = this.tops[i]!.slice(0, 1);
       const rough = entries.map((e) => ({ e, score: score(i, e, best) })).sort((a, b) => b.score - a.score);
-      const all = rough.map((r): Candidate => ({ text: r.e.text, start: i, end: n, score: r.score, kind: 'char' }));
+      const all = rough.map((r): Candidate => ({
+        text: r.e.text,
+        start: i,
+        end: n,
+        score: r.score,
+        kind: 'char',
+        ...used,
+      }));
       chars = all.slice(0, FULL_SCORE_CHARS).map((c, k) => ({ ...c, score: score(i, rough[k]!.e) }));
       restChars = all.slice(FULL_SCORE_CHARS);
     }
     if (words.length < slots && this.lexicon.complete) {
       for (const i of starts(GUESS_TYPED_SYLLABLES)) {
-        for (const e of this.lexicon.complete(this.codes.slice(i, n), GUESS_WORDS)) {
+        for (const e of this.lexicon.complete(exact.slice(i, n), GUESS_WORDS)) {
           guessed.push({
             text: e.text,
             start: i,
@@ -559,6 +725,7 @@ export class SentenceDecoder {
             rest: e.rest,
             kind: 'guess',
             score: score(i, e),
+            ...this.corrected(exact, i, n),
           });
         }
       }

@@ -188,14 +188,25 @@ public struct KeyLayout {
         return keys.indices.min { distance(keys[$0].frame) < distance(keys[$1].frame) }!
     }
 
-    /// 按下的是字母键 i，落点 p 旁边还有哪个字母键也很近；差得超过半个键宽就不算。
-    public func near(_ p: CGPoint, pressed i: Int) -> NearKey? {
-        func distance(_ r: CGRect) -> CGFloat { hypot(r.midX - p.x, r.midY - p.y) }
-        let others = keys.enumerated().compactMap { j, k -> (String, CGFloat)? in
-            if j != i, case let .letter(c) = k.kind { return (c, distance(k.frame)) } else { return nil }
+    /// 手指抖动有多大（点）：约 2 毫米，论文里量的。大小不同的 iPhone，一点差不多一样大
+    private static let spread: CGFloat = 12
+    /// 左右隔壁的键最多差这么多：正正按在隔壁键中间的，整句不通时也救得回来
+    private static let sideCost = 3.5
+    /// 差得比这多的不带；最多带几个
+    private static let maxCost = 6.0, maxAlso = 4
+
+    /// 按下的是字母键 i，从落点 p 看还可能是想按哪几个字母键，最像的在前。坐标不出这里，报出去的只有键和差多少。
+    /// 电脑上评测用的 tools/src/eval/touch.ts 照着它写，两边用同一组数测。
+    public func also(_ p: CGPoint, pressed i: Int) -> [AlsoKey] {
+        guard case .letter = keys[i].kind else { return [] }
+        func distance(_ r: CGRect) -> CGFloat { (r.midX - p.x) * (r.midX - p.x) + (r.midY - p.y) * (r.midY - p.y) }
+        let at = keys[i].frame
+        let others = keys.enumerated().compactMap { j, k -> AlsoKey? in
+            guard j != i, case let .letter(c) = k.kind else { return nil }
+            var cost = max(0, Double((distance(k.frame) - distance(at)) / (2 * KeyLayout.spread * KeyLayout.spread)))
+            if k.frame.midY == at.midY, abs(k.frame.midX - at.midX) < pitch * 1.5 { cost = min(cost, KeyLayout.sideCost) }
+            return cost <= KeyLayout.maxCost ? AlsoKey(key: c, cost: (cost * 100).rounded() / 100) : nil
         }
-        guard case .letter = keys[i].kind, let (key, d) = others.min(by: { $0.1 < $1.1 }) else { return nil }
-        let gap = max(0, Double((d - distance(keys[i].frame)) / pitch))
-        return gap <= 0.5 ? NearKey(key: key, gap: (gap * 100).rounded() / 100) : nil
+        return Array(others.sorted { $0.cost < $1.cost }.prefix(KeyLayout.maxAlso))
     }
 }

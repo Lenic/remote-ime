@@ -54,6 +54,8 @@ public final class KeyboardView: UIView {
     public let globe = UIButton(type: .system)
     /// 按着字母、符号时在上面放大显示
     public var showsPreview = true
+    /// 按键时带上手指也可能想按的别的键，让引擎纠正；关掉就是照按的
+    public var corrects = true
 
     private let changes = ChangesRow()
     private let segment = SegmentRow()
@@ -88,8 +90,8 @@ public final class KeyboardView: UIView {
         var id: ObjectIdentifier
         var key: Int
         var kind: KeyLayout.Key.Kind
-        /// 落点旁边还有哪个键；滑到别的键上的是看准了的，没有
-        var near: NearKey?
+        /// 手指也可能想按的别的键；滑到别的键上的是看准了的，没有
+        var also: [AlsoKey] = []
         /// 是从换页键上滑过来的
         var fromPageKey = false
         var fired = false
@@ -389,7 +391,7 @@ public final class KeyboardView: UIView {
         guard let k = key(at: p), let l = layoutKeys, l.keys[k].kind != .globe else { return }
         lastX[id] = p.x
         let kind = l.keys[k].kind
-        var press = Press(id: id, key: k, kind: kind, near: l.near(CGPoint(x: p.x, y: p.y - keysTop), pressed: k))
+        var press = Press(id: id, key: k, kind: kind, also: corrects ? l.also(CGPoint(x: p.x, y: p.y - keysTop), pressed: k) : [])
         UIDevice.current.playInputClick()
         switch kind {
         case let .page(to):
@@ -526,7 +528,7 @@ public final class KeyboardView: UIView {
         guard keys[k].kind.isCharacter || presses[i].fromPageKey else { return }
         presses[i].key = k
         presses[i].kind = keys[k].kind
-        presses[i].near = nil
+        presses[i].also = []
     }
 
     func up(_ id: ObjectIdentifier) {
@@ -557,7 +559,7 @@ public final class KeyboardView: UIView {
                 onKey?(.letter(c.uppercased()))
                 if presses.contains(where: { $0.kind == .shift }) { shiftUsed = true } else if shift == .once { set(.off) }
             } else {
-                onKey?(.letter(c, near: press.near))
+                onKey?(.letter(c, also: press.also))
             }
         case let .symbol(c):
             // 选了二级符号的打出它；回不回字母页看键上写的那个

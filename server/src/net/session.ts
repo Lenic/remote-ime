@@ -296,7 +296,7 @@ export class Session {
         openQuotes: this.quotesFor(msg, config),
         ...this.longContext(msg, config),
         ...(msg.keys ? { keys: msg.keys } : {}),
-        ...(msg.near ? { near: msg.near } : {}),
+        ...(msg.also ? { also: msg.also } : {}),
         ...(msg.text ? { text: msg.text } : {}),
       },
       segmentOptions(config),

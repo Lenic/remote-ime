@@ -77,6 +77,11 @@ final class SqliteBridge {
                     switch sqlite3_column_type(s.stmt, c) {
                     case SQLITE_INTEGER: row.setValue(Double(sqlite3_column_int64(s.stmt, c)), forProperty: name)
                     case SQLITE_FLOAT: row.setValue(sqlite3_column_double(s.stmt, c), forProperty: name)
+                    case SQLITE_BLOB:
+                        let n = Int(sqlite3_column_bytes(s.stmt, c))
+                        let bytes = JSObjectMakeTypedArray(context.jsGlobalContextRef, kJSTypedArrayTypeUint8Array, n, nil)!
+                        if n > 0 { memcpy(JSObjectGetTypedArrayBytesPtr(context.jsGlobalContextRef, bytes, nil)!, sqlite3_column_blob(s.stmt, c)!, n) }
+                        row.setValue(JSValue(jsValueRef: bytes, in: context), forProperty: name)
                     case SQLITE_NULL: row.setValue(JSValue(nullIn: context), forProperty: name)
                     default: row.setValue(String(cString: sqlite3_column_text(s.stmt, c)), forProperty: name)
                     }

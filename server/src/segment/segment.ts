@@ -21,10 +21,12 @@
 import type { Alternative } from '../engine/changes.ts';
 import type { Candidate, Decoded, SentenceDecoder } from '../engine/decoder.ts';
 import type { Scheme } from '../engine/scheme.ts';
+import type { AlsoKey, AlsoKeys } from '../engine/spelling.ts';
 
 import type { Question, Ranked } from './judge.ts';
 
 import { alternativesOf, changesBetween } from '../engine/changes.ts';
+import { codeId } from '../engine/decoder.ts';
 import { paginate, wordsPerPage, DEFAULT_PER_PAGE } from '../engine/pages.ts';
 import { MSPY } from '../engine/scheme.ts';
 import { splitKeys } from '../engine/shuangpin.ts';
@@ -57,7 +59,7 @@ export interface Unit {
   text: string;
   /** paste：段里画的是这个（一对符号括起来的开头和结尾），上屏的仍是 text；别的单元没有，画 text */
   shown?: string;
-  /** hanzi / raw：这个音节的两个双拼键 */
+  /** hanzi / raw：这个音节的两个双拼键；改过按偏的键时是改好以后的，学习和重连都照它 */
   keys?: string;
   /** 锁定的字：哪一次选择锁的，越大越晚；同一个 lockId 的字是一个锁定词 */
   lockId?: number;
@@ -162,13 +164,6 @@ export type SegmentOpName = SegmentOp['op'];
 /** 除了 op 什么都不带的操作。 */
 export type PlainOp = Exclude<SegmentOp, { index: number }>;
 
-/** 手指落点旁边的另一个键（手机键盘），给以后的智能纠正留的数据；现在只跟着段走，不影响转换。 */
-export interface NearKey {
-  key: string;
-  /** 落点到它的中心比到按下的那个键的中心远多少，单位是键宽：0 是正好在两个键中间 */
-  gap: number;
-}
-
 /** 按键时客户端才知道的几件事，见 protocol.ts 的 SegKeyMsg。 */
 export interface KeyOptions {
   /** 紧接着上一个打字的键按的，来不及看清边打边出的候选条（需求 5.3），这时数字就是数字 */
@@ -177,7 +172,8 @@ export interface KeyOptions {
   hidden?: boolean | undefined;
   /** 键上写的就是这个字（手机的 123 页）：数字永远是数字，半角符号不换成全角 */
   literal?: boolean | undefined;
-  near?: NearKey | undefined;
+  /** 手指落在哪里说明还可能是哪几个键（手机键盘，docs/architecture.md 4.9）；滑过去选的、长按出来的没有 */
+  also?: readonly AlsoKey[] | undefined;
 }
 
 export interface SegmentOptions {
@@ -258,8 +254,8 @@ export interface SegmentStart {
   openQuotes?: string;
   /** 初始编码：按中文双拼键处理；分号只当音节的第二个键，不在第二位就原样留下 */
   keys?: string;
-  /** keys 是一个键时，它的落点旁边是哪个键 */
-  near?: NearKey;
+  /** keys 是一个键时，它还可能是哪几个键 */
+  also?: readonly AlsoKey[];
   /** 从应用里收进段的英文（Emacs 没有段时的 M-j），原样留在段里，接着用 toggleLang 转成中文 */
   text?: string;
 }
@@ -286,13 +282,16 @@ interface Syl {
   edited?: boolean;
   /** 问模型时：上次给你看的是哪个字，见 judge.ts 的 closestTo */
   seen?: string;
-  /** 两个键各自落点旁边的键（NearKey）。只在内存里，跟着这一段，上屏或取消就没了；不发给客户端，不写日志 */
-  near?: [NearKey | undefined, NearKey | undefined];
+  /**
+   * 两个键各自还可能是什么。选定、锁住以后就没有了，pair 换成那时用的编码，以后不再猜。
+   * 只在内存里，跟着这一段，上屏或取消就没了；不发给客户端，不写日志
+   */
+  also?: AlsoKeys;
 }
 interface Pending {
   kind: 'pending';
   key: string;
-  near?: NearKey;
+  also?: readonly AlsoKey[];
 }
 interface En {
   kind: 'en';
@@ -322,7 +321,7 @@ interface LockRecord {
   /** 这次锁的几个词；选候选时只有一个，改可能转错的词时可能有好几个 */
   ids: number[];
   /** 这次选择改动的音节原来的锁定状态 */
-  displaced: Map<Syl, { fixed?: string; lockId?: number; edited?: boolean }>;
+  displaced: Map<Syl, Omit<Syl, 'kind' | 'seen'>>;
   /** 选之前的光标；undefined 表示不知道（重连重建的段）或没挪过（改可能转错的词），撤销时光标不动 */
   from?: CursorMark;
   /** 选了往后猜的词：多出来的音节，和它们用掉的没打完的键 */
@@ -366,7 +365,18 @@ interface Fix {
   /** 显示的样子，见 ChangeHint 的 text */
   text: string;
   /** 换上来的词，start、end 是项的下标 */
-  words: { text: string; start: number; end: number }[];
+  words: FixWord[];
+}
+
+interface FixWord {
+  text: string;
+  start: number;
+  end: number;
+  /** 改上去以后每个音节用的两键，和照按的不同时才有 */
+  pairs?: readonly string[];
+  /** 换回照按的：不是你选的字，不当成新词学；raw 是不合法的两键，原样显示字母 */
+  typed?: true;
+  raw?: true;
 }
 
 /**
@@ -405,14 +415,24 @@ interface Layout {
   wordStart: boolean[];
   /** 项 → [串的序号, 串里第几个音节]；不是音节为 undefined */
   where: ([number, number] | undefined)[];
+  /** 每个音节用的两键：改过按偏的键时和照按的不同；不是音节是空的 */
+  pairs: string[];
   /** 项所在的词（解码结果里的词）在项下标上的范围 */
   word: ([number, number] | undefined)[];
   /** 还要问模型的；先显示的是凑合的 */
   question?: Question;
 }
 
+/** 一个音节显示的是什么、用的是哪两个键。 */
+interface ShownChar {
+  text: string;
+  pair: string;
+}
+
 /** 最多提示几处可能转错的词；一页候选占掉的数字键多时，剩几个数字就提示几处。 */
 const MAX_FIXES = 4;
+/** 其中最多几处是换回照按的，离光标近的优先。 */
+const MAX_TYPED_BACK = 2;
 
 /** 改着可能转错的词时，这几个操作自己管要不要选定；别的先选定再做。 */
 const KEEP_TRYING: ReadonlySet<SegmentOp['op']> = new Set([
@@ -427,10 +447,13 @@ const KEEP_TRYING: ReadonlySet<SegmentOp['op']> = new Set([
 /** 两处改法有没有碰到同一个字。 */
 const overlaps = (a: Fix, b: Fix) => a.words.some((x) => b.words.some((y) => x.start < y.end && y.start < x.end));
 
+/** 一个音节显示的文字；不合法的两键是那两个字母。 */
+const charsOf = (w: FixWord) => (w.raw ? [w.text] : Array.from(w.text));
+
 /** 改上去以后，哪几个字和 text 不一样了：[项的下标, 换成的字]。 */
 const changedChars = (f: Fix, text: readonly string[]) =>
   new Map(
-    f.words.flatMap((w) => [...w.text].map((ch, k) => [w.start + k, ch] as const)).filter(([i, ch]) => ch !== text[i]),
+    f.words.flatMap((w) => charsOf(w).map((ch, k) => [w.start + k, ch] as const)).filter(([i, ch]) => ch !== text[i]),
   );
 
 /** list 里互不重叠的几处都改上去，是不是正好和只改 f 一样。 */
@@ -565,7 +588,7 @@ export class Segment {
     this.lang = 'zh';
     for (const ch of start.keys ?? '') {
       if (/^[a-z]$/.test(ch) || (ch === ';' && this.semicolonIsCode(this.items.at(-1))))
-        this.typeShuangpin(ch, start.keys!.length === 1 ? start.near : undefined);
+        this.typeShuangpin(ch, start.keys!.length === 1 ? start.also : undefined);
       else this.insert({ kind: 'en', ch });
     }
     for (const ch of start.text ?? '') this.insert({ kind: 'en', ch });
@@ -587,7 +610,7 @@ export class Segment {
       opts,
     );
     const ids = new Set<number>();
-    const shown = new Map<Item, string>();
+    const shown = new Map<Item, ShownChar>();
     for (const u of r.units) {
       switch (u.kind) {
         case 'hanzi':
@@ -602,7 +625,7 @@ export class Segment {
             if (u.edited) syl.edited = true;
             ids.add(u.lockId);
           } else if (u.kind === 'hanzi' && Array.from(u.text).length === 1) {
-            shown.set(syl, u.text);
+            shown.set(syl, { text: u.text, pair: u.keys });
             syl.seen = u.text;
           }
           seg.items.push(syl);
@@ -643,7 +666,8 @@ export class Segment {
     seg.enBar = 'idle'; // 副本里没有候选是不是收起了：先不出，接着打字或删字再出
     seg.changed();
     // 断线时有改上去、还没选定的改法：显示的和解码出来的不一样，照显示的留下，当作选定了
-    if (seg.items.some((it, i) => shown.has(it) && shown.get(it) !== seg.layout().text[i])) seg.lockShown(shown, []);
+    if (seg.items.some((it, i) => shown.has(it) && shown.get(it)!.text !== seg.layout().text[i]))
+      seg.lockShown(shown, []);
     return seg;
   }
 
@@ -737,7 +761,7 @@ export class Segment {
   }
 
   /** 在光标处输入一个字符：字母、数字、标点、空格；全角标点也行，这时不管中英文都是它。 */
-  key(ch: string, { unseen, hidden, literal, near }: KeyOptions = {}): SegmentResult {
+  key(ch: string, { unseen, hidden, literal, also }: KeyOptions = {}): SegmentResult {
     this.checkOpen();
     const full = isFullWidthPunct(ch);
     if (!full && Array.from(ch).length !== 1) throw new RangeError(`一次只输入一个字符：${JSON.stringify(ch)}`);
@@ -759,7 +783,7 @@ export class Segment {
       return this.result();
     }
     if (/^[a-z]$/.test(ch) || (ch === ';' && this.semicolonIsCode(this.items[this.cursor - 1]))) {
-      this.typeShuangpin(ch, near);
+      this.typeShuangpin(ch, also);
       return this.result();
     }
     if (ch === '.' && isDigit(this.items[this.cursor - 1])) {
@@ -889,19 +913,19 @@ export class Segment {
   }
 
   /** 双拼键：光标左边是未完成的键就和它合成一个音节，否则成为新的未完成键。 */
-  private typeShuangpin(ch: string, near?: NearKey): void {
+  private typeShuangpin(ch: string, also?: readonly AlsoKey[]): void {
     const prev = this.items[this.cursor - 1];
     if (prev?.kind === 'pending') {
       this.items[this.cursor - 1] = {
         kind: 'syl',
         pair: prev.key + ch,
-        ...(prev.near || near ? { near: [prev.near, near] as [NearKey | undefined, NearKey | undefined] } : {}),
+        ...(prev.also || also ? { also: [prev.also, also] as const } : {}),
       };
       this.picking = false;
       this.typedOpen = true;
       this.changed();
     } else {
-      this.insert({ kind: 'pending', key: ch, ...(near ? { near } : {}) });
+      this.insert({ kind: 'pending', key: ch, ...(also ? { also } : {}) });
     }
   }
 
@@ -1187,6 +1211,7 @@ export class Segment {
     const raw: boolean[] = new Array(n).fill(false);
     const wordStart: boolean[] = new Array(n).fill(false);
     const where: ([number, number] | undefined)[] = new Array(n).fill(undefined);
+    const pairs: string[] = this.items.map((it) => (it.kind === 'syl' ? it.pair : ''));
     const word: ([number, number] | undefined)[] = new Array(n).fill(undefined);
     const runs: Run[] = [];
     /** 给模型看的上文：带标点，不带粘贴的内容和没打完的键 */
@@ -1217,6 +1242,7 @@ export class Segment {
           where[idx] = [r, k];
           word[idx] = [i + w.start, i + w.end];
           raw[idx] = !!w.raw;
+          if (w.pairs) pairs[idx] = w.pairs[k - w.start]!;
           text[idx] = w.raw ? w.text : Array.from(w.text)[k - w.start]!;
           wordStart[idx] = k === w.start;
         }
@@ -1226,7 +1252,7 @@ export class Segment {
       i = j;
     }
     this.decoders.length = runs.length;
-    this.layoutCache = { version: this.version, runs, text, raw, wordStart, where, word };
+    this.layoutCache = { version: this.version, runs, text, raw, wordStart, where, pairs, word };
     if (question) this.layoutCache.question = question;
     else if (this.judge) this.saw(this.layoutCache);
     return this.layoutCache;
@@ -1259,17 +1285,17 @@ export class Segment {
 
   /** 让解码器的编码、锁定和这一串一致；尽量只做增量改动，保住解码器里的缓存。 */
   private syncDecoder(dec: SentenceDecoder, syls: readonly Syl[]): void {
-    const want = syls.map((s) => s.pair);
-    const have = dec.pairs;
+    const want = syls.map((s) => codeId(s.pair, s.also));
+    const have = dec.ids;
     let p = 0;
     while (p < want.length && p < have.length && want[p] === have[p]) p++;
     let s = 0;
     while (s < want.length - p && s < have.length - p && want[want.length - 1 - s] === have[have.length - 1 - s]) s++;
     if (p === have.length) {
-      for (let k = p; k < want.length; k++) dec.push(want[k]!);
+      for (let k = p; k < want.length; k++) dec.push(syls[k]!.pair, syls[k]!.also);
     } else {
       for (let k = have.length - s - 1; k >= p; k--) dec.remove(k);
-      for (let k = p; k < want.length - s; k++) dec.insert(k, want[k]!);
+      for (let k = p; k < want.length - s; k++) dec.insert(k, syls[k]!.pair, syls[k]!.also);
     }
     // 锁定段：同一个 lockId 的连续几个固定字是一段
     const spans: { start: number; end: number; text: string }[] = [];
@@ -1306,7 +1332,12 @@ export class Segment {
         });
         return;
       }
-      const u: Unit = { kind: L.raw[i] ? 'raw' : 'hanzi', text: tried.text.get(i) ?? L.text[i]!, keys: it.pair };
+      const t = tried.chars.get(i);
+      const u: Unit = {
+        kind: (t ? t.raw : L.raw[i]) ? 'raw' : 'hanzi',
+        text: t?.text ?? L.text[i]!,
+        keys: t?.pair ?? L.pairs[i]!,
+      };
       if (it.fixed !== undefined && it.lockId !== undefined) {
         u.lockId = it.lockId;
         if (!firstOfLock.has(it.lockId)) {
@@ -1648,7 +1679,10 @@ export class Segment {
     const typed = cand.rest ? left.end : e; // 往后猜的字已经是锁定的样子了，下面只管打出来的
     const touch = (i: number) => {
       const s = this.items[i] as Syl;
-      if (!rec.displaced.has(s)) rec.displaced.set(s, { fixed: s.fixed, lockId: s.lockId, edited: s.edited });
+      if (!rec.displaced.has(s)) rec.displaced.set(s, before(s));
+      // 改过按偏的键的，按改好以后的编码定下来
+      s.pair = L.pairs[i]!;
+      delete s.also;
       return s;
     };
     const wd = L.word[p];
@@ -1717,16 +1751,18 @@ export class Segment {
    * 段里有几个中文串时放在一起比；锁定的字已经定了，不会在里面。
    * 选词状态下正在选的那个词不算：它的候选已经列在眼前了。
    * 刚打的是英文、数字、空格时先不提示：接着按的数字多半就是数字（iPhone 6、16），按 Tab 是要补全。
+   * 手机上改过按偏的键时，换回照按的放在最前面，关掉了提示（fixGap 是 0）也有：改错了要退得回去。
    */
   private fixes(): Fix[] {
     const max = Math.min(MAX_FIXES, 9 - this.opts.perPage);
-    if (!this.fixesOpen || this.opts.fixGap <= 0 || max <= 0) return [];
+    if (!this.fixesOpen) return [];
     if (!this.picking && this.items[this.cursor - 1]?.kind === 'en') return [];
     const c = this.fixCache;
     if (c && c.version === this.version && c.cursor === this.cursor && c.picking === this.picking) return c.list;
     const L = this.layout();
     const picked = this.picking ? L.word[this.cursor] : undefined;
-    const found = L.runs
+    const list = this.typedBack(L);
+    const found = (this.opts.fixGap > 0 ? L.runs : [])
       .flatMap((r) =>
         this.alternatives(r).flatMap(({ changes, gap }) =>
           changes.map((ch) => ({
@@ -1734,7 +1770,7 @@ export class Segment {
             label: `${ch.from}→${ch.text}`,
             start: r.start + ch.start,
             end: r.start + ch.end,
-            words: ch.words.map((w) => ({ text: w.text, start: r.start + w.start, end: r.start + w.end })),
+            words: ch.words.map((w): FixWord => ({ ...w, start: r.start + w.start, end: r.start + w.end })),
           })),
         ),
       )
@@ -1745,9 +1781,8 @@ export class Segment {
       const same = byLabel.get(ch.label) ?? [];
       if (same.every((o) => ch.end <= o.start || ch.start >= o.end)) byLabel.set(ch.label, [...same, ch]);
     }
-    const list: Fix[] = [];
     for (const [label, places] of byLabel) {
-      if (list.length === max) break;
+      if (list.length >= max) break;
       const fix = {
         text: places.length > 1 ? `${label} ×${places.length}` : label,
         words: places.flatMap((ch) => ch.words),
@@ -1756,6 +1791,32 @@ export class Segment {
     }
     this.fixCache = { version: this.version, cursor: this.cursor, picking: this.picking, list };
     return list;
+  }
+
+  /** 改过按偏的键的那几处，各怎么换回照按的；按整个词换，挨着的合成一处。离光标近的在前。 */
+  private typedBack(L: Layout): Fix[] {
+    const ranges: [number, number][] = [];
+    this.items.forEach((it, i) => {
+      if (it.kind !== 'syl' || L.pairs[i] === it.pair) return;
+      const [start, end] = L.word[i]!;
+      const last = ranges.at(-1);
+      if (last && last[1] >= start && L.where[last[0]]![0] === L.where[i]![0]) last[1] = end;
+      else ranges.push([start, end]);
+    });
+    const far = ([start, end]: [number, number]) =>
+      this.cursor < start ? start - this.cursor : Math.max(0, this.cursor - end);
+    return ranges
+      .sort((a, b) => far(a) - far(b))
+      .flatMap(([start, end]): Fix[] => {
+        const run = L.runs[L.where[start]![0]]!;
+        const words = run.decoder
+          .asTyped(start - run.start, end - run.start)
+          .map((w): FixWord => ({ ...w, start: run.start + w.start, end: run.start + w.end, typed: true }));
+        const from = L.text.slice(start, end).join('');
+        const text = words.map((w) => w.text).join('');
+        return text && text !== from ? [{ text: `${from}→${text}`, words }] : [];
+      })
+      .slice(0, MAX_TYPED_BACK);
   }
 
   /** 一串里分数接近的备选整句；问模型的，按两边加起来的分数比，还没答的先不提示。 */
@@ -1789,17 +1850,18 @@ export class Segment {
   }
 
   /** 改上去的几处换掉了哪些字、那里的词从哪开始。 */
-  private triedText(): { text: Map<number, string>; start: Map<number, boolean> } {
-    const text = new Map<number, string>();
+  private triedText(): { chars: Map<number, ShownChar & { raw: boolean }>; start: Map<number, boolean> } {
+    const chars = new Map<number, ShownChar & { raw: boolean }>();
     const start = new Map<number, boolean>();
     for (const w of this.triedWords()) {
-      Array.from(w.text).forEach((ch, k) => {
-        text.set(w.start + k, ch);
-        start.set(w.start + k, k === 0);
+      charsOf(w).forEach((text, k) => {
+        const i = w.start + k;
+        chars.set(i, { text, pair: w.pairs?.[k] ?? (this.items[i] as Syl).pair, raw: !!w.raw });
+        start.set(i, k === 0);
       });
       start.set(w.end, true);
     }
-    return { text, start };
+    return { chars, start };
   }
 
   /** 改上去的几处换上来的词。 */
@@ -1811,9 +1873,13 @@ export class Segment {
   private settle(): void {
     if (!this.trying) return;
     const words = this.triedWords();
-    const { text } = this.layout();
-    const tried = this.triedText().text;
-    const shown = new Map(this.items.flatMap((it, i) => (it.kind === 'syl' ? [[it, tried.get(i) ?? text[i]!]] : [])));
+    const L = this.layout();
+    const { chars } = this.triedText();
+    const shown = new Map(
+      this.items.flatMap((it, i): [Item, ShownChar][] =>
+        it.kind === 'syl' ? [[it, chars.get(i) ?? { text: L.text[i]!, pair: L.pairs[i]! }]] : [],
+      ),
+    );
     this.trying = null;
     this.lockShown(shown, words);
   }
@@ -1821,27 +1887,33 @@ export class Segment {
   /**
    * 锁定 words 这几个词，记成一次选择。锁定以后解码器可能把别处也跟着改，
    * 变了的也按 shown 锁住：看到的是哪一句，留下的就是哪一句。
+   * 换回照按的里有不合法的两键时没有字可锁，只是以后不再猜它。
    */
-  private lockShown(shown: ReadonlyMap<Item, string>, words: Fix['words']): void {
+  private lockShown(shown: ReadonlyMap<Item, ShownChar>, words: Fix['words']): void {
     const rec: LockRecord = { ids: [], displaced: new Map() };
     this.records.push(rec);
     for (let todo = words; ;) {
-      const before = this.layout().text;
-      for (const { start, end } of todo) {
+      const was = this.layout();
+      for (const { start, end, typed, raw } of todo) {
         const id = this.nextLockId++;
         rec.ids.push(id);
         for (let i = start; i < end; i++) {
           const s = this.items[i] as Syl;
-          const ch = shown.get(s) ?? before[i]!;
-          if (!rec.displaced.has(s)) rec.displaced.set(s, { fixed: s.fixed, lockId: s.lockId, edited: s.edited });
-          s.edited = wasEdited(s, before[i]!, ch);
-          s.fixed = ch;
+          const ch = shown.get(s) ?? { text: was.text[i]!, pair: was.pairs[i]! };
+          if (!rec.displaced.has(s)) rec.displaced.set(s, before(s));
+          s.pair = ch.pair;
+          delete s.also;
+          if (raw) continue;
+          s.edited = !typed && wasEdited(s, was.text[i]!, ch.text);
+          s.fixed = ch.text;
           s.lockId = id;
         }
       }
       if (todo.length) this.changed();
       const L = this.layout();
-      const off = this.items.flatMap((it, i) => (shown.has(it) && shown.get(it) !== L.text[i] ? [L.word[i]!] : []));
+      const off = this.items.flatMap((it, i) =>
+        shown.has(it) && shown.get(it)!.text !== L.text[i] ? [L.word[i]!] : [],
+      );
       if (!off.length) return;
       todo = [...new Map(off.map(([start, end]) => [start, { text: '', start, end }])).values()];
     }
@@ -1881,7 +1953,11 @@ export class Segment {
         if (this.undoReplace(rec)) break;
         continue;
       }
-      const alive = this.items.some((it) => it.kind === 'syl' && rec.ids.includes(it.lockId!));
+      const alive = this.items.some(
+        (it) =>
+          it.kind === 'syl' &&
+          (rec.ids.includes(it.lockId!) || (it.lockId === undefined && !it.also && !!rec.displaced.get(it)?.also)),
+      );
       if (!alive) continue;
       if (rec.guessed) this.undoGuess(rec.guessed, rec);
       for (const it of this.items) {
@@ -1890,10 +1966,10 @@ export class Segment {
         delete it.fixed;
         delete it.lockId;
         delete it.edited;
-        if (prev) Object.assign(it, defined(prev));
+        if (prev) Object.assign(it, prev);
       }
       for (const [s, prev] of rec.displaced) {
-        if (s.lockId === undefined && this.items.includes(s)) Object.assign(s, defined(prev));
+        if (s.lockId === undefined && this.items.includes(s)) Object.assign(s, prev);
       }
       this.typedOpen = false; // 按错数字选了候选时，撤销后接着打数字就行
       if (rec.from) this.restoreCursor(rec.from);
@@ -1967,7 +2043,7 @@ export class Segment {
     if (!wd || L.raw[at] || wd[1] - wd[0] < 2) return this.result();
     const syls = this.items.slice(wd[0], wd[1]) as Syl[];
     const text = L.text.slice(wd[0], wd[1]).join('');
-    this.deps.deleteWord?.({ text, pairs: syls.map((s) => s.pair) });
+    this.deps.deleteWord?.({ text, pairs: L.pairs.slice(wd[0], wd[1]) });
     for (const s of syls) {
       delete s.fixed;
       delete s.lockId;
@@ -2015,13 +2091,20 @@ export function committedText(units: readonly Unit[], autoSpace: boolean): { tex
   return { text: out, ends };
 }
 
+/** 一个音节现在的样子，撤销时照它恢复。 */
+function before({ pair, also, fixed, lockId, edited }: Syl): Omit<Syl, 'kind' | 'seen'> {
+  return {
+    pair,
+    ...(also ? { also } : {}),
+    ...(fixed === undefined ? {} : { fixed }),
+    ...(lockId === undefined ? {} : { lockId }),
+    ...(edited === undefined ? {} : { edited }),
+  };
+}
+
 /** 锁定成 ch 的字算不算改过：锁定前显示的不是它，或者它本来就是改过之后锁定的同一个字。 */
 function wasEdited(s: Syl, shown: string, ch: string): boolean {
   return shown !== ch || (!!s.edited && s.fixed === ch);
-}
-
-function defined<T extends object>(o: T): Partial<T> {
-  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
 
 /**

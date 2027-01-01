@@ -30,6 +30,9 @@ public struct RoundTrips {
         /// 服务端旧、没说自己算了多久时是 nil
         public var network: Stats?
         public var server: Stats?
+        /// 只算打完一个字的那些键：只有这时才要转换。chars 是一共，convert 是转换算了多久；0.14 存下的没有
+        public var chars: Stats?
+        public var convert: Stats?
         /// 超过 100 毫秒的有几次
         public var slow = 0
         /// 其中多半时间花在网络上的
@@ -39,13 +42,13 @@ public struct RoundTrips {
 
     public static let limit = 500
     static let slowMs = 100.0
-    private var recent: [(total: Double, server: Double?)] = []
+    private var recent: [(total: Double, server: Double?, char: Bool)] = []
 
     public init() {}
 
-    /// server 是服务端说自己算了多久。
-    public mutating func add(_ seconds: TimeInterval, server: TimeInterval? = nil) {
-        recent.append((seconds * 1000, server.map { min($0, seconds) * 1000 }))
+    /// server 是服务端说自己算了多久；char 是这个键打完了一个字。
+    public mutating func add(_ seconds: TimeInterval, server: TimeInterval? = nil, char: Bool = false) {
+        recent.append((seconds * 1000, server.map { min($0, seconds) * 1000 }, char))
         if recent.count > RoundTrips.limit { recent.removeFirst() }
     }
 
@@ -58,6 +61,10 @@ public struct RoundTrips {
             s.server = Stats(split.map(\.server))
             s.network = Stats(split.map(\.network))
         }
+        let chars = recent.filter(\.char)
+        if !chars.isEmpty { s.chars = Stats(chars.map(\.total)) }
+        let converted = chars.compactMap(\.server)
+        if !converted.isEmpty { s.convert = Stats(converted) }
         s.slow = recent.filter { $0.total > RoundTrips.slowMs }.count
         s.slowByNetwork = split.filter { $0.total > RoundTrips.slowMs && $0.network > $0.server }.count
         return s

@@ -229,7 +229,7 @@ public final class ImeClient {
     /// 连接状态或提示变了
     public var onChange: (() -> Void)?
     /// 一个按键的回复到了：从发出去到收到用了多久，其中服务端算了多久（秒），不算前面排队的时间。旧服务端不说算了多久
-    public var onKeyReply: ((_ total: TimeInterval, _ server: TimeInterval?) -> Void)?
+    public var onKeyReply: ((_ total: TimeInterval, _ server: TimeInterval?, _ char: Bool) -> Void)?
 
     /// 断了、停下时，还没有结果的键（路上的和排着的，按先后）还给外壳，由它排着，连上再重新按。
     /// 只有这几个键的段也收回，重新按的时候再开。不设的话按断线的规则处理：回车上屏，C-g 丢掉，别的不起作用
@@ -284,8 +284,8 @@ public final class ImeClient {
         var started = false
         var lang: Lang
         var keys: String?
-        /// keys 那个键的落点
-        var near: NearKey?
+        /// keys 那个键还可能是哪几个键
+        var also: [AlsoKey] = []
         /// 读不到光标前文字时发的 lastCommit
         var lastCommit: Int?
         /// 开段时是终端：上屏时可能已经换了应用，所以记在段里
@@ -578,6 +578,13 @@ public final class ImeClient {
 
     // MARK: - 收消息
 
+    /// 这个键是不是一个字的最后一键：只有这时才要转换。
+    private static func finishesChar(_ press: KeyPress?, _ m: ServerMessage) -> Bool {
+        guard let press = press, press.op == nil, press.printable != nil, case let .segState(_, _, state) = m,
+              state.cursor > 0, state.units.indices.contains(state.cursor - 1) else { return false }
+        return ["hanzi", "raw"].contains(state.units[state.cursor - 1].kind)
+    }
+
     private func receive(_ m: ServerMessage, serverMs: Double?) {
         switch m {
         case let .helloOk(_, _, _, barVersion, computer, config):
@@ -672,7 +679,7 @@ public final class ImeClient {
         guard let s = m.seq, let p = pending, s == p.seq else { return } // 过期的回复丢掉
         let toggled = p.toggle
         pending = nil
-        if p.key { onKeyReply?(scheduler.now() - p.at, serverMs.map { $0 / 1000 }) }
+        if p.key { onKeyReply?(scheduler.now() - p.at, serverMs.map { $0 / 1000 }, ImeClient.finishesChar(p.press?.key, m)) }
         resuming = false
         switch m {
         case let .segState(_, segId, state):
@@ -1191,7 +1198,7 @@ public final class ImeClient {
             let first = press.printable
             let isLetter = first.map { $0.count == 1 && $0.unicodeScalars.allSatisfy { ("a"..."z").contains($0) } } ?? false
             seg!.keys = cur.lang == .zh && isLetter ? first : nil
-            seg!.near = press.near
+            seg!.also = press.also
             sendStart(seg!)
             if isLetter { pending?.press = (press, at) }
             // 标点开的段：开段时不带字母，标点本身等开段的回复回来后作为第一个键发（排在最前面）
@@ -1205,7 +1212,7 @@ public final class ImeClient {
 
     private func sendStart(_ s: Seg) {
         request(.segStart(segId: s.id, lang: s.lang == .en ? .en : nil, context: s.context, lastCommit: s.lastCommit, keys: s.keys,
-                          near: s.keys == nil ? nil : s.near), key: true)
+                          also: s.keys == nil ? [] : s.also), key: true)
     }
 
     /// 丢掉排着的这一段的键和粘贴。
@@ -1265,7 +1272,7 @@ public final class ImeClient {
             request(.segOp(segId: segId, op: op, index: nil), key: true)
             if op == "toggleLang" { pending?.toggle = true }
         } else if let ch = press.printable, press.mods.isSubset(of: ["S"]) {
-            request(.segKey(segId: segId, key: ch, unseen: press.unseen, literal: press.literal, near: press.near), key: true)
+            request(.segKey(segId: segId, key: ch, unseen: press.unseen, literal: press.literal, also: press.also), key: true)
         }
         pending?.press = (press, at)
         // 其他键（别的快捷键）在段里不起作用

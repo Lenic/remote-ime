@@ -10,6 +10,7 @@ struct TestView: View {
     @State private var report: KeyboardReport?
     @State private var network: NetworkKind
     @State private var keepAwake: Bool
+    @State private var corrects: Bool
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @StateObject private var lock = LockTest()
     @FocusState private var typing: Bool
@@ -19,6 +20,7 @@ struct TestView: View {
         self.store = store
         _network = State(initialValue: store.settings.network)
         _keepAwake = State(initialValue: store.settings.keepAwake ?? false)
+        _corrects = State(initialValue: store.settings.corrects)
         _report = State(initialValue: store.report)
     }
 
@@ -63,7 +65,10 @@ struct TestView: View {
                 stats("一共", keys.flatMap { $0.count > 0 ? $0.total : nil })
                 stats("网络", keys?.network)
                 stats("服务端算", keys?.server)
+                stats("打完一个字", keys?.chars)
+                stats("其中转换", keys?.convert)
                 row("超过 100 毫秒", keys.map { "\($0.slow) 次" + ($0.network != nil && $0.slow > 0 ? "，\($0.slowByNetwork) 次慢在网络" : "") })
+                row("纠正按偏的键", corrects ? "开着" : "关着")
                 row("低电量模式", lowPower ? "开着" : "关着")
                 Toggle("打字时不让 Wi-Fi 睡着", isOn: $keepAwake)
                     .onChange(of: keepAwake) { _, new in store.change { $0.keepAwake = new } }
@@ -71,12 +76,13 @@ struct TestView: View {
             } header: {
                 Text("3. 按键来回")
             } footer: {
-                Text("三个数是：一半在多少以内 / 95% 在多少以内 / 最慢。从发出去到收到结果，最近 \(RoundTrips.limit) 个键；锁屏测试自己打的也算在里面。要比开关哪个好：开着、关着各打一两百个键，换开关时会自己从零数起；开关低电量模式以后，点一下“从零数起”。网络和服务端分不出来时，是电脑上的服务端太旧（要 0.12.0）。")
+                Text("三个数是：一半在多少以内 / 95% 在多少以内 / 最慢。从发出去到收到结果，最近 \(RoundTrips.limit) 个键；锁屏测试自己打的也算在里面。要比开关哪个好：开着、关着各打一两百个键，换开关时会自己从零数起（首页的“纠正按偏的键”也是）；开关低电量模式以后，点一下“从零数起”。网络和服务端分不出来时，是电脑上的服务端太旧（要 0.12.0）。")
             }
             if let local = report?.local {
                 Section("4. 手机自己转换") {
                     row("按了几个键", report?.phoneKeys.map { "\($0.count)" })
                     stats("每个键", report?.phoneKeys.flatMap { $0.count > 0 ? $0.total : nil })
+                    stats("打完一个字", report?.phoneKeys?.chars)
                     row("打开引擎", ms(local.engineMs))
                     row("打开模型", local.modelMs.flatMap(ms) ?? "还没开好")
                     row("模型打分几次", "\(local.asked)")

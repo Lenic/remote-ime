@@ -277,8 +277,8 @@ final class RemoteEngineTests: XCTestCase {
         XCTAssertEqual(server.last["key"] as? String, "1")
         XCTAssertEqual(server.last["literal"] as? Bool, true)
         reply([hz("你", "ni")])
-        engine.press(.letter("h", near: NearKey(key: "j", gap: 0.1)))
-        XCTAssertEqual((server.last["near"] as? [String: Any])?["key"] as? String, "j")
+        engine.press(.letter("h", also: [AlsoKey(key: "j", cost: 0.1)]))
+        XCTAssertEqual((server.last["also"] as? [[String: Any]])?.first?["key"] as? String, "j")
     }
 
     func testCancelWhileOffline() {

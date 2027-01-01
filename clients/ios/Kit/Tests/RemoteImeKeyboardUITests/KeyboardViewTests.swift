@@ -19,6 +19,7 @@ final class KeyboardViewTests: XCTestCase {
         view.frame = CGRect(x: 0, y: 0, width: 393, height: fullHeight)
         view.layoutIfNeeded()
         view.onKey = { [unowned self] in self.pressed.append($0) }
+        view.corrects = false // 只有测落点的那条带上旁边的键，别的只看按了什么
     }
 
     /// 普通模式、按键都在时多高
@@ -97,13 +98,21 @@ final class KeyboardViewTests: XCTestCase {
 
     /// 落点偏了，旁边的键一起报上去；滑过去的是看准了的，不报
     func testReportsNearbyKey() {
+        view.corrects = true
         let n = center(.letter("n")), m = center(.letter("m"))
         let a = finger()
         view.down(a, at: CGPoint(x: n.x + (m.x - n.x) * 0.45, y: n.y))
         view.up(a)
-        guard case let .letter("n", near?) = pressed[0] else { return XCTFail("\(pressed)") }
-        XCTAssertEqual(near.key, "m")
-        XCTAssertEqual(near.gap, 0.1, accuracy: 0.011)
+        guard case let .letter("n", also) = pressed[0], let first = also.first else { return XCTFail("\(pressed)") }
+        XCTAssertEqual(first.key, "m")
+        XCTAssertTrue(first.cost > 0 && first.cost < 1, "\(first)")
+        // 关掉了就不带
+        view.corrects = false
+        let c = finger()
+        view.down(c, at: CGPoint(x: n.x + (m.x - n.x) * 0.45, y: n.y))
+        view.up(c)
+        XCTAssertEqual(pressed.removeLast(), .letter("n"))
+        view.corrects = true
         let b = finger()
         view.down(b, at: CGPoint(x: n.x + (m.x - n.x) * 0.45, y: n.y))
         view.move(b, to: m)
@@ -1212,6 +1221,7 @@ final class KeyboardViewTests: XCTestCase {
             let doc = Document()
             engine.document = doc
             engine.onChange = { [unowned self] in self.view.show(engine.snapshot, status: engine.status) }
+            view.corrects = true
             view.onKey = { engine.press($0) }
             engine.start()
             for c in "ni" { tap(.letter(String(c))) }

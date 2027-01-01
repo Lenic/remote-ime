@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
 
+import { PrefixFilter, prefixStates } from '../../server/src/engine/prefixes.ts';
 import { SCHEMA_VERSION, buildSysDict } from '../src/build.ts';
 
 // 小样本：几行手写的万象格式词表，CI 不下载真数据
@@ -173,4 +174,12 @@ test('词表读不了时不留半截文件', () => {
   );
   assert.ok(!existsSync(outFile));
   assert.ok(!existsSync(outFile + '.part'));
+});
+
+test('开头的表：每个词的每种开头都查得到', () => {
+  const { bits } = db.prepare('SELECT bits FROM prefix').get() as { bits: Uint8Array };
+  const filter = new PrefixFilter(bits);
+  const rows = db.prepare('SELECT DISTINCT pinyin FROM word').all() as { pinyin: string }[];
+  const states = rows.flatMap((r) => prefixStates(r.pinyin));
+  assert.ok(states.length > 0 && states.every((s) => filter.has(s)));
 });

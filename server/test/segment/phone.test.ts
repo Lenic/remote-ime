@@ -122,19 +122,3 @@ describe('键上写什么就是什么', () => {
     );
   });
 });
-
-test('落点只留在段里：不影响转换，也不在发给客户端的内容里', () => {
-  const near = { key: 'o', gap: 0.2 };
-  const s = createSegment({ keys: 'n', near });
-  s.key('i', { near: { key: 'u', gap: 0.1 } });
-  s.key('h', { near });
-  const plain = createSegment();
-  type(plain, 'nih');
-  assert.deepEqual(s.state(), plain.state());
-  assert.ok(!JSON.stringify(s.state()).includes('near'));
-  const { items } = s as unknown as { items: { near?: unknown }[] };
-  assert.deepEqual(
-    items.map((i) => i.near),
-    [[near, { key: 'u', gap: 0.1 }], near],
-  );
-});

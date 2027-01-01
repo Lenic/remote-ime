@@ -45,6 +45,9 @@ public struct ServerSettings: Codable, Equatable, Sendable {
     public var keepAwake: Bool?
     /// 按着字母时在上面放大显示（首页的开关）；nil 是没动过，照旧显示
     public var keyPreview: Bool?
+    /// 纠正按偏的键（首页的开关）；nil 是没动过，开着
+    public var correctsTouch: Bool?
+    public var corrects: Bool { correctsTouch ?? true }
     /// 没上屏的字放在输入框里（内嵌），不放就在键盘上方（普通）；首页的开关，nil 是没动过，放在输入框里
     public var inlineSegment: Bool?
     public var inline: Bool { inlineSegment ?? true }
@@ -69,6 +72,7 @@ public struct ServerSettings: Codable, Equatable, Sendable {
         network = try c.decodeIfPresent(NetworkKind.self, forKey: .network) ?? .urlSession
         keepAwake = try c.decodeIfPresent(Bool.self, forKey: .keepAwake)
         keyPreview = try c.decodeIfPresent(Bool.self, forKey: .keyPreview)
+        correctsTouch = try c.decodeIfPresent(Bool.self, forKey: .correctsTouch)
         inlineSegment = try c.decodeIfPresent(Bool.self, forKey: .inlineSegment)
         onPhone = try c.decodeIfPresent(Bool.self, forKey: .onPhone)
         offlineScheme = try c.decodeIfPresent(String.self, forKey: .offlineScheme)

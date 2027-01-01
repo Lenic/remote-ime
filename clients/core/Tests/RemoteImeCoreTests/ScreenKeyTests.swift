@@ -11,12 +11,14 @@ final class ScreenKeyTests: XCTestCase {
     private let owner = FakeOwner()
     private var times: [TimeInterval] = []
     private var serverTimes: [TimeInterval?] = []
+    private var chars: [Bool] = []
 
     override func setUp() {
         clock = ManualScheduler()
         transport = FakeTransport()
         times = []
         serverTimes = []
+        chars = []
         var options = ImeClient.Options()
         options.name = "ios"
         options.version = "0.1.0"
@@ -24,6 +26,7 @@ final class ScreenKeyTests: XCTestCase {
         client.onKeyReply = { [unowned self] in
             self.times.append($0)
             self.serverTimes.append($1)
+            self.chars.append($2)
         }
         client.reconnect()
         transport.open()
@@ -91,6 +94,10 @@ final class ScreenKeyTests: XCTestCase {
         m["ms"] = 12.5
         transport.reply(m)
         XCTAssertEqual(serverTimes, [nil, 0.0125])
+        XCTAssertEqual(chars.last, true, "这一下打完了一个字")
+        letter("k")
+        transport.reply(stateMsg(transport.lastSeq, "s1", [hz("你", "ni"), ["kind": "pending", "text": "k"]]))
+        XCTAssertEqual(chars.last, false)
     }
 
     private func change(_ text: String) -> [String: Any] { ["digit": 6, "text": text] }
@@ -150,17 +157,17 @@ final class ScreenKeyTests: XCTestCase {
         slash.literal = true
         XCTAssertFalse(client.handle(slash, owner: owner), "没有段：直接进输入框，不开段")
         var n = KeyPress(mods: [], base: "n", printable: "n")
-        n.near = NearKey(key: "b", gap: 0.25)
+        n.also = [AlsoKey(key: "b", cost: 0.25)]
         XCTAssertTrue(client.handle(n, owner: owner))
         XCTAssertEqual(transport.last["type"] as? String, "seg.start")
-        XCTAssertEqual((transport.last["near"] as? [String: Any])?["key"] as? String, "b")
+        XCTAssertEqual((transport.last["also"] as? [[String: Any]])?.first?["key"] as? String, "b")
         transport.reply(stateMsg(transport.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
         XCTAssertTrue(client.handle(slash, owner: owner))
         XCTAssertEqual(transport.last["literal"] as? Bool, true)
-        XCTAssertNil(transport.last["near"])
+        XCTAssertNil(transport.last["also"])
         transport.reply(stateMsg(transport.lastSeq, "s1", [["kind": "pending", "text": "n"]]))
         _ = client.handle(n, owner: owner)
-        XCTAssertEqual((transport.last["near"] as? [String: Any])?["gap"] as? Double, 0.25)
+        XCTAssertEqual((transport.last["also"] as? [[String: Any]])?.first?["cost"] as? Double, 0.25)
         XCTAssertNil(transport.last["literal"])
     }
 
