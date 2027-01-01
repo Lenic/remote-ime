@@ -91,10 +91,17 @@ export class Scheme {
     this.name = layout.name;
     this.layout = layout;
     const spelled = ZERO_FINALS.filter((f) => f.length === 2);
-    this.taken = new Set(spelled.filter((f) => SYLLABLES.some((s) => s !== f && this.codes(s, false).includes(f))));
+    // 每个音节的打法只算一遍：手机上打开引擎时，这里占的时间看得出来
+    const derived = SYLLABLES.map((s) => [s, this.codes(s, false)] as const);
+    this.taken = new Set(spelled.filter((f) => derived.some(([s, codes]) => s !== f && codes.includes(f))));
     const table = new Map<string, string[]>();
-    for (const s of SYLLABLES) for (const c of this.codes(s)) table.set(c, [...(table.get(c) ?? []), s]);
-    this.missing = SYLLABLES.filter((s) => !this.codes(s).length);
+    const missing: string[] = [];
+    for (const s of SYLLABLES) {
+      const codes = this.codes(s);
+      if (!codes.length) missing.push(s);
+      for (const c of codes) table.set(c, [...(table.get(c) ?? []), s]);
+    }
+    this.missing = missing;
     this.shared = [...table].filter(([, sylls]) => sylls.length > 1);
     this.beforeSemicolon = new Set([...table.keys()].filter((c) => c[1] === ';').map((c) => c[0]!));
     this.usesSemicolon = this.beforeSemicolon.size > 0;

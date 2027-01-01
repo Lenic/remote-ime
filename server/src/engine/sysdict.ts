@@ -149,9 +149,13 @@ class SysDb {
         if (row) this.prefixes = new PrefixFilter(row.bits);
       }
       if (table.get('emoji')) {
-        // 五千来条，全放内存里
-        for (const r of this.db.prepare('SELECT word, emoji FROM emoji').all() as { word: string; emoji: string }[]) {
-          this.emojis.set(r.word, r.emoji.split(' '));
+        // 五千来条，全放内存里。合成一段文字取：手机上一行一行地搬进 JavaScript 要慢五倍
+        const { all } = this.db
+          .prepare('SELECT group_concat(word || char(9) || emoji, char(10)) AS "all" FROM emoji')
+          .get() as { all: string | null };
+        for (const line of all?.split('\n') ?? []) {
+          const [word, emoji] = line.split('\t');
+          this.emojis.set(word!, emoji!.split(' '));
         }
       }
     } catch (err) {
