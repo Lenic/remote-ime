@@ -34,9 +34,10 @@ public final class KeyboardView: UIView {
     static let rowsInset: CGFloat = 4
     /// 按键收起来时右边两个键的宽、离屏幕边多远（让开圆角）、离左边多远
     static let sideWidth: CGFloat = 58, sideInset: CGFloat = 10, sideGap: CGFloat = 8
-    static let changesHeight: CGFloat = 24
-    static let segmentHeight: CGFloat = 32
-    static let candidateHeight: CGFloat = 40
+    /// 三行各多高：只比字高一点，字号不缩小。按键上面放大的字母要 50 点，内嵌时两行加起来不能再矮了
+    static let changesHeight: CGFloat = 20
+    static let segmentHeight: CGFloat = 28
+    static let candidateHeight: CGFloat = 34
     /// 最上面那行两头各空多少：圆角的半径约 27 点
     static let cornerInset: CGFloat = 28
 
@@ -405,7 +406,9 @@ public final class KeyboardView: UIView {
               case let .symbol(c) = press.kind, let v = Variants.of(c, english: english), caps.indices.contains(h.key) else { return stopHold() }
         stopHold()
         let key = caps[press.key].frame
-        let (panel, cell) = v.frame(over: key, width: bounds.width)
+        var (panel, cell) = v.frame(over: key, width: bounds.width)
+        // 第一行键的上面放不下这么高的，就矮一些：超出键盘的上边会被系统切掉
+        if panel.minY < 0 { panel = CGRect(x: panel.minX, y: 0, width: panel.width, height: panel.maxY) }
         // 键下面的缝归这个键一半，和按键时一样
         choice = Choice(id: h.id, variants: v, from: lastX[h.id] ?? h.at.x, cell: cell, bottom: key.maxY + 5.5, index: v.base)
         variantsView.show(v, panel: panel, cell: cell)

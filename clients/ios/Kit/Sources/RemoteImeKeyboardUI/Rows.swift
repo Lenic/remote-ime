@@ -73,7 +73,7 @@ final class SegmentRow: UIScrollView {
         drawn = Drawn()
         line.attributedText = nil
         note.attributedText = NSAttributedString(string: text, attributes: [
-            .font: UIFont.systemFont(ofSize: 12), .foregroundColor: UIColor.secondaryLabel,
+            .font: UIFont.systemFont(ofSize: 11.5), .foregroundColor: UIColor.secondaryLabel,
         ])
         contentOffset = .zero
         setNeedsLayout()

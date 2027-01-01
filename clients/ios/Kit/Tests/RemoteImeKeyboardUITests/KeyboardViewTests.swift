@@ -893,6 +893,15 @@ final class KeyboardViewTests: XCTestCase {
         let variants = view.subviews.first { $0 is VariantsView }!
         XCTAssertFalse(variants.isHidden)
         XCTAssertGreaterThanOrEqual(variants.frame.minY, 0)
+        XCTAssertEqual(variants.frame.maxY, view.keysTop + KeyLayout(width: 393, globe: false).keys[0].frame.minY - 5, "还是贴在键的上面")
+        for l in variants.subviews.compactMap({ $0 as? UILabel }) where l.font.pointSize > 10 {
+            XCTAssertGreaterThanOrEqual(l.frame.height, l.font.lineHeight)
+        }
+        view.cancelTouches()
+        view.down(finger(), at: center(.letter("t")))
+        let popup = view.subviews.first { $0 is KeyPopup }!
+        XCTAssertFalse(popup.isHidden)
+        XCTAssertGreaterThanOrEqual(popup.frame.minY, 0)
         view.cancelTouches()
 
         // 接收电脑的按键时总是普通：三行都在；停下以后又少一行
@@ -906,6 +915,44 @@ final class KeyboardViewTests: XCTestCase {
         view.layoutIfNeeded()
         XCTAssertEqual(view.bounds.height, fullHeight)
         XCTAssertTrue(texts(row("segment")).contains("再说"))
+    }
+
+    /// 三行压矮了：字都放得下，两行的说明也是
+    func testTextFitsTheRows() {
+        resizeLikeTheShell()
+        func check(_ what: String) {
+            view.layoutIfNeeded()
+            var labels: [UILabel] = []
+            func collect(_ v: UIView) {
+                if v is KeyCap || v.isHidden { return }
+                if let l = v as? UILabel, l.text?.isEmpty == false { labels.append(l) }
+                v.subviews.forEach(collect)
+            }
+            collect(view)
+            XCTAssertFalse(labels.isEmpty, what)
+            for l in labels {
+                let needs = l.numberOfLines == 1 ? l.intrinsicContentSize.height : CGFloat(l.numberOfLines) * l.font.lineHeight
+                XCTAssertGreaterThanOrEqual(l.frame.height, needs, "\(what)：\(l.text!)")
+            }
+        }
+        let why = String(repeating: "还没设好", count: 20)
+        for inline in [true, false] {
+            for receiving in inline ? [false] : [false, true] {
+                var s = SegmentSnapshot()
+                (s.inline, s.receiving, s.keysHidden) = (inline, receiving, receiving)
+                s.parts = [.init("再", locked: true), .init("说")]
+                s.cursor = 2
+                s.candidates = ["再说", "在说"]
+                s.highlight = 0
+                s.changes = [.init("再说→在说", digit: receiving ? 6 : 0)]
+                view.show(s, status: .ready)
+                check("内嵌 \(inline)，接收 \(receiving)")
+                view.show(s, status: .unavailable(why))
+                check("断了，内嵌 \(inline)，接收 \(receiving)")
+            }
+            view.message(why, inline: inline)
+            check("还没设好，内嵌 \(inline)")
+        }
     }
 
     /// 内嵌时没有字的那一行：没连上的原因写在候选那一行，要怎么办写在最上面
