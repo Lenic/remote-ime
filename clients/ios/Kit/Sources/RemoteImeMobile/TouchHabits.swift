@@ -64,11 +64,11 @@ public struct TouchHabits: Codable, Equatable, Sendable {
         }
 
         /// 偏出一个键的这么多才算：再小分不清是偏还是抖
-        private static let noticeable = 0.15
+        private static let noticeable: CGFloat = 0.15
 
         /// 容易按偏的键，偏得多的在前。只看按过的。
         public func leanings(_ layout: KeyLayout) -> [Leaning] {
-            zip(layout.keys, shifts(layout)).compactMap { key, d -> (Leaning, Double)? in
+            zip(layout.keys, shifts(layout)).compactMap { key, d -> (Leaning, CGFloat)? in
                 guard case let .letter(c) = key.kind, let spot = layout.spot(key.kind), spots[spot] != nil else { return nil }
                 let far = max(abs(d.dx) / layout.pitch, abs(d.dy) / layout.rowHeight)
                 return far >= Hold.noticeable ? (Leaning(key: c, x: d.dx, y: d.dy), far) : nil
