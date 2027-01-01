@@ -361,6 +361,7 @@ public final class KeyboardView: UIView {
     // MARK: - 触摸
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        segment.settle()
         for t in touches { down(ObjectIdentifier(t), at: t.location(in: self)) }
     }
 
@@ -635,8 +636,11 @@ enum KeyColors {
     /// iOS 26 起自带键盘的功能键和字母键一样是白的，圆角大一些，没有阴影
     static let modern = { if #available(iOS 26, *) { return true } else { return false } }()
     static func dynamic(_ light: UIColor, _ dark: UIColor) -> UIColor { UIColor { $0.userInterfaceStyle == .dark ? dark : light } }
-    static let letter = dynamic(.white, UIColor(white: 1, alpha: 0.3))
+    /// 深色的是在 iOS 27.3 上照自带键盘量的；iOS 26 以前字母键比功能键亮
+    static let letter = dynamic(.white, UIColor(white: 1, alpha: modern ? 0.16 : 0.3))
     static let other = dynamic(UIColor(red: 0.67, green: 0.69, blue: 0.74, alpha: 1), UIColor(white: 1, alpha: 0.13))
+    /// iOS 26 起按着的键：浅色的变暗，深色的变亮
+    static let down = dynamic(UIColor(red: 0.67, green: 0.69, blue: 0.74, alpha: 1), UIColor(white: 1, alpha: 0.44))
     static let popup = dynamic(.white, UIColor(white: 0.42, alpha: 1))
     static let chosen = dynamic(UIColor(white: 0, alpha: 0.11), UIColor(white: 1, alpha: 0.25))
     static let shadow = dynamic(UIColor(white: 0, alpha: 0.3), UIColor(white: 0, alpha: 0.5))
@@ -657,9 +661,9 @@ final class KeyCap: UIView {
 
     var text: String { label.text ?? "" }
 
-    /// 按着时：字母键、空格变暗，别的变亮，和自带键盘一样反过来
+    /// 按着时，和自带键盘一样：iOS 26 起见 KeyColors.down；以前字母键、空格变暗，别的变亮
     var isDown = false {
-        didSet { if isDown != oldValue { backgroundColor = isDown == isLight ? KeyColors.other : KeyColors.letter } }
+        didSet { if isDown != oldValue { backgroundColor = isDown && KeyColors.modern ? KeyColors.down : isDown == isLight ? KeyColors.other : KeyColors.letter } }
     }
 
     /// 正在挪光标：键上不写字
@@ -668,8 +672,9 @@ final class KeyCap: UIView {
     }
 
     private static let radius: CGFloat = KeyColors.modern ? 8.5 : 5
-    /// 自带中文键盘的字母不在键的正中间，往上一些
-    private static let letterLift: CGFloat = 2.2
+    /// 自带键盘的小写字母不在键的正中间，往上一点；大写小几号，底边和小写对齐（都是在 iOS 27.3 上量的）
+    private static let letterLift: CGFloat = 0.6
+    private let small: Bool
     private static func icon(_ name: String) -> NSAttributedString {
         let icon = NSMutableAttributedString(attachment: NSTextAttachment(image: UIImage(systemName: name)!.withTintColor(.label)))
         icon.addAttribute(.font, value: UIFont.systemFont(ofSize: 19), range: NSRange(location: 0, length: icon.length)) // 图标跟着字号变大小
@@ -679,6 +684,7 @@ final class KeyCap: UIView {
     /// small：横屏的键矮，字小一点
     init(_ kind: KeyLayout.Key.Kind, small: Bool = false) {
         self.kind = kind
+        self.small = small
         super.init(frame: .zero)
         isUserInteractionEnabled = false
         backgroundColor = isLight ? KeyColors.letter : KeyColors.other
@@ -694,7 +700,7 @@ final class KeyCap: UIView {
         switch kind {
         case let .letter(c):
             label.text = c
-            label.font = .systemFont(ofSize: small ? 22 : 25)
+            label.font = letterFont(upper: false)
         case let .symbol(c):
             label.text = c == "——" ? "—" : c == "……" ? "…" : c
             label.font = .systemFont(ofSize: small ? 20 : 22)
@@ -748,7 +754,11 @@ final class KeyCap: UIView {
 
     func setShift(_ s: KeyboardView.Shift) {
         switch kind {
-        case let .letter(c): label.text = s == .off ? c : c.uppercased()
+        case let .letter(c):
+            let upper = s != .off && c.uppercased() != c // 分号没有大写，不变小
+            label.text = upper ? c.uppercased() : c
+            label.font = letterFont(upper: upper)
+            setNeedsLayout()
         case .shift:
             let name = s == .off ? "shift" : s == .once ? "shift.fill" : "capslock.fill"
             label.attributedText = KeyCap.icon(name)
@@ -757,9 +767,17 @@ final class KeyCap: UIView {
         }
     }
 
+    private func letterFont(upper: Bool) -> UIFont { .systemFont(ofSize: small ? (upper ? 19 : 22) : upper ? 22 : 25) }
+
+    /// 字的底边离键的正中间多远
+    private static func baseline(_ font: UIFont) -> CGFloat { (font.ascender + font.descender) / 2 }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        if case .letter = kind { label.frame = bounds.offsetBy(dx: 0, dy: -KeyCap.letterLift) } else { label.frame = bounds }
+        if case .letter = kind {
+            let lower = KeyCap.baseline(letterFont(upper: false)) - KeyCap.letterLift
+            label.frame = bounds.offsetBy(dx: 0, dy: lower - KeyCap.baseline(label.font))
+        } else { label.frame = bounds }
         // 和自带键盘写语言的地方一样；名字长的截短
         note.frame = CGRect(x: bounds.midX, y: bounds.maxY - 18, width: max(0, bounds.width / 2 - 8), height: 14)
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: KeyCap.radius).cgPath

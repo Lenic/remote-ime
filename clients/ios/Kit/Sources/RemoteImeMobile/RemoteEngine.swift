@@ -225,19 +225,22 @@ public final class RemoteEngine: KeyboardEngine {
 
     private var showsInline: Bool { inline && !receiving }
 
-    /// 放进输入框的样子，和 macOS 内嵌一样：锁定的词用一对符号括起来，词之间有分隔符。还没有结果的字母在光标那里。
+    /// 放进输入框的字。没上屏就点 App 自己的“发送”，框里有什么就发出去什么，所以只放上屏时会有的字：
+    /// 不像 macOS 那样括起锁定的词、画分隔符。按了一会儿还没有结果的字母在光标那里。
     private var look: (text: String, cursor: Int) {
-        let waiting = late + held.compactMap(\.text).joined()
-        guard let state = state else { return (waiting, waiting.utf16.count) }
-        let m = Display.marked(state, config: client.config), text = m.text as NSString
-        return (text.replacingCharacters(in: NSRange(location: m.cursor, length: 0), with: waiting), m.cursor + waiting.utf16.count)
+        // 英文段刚打开、还没有内容：只有引导符
+        if let s = state, s.units.isEmpty, let leader = s.leader { return (leader, leader.utf16.count) }
+        return plain(late + held.compactMap(\.text).joined())
     }
 
-    /// 照看到的上屏时该有的字：没有那些符号，刚按下、还没显示的字母也算上。
-    private var plainText: String {
-        let waiting = client.unanswered.map(\.text).joined() + held.compactMap(\.text).joined()
+    /// 照看到的上屏时该有的字：刚按下、还没显示的字母也算上。
+    private var plainText: String { plain(client.unanswered.map(\.text).joined() + held.compactMap(\.text).joined()).text }
+
+    /// waiting 放在光标那里，光标在它后面
+    private func plain(_ waiting: String) -> (text: String, cursor: Int) {
         let units = state?.units.map(\.text) ?? [], at = min(max(0, state?.cursor ?? 0), units.count)
-        return units[..<at].joined() + waiting + units[at...].joined()
+        let before = units[..<at].joined() + waiting
+        return (before + units[at...].joined(), before.utf16.count)
     }
 
     private func changed() {

@@ -110,7 +110,7 @@ final class InlineTests: XCTestCase {
         XCTAssertEqual(box.look, "前文(n|)")
         type("i")
         reply([hz("你", "ni", lock: 1), ["kind": "en", "text": "a", "sep": true]])
-        XCTAssertEqual(box.look, "前文(‹你›a|)", "挨着括号的分隔符不画")
+        XCTAssertEqual(box.look, "前文(你a|)", "锁定的词不括起来")
         engine.press(.commit)
         committed("你a")
         XCTAssertEqual(box.look, "前文你a|")
@@ -122,8 +122,8 @@ final class InlineTests: XCTestCase {
         XCTAssertEqual(box.text, "前文你a\n", "没有段：换行")
     }
 
-    /// 锁定的词括起来、词之间有分隔符，和 macOS 内嵌一样；不管怎么上屏，都不带这些符号
-    func testMarksAreOnlyForLooking() {
+    /// 锁定的词、词的分界都不标：没上屏就点 App 自己的“发送”，框里有什么就发出去什么
+    func testTheBoxHoldsOnlyWhatWouldBeCommitted() {
         login()
         let units: [[String: Any]] = [hz("我", "wo"), ["kind": "hanzi", "text": "想", "keys": "xd", "sep": true], hz("你", "ni", lock: 1), hz("好", "hk", lock: 1)]
         func segment(_ id: String, cursor: Int? = nil) {
@@ -131,12 +131,12 @@ final class InlineTests: XCTestCase {
             reply(units, cursor: cursor, seg: id)
         }
         segment("s1", cursor: 2)
-        XCTAssertEqual(box.look, "前文(我ˌ想|‹你好›)")
+        XCTAssertEqual(box.look, "前文(我想|你好)")
         type("k") // 还没有结果的字母在光标那里
         clock.advance(0.05)
-        XCTAssertEqual(box.look, "前文(我ˌ想k|‹你好›)")
+        XCTAssertEqual(box.look, "前文(我想k|你好)")
         reply(units, cursor: 4)
-        XCTAssertEqual(box.look, "前文(我ˌ想‹你好›|)")
+        XCTAssertEqual(box.look, "前文(我想你好|)")
         engine.press(.commit)
         committed("我想你好")
         clock.advance(0)
@@ -144,7 +144,7 @@ final class InlineTests: XCTestCase {
         segment("s2")
         server.drop()
         type("w")
-        XCTAssertEqual(box.look, "前文我想你好(我ˌ想‹你好›w|)")
+        XCTAssertEqual(box.look, "前文我想你好(我想你好w|)")
         engine.press(.commit)
         clock.advance(0)
         XCTAssertEqual(box.look, "前文我想你好我想你好w|", "断线时照看到的上屏")
@@ -153,7 +153,8 @@ final class InlineTests: XCTestCase {
         login()
         committed("我想你好w", "s2")
         segment("s3", cursor: 2)
-        XCTAssertEqual(box.look, "(我ˌ想|‹你好›)")
+        XCTAssertEqual(engine.snapshot.parts.map(\.separated), [false, true, false, false], "界面还是知道怎么分的词")
+        XCTAssertEqual(box.look, "(我想|你好)")
         engine.stop()
         XCTAssertEqual(box.look, "我想你好|", "收起键盘")
     }
