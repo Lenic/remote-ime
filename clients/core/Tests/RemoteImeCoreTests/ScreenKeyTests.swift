@@ -129,6 +129,18 @@ final class ScreenKeyTests: XCTestCase {
         XCTAssertEqual(transport.last["op"] as? String, "toggleChange")
         XCTAssertEqual(transport.last["index"] as? Int, 1)
         reply()
+        // 编码刚被纠正过的，按的键没变，还是它
+        let wrong = Unit(kind: "hanzi", text: "跨", keys: "kw")
+        letter("x")
+        _ = client.handle(.toWord(1, unit: wrong), owner: owner)
+        var fixed = hz("可", "ke")
+        fixed["typed"] = "kw"
+        state["units"] = [fixed, hz("号", "hk"), ["kind": "pending", "text": "x"]]
+        m["state"] = state
+        reply()
+        XCTAssertEqual(transport.last["op"] as? String, "toWord")
+        XCTAssertEqual(transport.last["index"] as? Int, 1)
+        reply()
         let n = transport.sent.count
         _ = client.handle(.toWord(1, unit: good), owner: owner) // 那里已经不是它了
         _ = client.handle(.toggleChange(1, text: "没有→这个"), owner: owner)

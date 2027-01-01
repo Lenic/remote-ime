@@ -1,5 +1,6 @@
 // 手机上按偏的键（docs/architecture.md 4.9）：几种可能的键一起来，由整句挑；改过的看得出、退得回，学的是改好以后的编码。
 
+import type { Decoded } from '../../src/engine/decoder.ts';
 import type { AlsoKey } from '../../src/engine/index.ts';
 import type { SegmentOptions, SegmentStart } from '../../src/segment/index.ts';
 
@@ -9,6 +10,7 @@ import { after, describe, test } from 'node:test';
 
 import { openCore } from '../../src/core.ts';
 import { Segment } from '../../src/segment/index.ts';
+import { Judge } from '../../src/segment/judge.ts';
 import { tempDir, writeSysDict } from '../engine/fixtures.ts';
 
 import { show, stateOf } from './fixtures.ts';
@@ -62,6 +64,13 @@ describe('按偏的键', () => {
         ['ke', 'yi'],
       );
       assert.ok(!JSON.stringify(s).includes('also'));
+      const keys = presses.map(([key]) => key).join('');
+      const typedOf = (pair: string, now: string) => (pair === now ? undefined : pair);
+      assert.deepEqual(
+        s.units.map((u) => u.typed),
+        [typedOf(keys.slice(0, 2), 'ke'), typedOf(keys.slice(2), 'yi')],
+        '照按的也带着，客户端靠它认点的词',
+      );
     }
   });
 
@@ -74,6 +83,33 @@ describe('按偏的键', () => {
     assert.equal(typed([['x'], ['l', near(';', 3.5)]]).state().text, '行');
     assert.equal(typed([['t'], ['l', near(';', 3.5)]]).state().text, '太');
     assert.equal(typed([['t'], ['l', near(';', 0)]]).state().text, '太'); // 一样像时看词频
+  });
+
+  test('正好落在两个键中间，一样像的：改了也记下是哪两个键', () => {
+    const s = typed([['k'], ['w', near('e', 0)], ['y'], ['i']]).state();
+    assert.equal(s.text, '可以');
+    assert.deepEqual(
+      s.units.map((u) => [u.keys, u.typed]),
+      [
+        ['ke', 'kw'],
+        ['yi', undefined],
+      ],
+    );
+  });
+
+  test('一样通顺时照按的优先：没改键的每一句都多几分，同音的照旧由小模型挑', () => {
+    const d = (text: string, weight: number, pairs?: string[]): Decoded => ({
+      text,
+      units: Array.from(text),
+      words: [{ text, start: 0, end: text.length, ...(pairs ? { pairs } : {}) }],
+      weight,
+    });
+    const all = [d('改的', 2, ['kd', 'de']), d('照按', 0), d('同音', -1)];
+    const judge = new Judge('');
+    judge.add({ context: '', texts: all.map((x) => x.text) }, [0, 0, 0.5]);
+    const first = (typed: Decoded | null) => judge.rank('', all, () => 0, typed)![0]!.sentence.text;
+    assert.equal(first(all[1]!), '同音');
+    assert.equal(first(null), '改的', '没带落点时不加分');
   });
 
   test('开段的第一个键也能改', () => {

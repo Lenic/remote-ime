@@ -31,7 +31,16 @@ import { paginate, wordsPerPage, DEFAULT_PER_PAGE } from '../engine/pages.ts';
 import { MSPY } from '../engine/scheme.ts';
 import { splitKeys } from '../engine/shuangpin.ts';
 
-import { closestTo, FIX_GAP_SCALE, Judge, JUDGED_CANDIDATES, PICK_WEIGHT, POOL, TYPED_WEIGHT } from './judge.ts';
+import {
+  closestTo,
+  FIX_GAP_SCALE,
+  Judge,
+  JUDGED_CANDIDATES,
+  PICK_WEIGHT,
+  POOL,
+  TYPED_BONUS,
+  TYPED_WEIGHT,
+} from './judge.ts';
 import { cleanPaste, DEFAULT_PASTE_MARKS, MAX_PASTE_CHARS, shownPaste } from './paste.ts';
 import {
   convertSymbol,
@@ -61,6 +70,8 @@ export interface Unit {
   shown?: string;
   /** hanzi / raw：这个音节的两个双拼键；改过按偏的键时是改好以后的，学习和重连都照它 */
   keys?: string;
+  /** 改过按偏的键的：照按的是哪两个键。客户端靠它认点的词还在不在原处：keys 会跟着后面打的变，它不变 */
+  typed?: string;
   /** 锁定的字：哪一次选择锁的，越大越晚；同一个 lockId 的字是一个锁定词 */
   lockId?: number;
   /** 锁定词的首字（锁定标记画在这里） */
@@ -287,6 +298,8 @@ interface Syl {
    * 只在内存里，跟着这一段，上屏或取消就没了；不发给客户端，不写日志
    */
   also?: AlsoKeys;
+  /** pair 换成改好的编码以后，记着照按的是哪两个键（Unit.typed） */
+  typed?: string;
 }
 interface Pending {
   kind: 'pending';
@@ -321,7 +334,7 @@ interface LockRecord {
   /** 这次锁的几个词；选候选时只有一个，改可能转错的词时可能有好几个 */
   ids: number[];
   /** 这次选择改动的音节原来的锁定状态 */
-  displaced: Map<Syl, Omit<Syl, 'kind' | 'seen'>>;
+  displaced: Map<Syl, Omit<Syl, 'kind' | 'seen' | 'typed'>>;
   /** 选之前的光标；undefined 表示不知道（重连重建的段）或没挪过（改可能转错的词），撤销时光标不动 */
   from?: CursorMark;
   /** 选了往后猜的词：多出来的音节，和它们用掉的没打完的键 */
@@ -1267,12 +1280,19 @@ export class Segment {
   ): Ranked[] | 'engine' | Question {
     decoder.prefer(null);
     // 只有一个词，这一行前面又没有字：模型没有依据，会把“缓存”挑成“还存”，不如词频准
-    if (nothingBefore(context) && decoder.decode().words.length === 1) return 'engine';
-    const all = decoder.sentences(POOL);
+    const typed = decoder.typedSentence();
+    const best = decoder.decode();
+    if (nothingBefore(context) && best.words.length === 1) {
+      if (typed && typed.weight + TYPED_BONUS >= best.weight) decoder.prefer(typed);
+      return 'engine';
+    }
+    let all = decoder.sentences(POOL);
+    // 照按的那一句总要在里面；字一样的只留它
+    if (typed) all = [typed, ...all.filter((d) => d.text !== typed.text)];
     if (all.length < 2) return [];
     const own = (d: Decoded) => decoder.ownUse(d);
-    const sentences = judge.shortlist(context, all, own);
-    const ranked = this.committing ? null : judge.rank(context, sentences, own);
+    const sentences = judge.shortlist(context, all, own, typed);
+    const ranked = this.committing ? null : judge.rank(context, sentences, own, typed);
     decoder.prefer(
       ranked?.[0]!.sentence ??
         closestTo(
@@ -1338,6 +1358,8 @@ export class Segment {
         text: t?.text ?? L.text[i]!,
         keys: t?.pair ?? L.pairs[i]!,
       };
+      const typed = it.typed ?? it.pair;
+      if (typed !== u.keys) u.typed = typed;
       if (it.fixed !== undefined && it.lockId !== undefined) {
         u.lockId = it.lockId;
         if (!firstOfLock.has(it.lockId)) {
@@ -1681,8 +1703,7 @@ export class Segment {
       const s = this.items[i] as Syl;
       if (!rec.displaced.has(s)) rec.displaced.set(s, before(s));
       // 改过按偏的键的，按改好以后的编码定下来
-      s.pair = L.pairs[i]!;
-      delete s.also;
+      respell(s, L.pairs[i]!);
       return s;
     };
     const wd = L.word[p];
@@ -1901,8 +1922,7 @@ export class Segment {
           const s = this.items[i] as Syl;
           const ch = shown.get(s) ?? { text: was.text[i]!, pair: was.pairs[i]! };
           if (!rec.displaced.has(s)) rec.displaced.set(s, before(s));
-          s.pair = ch.pair;
-          delete s.also;
+          respell(s, ch.pair);
           if (raw) continue;
           s.edited = !typed && wasEdited(s, was.text[i]!, ch.text);
           s.fixed = ch.text;
@@ -2091,8 +2111,15 @@ export function committedText(units: readonly Unit[], autoSpace: boolean): { tex
   return { text: out, ends };
 }
 
+/** 定下一个音节的编码，以后不再猜。 */
+function respell(s: Syl, pair: string): void {
+  s.typed ??= s.pair;
+  s.pair = pair;
+  delete s.also;
+}
+
 /** 一个音节现在的样子，撤销时照它恢复。 */
-function before({ pair, also, fixed, lockId, edited }: Syl): Omit<Syl, 'kind' | 'seen'> {
+function before({ pair, also, fixed, lockId, edited }: Syl): Omit<Syl, 'kind' | 'seen' | 'typed'> {
   return {
     pair,
     ...(also ? { also } : {}),

@@ -172,6 +172,7 @@ export class SentenceDecoder {
   private wide: WideLine[][] = [[WIDE_START]];
   private version = 0;
   private cached: { version: number; result: Decoded } | null = null;
+  private cachedTyped: { version: number; result: Decoded | null } | null = null;
   private cachedWide: { version: number; result: readonly Decoded[] } | null = null;
   /** 从 sentences() 里另挑的一句；内容一变就不算了 */
   private preferred: { version: number; result: Decoded } | null = null;
@@ -314,12 +315,14 @@ export class SentenceDecoder {
   private lookupAny(i: number, j: number, limit: number): readonly Entry[] {
     const codes = this.codes.slice(i, j);
     if (!codes.some((c) => c.spellings)) return this.lookup(this.typed(i, j), limit);
+    const typed = this.typed(i, j).join('');
     return this.remember(this.edgeCache, `${codes.map((c) => c.id).join(' ')}#${limit}`, () => {
       const best = new Map<string, Entry>();
       for (const { pairs, cost } of this.combos(i, j)) {
         for (const e of this.lookup(pairs, limit)) {
           const weight = e.weight - TOUCH_WEIGHT * cost;
-          if ((best.get(e.text)?.weight ?? -Infinity) < weight) best.set(e.text, cost ? { ...e, weight, pairs } : e);
+          if ((best.get(e.text)?.weight ?? -Infinity) < weight)
+            best.set(e.text, pairs.join('') === typed ? e : { ...e, weight, pairs });
         }
       }
       return [...best.values()].sort((a, b) => b.weight - a.weight).slice(0, limit);
@@ -580,15 +583,28 @@ export class SentenceDecoder {
     tail: string,
     spans: readonly Lock[],
     exact: readonly string[],
+    wholeFrom = -1,
   ): Line | null {
     const local: (readonly Line[] | null)[] = [];
     local[from] = [{ ...START, start: from, end: from, tail }];
     const tops: Tops = (i) => local[i] ?? null;
     for (let j = from + 1; j <= to; j++) {
-      const st = this.stateAt(j, from, tops, spans, { exact });
+      const st = this.stateAt(j, from, tops, spans, { exact, wholeFrom: j === to ? wholeFrom : -1 });
       local[j] = st.size ? SentenceDecoder.topOf(st, this.opts.beam) : null;
     }
     return local[to]?.[0] ?? null;
+  }
+
+  /** 一个按偏的键都不改的整句，锁定的照旧；没带落点，或者照按的里有不合法的两键，就没有。 */
+  typedSentence(): Decoded | null {
+    const n = this.codes.length;
+    if (!this.codes.some((c) => c.spellings && c.spellings.length > 1)) return null;
+    if (this.cachedTyped?.version === this.version) return this.cachedTyped.result;
+    const line = this.bestWithin(0, n, '', this.spans, this.typed(0, n), 0);
+    const d = SentenceDecoder.toDecoded(line);
+    const result = line && !d.words.some((w) => w.raw) ? d : null;
+    this.cachedTyped = { version: this.version, result };
+    return result;
   }
 
   /** [start, end) 照按的是什么，不改按偏的键；前一个词还是现在显示的那个。 */

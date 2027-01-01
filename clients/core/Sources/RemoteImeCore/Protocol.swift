@@ -19,6 +19,8 @@ public struct Unit: Codable, Equatable, Sendable {
     public var shown: String?
     /// 音节的两个双拼键
     public var keys: String?
+    /// 按偏的键改过的，照按的是哪两个键；没改过的没有
+    public var typed: String?
     /// 同一个数的字是一个锁定词，越大越晚
     public var lockId: Int?
     public var lockStart: Bool?
@@ -27,11 +29,12 @@ public struct Unit: Codable, Equatable, Sendable {
     public var sep: Bool?
 
     public init(kind: String, text: String, keys: String? = nil, lockId: Int? = nil, lockStart: Bool? = nil,
-                edited: Bool? = nil, sep: Bool? = nil, shown: String? = nil) {
+                edited: Bool? = nil, sep: Bool? = nil, shown: String? = nil, typed: String? = nil) {
         self.kind = kind
         self.text = text
         self.shown = shown
         self.keys = keys
+        self.typed = typed
         self.lockId = lockId
         self.lockStart = lockStart
         self.edited = edited
@@ -43,8 +46,8 @@ public struct Unit: Codable, Equatable, Sendable {
     /// 段里画的文字
     public var display: String { shown ?? text }
 
-    /// 认是不是同一个单元：转换出来的字会跟着后面打的变，打的键不变
-    var identity: String { keys ?? text }
+    /// 认是不是同一个单元：转换出来的字、改好的编码会跟着后面打的变，按的键不变
+    var identity: String { typed ?? keys ?? text }
 }
 
 /// 手指也可能是想按的另一个键（server/src/engine/spelling.ts 的 AlsoKey）：纠正按偏的键用。
