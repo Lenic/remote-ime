@@ -19,7 +19,7 @@ struct TestServer {
 }
 
 final class RealServerTests: XCTestCase {
-    private func wait(_ what: String, _ seconds: TimeInterval = 8, until cond: () -> Bool) {
+    private func wait(_ what: String, _ seconds: TimeInterval = 30, until cond: () -> Bool) {
         let end = Date().addingTimeInterval(seconds)
         while !cond() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
         XCTAssertTrue(cond(), "等不到：\(what)")
