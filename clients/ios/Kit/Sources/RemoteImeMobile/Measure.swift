@@ -82,7 +82,8 @@ public struct MemoryUse: Codable, Equatable, Sendable {
         }
         var m = self
         if status == KERN_SUCCESS { m.used = Double(info.phys_footprint) / 1_048_576 }
-        m.peak = max(peak, m.used)
+        // 系统记着这个进程最高到过多少，一秒看一次会漏掉中间的
+        m.peak = max(peak, m.used, status == KERN_SUCCESS ? Double(info.ledger_phys_footprint_peak) / 1_048_576 : 0)
         #if os(iOS)
         let left = os_proc_available_memory()
         m.left = left > 0 ? Double(left) / 1_048_576 : nil

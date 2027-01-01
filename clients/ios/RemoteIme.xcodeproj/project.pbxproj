@@ -112,12 +112,27 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A10000000000000000000027 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000028 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A1000000000000000000001D /* App */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = A1000000000000000000001E /* App */;
 			buildPhases = (
 				A10000000000000000000019 /* Sources */,
 				A1000000000000000000001A /* Frameworks */,
+				A10000000000000000000028 /* Resources */,
 				A1000000000000000000000D /* Embed Keyboard */,
 			);
 			buildRules = (
@@ -142,6 +157,7 @@
 			buildPhases = (
 				A1000000000000000000001B /* Sources */,
 				A1000000000000000000001C /* Frameworks */,
+				A10000000000000000000027 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -218,6 +234,7 @@
 		A10000000000000000000023 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_FILE = "Config/App-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(REMOTE_IME_ID)";
@@ -228,6 +245,7 @@
 		A10000000000000000000024 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_FILE = "Config/App-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(REMOTE_IME_ID)";

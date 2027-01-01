@@ -3,6 +3,7 @@
 //   settings.json   App 写：连过的电脑（名字、地址、证书指纹）、现在用哪台、设备名、用哪套网络接口
 //   device.json     键盘写：这台手机的编号，第一次用时编一个，以后不变；电脑靠它认出是同一台
 //   keyboard.json   键盘写：连上没有、用时、内存，测试页显示
+//   computer.json   键盘写：上次连着的电脑给的配置，没连上时手机照它转换
 //
 // 没开“完全访问”时键盘碰不到这个文件夹。密码不在这里，在钥匙串（PasswordStore），一台电脑一条。
 
@@ -47,6 +48,11 @@ public struct ServerSettings: Codable, Equatable, Sendable {
     /// 没上屏的字放在输入框里（内嵌），不放就在键盘上方（普通）；首页的开关，nil 是没动过，放在输入框里
     public var inlineSegment: Bool?
     public var inline: Bool { inlineSegment ?? true }
+    /// 连不上电脑时手机自己转换（首页的开关）；nil 是没动过，开着
+    public var onPhone: Bool?
+    public var convertsOnPhone: Bool { onPhone ?? true }
+    /// 手机自己转换时用哪个双拼方案（服务端配置里的写法）；nil 是和电脑一样
+    public var offlineScheme: String?
 
     public init() {}
 
@@ -64,6 +70,8 @@ public struct ServerSettings: Codable, Equatable, Sendable {
         keepAwake = try c.decodeIfPresent(Bool.self, forKey: .keepAwake)
         keyPreview = try c.decodeIfPresent(Bool.self, forKey: .keyPreview)
         inlineSegment = try c.decodeIfPresent(Bool.self, forKey: .inlineSegment)
+        onPhone = try c.decodeIfPresent(Bool.self, forKey: .onPhone)
+        offlineScheme = try c.decodeIfPresent(String.self, forKey: .offlineScheme)
         if let list = try c.decodeIfPresent([Computer].self, forKey: .computers) {
             computers = list
             current = try c.decodeIfPresent(String.self, forKey: .current)
@@ -93,8 +101,67 @@ public struct KeyboardReport: Codable, Equatable, Sendable {
     public var memory = MemoryUse()
     /// 上次连上时放不放分号键，下次弹出来还没连上时照它。0.5 存下的没有这一项
     public var semicolonKey: Bool?
+    /// 空格上写的双拼方案，下次弹出来还没连上时照它
+    public var scheme: String?
+    /// 现在是手机自己在转换；computerProblem 是这时为什么没连上电脑
+    public var onPhone: Bool?
+    public var computerProblem: String?
+    /// 手机自己转换时每个键用多久
+    public var phoneKeys: RoundTrips.Summary?
+    public var local: LocalEngine.Numbers?
+    public var words: WordSync?
 
     public init() {}
+}
+
+/// 手机和电脑对词库：只有什么时候对的、成没成，没有词。键盘记在自己那里，报给测试页看。
+public struct WordSync: Codable, Equatable, Sendable {
+    /// 上次取回电脑那边的是什么时候、哪一台（Computer.id）
+    public var at: Date?
+    public var computer: String?
+    /// 手机上学了、还没交给电脑的
+    public var unsent = false
+    /// 上次没成的原因
+    public var problem = ""
+
+    public init() {}
+
+    /// 今天还没和这台电脑对过，要取一次
+    public func isDue(_ computer: String?, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        self.computer != computer || !(at.map { calendar.isDate($0, inSameDayAs: now) } ?? false)
+    }
+}
+
+/// 上次连着的电脑给的配置里，App 要知道的。
+public struct ComputerConfig {
+    /// 双拼方案，按设置页列的顺序；自定义的写法是 custom（server/src/engine/scheme.ts、layouts/）
+    public static let schemes = [("mspy", "微软"), ("flypy", "小鹤"), ("ziranma", "自然码"), ("sogou", "搜狗"),
+                                 ("abc", "智能ABC"), ("ziguang", "紫光"), ("jiajia", "拼音加加")]
+    /// 电脑上用的方案
+    public let shuangpin: String
+    /// 自定义方案的名字；没写过布局就是 nil
+    public let customName: String?
+
+    public init?(_ raw: String) {
+        struct Frame: Decodable {
+            struct Config: Decodable { var shuangpin: String?; var shuangpinLayout: String? }
+            var config: Config
+        }
+        guard let c = (try? JSONDecoder().decode(Frame.self, from: Data(raw.utf8)))?.config else { return nil }
+        shuangpin = c.shuangpin ?? ComputerConfig.schemes[0].0
+        let layout = c.shuangpinLayout ?? ""
+        var name = "自定义"
+        for line in layout.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2, parts[0] == "方案名称", !parts[1].isEmpty { name = parts[1] }
+        }
+        customName = layout.isEmpty ? nil : name
+    }
+
+    /// 离线时能选的：自带的几种，加上电脑带来的自定义方案
+    public static func choices(_ computer: ComputerConfig?) -> [(id: String, name: String)] {
+        schemes.map { (id: $0.0, name: $0.1) } + (computer?.customName.map { [(id: "custom", name: $0)] } ?? [])
+    }
 }
 
 public struct SharedStore {
@@ -127,6 +194,12 @@ public struct SharedStore {
 
     public var report: KeyboardReport? { read("keyboard.json") }
     public func save(_ report: KeyboardReport) throws { try write(report, "keyboard.json") }
+
+    /// 上次连着的电脑给的配置，那一帧的原文；没连过是空的
+    public var computerConfig: String {
+        get { (try? String(contentsOf: directory.appendingPathComponent("computer.json"), encoding: .utf8)) ?? "" }
+        nonmutating set { try? Data(newValue.utf8).write(to: directory.appendingPathComponent("computer.json"), options: .atomic) }
+    }
 
     /// 这台手机的编号；没存成（少见）就只管这一次。
     public func deviceID() -> String {

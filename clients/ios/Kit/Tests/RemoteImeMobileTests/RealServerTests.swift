@@ -19,7 +19,7 @@ struct TestServer {
 }
 
 final class RealServerTests: XCTestCase {
-    private func wait(_ what: String, _ seconds: TimeInterval = 8, until cond: () -> Bool) {
+    private func wait(_ what: String, _ seconds: TimeInterval = 30, until cond: () -> Bool) {
         let end = Date().addingTimeInterval(seconds)
         while !cond() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
         XCTAssertTrue(cond(), "等不到：\(what)")
@@ -194,4 +194,137 @@ final class RealServerTests: XCTestCase {
             engine.stop()
         }
     }
+
+    /// 手机自己转换的数据（Engine/build.mjs 做出来的），没做过就跳过
+    private func madeFiles() throws -> LocalEngine.Files {
+        let made = URL(fileURLWithPath: #filePath).appendingPathComponent("../../../../Keyboard/Local").standardizedFileURL
+        func file(_ name: String) -> URL { made.appendingPathComponent(name) }
+        let files = LocalEngine.Files(script: file("engine.js"), dict: file("sysdict.db"), model: file("vime.bin"), vocab: file("vime-vocab.json"))
+        guard [files.script, files.dict, files.model, files.vocab].allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else {
+            throw XCTSkip("没做过手机自己转换的数据：node clients/ios/Engine/build.mjs")
+        }
+        return files
+    }
+
+    /// 引擎为了对词库先打开过、放掉又重新打开，整句模型都还用得上
+    func testModelAfterReopening() throws {
+        let local = LocalEngine(files: try madeFiles())
+        local.configure(computer: "", scheme: "flypy")
+        let engine = RemoteEngine(transport: { FakeLine() }, password: { nil }, phone: { LocalTransport(local) }, hasComputer: { false })
+        let doc = FakeDocument()
+        engine.document = doc
+        func numbers() -> LocalEngine.Numbers {
+            var n: LocalEngine.Numbers?
+            local.numbers { n = $0 }
+            wait("数字") { n != nil }
+            return n!
+        }
+        var done = false
+        local.sync(full: true, request: { $1(nil) }) { _ in done = true }
+        wait("只为词库打开") { done }
+        XCTAssertNil(numbers().modelMs, "对词库用不着模型")
+        for round in 1...3 {
+            engine.start()
+            wait("第 \(round) 次打开") { engine.status == .ready }
+            wait("第 \(round) 次打开模型", 30) { numbers().modelMs != nil }
+            let before = numbers().asked
+            for c in "jbtmtmqibuco" { engine.press(.letter(String(c))) }
+            wait("第 \(round) 次打字") { engine.snapshot.parts.count == 6 && engine.snapshot.waiting.isEmpty }
+            wait("第 \(round) 次打开后模型打分") { numbers().asked > before }
+            XCTAssertEqual(numbers().problem, "")
+            engine.press(.cancel)
+            wait("取消") { engine.snapshot.isEmpty }
+            engine.stop()
+            local.unload()
+        }
+    }
+
+    /// 手机自己的引擎（Engine/build.mjs 做出来的）先打，后台连上电脑换过去，再对词库；断了换回来接着打。没做过就跳过。
+    func testPhoneThenComputer() throws {
+        let server = try TestServer.fromEnvironment()
+        let files = try madeFiles()
+        let words = FileManager.default.temporaryDirectory.appendingPathComponent("words-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: words, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: words) }
+        let computer = Computer(address: server.address, fingerprint: server.fingerprint), url = try XCTUnwrap(computer.url)
+        var link: Transport?, reachable = false, unsent = false, config = ""
+        let local = LocalEngine(files: files, words: words)
+        local.onUnsent = { unsent = $0 }
+        local.configure(computer: "", scheme: "flypy")
+        let engine = RemoteEngine(transport: {
+            let t = reachable ? computer.transport(url, .urlSession) : Computer(address: "", fingerprint: "AB").transport(URL(string: "wss://127.0.0.1:1")!, .urlSession)
+            link = t
+            return t
+        }, password: { server.password }, device: { RemoteDevice(id: "3F2504E0-4F89-41D3-9A0C-0305E82C3301", name: "自己转换的手机", fallback: "") },
+        phone: { local.isBroken ? nil : LocalTransport(local) })
+        engine.onComputerConfig = { config = $0 }
+        let doc = FakeDocument()
+        engine.document = doc
+        func type(_ s: String) { for c in s { engine.press(.letter(String(c))) } }
+        func shows(_ text: String) -> Bool { engine.snapshot.parts.map(\.text).joined() == text && engine.snapshot.waiting.isEmpty }
+        func sync(_ full: Bool) -> String? {
+            var result: String??
+            local.sync(full: full, request: { engine.exchange($0, $1) }) { result = .some($0) }
+            wait("对词库") { result != nil }
+            return result ?? "没有回音"
+        }
+
+        engine.start()
+        wait("手机的引擎") { engine.status == .ready }
+        XCTAssertTrue(engine.onPhone)
+        XCTAssertEqual(engine.snapshot.scheme, "小鹤", "没连上时另选的方案")
+        type("nihc") // 小鹤的 hao 是 hc，微软是 hk
+        wait("小鹤的你好") { shows("你好") }
+        XCTAssertEqual(engine.snapshot.freshness, .phone)
+        engine.press(.commit)
+        wait("上屏") { doc.text == "你好" }
+        wait("记下学了") { unsent }
+        XCTAssertNotNil(sync(true), "没连着电脑，对不成")
+        XCTAssertTrue(unsent)
+        wait("说了为什么没连上电脑") { !engine.computerProblem.isEmpty }
+
+        reachable = true
+        engine.networkIsBack()
+        type("ni")
+        wait("正在打") { shows("你") }
+        RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+        XCTAssertTrue(engine.onPhone, "正在打的时候不换")
+        engine.press(.commit)
+        wait("换到电脑") { !engine.onPhone && engine.status == .ready }
+        XCTAssertEqual(engine.snapshot.freshness, .latest)
+        XCTAssertEqual(engine.snapshot.scheme, "微软")
+        XCTAssertFalse(config.isEmpty)
+        local.configure(computer: config, scheme: "")
+        XCTAssertNil(sync(true))
+        wait("交过了") { !unsent }
+        XCTAssertNil(sync(true), "没有变化，再对一次也行")
+        local.unload()
+
+        // 打到一半断了：换到手机接着打，照电脑的方案
+        type("nih")
+        wait("你h") { engine.snapshot.parts.count == 2 && engine.snapshot.waiting.isEmpty }
+        reachable = false
+        link?.onClose?("测试断线")
+        type("k")
+        wait("断了接着打") { engine.onPhone && shows("你好") }
+        engine.press(.commit)
+        wait("接着上屏") { doc.text == "你好你你好" }
+        XCTAssertEqual(doc.text, "你好你你好")
+        engine.stop()
+        local.unload()
+        var n = LocalEngine.Numbers()
+        local.numbers { n = $0 }
+        wait("数字") { n.engineMs > 0 }
+        XCTAssertEqual(n.problem, "")
+    }
+}
+
+/// 连不上的电脑
+private final class FakeLine: Transport {
+    var onOpen: (() -> Void)?
+    var onText: ((String) -> Void)?
+    var onClose: ((String) -> Void)?
+    func connect() {}
+    func send(_ text: String) {}
+    func close() {}
 }

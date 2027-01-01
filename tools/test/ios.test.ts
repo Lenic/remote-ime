@@ -13,10 +13,11 @@ import type { ImeServer } from '../../server/src/net/index.ts';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 
 import { loadCertificate, setPassword, startServer } from '../../server/src/net/index.ts';
 import { tempDir } from '../../server/test/engine/fixtures.ts';
@@ -30,6 +31,8 @@ const hasXcode = isMac && spawnSync('xcodebuild', ['-version']).status === 0;
 if (required && !hasXcode) throw new Error('找不到能用的 Xcode');
 const simulator = process.env.REMOTE_IME_IOS_SIMULATOR === '1';
 const PASSWORD = 'long-enough-password';
+/** RealServerTests 里自己转换的那台手机 */
+const PHONE = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
 
 function run(
   cmd: string,
@@ -135,22 +138,41 @@ describe('iOS 客户端', { skip: hasXcode ? false : isMac ? '没有能用的 Xc
     const { code, output } = await run('swift', ['test'], env);
     assert.equal(code, 0, output);
     ran(output, 'RealServerTests testComputers', 'RealServerTests testTyping', 'RealServerTests testReceiving');
+    // 手机自己转换的数据不进仓库，做过（clients/ios/Engine/build.mjs）才跑得了
+    if (!existsSync(join(kit, '../Keyboard/Local/engine.js'))) return;
+    ran(output, 'RealServerTests testPhoneThenComputer');
+    assert.ok(
+      tc.core.store.peers.some((p) => p.id === PHONE),
+      '手机学的交到了电脑上',
+    );
+    assert.match(gunzipSync(tc.core.store.peerData(PHONE)).toString(), /你好/, '手机上学的你好');
   });
 
   test(
     '模拟器：键盘的界面，从按键打到上屏',
-    { skip: simulator ? false : '要 REMOTE_IME_IOS_SIMULATOR=1', timeout: 20 * 60_000 },
+    { skip: simulator ? false : '要 REMOTE_IME_IOS_SIMULATOR=1', timeout: 30 * 60_000 },
     async () => {
       const shots = process.env.REMOTE_IME_SCREENSHOT_DIR ?? '';
       if (shots) mkdirSync(shots, { recursive: true });
       // 加了 TEST_RUNNER_ 的环境变量，xcodebuild 去掉前缀交给模拟器里的测试
       const forward = { ...env, REMOTE_IME_SCREENSHOT_DIR: shots };
+      const id = pickSimulator();
+      const args = ['-scheme', 'Kit-Package', '-destination', `id=${id}`, '-derivedDataPath', '.build/ios'];
+      // CI 的机器慢：一边编译一边启动模拟器再测，什么都不做的测试也要半分钟，连接跟着超时。所以一样一样来
+      const boot = await run('xcrun', ['simctl', 'bootstatus', id, '-b'], {});
+      assert.equal(boot.code, 0, boot.output);
+      const build = await run('xcodebuild', ['build-for-testing', ...args], {});
+      assert.equal(build.code, 0, build.output);
+      // 刚启动的模拟器还是会卡一阵，CI 上没过的那几条单独再试，最多三次；本机不重试，时好时坏的才看得出来
+      const retry = process.env.CI ? ['-retry-tests-on-failure', '-test-iterations', '3'] : [];
       const { code, output } = await run(
         'xcodebuild',
-        ['test', '-scheme', 'Kit-Package', '-destination', `id=${pickSimulator()}`, '-derivedDataPath', '.build/ios'],
+        ['test-without-building', ...args, ...retry],
         Object.fromEntries(Object.entries(forward).map(([k, v]) => [`TEST_RUNNER_${k}`, v])),
       );
       assert.equal(code, 0, output);
+      const again = new Set([...output.matchAll(/Test Case '-\[(.+?)\]' failed/g)].map((m) => m[1]));
+      if (again.size) console.log(`重试以后才过的：${[...again].join('、')}`);
       ran(output, 'KeyboardViewTests testTypingAgainstRealServer', 'RealServerTests testTyping');
     },
   );

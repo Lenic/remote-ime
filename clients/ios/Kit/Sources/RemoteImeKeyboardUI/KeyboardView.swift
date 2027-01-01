@@ -198,6 +198,10 @@ public final class KeyboardView: UIView {
             semicolon = s.semicolonKey
             layOutKeys()
         }
+        if s.scheme != scheme {
+            scheme = s.scheme
+            caps.forEach { $0.setScheme(scheme) }
+        }
         if s.english != english {
             english = s.english
             if page != .letters { layOutKeys() }
@@ -316,6 +320,7 @@ public final class KeyboardView: UIView {
             cap.frame = key.frame.offsetBy(dx: 0, dy: keysTop)
             cap.setEnglish(english)
             cap.setShift(shift)
+            cap.setScheme(scheme)
             cap.isBlank = isMovingCursor
             insertSubview(cap, belowSubview: globe)
             if key.kind == .globe { globe.frame = cap.frame }
@@ -334,6 +339,8 @@ public final class KeyboardView: UIView {
     }
 
     private var laidOutWidth: CGFloat = 0
+    /// 空格上写的双拼方案
+    private var scheme = ""
     static let threeRows = changesHeight + segmentHeight + candidateHeight
     static func keysTop(inline: Bool, split: Bool = false) -> CGFloat { split ? 0 : inline ? changesHeight + candidateHeight : threeRows }
     /// 按键从多高开始
@@ -624,6 +631,8 @@ enum KeyColors {
 final class KeyCap: UIView {
     private let kind: KeyLayout.Key.Kind
     private let label = UILabel()
+    /// 空格右下角的小字：现在的双拼方案
+    private let note = UILabel()
     private var isLight: Bool {
         switch kind {
         case .letter, .symbol, .space: return true
@@ -640,7 +649,7 @@ final class KeyCap: UIView {
 
     /// 正在挪光标：键上不写字
     var isBlank = false {
-        didSet { label.isHidden = isBlank }
+        didSet { (label.isHidden, note.isHidden) = (isBlank, isBlank) }
     }
 
     private static let radius: CGFloat = KeyColors.modern ? 8.5 : 5
@@ -679,7 +688,12 @@ final class KeyCap: UIView {
             label.text = "#+="
             label.font = .systemFont(ofSize: 14)
         case .shift: accessibilityLabel = "大写"
-        case .space: accessibilityLabel = "空格" // 和自带的一样不写字
+        case .space:
+            accessibilityLabel = "空格"
+            note.font = .systemFont(ofSize: 11)
+            note.textColor = .secondaryLabel
+            note.textAlignment = .right
+            addSubview(note)
         case .commit: label.text = "上屏"
         case .delete:
             label.attributedText = KeyCap.icon("delete.left")
@@ -713,6 +727,10 @@ final class KeyCap: UIView {
         }
     }
 
+    func setScheme(_ name: String) {
+        if case .space = kind { note.text = name }
+    }
+
     func setShift(_ s: KeyboardView.Shift) {
         switch kind {
         case let .letter(c): label.text = s == .off ? c : c.uppercased()
@@ -727,6 +745,8 @@ final class KeyCap: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         if case .letter = kind { label.frame = bounds.offsetBy(dx: 0, dy: -KeyCap.letterLift) } else { label.frame = bounds }
+        // 和自带键盘写语言的地方一样；名字长的截短
+        note.frame = CGRect(x: bounds.midX, y: bounds.maxY - 18, width: max(0, bounds.width / 2 - 8), height: 14)
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: KeyCap.radius).cgPath
         layer.shadowColor = KeyColors.shadow.resolvedColor(with: traitCollection).cgColor
     }

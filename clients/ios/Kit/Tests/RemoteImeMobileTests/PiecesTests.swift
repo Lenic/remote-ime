@@ -141,7 +141,7 @@ final class PiecesTests: XCTestCase {
     func testMemory() {
         let m = MemoryUse().now()
         XCTAssertGreaterThan(m.used, 1)
-        XCTAssertEqual(m.used, m.peak)
+        XCTAssertGreaterThanOrEqual(m.peak, m.used, "系统记的最高值，可能比现在高")
         var high = m
         high.peak = 9999
         XCTAssertEqual(high.now().peak, 9999)

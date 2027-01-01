@@ -61,6 +61,12 @@ echo "装到：${PHONE#*$'\t'}"
 
 LOG=build/install.log
 mkdir -p build
+# 手机自己转换用的引擎、词库和模型：每次都重新做，不然更新了代码，装进去的引擎还是旧的
+echo "正在准备手机自己转换的数据，第一次要下载约 80 MB……"
+if ! node Engine/build.mjs >"$LOG" 2>&1; then
+  tail -5 "$LOG" >&2
+  fail "手机自己转换的数据没做成：先在仓库目录里跑过 pnpm install 和 pnpm data，再看能不能连上 huggingface.co"
+fi
 echo "正在编译，第一次要几分钟……"
 if ! xcodebuild -project RemoteIme.xcodeproj -scheme RemoteIme -configuration Release -destination "id=$UDID" \
   -derivedDataPath build/DerivedData -allowProvisioningUpdates -allowProvisioningDeviceRegistration build >"$LOG" 2>&1; then

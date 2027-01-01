@@ -1,5 +1,5 @@
-// 键盘的界面和“谁来转换”之间的约定。界面只认“一段现在是什么样”（SegmentSnapshot），不知道是远程的服务端
-// 算的还是手机自己算的；现在只有远程的（RemoteEngine），以后加本机引擎时界面不用改。
+// 键盘的界面和“谁来转换”之间的约定。界面只认“一段现在是什么样”（SegmentSnapshot），不管是电脑上的服务端
+// 算的还是手机自己算的，只有状态点的颜色不同。
 
 import Foundation
 import RemoteImeCore
@@ -64,6 +64,8 @@ public struct SegmentSnapshot: Equatable, Sendable {
     public var english = false
     /// 字母页放不放分号键：双拼方案拿它当编码才放
     public var semicolonKey = true
+    /// 现在的双拼方案叫什么，写在空格上；不知道时是空的
+    public var scheme = ""
     public var freshness = Freshness.latest
     /// 正在接收电脑的按键，刚停下的几秒也算：候选和改法前面写上电脑上按哪个数字
     public var receiving = false
@@ -72,8 +74,9 @@ public struct SegmentSnapshot: Equatable, Sendable {
     /// 内嵌：没上屏的字在输入框里，键盘上不留那一行
     public var inline = false
 
-    /// 状态点：显示的是最新的结果、还在等、没连上、还没设好（没有地址、没开完全访问，引擎不会给这个）
-    public enum Freshness: Sendable { case latest, waiting, offline, unset }
+    /// 状态点：显示的是最新的结果，电脑算的、手机自己算的；还在等；没连上，手机自己也转换不了；
+    /// 还没设好（没有地址、没开完全访问，引擎不会给这个）
+    public enum Freshness: Sendable { case latest, phone, waiting, offline, unset }
 
     public struct Change: Equatable, Sendable {
         public var text: String

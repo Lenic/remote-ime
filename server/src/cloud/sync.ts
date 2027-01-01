@@ -5,6 +5,7 @@
 //   1. 列一次桶，看每台电脑的 learn 变了没有（ETag）
 //   2. 别的电脑变了的取下来，一次合进 user.db
 //   3. 自己变了就传上去
+//   4. 手机学到的（8.4）它自己传不了，连着哪台就由哪台替它传；云上已经有更新的就不传
 //
 // 传之前先看云上那份还是不是自己上次写的：每次写都带一个随机数 stamp，在 user.db 和 cloud-state.json 里各记一份。
 // 都对不上，就是有另一个服务端在用同一个 UUID，这台换一个新的。
@@ -12,7 +13,7 @@
 // 这里只搬各台自己的那份。让别的电脑也换掉的只有你自己点的导入和恢复，不靠猜。
 
 import type { PeerFile } from '../learn/merge.ts';
-import type { UserStore } from '../learn/store.ts';
+import type { Peer, UserStore } from '../learn/store.ts';
 
 import type { Sealer } from './crypt.ts';
 import type { DeviceStore } from './device.ts';
@@ -22,7 +23,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { gunzip, gzip } from 'node:zlib';
 
-import { parseFile, toFile } from '../learn/merge.ts';
+import { parseFile, phoneRevision, toFile } from '../learn/merge.ts';
+import { UNSENT } from '../learn/store.ts';
 
 import { SealError } from './crypt.ts';
 import { learnKey, parseKey, PREFIX } from './keys.ts';
@@ -82,6 +84,12 @@ export interface SyncDeps {
   beforeReplace: (name: string) => void;
 }
 
+/** 手机交给这台、还没传的那份，比云上的新。 */
+function isNewer(mine: Peer | undefined, stamp: string): boolean {
+  if (mine?.etag !== UNSENT) return false;
+  return phoneRevision(mine.stamp)! > (phoneRevision(stamp) ?? -1);
+}
+
 /** 做一次同步。有哪台电脑的那份读不了时，别的照做，最后抛错说明。 */
 export async function syncOnce({
   store,
@@ -130,10 +138,12 @@ export async function syncOnce({
     try {
       const file = await fetchLearn(s3, sealer, o);
       if (!file) continue;
-      const { name, record } = parseFile(file.json);
-      files.push({ id: o.id, etag: file.etag, data: file.data, name, record });
+      const { name, record, stamp } = parseFile(file.json);
+      if (isNewer(have.get(o.id), stamp)) continue; // 手机刚交给这台的更新，下面传上去
+      files.push({ id: o.id, etag: file.etag, data: file.data, name, stamp, record });
     } catch (err) {
       if (!(err instanceof SealError || err instanceof TypeError || err instanceof BrokenError)) throw err;
+      if (have.get(o.id)?.etag === UNSENT) continue; // 读不了的那份，下面盖掉
       problems.push(
         `“${have.get(o.id)?.name || '另一台电脑'}”学到的词读不了（${err instanceof SealError ? '口令和这台不同' : (err as Error).message}）`,
       );
@@ -152,6 +162,15 @@ export async function syncOnce({
     const body = await sealer.seal(key, await zip(content.replace('"stamp":""', `"stamp":"${stamp}"`)));
     const etag = await s3.put(key, body, mine ? state.etag : null);
     keep({ etag, stamp, hash });
+  }
+  for (const p of store.peers) {
+    const there = found.find((o) => o.id === p.id);
+    if (phoneRevision(p.stamp) === null || (there && p.etag !== UNSENT)) continue;
+    const key = learnKey(p.id);
+    const body = await sealer.seal(key, Buffer.from(store.peerData(p.id)));
+    const etag = await s3.put(key, body, there?.etag ?? null);
+    // 传的工夫里手机又交来一份的话，那份下次再传
+    if (store.peers.find((q) => q.id === p.id)?.stamp === p.stamp) store.peerSent(p.id, etag);
   }
   if (problems.length) throw new TypeError(problems.join('；'));
 }

@@ -33,7 +33,7 @@ struct TestView: View {
                 Text(live ? "键盘开着，下面的数字每秒更新" : "键盘没开着（或者没有“完全访问”），下面是上一次的数字")
             }
             Section("1. 键盘连电脑") {
-                row("结果", report.map { $0.online ? "连上了" : $0.reason.isEmpty ? "没连着" : $0.reason })
+                row("结果", report.map(result))
                 row("弹出来到能打字", ms(report?.connectMs))
                 Picker("网络接口", selection: $network) {
                     Text("URLSession").tag(NetworkKind.urlSession)
@@ -73,6 +73,23 @@ struct TestView: View {
             } footer: {
                 Text("三个数是：一半在多少以内 / 95% 在多少以内 / 最慢。从发出去到收到结果，最近 \(RoundTrips.limit) 个键；锁屏测试自己打的也算在里面。要比开关哪个好：开着、关着各打一两百个键，换开关时会自己从零数起；开关低电量模式以后，点一下“从零数起”。网络和服务端分不出来时，是电脑上的服务端太旧（要 0.12.0）。")
             }
+            if let local = report?.local {
+                Section("4. 手机自己转换") {
+                    row("按了几个键", report?.phoneKeys.map { "\($0.count)" })
+                    stats("每个键", report?.phoneKeys.flatMap { $0.count > 0 ? $0.total : nil })
+                    row("打开引擎", ms(local.engineMs))
+                    row("打开模型", local.modelMs.flatMap(ms) ?? "还没开好")
+                    row("模型打分几次", "\(local.asked)")
+                    stats("每次打分", local.asked > 0 ? local.scores : nil)
+                    row("没等到模型", "\(local.late) 次")
+                    if !local.problem.isEmpty { Text(local.problem).foregroundStyle(.red) }
+                    if let words = report?.words {
+                        row("和电脑对词库", words.at.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "还没对过")
+                        row("学了还没交给电脑的", words.unsent ? "有" : "没有")
+                        if !words.problem.isEmpty { Text("上次没对成：\(words.problem)").foregroundStyle(.red) }
+                    }
+                }
+            }
             Section("键盘进程的内存") {
                 row("现在", mb(report?.memory.used))
                 row("最多", mb(report?.memory.peak))
@@ -89,6 +106,13 @@ struct TestView: View {
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
         .onDisappear { lock.stop() }
+    }
+
+    private func result(_ r: KeyboardReport) -> String {
+        guard r.online else { return r.reason.isEmpty ? "没连着" : r.reason }
+        guard r.onPhone == true else { return "连上了" }
+        let why = r.computerProblem ?? ""
+        return why.isEmpty ? "手机自己在转换" : "手机自己在转换。电脑：\(why)"
     }
 
     private func row(_ name: String, _ value: String?) -> some View {

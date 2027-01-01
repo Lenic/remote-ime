@@ -189,10 +189,14 @@ final class StatusDot: UIView {
     /// 绿的大部分时间都亮着，比系统的暗一些，不抢眼
     private static let green = KeyColors.dynamic(UIColor(red: 0.2, green: 0.62, blue: 0.36, alpha: 1), UIColor(red: 0.3, green: 0.66, blue: 0.42, alpha: 1))
 
+    /// 手机自己在转换。不用蓝的：Emacs 里蓝光标是英文
+    private static let purple = KeyColors.dynamic(UIColor(red: 0x7C / 255, green: 0x5C / 255, blue: 0xD6 / 255, alpha: 1), UIColor(red: 0xA0 / 255, green: 0x8B / 255, blue: 0xF0 / 255, alpha: 1))
+
     static func look(_ f: SegmentSnapshot.Freshness) -> (color: UIColor, label: String) {
         switch f {
         case .latest: return (green, "已连上")
-        case .waiting: return (.systemOrange, "正在等电脑")
+        case .phone: return (purple, "手机自己转换")
+        case .waiting: return (.systemOrange, "正在等结果")
         case .offline: return (.systemRed, "没连上")
         case .unset: return (.systemGray, "还没设好")
         }
@@ -205,7 +209,7 @@ final class StatusDot: UIView {
         ring.path = UIBezierPath(arcCenter: .zero, radius: r, startAngle: 0, endAngle: waiting ? .pi * 1.5 : .pi * 2, clockwise: true).cgPath
         let look = StatusDot.look(shown), color = look.color.resolvedColor(with: traitCollection).cgColor
         ring.strokeColor = color
-        ring.fillColor = shown == .latest ? color : nil
+        ring.fillColor = shown == .latest || shown == .phone ? color : nil
         CATransaction.commit()
         accessibilityLabel = look.label
         spin(waiting)
