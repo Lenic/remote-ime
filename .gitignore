@@ -22,3 +22,6 @@ xcuserdata/
 
 # Xcode 打开工程时自己生成的
 clients/ios/RemoteIme.xcodeproj/project.xcworkspace/
+
+# 手机自己转换要的数据（clients/ios/Engine/build.mjs 做的）
+clients/ios/Keyboard/Local/

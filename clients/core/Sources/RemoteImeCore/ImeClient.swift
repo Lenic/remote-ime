@@ -235,6 +235,25 @@ public final class ImeClient {
     /// 只有这几个键的段也收回，重新按的时候再开。不设的话按断线的规则处理：回车上屏，C-g 丢掉，别的不起作用
     public var onUnsent: (([(press: KeyPress, at: TimeInterval)]) -> Void)?
 
+    /// 收到的整份配置（hello.ok、config 那一帧的原文）：手机存下来，没连上时自己转换也照它
+    public var onConfig: ((String) -> Void)?
+
+    /// 和按键无关的一问一答（手机的词库）：message 是不带 seq 的 JSON 对象。断了回 nil。
+    public func exchange(_ message: String, _ done: @escaping (String?) -> Void) {
+        guard link == .online else { return done(nil) }
+        seq += 1
+        exchanges[seq] = done
+        transport?.send("{\"seq\":\(seq)," + message.dropFirst())
+    }
+
+    private var exchanges: [Int: (String?) -> Void] = [:]
+
+    private func dropExchanges() {
+        let all = exchanges.values
+        exchanges = [:]
+        all.forEach { $0(nil) }
+    }
+
     /// 最早那个还没有结果的键是什么时候按的
     public var waitingSince: TimeInterval? {
         if let p = pending { return p.press?.at ?? p.at }
@@ -447,6 +466,11 @@ public final class ImeClient {
         t.onText = { [weak self, weak t] text in
             guard let self = self, let t = t, t === self.transport else { return }
             guard let m = try? ServerMessage.decodeTimed(Data(text.utf8)) else { return }
+            if let s = m.message.seq, let done = self.exchanges.removeValue(forKey: s) { return done(text) }
+            switch m.message {
+            case .helloOk, .config: self.onConfig?(text)
+            default: break
+            }
             self.receive(m.message, serverMs: m.ms)
         }
         t.onClose = { [weak self, weak t] why in
@@ -463,6 +487,7 @@ public final class ImeClient {
 
     /// 断开了：不能再截键，截下也没处送；也收不到别的电脑转来的了。
     private func stopTyping() {
+        dropExchanges()
         receivingFrom = nil
         typingSent = []
         typingTo = nil

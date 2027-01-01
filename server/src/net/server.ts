@@ -52,6 +52,7 @@ import { handleApi, sessionId, WebSessions } from './api.ts';
 import { hasLongPassword, Lockout, MIN_REMOTE_PASSWORD_LENGTH, PasswordGate, passwordHash } from './auth.ts';
 import { schemeOf } from './config.ts';
 import { checkHost, checkSameOrigin, isEncrypted, isLoopback, NOT_LAN, sourceOf } from './origin.ts';
+import { PhoneWords } from './phone-words.ts';
 import { MAX_MESSAGE_BYTES, parseClientMessage, PROTOCOL_VERSION, ProtocolError } from './protocol.ts';
 import { Session } from './session.ts';
 import { thisComputer, Typing, TYPING_SOCKET } from './typing.ts';
@@ -133,6 +134,12 @@ const timed = (m: ServerMessage, ms: number): ServerMessage =>
   m.type === 'seg.state' || m.type === 'seg.committed' || m.type === 'seg.cancelled'
     ? { ...m, ms: Math.round(ms * 10) / 10 }
     : m;
+
+/** 屏幕上的键盘要知道的：放不放分号键、空格上写什么。 */
+const schemeInfo = (c: Config) => {
+  const { usesSemicolon, name } = schemeOf(c);
+  return { semicolonKey: usesSemicolon, scheme: name };
+};
 
 const send = (ws: WebSocket, m: ServerMessage) => {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m));
@@ -318,8 +325,9 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
         version: PROTOCOL_VERSION,
         server: { name: SERVER_NAME, version: SERVER_VERSION, bar: BAR_VERSION, computer: thisComputer() },
         config: config.get(),
-        semicolonKey: schemeOf(config.get()).usesSemicolon,
+        ...schemeInfo(config.get()),
       });
+      const words = new PhoneWords(core, hello.client);
 
       // 之后的帧按顺序交给会话
       conn.sub.add(
@@ -334,6 +342,7 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
                   typing.fromClient(ws, m);
                   return of<ServerMessage>({ type: 'ack', seq: m.seq });
                 }
+                if (m.type === 'learn.put' || m.type === 'learn.get') return of(words.handle(m));
                 const reply = session.handle(m);
                 const done = session.needsModel(reply) ? from(session.refine(reply, started)) : of(reply);
                 return done.pipe(map((r) => timed(r, performance.now() - started)));
@@ -364,9 +373,7 @@ export async function startServer(opts: ServerOptions): Promise<ImeServer> {
       );
       // 配置推送：第一份已经随 hello.ok 发过，只推之后的改动
       conn.sub.add(
-        config.changes
-          .pipe(skip(1))
-          .subscribe((c) => send(ws, { type: 'config', config: c, semicolonKey: schemeOf(c).usesSemicolon })),
+        config.changes.pipe(skip(1)).subscribe((c) => send(ws, { type: 'config', config: c, ...schemeInfo(c) })),
       );
       conn.sub.add(
         appChanges.subscribe((c) => {

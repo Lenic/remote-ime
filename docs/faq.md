@@ -206,7 +206,7 @@ pnpm server --remote
 - **地址**：`wss://192.168.1.5:17323` 这样的。在浏览器里打开设置页，把 `wss` 换成 `https`，后面加上 `/web/settings.html`。
 - **证书指纹**：别的设备第一次连接时核对，和终端里的一样，才是连到了这台电脑。
 
-现在能这样连的有 iOS 键盘（试验版，[怎么装](../clients/ios/README.md)）、浏览器和 `pnpm cli`（加 `--fingerprint <指纹>`）。Emacs 和 macOS 客户端还不会核对指纹，照旧连自己电脑上的服务端。
+现在能这样连的有 iOS 键盘（试验版，[怎么装](../clients/ios/README.md)）、浏览器和 `pnpm cli`（加 `--fingerprint <指纹>`）。iOS 键盘连不上时自己转换，别的都要连着才能打。Emacs 和 macOS 客户端还不会核对指纹，照旧连自己电脑上的服务端。
 
 要知道的几件事：
 

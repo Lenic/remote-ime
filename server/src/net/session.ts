@@ -21,7 +21,15 @@ import type { Scorer } from '../rerank/index.ts';
 import type { Lang, PlainOp, SegmentResult } from '../segment/index.ts';
 
 import type { Config } from './config.ts';
-import type { ClientMessage, SegStartMsg, ServerMessage, TypingCaptureMsg, TypingKeyMsg } from './protocol.ts';
+import type {
+  ClientMessage,
+  LearnGetMsg,
+  LearnPutMsg,
+  SegStartMsg,
+  ServerMessage,
+  TypingCaptureMsg,
+  TypingKeyMsg,
+} from './protocol.ts';
 
 import { RecentText } from '../rerank/index.ts';
 import { committedContext, openQuotes, Segment, SegmentClosedError } from '../segment/index.ts';
@@ -60,8 +68,8 @@ interface LastCommit {
   quotes: string;
 }
 
-/** 归会话管的消息；远程打字的由 typing.ts 处理。 */
-export type SessionMessage = Exclude<ClientMessage, TypingCaptureMsg | TypingKeyMsg>;
+/** 归会话管的消息；远程打字的由 typing.ts 处理，手机的词库由 phone-words.ts 处理。 */
+export type SessionMessage = Exclude<ClientMessage, TypingCaptureMsg | TypingKeyMsg | LearnPutMsg | LearnGetMsg>;
 
 export class Session {
   private readonly deps: SessionDeps;

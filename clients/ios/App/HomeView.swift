@@ -8,6 +8,11 @@ struct HomeView: View {
     @StateObject private var computers: Computers
     @State private var keyPreview: Bool
     @State private var inline: Bool
+    @State private var onPhone: Bool
+    /// 空的是和电脑一样
+    @State private var offlineScheme: String
+    @State private var computerConfig: ComputerConfig?
+    @Environment(\.scenePhase) private var phase
     @State private var deviceName: String
     @State private var form: ComputerForm?
     @State private var renaming: Computer?
@@ -19,6 +24,9 @@ struct HomeView: View {
         let s = store.settings
         _keyPreview = State(initialValue: s.keyPreview ?? true)
         _inline = State(initialValue: s.inline)
+        _onPhone = State(initialValue: s.convertsOnPhone)
+        _offlineScheme = State(initialValue: s.offlineScheme ?? "")
+        _computerConfig = State(initialValue: ComputerConfig(store.computerConfig))
         _deviceName = State(initialValue: s.deviceName.isEmpty ? UIDevice.current.name : s.deviceName)
         _computers = StateObject(wrappedValue: computers())
     }
@@ -43,13 +51,30 @@ struct HomeView: View {
                     }
                 }
                 Section {
+                    Toggle("手机自己转换", isOn: $onPhone)
+                        .onChange(of: onPhone) { _, new in store.change { $0.onPhone = new } }
+                    if onPhone {
+                        Picker("双拼方案", selection: $offlineScheme) {
+                            Text("和电脑一样").tag("")
+                            ForEach(schemes, id: \.id) { Text($0.name).tag($0.id) }
+                        }
+                        .onChange(of: offlineScheme) { _, new in store.change { $0.offlineScheme = new.isEmpty ? nil : new } }
+                    }
+                } header: {
+                    Text("连不上电脑时")
+                } footer: {
+                    Text(onPhone
+                        ? "键盘弹出来先用手机自己的，马上能打，连上电脑就换过去；右上角的点，紫色是手机自己，绿色是电脑。学到的词连上以后交给电脑，电脑上的每天取一次。整句小模型是 VimeML（GPL-3.0）。"
+                        : "只用电脑转换，没连上就打不了中文。")
+                }
+                Section {
                     Text("1. 设置 > 通用 > 键盘 > 键盘 > 添加新键盘，选 remote-ime")
                     Text("2. 再点进 remote-ime，打开“允许完全访问”。不打开，键盘不能联网，打不了中文")
                     Button("打开设置") { UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
                 } header: {
                     Text("打开键盘")
                 } footer: {
-                    Text("系统会提醒“完全访问”能让键盘把打的字传出去。remote-ime 只传给上面打勾的那台电脑，不记录打过的字。")
+                    Text("系统会提醒“完全访问”能让键盘把打的字传出去。remote-ime 只传给上面打勾的那台电脑，不记录打过的字，只记学到的词。")
                 }
                 Section {
                     Picker("显示在", selection: $inline) {
@@ -82,6 +107,7 @@ struct HomeView: View {
                 Section { NavigationLink("测试页") { TestView(store: store) } }
             }
             .navigationTitle("remote-ime")
+            .onChange(of: phase) { _, new in if new == .active { computerConfig = ComputerConfig(store.computerConfig) } }
         }
         .sheet(item: $form) { ComputerFormView(form: $0) }
         .alert("改名字", isPresented: shown($renaming), presenting: renaming) { computer in
@@ -97,6 +123,12 @@ struct HomeView: View {
         } message: { _ in
             Text("地址和密码一起删掉。以后要用，得重新填一遍、核对指纹。")
         }
+    }
+
+    /// 选过的自定义方案，电脑上后来删了也列着，免得选项里没有它；这时照默认的转
+    private var schemes: [(id: String, name: String)] {
+        let all = ComputerConfig.choices(computerConfig)
+        return offlineScheme == "custom" && !all.contains { $0.id == "custom" } ? all + [(id: "custom", name: "自定义（电脑上没有了）")] : all
     }
 
     private func row(_ computer: Computer) -> some View {

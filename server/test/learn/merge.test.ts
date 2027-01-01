@@ -400,7 +400,7 @@ describe('8.3 存盘和换电脑', () => {
         ),
       );
     assert.equal(sorted(again.record()), sorted(record));
-    assert.deepEqual(again.peers, [{ id: 'B', name: 'B', etag: 'x' }]);
+    assert.deepEqual(again.peers, [{ id: 'B', name: 'B', etag: 'x', stamp: 's' }]);
     again.close();
     t.cleanup();
   });

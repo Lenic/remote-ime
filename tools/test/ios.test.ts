@@ -13,10 +13,11 @@ import type { ImeServer } from '../../server/src/net/index.ts';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 
 import { loadCertificate, setPassword, startServer } from '../../server/src/net/index.ts';
 import { tempDir } from '../../server/test/engine/fixtures.ts';
@@ -30,6 +31,8 @@ const hasXcode = isMac && spawnSync('xcodebuild', ['-version']).status === 0;
 if (required && !hasXcode) throw new Error('找不到能用的 Xcode');
 const simulator = process.env.REMOTE_IME_IOS_SIMULATOR === '1';
 const PASSWORD = 'long-enough-password';
+/** RealServerTests 里自己转换的那台手机 */
+const PHONE = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
 
 function run(
   cmd: string,
@@ -135,6 +138,14 @@ describe('iOS 客户端', { skip: hasXcode ? false : isMac ? '没有能用的 Xc
     const { code, output } = await run('swift', ['test'], env);
     assert.equal(code, 0, output);
     ran(output, 'RealServerTests testComputers', 'RealServerTests testTyping', 'RealServerTests testReceiving');
+    // 手机自己转换的数据不进仓库，做过（clients/ios/Engine/build.mjs）才跑得了
+    if (!existsSync(join(kit, '../Keyboard/Local/engine.js'))) return;
+    ran(output, 'RealServerTests testPhoneThenComputer');
+    assert.ok(
+      tc.core.store.peers.some((p) => p.id === PHONE),
+      '手机学的交到了电脑上',
+    );
+    assert.match(gunzipSync(tc.core.store.peerData(PHONE)).toString(), /你好/, '手机上学的你好');
   });
 
   test(

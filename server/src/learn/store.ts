@@ -32,6 +32,7 @@ import {
   laterMark,
   mergeRecords,
   parseFile,
+  phoneRevision,
   split2,
   toFile,
   unpairedAt,
@@ -118,13 +119,33 @@ function syllableCount(pinyin: string): number {
   return pinyin.split(' ').length;
 }
 
+function recordOf({ words, pairs, hidden, deleted, unpaired }: Merged, epoch: number): LearnRecord {
+  const pair = (k: string) => {
+    const [pinyin, text] = split2(k);
+    return { pinyin, text };
+  };
+  return {
+    epoch,
+    words: [...words.values()],
+    pairs: [...pairs.values()],
+    hidden: [...hidden].map(([k, h]) => ({ ...pair(k), ...h })),
+    deleted: [...deleted].map(([k, at]) => ({ ...pair(k), at })),
+    unpaired: [...unpaired].map(([text, at]) => ({ text, at })),
+  };
+}
+
 /** 别的电脑的一份。 */
 export interface Peer {
   id: string;
   name: string;
   /** 取它时云上的 ETag：没变就不用再取。空的是拷来的、不是从云上取的（见 belongTo） */
   etag: string;
+  /** 那份里的随机数；手机的是 phone- 加一个数（merge.ts 的 phoneRevision） */
+  stamp: string;
 }
+
+/** 手机刚交来、还没传到 R2 的那份，etag 记成这个。 */
+export const UNSENT = 'unsent';
 
 export class UserStore {
   readonly path: string;
@@ -235,8 +256,8 @@ export class UserStore {
     this.peerMap.clear();
     for (const r of all<{ id: string; etag: string; data: Uint8Array }>('SELECT id, etag, data FROM peer')) {
       try {
-        const { record, name } = parseFile(JSON.parse(gunzipSync(r.data).toString('utf8')));
-        this.peerMap.set(r.id, { id: r.id, etag: r.etag, name, record });
+        const { record, name, stamp } = parseFile(JSON.parse(gunzipSync(r.data).toString('utf8')));
+        this.peerMap.set(r.id, { id: r.id, etag: r.etag, name, stamp, record });
       } catch (err) {
         // 不能因此起不来；不在 peers 里，下次同步会重新取
         console.error(
@@ -588,10 +609,12 @@ export class UserStore {
    *
    * 开着合并时，几台电脑合起来的结果都换成 data：记下时间，别的电脑在那以前学的都不算了。
    * 没开（或者还没合并过一次）时只管这台，别的电脑以前拿来的那几份也去掉；以后再开，算第一次加入。
+   * 有手机交来过的话也要记下时间：不然手机下次一交，导入以前学的又回来了。
    */
   replaceAll(data: UserData & UserSettings): void {
     const everywhere = this.merging && this.epoch !== null;
-    const epoch = everywhere ? Math.max(this.now(), (this.epoch ?? 0) + 1) : null;
+    const phones = this.peers.filter((p) => phoneRevision(p.stamp) !== null).map((p) => p.id);
+    const epoch = everywhere || phones.length ? Math.max(this.now(), (this.epoch ?? 0) + 1) : null;
     this.transaction(() => {
       this.writeOwn({
         ...EMPTY,
@@ -599,7 +622,10 @@ export class UserStore {
         pairs: data.pairs,
         hidden: data.hidden.map((h) => ({ ...h, hidden: true, at: epoch ?? LONG_AGO })),
       });
-      if (!everywhere) this.db.exec('DELETE FROM peer');
+      if (!everywhere) {
+        const drop = this.db.prepare('DELETE FROM peer WHERE id = ?');
+        for (const p of this.peers) if (!phones.includes(p.id)) drop.run(p.id);
+      }
       this.setMeta('epoch', epoch === null ? undefined : String(epoch));
       if (data.apps) {
         this.db.exec('DELETE FROM app');
@@ -668,23 +694,38 @@ export class UserStore {
 
   /** 这台自己的那份。 */
   record(): LearnRecord {
-    const { words, pairs, hidden, deleted, unpaired } = this.own;
-    const pair = (k: string) => {
-      const [pinyin, text] = split2(k);
-      return { pinyin, text };
-    };
-    return {
-      epoch: this.epoch ?? 0,
-      words: [...words.values()],
-      pairs: [...pairs.values()],
-      hidden: [...hidden].map(([k, h]) => ({ ...pair(k), ...h })),
-      deleted: [...deleted].map(([k, at]) => ({ ...pair(k), at })),
-      unpaired: [...unpaired].map(([text, at]) => ({ text, at })),
-    };
+    return recordOf(this.own, this.epoch ?? 0);
   }
 
   get peers(): Peer[] {
-    return [...this.peerMap.values()].map(({ id, name, etag }) => ({ id, name, etag }));
+    return [...this.peerMap.values()].map(({ id, name, etag, stamp }) => ({ id, name, etag, stamp }));
+  }
+
+  /** 手机交来它自己学到的那份；比已经有的旧、一样就不用换，返回 false。 */
+  putPhone(file: Omit<PeerFile, 'etag'>): boolean {
+    const revision = phoneRevision(file.stamp ?? '');
+    if (revision === null) throw new TypeError('不是手机的学习记录');
+    if (revision <= (phoneRevision(this.peerMap.get(file.id)?.stamp ?? '') ?? -1)) return false;
+    this.putPeers([{ ...file, etag: UNSENT }]);
+    return true;
+  }
+
+  /** 别的电脑（手机）的那份，存着的样子。 */
+  peerData(id: string): Uint8Array {
+    return (this.db.prepare('SELECT data FROM peer WHERE id = ?').get(id) as { data: Uint8Array }).data;
+  }
+
+  /** 替手机传到 R2 了。 */
+  peerSent(id: string, etag: string): void {
+    this.db.prepare('UPDATE peer SET etag = ? WHERE id = ?').run(etag, id);
+    this.peerMap.get(id)!.etag = etag;
+  }
+
+  /** 除了 id 那份，这台和别的电脑的合在一起：给手机的，它自己那份在它手里。 */
+  recordWithout(id: string): LearnRecord {
+    const epoch = this.epoch ?? 0;
+    const peers = [...this.peerMap.values()].filter((p) => p.id !== id).map((p) => p.record);
+    return recordOf(mergeRecords([this.record(), ...peers], epoch), epoch);
   }
 
   /**
@@ -720,7 +761,7 @@ export class UserStore {
       throw err;
     }
     this.clearDirty();
-    for (const { id, etag, name, record } of files) this.peerMap.set(id, { id, etag, name, record });
+    for (const { id, etag, name, stamp = '', record } of files) this.peerMap.set(id, { id, etag, name, stamp, record });
     this.combine(true);
     this.touched();
   }

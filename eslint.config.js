@@ -6,7 +6,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['**/dist/**', 'coverage/**', '*.tsbuildinfo'] },
+  { ignores: ['**/dist/**', 'coverage/**', '*.tsbuildinfo', 'clients/ios/build/**', 'clients/ios/Keyboard/Local/**'] },
 
   js.configs.recommended,
   tseslint.configs.recommended,

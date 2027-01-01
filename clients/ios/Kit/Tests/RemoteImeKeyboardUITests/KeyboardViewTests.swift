@@ -323,14 +323,31 @@ final class KeyboardViewTests: XCTestCase {
     func testStatusDotColors() {
         let view = StatusDot()
         var seen: Set<UIColor> = []
-        for f in [SegmentSnapshot.Freshness.latest, .waiting, .offline, .unset] {
+        for f in [SegmentSnapshot.Freshness.latest, .phone, .waiting, .offline, .unset] {
             view.show(f)
             XCTAssertEqual(view.accessibilityLabel, StatusDot.look(f).label)
             seen.insert(StatusDot.look(f).color)
         }
-        XCTAssertEqual(seen.count, 4)
+        XCTAssertEqual(seen.count, 5)
         self.view.message("还没连过电脑")
         XCTAssertEqual(dot.accessibilityLabel, "还没设好")
+    }
+
+    /// 空格右下角写着方案，转屏、切英文重排了按键也还在；按住空格挪光标时和别的字一起藏起来
+    func testSchemeOnTheSpaceKey() {
+        var s = SegmentSnapshot()
+        s.scheme = "小鹤"
+        view.show(s, status: .ready)
+        XCTAssertTrue(texts(view).contains("小鹤"))
+        s.english = true
+        view.show(s, status: .ready)
+        view.frame.size.width = 800
+        view.layoutIfNeeded()
+        XCTAssertTrue(texts(view).contains("小鹤"))
+        s.scheme = "微软"
+        view.show(s, status: .ready)
+        XCTAssertFalse(texts(view).contains("小鹤"))
+        XCTAssertTrue(texts(view).contains("微软"))
     }
 
     private func finger() -> ObjectIdentifier {
@@ -861,7 +878,7 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertTrue(labels(view).contains { $0.contains("照看到的") })
         s.freshness = .waiting
         view.show(s, status: .connecting)
-        XCTAssertEqual(dot.accessibilityLabel, "正在等电脑")
+        XCTAssertEqual(dot.accessibilityLabel, "正在等结果")
         XCTAssertTrue(shown().contains("呢"), "候选回来了")
         XCTAssertFalse(labels(view).contains { $0.contains("照看到的") })
     }

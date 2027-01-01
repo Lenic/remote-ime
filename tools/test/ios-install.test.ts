@@ -50,6 +50,7 @@ test('装到 iPhone 上的脚本', { skip: missing ? `没有 ${missing}` : false
     `[ "$1" = -version ] && { cat "${dir}/xcode"; exit; }\necho "$@" >>"${dir}/calls"\ncat "${dir}/build-output"\n! grep -q error: "${dir}/build-output"`,
   );
   fake('xcrun', `if [ "$2" = list ]; then cp "${dir}/devices" "$5"; else echo "$@" >>"${dir}/calls"; fi`);
+  fake('node', `[ ! -e "${dir}/no-data" ] || { echo 词库不在; exit 1; }\necho "node $@" >>"${dir}/calls"`);
   fake('security', `cat "${dir}/certificates"`);
   const set = (file: string, text: string) => writeFileSync(join(dir, file), text);
   const devices = (...list: ReturnType<typeof phone>[]) =>
@@ -99,10 +100,19 @@ test('装到 iPhone 上的脚本', { skip: missing ? `没有 ${missing}` : false
   r = run('甲 的 iPhone');
   assert.equal(r.status, 0, r.output);
   assert.match(r.output, /装到：甲 的 iPhone\n[^]*装好了/);
-  const [build, install] = r.calls.trim().split('\n');
+  const [data, build, install] = r.calls.trim().split('\n');
+  assert.equal(data, 'node Engine/build.mjs', '每次都重新做，装进去的引擎才是新的');
   assert.match(build!, /-destination id=UDID-甲 的 iPhone .*-allowProvisioningUpdates/);
   assert.match(install!, /^devicectl device install app --device UDID-甲 的 iPhone .*RemoteIme\.app$/);
   assert.equal(readFileSync(local, 'utf8'), 'DEVELOPMENT_TEAM = TEAMAAAAAA\n', '写过了不再写');
+
+  // 手机自己转换的数据没做成：说原因，不编译
+  set('no-data', '');
+  r = run('乙');
+  assert.equal(r.status, 1);
+  assert.match(r.output, /词库不在\n.*pnpm data/);
+  assert.equal(r.calls, '');
+  rmSync(join(dir, 'no-data'));
 
   // 编译失败：说原因，不装
   set('build-output', '编译……\nerror: No Account for Team\nerror: No Account for Team\n');

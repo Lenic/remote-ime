@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 
-import { APP_SIZES, appPixels, menuPdf } from '../src/macos-icon.ts';
+import { APP_SIZES, appPixels, IOS_SIZE, menuPdf } from '../src/macos-icon.ts';
 
 const client = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'clients', 'macos');
 const read = (name: string) => readFileSync(join(client, name));
@@ -44,6 +44,12 @@ test('仓库里的图标和脚本画的一致', () => {
   for (const [i, [type, size]] of APP_SIZES.entries()) {
     assert.ok(pixels(found[i]![1]).equals(appPixels(size)), `${type}：${HINT}`);
   }
+});
+
+test('iOS 的图标和脚本画的一致，不带透明', () => {
+  const icon = read('../ios/App/Assets.xcassets/AppIcon.appiconset/ios-icon.png');
+  assert.ok(pixels(icon).equals(appPixels(IOS_SIZE, true)), HINT);
+  assert.equal(icon[25], 2, 'App Store 不收带透明的图标');
 });
 
 test('Info.plist 里每一处图标都指向打进 .app 的文件', () => {

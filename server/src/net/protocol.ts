@@ -199,6 +199,27 @@ export interface TypingKeyMsg {
   at: number;
 }
 
+/**
+ * 手机把自己学到的交给电脑（docs/architecture.md 8.4）：一份 LearnFile 的 JSON，切成几块依次发，每块回 ack，
+ * 最后一块收到才算。是哪台手机看 hello 里的 id。
+ */
+export interface LearnPutMsg {
+  type: 'learn.put';
+  seq: number;
+  /** 第几块，从 0 开始；一共几块 */
+  part: number;
+  parts: number;
+  data: string;
+}
+
+/** 手机取电脑这边合好的那份（不含它自己交来的），从第 0 块起一块一块取。have 是它手里那份的 etag，没变就不用再传。 */
+export interface LearnGetMsg {
+  type: 'learn.get';
+  seq: number;
+  part: number;
+  have?: string;
+}
+
 export type ClientMessage =
   | HelloMsg
   | SegStartMsg
@@ -212,7 +233,9 @@ export type ClientMessage =
   | PingMsg
   | QueryMsg
   | TypingCaptureMsg
-  | TypingKeyMsg;
+  | TypingKeyMsg
+  | LearnPutMsg
+  | LearnGetMsg;
 
 export type ClientMessageType = ClientMessage['type'];
 
@@ -228,6 +251,8 @@ export interface HelloOkMsg {
   config: Config;
   /** 现在的双拼方案拿不拿分号当编码：屏幕上的键盘据此决定放不放分号键 */
   semicolonKey: boolean;
+  /** 双拼方案的名字，手机写在空格上 */
+  scheme: string;
 }
 
 export type HelloErrCode = 'bad_password' | 'bad_version' | 'locked_out' | 'timeout' | 'bad_hello';
@@ -285,6 +310,7 @@ export interface ConfigMsg {
   config: Config;
   /** 同 hello.ok */
   semicolonKey: boolean;
+  scheme: string;
 }
 
 export interface PongMsg {
@@ -365,6 +391,18 @@ export interface TypingStopMsg {
   type: 'typing.stop';
 }
 
+/** learn.get 的回复：第 part 块，一共 parts 块；手机手里的没变时 parts 是 0。 */
+export interface LearnPartMsg {
+  type: 'learn.part';
+  seq: number;
+  /** 这台电脑的编号 */
+  computer: string;
+  etag: string;
+  part: number;
+  parts: number;
+  data: string;
+}
+
 export type ServerMessage =
   | HelloOkMsg
   | HelloErrMsg
@@ -381,6 +419,7 @@ export type ServerMessage =
   | RemoteStopMsg
   | TypingStartMsg
   | TypingStopMsg
+  | LearnPartMsg
   | ErrorMsg;
 
 // ---------- 检查收到的消息 ----------
@@ -557,6 +596,14 @@ export function parseClientMessage(raw: string): ClientMessage {
     case 'typing.key':
       if (typeof v.key !== 'string') bad('key 应是字符串');
       if (typeof v.at !== 'number' || !Number.isFinite(v.at)) bad('at 应是数字');
+      break;
+    case 'learn.put':
+      if (!isNat(v.part) || !isNat(v.parts) || v.part >= v.parts) bad('part、parts 不对');
+      if (typeof v.data !== 'string') bad('data 应是字符串');
+      break;
+    case 'learn.get':
+      if (!isNat(v.part)) bad('part 应是非负整数');
+      if (v.have !== undefined && typeof v.have !== 'string') bad('have 应是字符串');
       break;
     case 'query':
       if (typeof v.what !== 'string' || !(QUERY_KINDS as readonly string[]).includes(v.what))

@@ -155,9 +155,20 @@ export interface LearnFile {
   unpaired: [text: string, at: number][];
 }
 
+/**
+ * 手机自己学到的那份（docs/architecture.md 8.4）的 stamp：phone- 加一个只增不减的数。手机不碰 R2，由连着的电脑替它传，
+ * 几台电脑都可能有它的一份，看这个数知道哪份新。不是手机的返回 null。
+ */
+export function phoneRevision(stamp: string): number | null {
+  const m = /^phone-(\d{1,15})$/.exec(stamp);
+  return m && Number(m[1]);
+}
+export const phoneStamp = (revision: number): string => `phone-${revision}`;
+
 /** 取下来、解开了的别的电脑的一份；data 是 gzip 过的 LearnFile，原样存进 user.db。 */
 export interface PeerFile {
   id: string;
+  stamp?: string;
   etag: string;
   data: Uint8Array;
   name: string;

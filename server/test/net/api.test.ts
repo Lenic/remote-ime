@@ -181,11 +181,13 @@ describe('设置页的接口', () => {
   });
 
   test('要不要分号键：连上时说，换了双拼方案马上再说；自己写的布局也算得出', async () => {
+    const names: string[] = [];
     const semicolon = async () => {
       const s = await TestSocket.open(ts.url);
       const r = await s.request({ type: 'hello', version: 2, client: { name: 'test' }, password: PASSWORD });
       s.close();
       assert.ok(r.type === 'hello.ok');
+      names.push(r.scheme);
       return r.semicolonKey;
     };
     assert.equal(await semicolon(), true, '默认是微软');
@@ -196,6 +198,7 @@ describe('设置页的接口', () => {
       assert.equal((await call(port, 'PATCH', '/api/config', patch, { cookie })).status, 200);
       const m = await s.next();
       assert.ok(m.type === 'config');
+      names.push(m.scheme);
       return m.semicolonKey;
     };
     assert.equal(await change({ shuangpin: 'ziranma' }), false);
@@ -203,6 +206,7 @@ describe('设置页的接口', () => {
     assert.equal(await change({ shuangpin: 'custom', shuangpinLayout: layout('sogou') }), true);
     assert.equal(await change({ shuangpinLayout: layout('flypy') }), false);
     assert.equal(await change({ shuangpin: 'mspy', shuangpinLayout: '' }), true);
+    assert.deepEqual(names, ['微软', '自然码', '自然码', '搜狗', '小鹤', '微软'], '空格上写的名字');
     s.close();
   });
 

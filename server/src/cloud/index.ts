@@ -10,6 +10,7 @@
 //   files.ts     数据目录里的小 JSON 文件
 
 export { Cloud, CloudError, type CloudOptions, type CloudView, type DeviceBackups } from './cloud.ts';
+export { isUuid } from './device.ts';
 export { S3Error } from './s3.ts';
 export { SealError } from './crypt.ts';
 export { CLOUD_KEEP_LIMITS, DEFAULT_CLOUD_KEEP, MIN_PASSPHRASE_LENGTH, type CloudInput } from './settings.ts';
