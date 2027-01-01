@@ -120,6 +120,34 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertEqual(pressed[1], .letter("m"))
     }
 
+    /// “按一遍”要的落点：键的坐标里的；滑过去的没有，别的键不报。量好的习惯会改变差多少
+    func testLanding() {
+        var landings: [CGPoint] = []
+        view.onLanding = { p, l in
+            XCTAssertEqual(l.keys.count, KeyLayout(width: 393, globe: false).keys.count)
+            landings.append(p)
+        }
+        let n = center(.letter("n")), m = center(.letter("m")), at = CGPoint(x: n.x + 5, y: n.y - 3)
+        let a = finger()
+        view.down(a, at: at)
+        view.up(a)
+        let b = finger()
+        view.down(b, at: n)
+        view.move(b, to: m)
+        view.up(b)
+        tap(.delete)
+        XCTAssertEqual(landings, [CGPoint(x: at.x, y: at.y - view.keysTop)])
+        XCTAssertEqual(letters, ["n", "m"])
+        view.corrects = true
+        view.habits.upright.spots["m"] = TouchHabits.Mean(n: 100, x: -25, y: 0)
+        let c = finger()
+        view.down(c, at: CGPoint(x: n.x + (m.x - n.x) * 0.45, y: n.y))
+        view.up(c)
+        guard case let .letter("n", also) = pressed.last, let first = also.first else { return XCTFail("\(pressed)") }
+        XCTAssertEqual(first.key, "m")
+        XCTAssertLessThan(first.cost, 0)
+    }
+
     /// 画出来的字，光标写成 |
     private func text(_ s: SegmentSnapshot) -> String {
         let d = SegmentRow.draw(s)

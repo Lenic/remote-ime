@@ -48,7 +48,11 @@ public final class KeyboardView: UIView {
     public var onResize: (() -> Void)?
     /// 现在该多高
     public func height(width: CGFloat) -> CGFloat {
-        keysHidden ? KeyboardView.receivingHeight : KeyboardView.keysTop(inline: inline, split: KeyLayout.isSplit(width: width)) + KeyLayout.height(width: width)
+        keysHidden ? KeyboardView.receivingHeight : KeyboardView.height(width: width, inline: inline)
+    }
+    /// 按键都在时多高
+    public static func height(width: CGFloat, inline: Bool) -> CGFloat {
+        keysTop(inline: inline, split: KeyLayout.isSplit(width: width)) + KeyLayout.height(width: width)
     }
     /// 换键盘的地球键，由外壳接上系统的动作；系统自己画了就不放
     public let globe = UIButton(type: .system)
@@ -56,6 +60,10 @@ public final class KeyboardView: UIView {
     public var showsPreview = true
     /// 按键时带上手指也可能想按的别的键，让引擎纠正；关掉就是照按的
     public var corrects = true
+    /// 手一直往哪边偏，纠正时照它算
+    public var habits = TouchHabits()
+    /// 打出一个字母时，手指落在哪（KeyLayout 的坐标）；滑过去选的没有。只给 App 的“按一遍”用，键盘里不接
+    public var onLanding: ((CGPoint, KeyLayout) -> Void)?
 
     private let changes = ChangesRow()
     private let segment = SegmentRow()
@@ -92,6 +100,8 @@ public final class KeyboardView: UIView {
         var kind: KeyLayout.Key.Kind
         /// 手指也可能想按的别的键；滑到别的键上的是看准了的，没有
         var also: [AlsoKey] = []
+        /// 落在哪；滑到别的键上的没有
+        var landing: CGPoint?
         /// 是从换页键上滑过来的
         var fromPageKey = false
         var fired = false
@@ -391,7 +401,8 @@ public final class KeyboardView: UIView {
         guard let k = key(at: p), let l = layoutKeys, l.keys[k].kind != .globe else { return }
         lastX[id] = p.x
         let kind = l.keys[k].kind
-        var press = Press(id: id, key: k, kind: kind, also: corrects ? l.also(CGPoint(x: p.x, y: p.y - keysTop), pressed: k) : [])
+        let landing = CGPoint(x: p.x, y: p.y - keysTop)
+        var press = Press(id: id, key: k, kind: kind, also: corrects ? l.also(landing, pressed: k, habits: habits[split: l.isSplit]) : [], landing: landing)
         UIDevice.current.playInputClick()
         switch kind {
         case let .page(to):
@@ -529,6 +540,7 @@ public final class KeyboardView: UIView {
         presses[i].key = k
         presses[i].kind = keys[k].kind
         presses[i].also = []
+        presses[i].landing = nil
     }
 
     func up(_ id: ObjectIdentifier) {
@@ -555,6 +567,7 @@ public final class KeyboardView: UIView {
         let press = presses[i]
         switch press.kind {
         case let .letter(c):
+            if let p = press.landing, let l = layoutKeys { onLanding?(p, l) }
             if shift != .off, c != ";" {
                 onKey?(.letter(c.uppercased()))
                 if presses.contains(where: { $0.kind == .shift }) { shiftUsed = true } else if shift == .once { set(.off) }

@@ -55,6 +55,14 @@ function typed(presses: Press[], opts: Partial<SegmentOptions> = {}, start: Segm
 const changes = (s: Segment) => s.state().changes?.map((c) => c.text);
 
 describe('按偏的键', () => {
+  test('手一直往一边偏，旁边的键比按下的还像（差多少是负的）：照按的也通时改成像的那个，点一下还能换回照按的', () => {
+    assert.equal(typed([['k'], ['w', near('e', 1)]]).state().text, '跨', '不如按下的像，就照按的');
+    const s = typed([['k'], ['w', near('e', -2)]]);
+    assert.equal(s.state().text, '可');
+    assert.equal(changes(s)?.[0], '可→跨');
+    assert.equal(stateOf(s.op({ op: 'toggleChange', index: 1 })).text, '跨');
+  });
+
   test('可以按成 kwyi、kwyo 都转得对；单元里是改好以后的编码；差多少不发给客户端', () => {
     for (const presses of [KWYI, KWYO]) {
       const s = typed(presses).state();

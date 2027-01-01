@@ -4,6 +4,7 @@
 //   device.json     键盘写：这台手机的编号，第一次用时编一个，以后不变；电脑靠它认出是同一台
 //   keyboard.json   键盘写：连上没有、用时、内存，测试页显示
 //   computer.json   键盘写：上次连着的电脑给的配置，没连上时手机照它转换
+//   touch.json      App 写：“按一遍”量出来的，每个键按过几次、平均偏多少（TouchHabits.swift）
 //
 // 没开“完全访问”时键盘碰不到这个文件夹。密码不在这里，在钥匙串（PasswordStore），一台电脑一条。
 
@@ -203,6 +204,20 @@ public struct SharedStore {
     public var computerConfig: String {
         get { (try? String(contentsOf: directory.appendingPathComponent("computer.json"), encoding: .utf8)) ?? "" }
         nonmutating set { try? Data(newValue.utf8).write(to: directory.appendingPathComponent("computer.json"), options: .atomic) }
+    }
+
+    /// 手一直往哪边偏；没按过一遍就是空的
+    public var habits: TouchHabits { read("touch.json") ?? TouchHabits() }
+
+    /// 存下来，告诉键盘；空的就把文件删掉
+    public func save(_ habits: TouchHabits) throws {
+        if habits.isEmpty {
+            let file = directory.appendingPathComponent("touch.json")
+            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        } else {
+            try write(habits, "touch.json")
+        }
+        Signal.settings.post()
     }
 
     /// 这台手机的编号；没存成（少见）就只管这一次。

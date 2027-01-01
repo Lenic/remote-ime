@@ -1,8 +1,10 @@
-// 做“手机自己转换”要的四样东西，放进 Keyboard/Local/（不进仓库），编译时自动打进键盘：
+// 做手机上要的几样东西，都不进仓库，编译时自动打进去。“手机自己转换”的放进 Keyboard/Local/：
 //   engine.js          服务端的引擎和会话打成一个文件
 //   sysdict.db         数据目录里的系统词库，原样
 //   vime-vocab.json    VimeML 的字表，从它的 tokenizer.model 里读出来
 //   vime.bin           VimeML 的权重，矩阵压成 INT8（每 32 个数共用一个比例），按 Kit 的 Local/VimeNet.swift 读的顺序排
+// “按一遍”的放进 App/Local/：
+//   practice.js        按双拼方案挑照着打的句子
 // 用法：node clients/ios/Engine/build.mjs          VimeML 从 Hugging Face 固定的版本下载，核对 SHA-256
 
 import { execFileSync } from 'node:child_process';
@@ -30,24 +32,29 @@ const table = Object.fromEntries(
 const READ = "readFileSync(new URL(`./layouts/${id}.txt`, import.meta.url), 'utf8')";
 /** JavaScriptCore 里没有的；引擎只拿它拷贝配置这种纯数据 */
 const POLYFILL = 'globalThis.structuredClone ??= (v) => JSON.parse(JSON.stringify(v));';
-const bundle = await rolldown({
-  input: join(here, 'main.ts'),
-  platform: 'neutral',
-  plugins: [
-    {
-      name: 'phone',
-      resolveId: (id) => (id.startsWith('node:') || id.endsWith('/cloud/index.ts') ? shim : null),
-      transform(code, id) {
-        if (!id.endsWith('/engine/scheme.ts')) return null;
-        if (!code.includes(READ)) throw new Error('scheme.ts 读键位表的写法变了，照着改这里');
-        return code.replace(READ, () => `(${JSON.stringify(table)} as Record<string, string>)[id]!`);
+/** 打成一个文件，JavaScriptCore 直接跑 */
+async function bundle(input, file) {
+  const b = await rolldown({
+    input: join(here, input),
+    platform: 'neutral',
+    plugins: [
+      {
+        name: 'phone',
+        resolveId: (id) => (id.startsWith('node:') || id.endsWith('/cloud/index.ts') ? shim : null),
+        transform(code, id) {
+          if (!id.endsWith('/engine/scheme.ts')) return null;
+          if (!code.includes(READ)) throw new Error('scheme.ts 读键位表的写法变了，照着改这里');
+          return code.replace(READ, () => `(${JSON.stringify(table)} as Record<string, string>)[id]!`);
+        },
       },
-    },
-  ],
-  resolve: { mainFields: ['module', 'main'] },
-  onLog: (level, log) => level !== 'debug' && console.log(log.message),
-});
-await bundle.write({ file: join(out, 'engine.js'), format: 'iife', banner: POLYFILL, minify: false });
+    ],
+    resolve: { mainFields: ['module', 'main'] },
+    onLog: (level, log) => level !== 'debug' && console.log(log.message),
+  });
+  await b.write({ file, format: 'iife', name: 'exported', banner: POLYFILL, minify: false });
+}
+await bundle('main.ts', join(out, 'engine.js'));
+await bundle('practice.ts', join(here, '../App/Local/practice.js'));
 
 const REV = '4786b99ab42d2dfdc61d124927107e41c06f3cc0';
 const FILES = {

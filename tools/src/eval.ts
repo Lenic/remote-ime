@@ -251,6 +251,10 @@ async function touchReport(engine: Engine, reranker: Reranker | null, items: rea
     ['抖 1.5 毫米，再加 2% 按在隔壁正中间', { mm: 1.5, centre: 2 }],
     ['抖 1.5 毫米，一直往外偏 1 毫米', { mm: 1.5, drift: 1 }],
     ['抖 1.5 毫米，一直往外偏 1.8 毫米', { mm: 1.5, drift: 1.8 }],
+    // 先照着打过一遍，每个键 5 次
+    ['按过一遍：抖 1.5 毫米', { mm: 1.5, practice: 5 }],
+    ['按过一遍：抖 1.5 毫米，一直往外偏 1 毫米', { mm: 1.5, drift: 1, practice: 5 }],
+    ['按过一遍：抖 1.5 毫米，一直往外偏 1.8 毫米', { mm: 1.5, drift: 1.8, practice: 5 }],
   ];
   const rows: ({ name: string } & TouchResult)[] = [];
   // 改坏几句最要紧，没按错的全部跑；别的每三句抽一句，差别大，够看了，全跑要三分多钟

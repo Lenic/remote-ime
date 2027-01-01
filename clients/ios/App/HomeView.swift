@@ -94,10 +94,11 @@ struct HomeView: View {
                         .onChange(of: keyPreview) { _, new in store.change { $0.keyPreview = new } }
                     Toggle("纠正按偏的键", isOn: $corrects)
                         .onChange(of: corrects) { _, new in store.change { $0.correctsTouch = new } }
+                    if corrects { NavigationLink("按一遍，量手往哪边偏") { HabitsView(store: store) } }
                 } header: {
                     Text("按键")
                 } footer: {
-                    Text("手指按偏到旁边的键上时，看整句通不通，猜出本来要按哪个。改错了，点“改法”那一行的第一个就换回照按的。不记录手指按在哪里。")
+                    Text("手指按偏到旁边的键上时，看整句通不通，猜出本来要按哪个。改错了，点“改法”那一行的第一个就换回照按的。打字时不记录手指按在哪里。")
                 }
                 Section {
                     TextField("这台手机的名字", text: $deviceName)

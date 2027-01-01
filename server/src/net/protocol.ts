@@ -480,14 +480,11 @@ type Obj = Record<string, unknown>;
 
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isLang = (v: unknown): v is Lang => v === 'zh' || v === 'en';
-/** 还可能是的键：一个字母或分号，差多少不是负的；不会比键盘上的键还多。 */
+/** 还可能是的键：一个字母或分号，差多少是个数，比按下的还像就是负的；不会比键盘上的键还多。 */
 const isAlso = (v: unknown): v is AlsoKey[] =>
   Array.isArray(v) &&
   v.length <= 26 &&
-  v.every(
-    (k) =>
-      isObj(k) && typeof k.key === 'string' && /^[a-z;]$/.test(k.key) && Number.isFinite(k.cost) && Number(k.cost) >= 0,
-  );
+  v.every((k) => isObj(k) && typeof k.key === 'string' && /^[a-z;]$/.test(k.key) && Number.isFinite(k.cost));
 /** 编号、名字：不空、不太长、没有控制字符。 */
 const isLabel = (v: unknown): v is string =>
   typeof v === 'string' && v.trim() !== '' && v.length <= 128 && !/\p{C}/u.test(v);
