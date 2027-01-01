@@ -7,6 +7,8 @@
 //
 // 内嵌时没上屏的字在输入框里，上面少中间那一行；没连上的原因写在候选那一行。
 //
+// 横屏时按键分在左右两边，上面三行搬到两边中间，和普通模式一样；没有内嵌（KeyLayout.swift）。
+//
 // 接收电脑的按键时（keysHidden），按键收起来，上面三行换成 macOS 悬浮条的先后，高度也不变：
 //
 //   没上屏的字，右边是状态点     ┃ 键盘：放出按键
@@ -45,7 +47,9 @@ public final class KeyboardView: UIView {
     /// 按键收起来、放出来，高度变了
     public var onResize: (() -> Void)?
     /// 现在该多高
-    public func height(width: CGFloat) -> CGFloat { keysHidden ? KeyboardView.receivingHeight : keysTop + KeyLayout.height(width: width) }
+    public func height(width: CGFloat) -> CGFloat {
+        keysHidden ? KeyboardView.receivingHeight : KeyboardView.keysTop(inline: inline, split: KeyLayout.isSplit(width: width)) + KeyLayout.height(width: width)
+    }
     /// 换键盘的地球键，由外壳接上系统的动作；系统自己画了就不放
     public let globe = UIButton(type: .system)
     /// 按着字母、符号时在上面放大显示
@@ -164,7 +168,7 @@ public final class KeyboardView: UIView {
         for v in [changes, segment, dot, bar, globe, keysButton, commitButton, popup, variantsView] { addSubview(v) }
         popup.isHidden = true
         variantsView.isHidden = true
-        segment.isHidden = inline
+        segment.isHidden = noSegmentRow
     }
 
     @available(*, unavailable)
@@ -212,8 +216,8 @@ public final class KeyboardView: UIView {
     /// 没有段、又用不了时写为什么：原因写在字的那一行，要怎么办写在候选那一行。内嵌时没有字的那一行，
     /// 原因长，占候选那一行，要怎么办写在它上面。
     private func explain(_ why: String, then what: String = "", _ s: SegmentSnapshot = SegmentSnapshot()) {
-        if inline { changes.message(what) } else { segment.message(why) }
-        bar.show(s, note: inline ? why : what)
+        if noSegmentRow { changes.message(what) } else { segment.message(why) }
+        bar.show(s, note: noSegmentRow ? why : what)
     }
 
     /// 按键收起来、放出来，段的那一行要不要。正按着的都不算了：手指底下的东西已经换了。
@@ -223,7 +227,7 @@ public final class KeyboardView: UIView {
         self.receiving = receiving
         self.keysHidden = keysHidden
         self.inline = inline
-        segment.isHidden = inline
+        segment.isHidden = noSegmentRow
         keysButton.isHidden = !receiving
         commitButton.isHidden = !keysHidden
         keysButton.setTitle(keysHidden ? "键盘" : nil, for: .normal)
@@ -246,8 +250,34 @@ public final class KeyboardView: UIView {
     public override func layoutSubviews() {
         super.layoutSubviews()
         let w = bounds.width
-        if keysHidden { layOutRows(w) } else { layOutTop(w) }
+        let turned = KeyLayout.isSplit(width: laidOutWidth) != split && laidOutWidth > 0
+        if turned { cancelTouches() } // 屏幕转了，手指底下的键都换了
+        segment.isHidden = noSegmentRow
+        // 没连上时的说明；横屏中间窄，字再小一些、多一行
+        let narrow = split && !keysHidden
+        for n in [segment.note, bar.note] {
+            n.numberOfLines = narrow ? 3 : 2
+            n.font = .systemFont(ofSize: narrow ? 10.5 : 11.5)
+        }
+        if keysHidden { layOutRows(w) } else if split { layOutMiddle(w) } else { layOutTop(w) }
         if w > 0, laidOutWidth != w { layOutKeys() }
+    }
+
+    /// 横屏，按键分在左右两边
+    private var split: Bool { KeyLayout.isSplit(width: bounds.width) }
+    /// 横屏总有没上屏的字那一行
+    private var noSegmentRow: Bool { inline && !split }
+
+    /// 横屏：三行在左右两块键的中间，先后和普通模式一样，每一行和旁边的键对齐。
+    private func layOutMiddle(_ w: CGFloat) {
+        guard let m = KeyLayout.middle(width: w) else { return }
+        let h = m.height / 3
+        dot.frame = CGRect(x: m.maxX - StatusDot.width, y: 0, width: StatusDot.width, height: h)
+        keysButton.frame = CGRect(x: dot.frame.minX - 4 - 40, y: 0, width: 40, height: h)
+        let x = m.minX + CandidateRow.side
+        changes.frame = CGRect(x: x, y: 0, width: max(0, (receiving ? keysButton.frame : dot.frame).minX - 8 - x), height: h)
+        segment.frame = CGRect(x: m.minX, y: h, width: m.width, height: h)
+        bar.frame = CGRect(x: m.minX, y: h * 2, width: m.width, height: h)
     }
 
     /// 只有三行：段、候选、改法，和 macOS 的悬浮条一样；右边是“键盘”和“上屏”。
@@ -282,7 +312,7 @@ public final class KeyboardView: UIView {
         layoutKeys = l
         caps.forEach { $0.removeFromSuperview() }
         caps = l.keys.map { key in
-            let cap = KeyCap(key.kind)
+            let cap = KeyCap(key.kind, small: split)
             cap.frame = key.frame.offsetBy(dx: 0, dy: keysTop)
             cap.setEnglish(english)
             cap.setShift(shift)
@@ -305,9 +335,9 @@ public final class KeyboardView: UIView {
 
     private var laidOutWidth: CGFloat = 0
     static let threeRows = changesHeight + segmentHeight + candidateHeight
-    static func keysTop(inline: Bool) -> CGFloat { inline ? changesHeight + candidateHeight : threeRows }
+    static func keysTop(inline: Bool, split: Bool = false) -> CGFloat { split ? 0 : inline ? changesHeight + candidateHeight : threeRows }
     /// 按键从多高开始
-    var keysTop: CGFloat { KeyboardView.keysTop(inline: inline) }
+    var keysTop: CGFloat { KeyboardView.keysTop(inline: inline, split: split) }
 
     // MARK: - 触摸
 
@@ -346,6 +376,8 @@ public final class KeyboardView: UIView {
 
     func down(_ id: ObjectIdentifier, at p: CGPoint) {
         guard !keysHidden, p.y >= keysTop, !isMovingCursor else { return } // 正在挪光标，别的手指碰到不算
+        // 横屏时点在中间三行的空白上：不算旁边的键
+        if KeyLayout.middle(width: bounds.width)?.contains(p) == true { return }
         for i in presses.indices { fire(i) } // 可能换了页，所以先算完上一个，再看按的是哪个
         guard let k = key(at: p), let l = layoutKeys, l.keys[k].kind != .globe else { return }
         lastX[id] = p.x
@@ -408,7 +440,8 @@ public final class KeyboardView: UIView {
         let key = caps[press.key].frame
         var (panel, cell) = v.frame(over: key, width: bounds.width)
         // 第一行键的上面放不下这么高的，就矮一些：超出键盘的上边会被系统切掉
-        if panel.minY < 0 { panel = CGRect(x: panel.minX, y: 0, width: panel.width, height: panel.maxY) }
+        // 横屏时第一行键的上面没有地方，就盖在这一行上：键上写的那个在手指底下，别的露在两边
+        if panel.minY < 0 { panel = CGRect(x: panel.minX, y: 0, width: panel.width, height: max(panel.maxY, 40)) }
         // 键下面的缝归这个键一半，和按键时一样
         choice = Choice(id: h.id, variants: v, from: lastX[h.id] ?? h.at.x, cell: cell, bottom: key.maxY + 5.5, index: v.base)
         variantsView.show(v, panel: panel, cell: cell)
@@ -557,7 +590,7 @@ public final class KeyboardView: UIView {
         let held = Set(presses.map(\.key))
         for (i, cap) in caps.enumerated() { cap.isDown = held.contains(i) }
         if choice == nil, showsPreview, let last = presses.last, !last.fired, last.kind.isCharacter, caps.indices.contains(last.key) {
-            popup.show(caps[last.key].text, over: caps[last.key].frame, in: bounds)
+            popup.show(caps[last.key].text, over: caps[last.key].frame, in: bounds, aside: split)
         } else if choice == nil, showsPreview, presses.last?.fired ?? true {
             popup.hideSoon()
         } else {
@@ -619,7 +652,8 @@ final class KeyCap: UIView {
         return icon
     }
 
-    init(_ kind: KeyLayout.Key.Kind) {
+    /// small：横屏的键矮，字小一点
+    init(_ kind: KeyLayout.Key.Kind, small: Bool = false) {
         self.kind = kind
         super.init(frame: .zero)
         isUserInteractionEnabled = false
@@ -636,10 +670,10 @@ final class KeyCap: UIView {
         switch kind {
         case let .letter(c):
             label.text = c
-            label.font = .systemFont(ofSize: 25)
+            label.font = .systemFont(ofSize: small ? 22 : 25)
         case let .symbol(c):
             label.text = c == "——" ? "—" : c == "……" ? "…" : c
-            label.font = .systemFont(ofSize: 22)
+            label.font = .systemFont(ofSize: small ? 20 : 22)
         case .page(.numbers): label.text = "123"
         case .page(.symbols):
             label.text = "#+="
@@ -732,12 +766,17 @@ final class KeyPopup: UIView {
         timer = Timer.scheduledTimer(withTimeInterval: KeyPopup.linger, repeats: false) { [weak self] _ in self?.hide() }
     }
 
-    func show(_ letter: String, over key: CGRect, in bounds: CGRect) {
+    /// aside：横屏时键的上面不够高，出在靠屏幕中间的那一边。拇指从外面伸过来，挡不到
+    func show(_ letter: String, over key: CGRect, in bounds: CGRect, aside: Bool = false) {
         timer?.invalidate()
         timer = nil
         label.text = letter
         let w = key.width * 1.6
-        frame = CGRect(x: min(max(2, key.midX - w / 2), bounds.width - w - 2), y: key.minY - 56, width: w, height: 54)
+        if aside {
+            frame = CGRect(x: key.midX < bounds.midX ? key.maxX + 6 : key.minX - 6 - w, y: max(0, key.maxY - 48), width: w, height: 48)
+        } else {
+            frame = CGRect(x: min(max(2, key.midX - w / 2), bounds.width - w - 2), y: key.minY - 56, width: w, height: 54)
+        }
         label.frame = self.bounds
         isHidden = false
     }

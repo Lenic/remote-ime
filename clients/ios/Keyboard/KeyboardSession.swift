@@ -30,8 +30,12 @@ final class KeyboardSession {
     private var path: NWPathMonitor?
     private lazy var lockTest = LockTestTyper(engine: engine) { [weak self] in self?.document }
 
-    /// 设置里没上屏的字放在哪；没开“完全访问”读不到设置，照默认的
-    var inline: Bool { (store?.settings ?? ServerSettings()).inline }
+    /// 横屏时按键分在两边，没上屏的字总是放在中间，不放进输入框
+    var split = false {
+        didSet { if split != oldValue { engine.inline = settings.inline && !split } }
+    }
+    /// 没上屏的字放不放进输入框；没开“完全访问”读不到设置，照默认的
+    var inline: Bool { (store?.settings ?? ServerSettings()).inline && !split }
 
     private init() {
         report.version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
@@ -100,13 +104,13 @@ final class KeyboardSession {
     private func connect() {
         settings = store?.settings ?? ServerSettings()
         view?.showsPreview = settings.keyPreview ?? true
-        engine.inline = settings.inline
+        engine.inline = settings.inline && !split
         let awake = settings.keepAwake ?? false
         if awake != engine.keepAwake { engine.resetRoundTrips() } // 开着、关着的分开数
         engine.keepAwake = awake
         guard settings.url != nil else {
             engine.stop()
-            view?.message("还没连过电脑：打开 remote-ime 这个 App，点“添加电脑”", inline: settings.inline)
+            view?.message("还没连过电脑：打开 remote-ime 这个 App，点“添加电脑”", inline: inline)
             return
         }
         engine.start()

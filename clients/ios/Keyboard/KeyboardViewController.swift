@@ -13,6 +13,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        KeyboardSession.shared.split = KeyLayout.isSplit(width: UIScreen.main.bounds.width)
         keyboard = KeyboardView(showsGlobe: needsInputModeSwitchKey, inline: KeyboardSession.shared.inline)
         // 键盘要放在 inputView 里面撑开它：直接拿键盘当 inputView，系统不看它要多高，会按默认的压矮，最下面一行就没了
         let box = ClickingInputView(frame: .zero, inputViewStyle: .keyboard)
@@ -38,8 +39,9 @@ final class KeyboardViewController: UIInputViewController {
 
     /// 屏幕宽度变了，接收电脑的按键时按键收起来、放出来了，或者没上屏的字换了地方。
     private func updateHeight() {
-        let w = view.bounds.width, h = keyboard.height(width: w > 0 ? w : UIScreen.main.bounds.width)
+        let w = view.bounds.width > 0 ? view.bounds.width : UIScreen.main.bounds.width, h = keyboard.height(width: w)
         if height.constant != h { height.constant = h }
+        KeyboardSession.shared.split = KeyLayout.isSplit(width: w)
     }
 
     override func viewWillAppear(_ animated: Bool) {

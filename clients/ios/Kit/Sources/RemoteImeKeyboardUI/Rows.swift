@@ -10,7 +10,8 @@ import UIKit
 final class SegmentRow: UIScrollView {
     var onTap: ((KeyAction) -> Void)?
     private let line = UILabel()
-    private let note = UILabel()
+    /// 没连上的原因
+    let note = UILabel()
     /// 光标单独画，不当成一个字排进去：字的两边自带空隙，会看着像有空格
     let caret = UIView()
     private var shown = SegmentSnapshot()
@@ -37,7 +38,7 @@ final class SegmentRow: UIScrollView {
         if #available(iOS 26, *) {
             for edge in [topEdgeEffect, bottomEdgeEffect, leftEdgeEffect, rightEdgeEffect] { edge.isHidden = true }
         }
-        note.numberOfLines = 2
+        note.textColor = .secondaryLabel
         fade.startPoint = CGPoint(x: 0, y: 0.5)
         fade.endPoint = CGPoint(x: 1, y: 0.5)
         layer.mask = fade
@@ -72,9 +73,7 @@ final class SegmentRow: UIScrollView {
         shown = SegmentSnapshot()
         drawn = Drawn()
         line.attributedText = nil
-        note.attributedText = NSAttributedString(string: text, attributes: [
-            .font: UIFont.systemFont(ofSize: 11.5), .foregroundColor: UIColor.secondaryLabel,
-        ])
+        note.text = text
         contentOffset = .zero
         setNeedsLayout()
     }
@@ -375,8 +374,6 @@ final class CandidateRow: UIView {
     init() {
         super.init(frame: .zero)
         strip.clipsToBounds = true
-        note.numberOfLines = 2
-        note.font = .systemFont(ofSize: 12)
         note.textColor = .secondaryLabel
         page.font = .systemFont(ofSize: 12)
         page.textColor = .secondaryLabel

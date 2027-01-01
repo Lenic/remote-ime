@@ -3,6 +3,13 @@
 //
 // 123 页和符号页照自带的中文键盘（2026-12-31 在 iOS 27.3 的模拟器里逐个点过）：有什么符号、点完哪些会自己回到字母页。
 // 只有一处不同：它的颜文字键换成了 ‘ ’。英文状态下是自带英文键盘的那些。
+//
+// 横屏时键分在左右两边，一边五列，两个拇指各管一边；中间三行放改法、没上屏的字、候选（KeyboardView 摆的）：
+//
+//    q w e r t │ 改法           ● │ y u i o p
+//    a s d f g │ 没上屏的字       │ h j k l ;
+//    ⇧ z x c v │ 候选           ✕ │ b n m  ⌫
+//    中/英 123 [        空格        ] 上屏
 
 import CoreGraphics
 import Foundation
@@ -27,8 +34,11 @@ public struct KeyLayout {
         public var frame: CGRect
     }
 
-    /// 一行多高，连着下面的缝。大屏的 iPhone 高一些；横屏很宽，不能再高
-    public static func rowHeight(width: CGFloat) -> CGFloat { (414 ... 500).contains(width) ? 56 : 54 }
+    /// 横屏：竖着最宽的 iPhone 是 440 点。有刘海的，系统自己把两边让开了，给键盘的没有屏幕那么宽
+    public static func isSplit(width: CGFloat) -> Bool { width > 500 }
+
+    /// 一行多高，连着缝。大屏的 iPhone 高一些；横屏时屏幕本来就矮，和自带的横屏键盘一样矮
+    public static func rowHeight(width: CGFloat) -> CGFloat { isSplit(width: width) ? 40 : width >= 414 ? 56 : 54 }
     public static func height(width: CGFloat) -> CGFloat { rowHeight(width: width) * 4 }
 
     /// 第二行末尾的分号：微软、搜狗、紫光双拼里它是 ing，不放就打不出“行”；别的方案用不着，不放
@@ -59,6 +69,13 @@ public struct KeyLayout {
     private let pitch: CGFloat
 
     public init(width: CGFloat, globe: Bool, page: Page = .letters, english: Bool = false, semicolon: Bool = true) {
+        self.page = page
+        if KeyLayout.isSplit(width: width) {
+            let s = Split(width: width)
+            keys = s.keys(globe: globe, page: page, english: english, semicolon: semicolon)
+            pitch = s.pitch
+            return
+        }
         let side: CGFloat = 20 / 3, gap: CGFloat = 6, top: CGFloat = 6
         let rowHeight = KeyLayout.rowHeight(width: width)
         let h = rowHeight - 11
@@ -93,9 +110,73 @@ public struct KeyLayout {
         let commit = third(6)
         keys.append(Key(kind: .space, frame: CGRect(x: x, y: y(3), width: commit - gap - x, height: h)))
         keys.append(Key(kind: .commit, frame: CGRect(x: commit, y: y(3), width: width - side - commit, height: h)))
-        self.page = page
         self.keys = keys
         pitch = unit + gap
+    }
+
+    /// 横屏左右两块的位置
+    private struct Split {
+        static let side: CGFloat = 20 / 3, gap: CGFloat = 6, top: CGFloat = 3.5
+        let rowHeight: CGFloat
+        /// 相邻两列隔多远；左边那块、右边那块从哪里开始
+        let pitch: CGFloat, left: CGFloat, right: CGFloat
+
+        init(width: CGFloat) {
+            rowHeight = KeyLayout.rowHeight(width: width)
+            left = Split.side
+            // 键和竖屏的差不多大，拇指够得到；多出来的宽度都给中间
+            pitch = min(50, max(40, (width - left * 2) * 0.064))
+            right = width - Split.side + Split.gap - pitch * 5
+        }
+
+        /// 从 start 起第 slot 列、占 span 列的键
+        private func frame(_ start: CGFloat, _ slot: CGFloat, span: CGFloat = 1, row: Int) -> CGRect {
+            CGRect(x: start + slot * pitch, y: CGFloat(row) * rowHeight + Split.top, width: span * pitch - Split.gap, height: rowHeight - Split.top * 2)
+        }
+
+        func keys(globe: Bool, page: Page, english: Bool, semicolon: Bool) -> [Key] {
+            var keys: [Key] = []
+            func add(_ c: Character, _ frame: CGRect) {
+                let text = String(c)
+                keys.append(Key(kind: page == .letters ? .letter(text) : .symbol(KeyLayout.doubled[text] ?? text), frame: frame))
+            }
+            for (row, line) in KeyLayout.symbolRows(page, english: english).enumerated() {
+                let line = Array(page == .letters && !semicolon ? line.filter { $0 != ";" } : line)
+                // 第三行：左边第一列是大写，右边最后两列是删除；键少时宽一些，占一样大的地方
+                let third = row == 2, n = third ? min(4, (line.count + 1) / 2) : 5
+                for (i, c) in line.enumerated() {
+                    let onLeft = i < n, k = CGFloat(onLeft ? i : i - n)
+                    let span: CGFloat = !third ? 1 : onLeft ? 4 / CGFloat(n) : 3 / CGFloat(line.count - n)
+                    add(c, frame(onLeft ? left : right, k * span + (third && onLeft ? 1 : 0), span: span, row: row))
+                }
+            }
+            let first: Key.Kind = page == .letters ? .shift : .page(page == .numbers ? .symbols : .numbers)
+            keys.append(Key(kind: first, frame: frame(left, 0, row: 2)))
+            keys.append(Key(kind: .delete, frame: frame(right, 3, span: 2, row: 2)))
+            // 空格横跨中间，两个拇指都按得到；上屏在删除的正下面
+            var slot: CGFloat = 0
+            for kind in (globe ? [Key.Kind.globe] : []) + [.lang, .page(page == .letters ? .numbers : .letters)] {
+                keys.append(Key(kind: kind, frame: frame(left, slot, span: 1.2, row: 3)))
+                slot += 1.2
+            }
+            let commit = frame(right, 3, span: 2, row: 3)
+            var space = frame(left, slot, row: 3)
+            space.size.width = commit.minX - Split.gap - space.minX
+            keys.append(Key(kind: .space, frame: space))
+            keys.append(Key(kind: .commit, frame: commit))
+            return keys
+        }
+
+        /// 左右两块之间
+        var middle: CGRect {
+            let from = left + pitch * 5 + 4, to = right - 10
+            return CGRect(x: from, y: 0, width: to - from, height: rowHeight * 3)
+        }
+    }
+
+    /// 横屏时中间空着的三行，每一行和旁边的键一样高；竖屏没有。
+    public static func middle(width: CGFloat) -> CGRect? {
+        isSplit(width: width) ? Split(width: width).middle : nil
     }
 
     /// 离这个点最近的键。
