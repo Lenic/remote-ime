@@ -166,6 +166,7 @@ public final class KeyboardView: UIView {
         segment.onTap = { [weak self] in self?.onKey?($0) }
         bar.onTap = { [weak self] in self?.onKey?($0) }
         changes.onTap = { [weak self] in self?.onKey?($0) }
+        dot.onTap = { [weak self] in self?.onKey?(.callComputer) }
         commitButton.setTitle("上屏", for: .normal)
         let sideKeys: [(UIButton, KeyAction)] = [(keysButton, .showKeys), (commitButton, .commit)]
         for (b, key) in sideKeys {
@@ -189,7 +190,8 @@ public final class KeyboardView: UIView {
     // MARK: - 显示
 
     public func show(_ s: SegmentSnapshot, status: EngineStatus) {
-        dot.show(s.freshness)
+        dot.show(s.freshness, calling: s.calling)
+        nothingTyped = s.isEmpty
         setLook(receiving: s.receiving, keysHidden: s.keysHidden, inline: s.inline)
         if case let .unavailable(why) = status {
             changes.show([])
@@ -201,7 +203,8 @@ public final class KeyboardView: UIView {
                 bar.show(s, note: "\(why)。点“上屏”照看到的放进去")
             }
         } else {
-            changes.show(s.changes, numbered: s.receiving)
+            // 人刚点了状态点，等着看结果：先写这个，几秒就没了
+            if s.notice.isEmpty { changes.show(s.changes, numbered: s.receiving) } else { changes.message(s.notice) }
             segment.show(s)
             bar.show(s)
         }
@@ -359,6 +362,21 @@ public final class KeyboardView: UIView {
     var keysTop: CGFloat { KeyboardView.keysTop(inline: inline, split: split) }
 
     // MARK: - 触摸
+
+    /// 没有没上屏的字：状态点旁边都是空的
+    private var nothingTyped = true
+
+    /// 状态点很小，旁边空着的地方也算它的：右边到圆角为止；没有字时再往左、往下多一些，有字时那里是改法和撤销。
+    var dotArea: CGRect {
+        let f = dot.frame, left: CGFloat = nothingTyped ? 24 : 8, down: CGFloat = nothingTyped ? 10 : 0
+        let right = split || keysHidden ? f.maxX : bounds.width
+        return CGRect(x: f.minX - left, y: f.minY, width: right - f.minX + left, height: f.height + down)
+    }
+
+    public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if dot.canTap, !isHidden, isUserInteractionEnabled, dotArea.contains(point) { return dot }
+        return super.hitTest(point, with: event)
+    }
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         segment.settle()

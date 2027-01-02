@@ -26,6 +26,8 @@ public enum KeyAction: Equatable, Sendable {
     case undo, cancel
     /// 接收电脑的按键时，把手机上的按键放出来，再点收回去；接收不断
     case showKeys
+    /// 点了状态点：马上再连一次电脑
+    case callComputer
 }
 
 /// 一段现在是什么样。
@@ -67,6 +69,10 @@ public struct SegmentSnapshot: Equatable, Sendable {
     /// 现在的双拼方案叫什么，写在空格上；不知道时是空的
     public var scheme = ""
     public var freshness = Freshness.latest
+    /// 点了状态点，正在连电脑：紫点外面转一圈，照样能打字
+    public var calling = false
+    /// 点了状态点没连上，为什么；写几秒就没了
+    public var notice = ""
     /// 正在接收电脑的按键，刚停下的几秒也算：候选和改法前面写上电脑上按哪个数字
     public var receiving = false
     /// 接收时手机上的按键收起来，只留段、候选、改法三行
