@@ -95,7 +95,7 @@ pnpm server      # 启动；第一次会让你设一个密码，客户端连接�
 
 ### 1.5 iPhone（试验版）
 
-打汉字、数字、标点都行。没上屏的字显示在输入框里，按住空格左右滑，就能回去改前面的词；想让它显示在键盘上方、点哪个词改哪个，在 App 首页换。手指按偏到旁边的键上时，会看整句通不通自己改过来，改错了点一下就换回去；在 App 里照着打十几句，它就知道你的手往哪边偏，改得更准。断线时有状态点，打到一半的字不会丢。和电脑在同一个网络里时，字由电脑上的服务端转；连不上时手机自己转，准确率稍低一点，学到的词连上以后再交给电脑。
+打汉字、数字、标点都行。没上屏的字显示在输入框里，按住空格左右滑，就能回去改前面的词；想让它显示在键盘上方、点哪个词改哪个，在 App 里换。手指按偏到旁边的键上时，会看整句通不通自己改过来，改错了点一下就换回去；在 App 里照着打十几句，它就知道你的手往哪边偏，改得更准。断线时有状态点，打到一半的字不会丢。和电脑在同一个网络里时，字由电脑上的服务端转；连不上时手机自己转，准确率稍低一点，学到的词连上以后再交给电脑。
 
 要一台装了 Xcode 26 以上的 Mac 和一个苹果账号；免费账号装的 7 天后失效，要重装。这台 Mac 上也要先照 1.1 跑过 `pnpm install` 和 `pnpm data`。照 [iOS 客户端的说明](clients/ios/README.md)做：登录账号、打开手机的开发者模式、跑一次 `clients/ios/install.sh`，再在手机的设置里打开键盘。
 
@@ -190,7 +190,9 @@ pnpm cli         # 不装客户端，在终端里打字试
 
 整句小模型来自[言泉输入法](https://github.com/shenmin/cassotis-ime)，GPL-3.0，同样不在本仓库里，由 `pnpm data` 从它的仓库下载并校验，许可证全文一起放进数据目录。装的时候在你的电脑上改成 [ONNX Runtime](https://onnxruntime.ai) 能直接跑的样子，权重没有动；跑它的代码是我们自己写的，没有用言泉的代码。
 
-iPhone 键盘自己转换时用的是 [VimeML](https://huggingface.co/Voltline/vimeml-tiny-zh-v1)（`vimeml-tiny-zh-v1`），GPL-3.0，也不在本仓库里：装 iOS 客户端时从 Hugging Face 下载并校验，权重压成 8 位整数，许可证全文一起放进键盘。跑它的代码也是我们自己写的。
+iPhone 键盘自己转换时用的是 [VimeML](https://huggingface.co/Voltline/vimeml-tiny-zh-v1)（`vimeml-tiny-zh-v1`），GPL-3.0，也不在本仓库里：装 iOS 客户端时从 Hugging Face 下载并校验，权重压成 8 位整数，许可证全文一起放进 App 和键盘。跑它的代码也是我们自己写的。
+
+iPhone 的 App 里，“关于 > 开源许可”列着打进去的每一样：作者、改了什么、链接和许可证全文。
 
 ### 4.2 代码
 
@@ -203,6 +205,7 @@ iPhone 键盘自己转换时用的是 [VimeML](https://huggingface.co/Voltline/v
 
 - **MIT**：[React](https://react.dev)、[Base UI](https://base-ui.com)、[Tailwind CSS](https://tailwindcss.com)、[tw-animate-css](https://github.com/Wombosvideo/tw-animate-css)、[cn](https://github.com/shadcn-ui/cn)、[Vite](https://vite.dev)、[ws](https://github.com/websockets/ws)、[onnxruntime-node](https://github.com/microsoft/onnxruntime)
 - **Apache 2.0**：[RxJS](https://rxjs.dev)、[class-variance-authority](https://github.com/joe-bell/cva)
+- **0BSD**：[tslib](https://github.com/microsoft/tslib)，RxJS 用到的
 - **ISC**：[Lucide](https://lucide.dev) 图标
 
 ### 4.3 参考过的资料
@@ -264,6 +267,8 @@ iPhone 键盘自己转换时用的是 [VimeML](https://huggingface.co/Voltline/v
 - [ ] 上面这个在真的 iPhone 上试，系统先升到 27.3 以上
 - [x] 手机自己转换时，连不上电脑只自动试几次就停，省电；点一下状态点重连（中途加的，iOS 0.18.0）
 - [ ] 上面这个在真的 iPhone 上试
+- [x] App 的页面重新整理：首页看得出设好没有，设置分页放，加上关于、隐私和开源许可（中途加的，iOS 0.19.0）
+- [x] 上面这个在真的 iPhone 上试过（2027-01-02）
 - [ ] Safari 的地址栏从英文开始，现在还是中文（优先级最低）
 
 ### 5.2 接下来

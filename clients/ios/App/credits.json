@@ -1,0 +1,67 @@
+[
+  {
+    "id": "wanxiang",
+    "kind": "data",
+    "name": "万象拼音",
+    "author": "amzxyz",
+    "use": "中文词库、英文词表、emoji 词表",
+    "changes": "转成 SQLite：去掉声调，去重，跳过读音不合法的条目，“嗯”的读音记成 en；emoji 去掉不是 emoji 的符号和“字画在框里”的，统一成彩色的写法。",
+    "url": "https://github.com/amzxyz/rime_wanxiang",
+    "license": "CC BY 4.0",
+    "licenseURL": "https://creativecommons.org/licenses/by/4.0/deed.zh-hans"
+  },
+  {
+    "id": "vimeml",
+    "kind": "data",
+    "name": "VimeML",
+    "author": "Voltline 和 VimeML 的贡献者",
+    "use": "手机自己转换时的整句小模型（vimeml-tiny-zh-v1）",
+    "changes": "权重压成 8 位整数，字表换了一种格式。原来的权重在它的主页上，转换的脚本是 remote-ime 源代码里的 clients/ios/Engine/build.mjs。",
+    "url": "https://huggingface.co/Voltline/vimeml-tiny-zh-v1",
+    "license": "GPL-3.0 或更新版本，附加许可",
+    "licenseURL": "https://www.gnu.org/licenses/gpl-3.0.html",
+    "sources": [
+      {
+        "name": "FineWeb2 cmn_Hani",
+        "note": "Hugging Face，取自 Common Crawl；ODC-By 1.0，同时照 Common Crawl 的使用条款",
+        "url": "https://huggingface.co/datasets/HuggingFaceFW/fineweb-2"
+      },
+      {
+        "name": "LCCC-base",
+        "note": "thu-coai，NLPCC 2020；MIT，作者说明供研究使用",
+        "url": "https://github.com/thu-coai/CDial-GPT"
+      }
+    ]
+  },
+  {
+    "id": "librime",
+    "kind": "code",
+    "name": "librime",
+    "author": "RIME Developers",
+    "use": "整句解码",
+    "changes": "照 poet.cc 用 TypeScript 重写，加了增量重算和锁定。",
+    "url": "https://github.com/rime/librime",
+    "license": "BSD 3-Clause",
+    "licenseURL": "https://github.com/rime/librime/blob/master/LICENSE"
+  },
+  {
+    "id": "rxjs",
+    "kind": "code",
+    "name": "RxJS",
+    "author": "Google、Netflix、Microsoft 和贡献者",
+    "use": "手机上的转换引擎里处理事件",
+    "url": "https://github.com/ReactiveX/rxjs",
+    "license": "Apache 2.0",
+    "licenseURL": "https://www.apache.org/licenses/LICENSE-2.0"
+  },
+  {
+    "id": "tslib",
+    "kind": "code",
+    "name": "tslib",
+    "author": "Microsoft",
+    "use": "RxJS 用到的辅助函数",
+    "url": "https://github.com/microsoft/tslib",
+    "license": "0BSD",
+    "licenseURL": "https://github.com/microsoft/tslib/blob/main/LICENSE.txt"
+  }
+]
