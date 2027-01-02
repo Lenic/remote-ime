@@ -41,8 +41,11 @@ private final class Box: TextDocument {
     /// 刚放进去，读到的还是以前的
     var stale = false
     var place: Place { Place(before: left.isEmpty ? nil : left, after: right.isEmpty ? nil : right, hasText: !stale && !text.isEmpty, box: id) }
+    /// 放过的带标记的字
+    var marks: [String] = []
     func mark(_ s: String, cursor: Int) {
         touch()
+        marks.append(s)
         XCTAssertLessThanOrEqual(cursor, s.utf16.count)
         marked = s
         self.cursor = cursor
@@ -324,7 +327,7 @@ final class InlineTests: XCTestCase {
     func testTheBoxChangesByItself() {
         typeHello()
         engine.boxChanged()
-        XCTAssertEqual(box.look, "前文(你好|)", "什么都没变，接着打")
+        XCTAssertEqual(box.look, "前文(你好|)", "看不出变了，先等一会儿")
         box.left = "" // App 拿走了，清空
         box.marked = ""
         engine.boxChanged()
@@ -380,6 +383,122 @@ final class InlineTests: XCTestCase {
         reply([hz("我", "wo")], seg: "s8")
         clock.advance(0)
         XCTAssertEqual(box.look, "(我|)")
+    }
+
+    /// “信息”里点了“发送”，字发出去了，系统却把带标记的又留在框里：通知来两次，读到的和没发时一样。清掉，不留在框里，照样学
+    func testSentButTheMarkedTextStays() {
+        box.left = ""
+        login()
+        func typeHello(_ seg: String) {
+            type("n")
+            reply([hz("你", "ni"), hz("好", "hk")], seg: seg)
+            clock.advance(0)
+            XCTAssertEqual(box.marked, "你好")
+        }
+        typeHello("s1")
+        engine.boxChanged()
+        clock.advance(0.05)
+        engine.boxChanged()
+        XCTAssertEqual(box.look, "(你好|)", "等 App 做完")
+        XCTAssertTrue(engine.snapshot.isEmpty, "键盘上的马上收起来")
+        clock.advance(RemoteEngine.sentAfter)
+        XCTAssertEqual(box.look, "|")
+        XCTAssertFalse(box.marks.contains(""), "不能直接换成空的：“信息”里还记着原来的字，下一条会发错")
+        XCTAssertTrue(engine.snapshot.isEmpty)
+        XCTAssertEqual(server.last["op"] as? String, "commit")
+        committed("你好")
+        // 前面有上了屏的字：一起发出去了，留下的只有带标记的
+        box.left = "前文"
+        typeHello("s2")
+        engine.boxChanged()
+        box.left = ""
+        engine.boxChanged()
+        clock.advance(RemoteEngine.sentAfter)
+        XCTAssertEqual(box.look, "|")
+        XCTAssertTrue(engine.snapshot.isEmpty)
+        committed("你好", "s2")
+        // 第二次通知时框空了：马上放手，后面不再动框
+        typeHello("s3")
+        engine.boxChanged()
+        box.marked = ""
+        engine.boxChanged()
+        XCTAssertTrue(engine.snapshot.isEmpty)
+        committed("你好", "s3")
+        typeHello("s4")
+        clock.advance(1)
+        XCTAssertEqual(box.look, "(你好|)", "新的一段不受影响")
+    }
+
+    /// 上面那样，还没清掉就又按了键：等清掉再打，算新的一段，不带着发出去的；别的不做
+    func testKeysRightAfterSending() {
+        box.left = ""
+        typeHello()
+        engine.boxChanged()
+        let writes = box.marks.count
+        engine.press(.space)
+        type("wo")
+        XCTAssertEqual(box.marks.count, writes, "App 还没做完，不动框")
+        clock.advance(RemoteEngine.sentAfter)
+        committed("你好")
+        XCTAssertEqual(server.last["type"] as? String, "seg.start")
+        clock.advance(0)
+        reply([["kind": "pending", "text": "w"]], seg: "s2")
+        XCTAssertEqual(server.last["key"] as? String, "o")
+        reply([hz("我", "wo")], seg: "s2")
+        clock.advance(1)
+        XCTAssertEqual(box.look, "(我|)")
+        engine.boxChanged()
+        engine.press(.commit)
+        committed("我", "s2")
+        clock.advance(1)
+        XCTAssertEqual(box.look, "|")
+        XCTAssertTrue(engine.snapshot.isEmpty)
+    }
+
+    /// 上面那样，最后一个键的结果在发送以后才回来：不放进框里，App 还没做完时动框，它下一条会发不出去
+    func testALateAnswerAfterSending() {
+        box.left = ""
+        typeHello()
+        type("w")
+        let writes = box.marks.count
+        engine.boxChanged()
+        reply([hz("你", "ni"), hz("好", "hk"), hz("我", "wo")])
+        XCTAssertEqual(box.marks.count, writes)
+        XCTAssertTrue(engine.snapshot.isEmpty)
+        clock.advance(1)
+        XCTAssertEqual(box.look, "|")
+    }
+
+    /// 等着清的时候换成普通（转了横屏）：段还在，画在键盘上，不会一直藏着
+    func testChangingTheSettingWhileWaiting() {
+        typeHello()
+        engine.boxChanged()
+        engine.inline = false
+        var shown: [String] = []
+        engine.onChange = { [unowned self] in shown = engine.snapshot.parts.map(\.text) }
+        clock.advance(1)
+        XCTAssertEqual(shown, ["你", "好"])
+        XCTAssertEqual(box.look, "前文|")
+    }
+
+    /// 上面那样，还没清掉就收起键盘、换了框：不留在框里，也不带过去
+    func testLeavingRightAfterSending() {
+        box.left = ""
+        typeHello()
+        engine.boxChanged()
+        let other = Box(clock, "别的")
+        engine.document = other
+        clock.advance(1)
+        XCTAssertEqual(box.look, "|")
+        XCTAssertEqual(other.look, "别的|")
+        committed("你好")
+        type("n")
+        reply([hz("你", "ni")], seg: "s2")
+        engine.boxChanged()
+        engine.stop()
+        clock.advance(1)
+        XCTAssertEqual(other.look, "别的|")
+        XCTAssertTrue(engine.snapshot.isEmpty)
     }
 
     /// 刚放进去，读到的还是空的：不是被拿走了，接着打不能丢
