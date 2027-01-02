@@ -48,8 +48,8 @@ public final class RemoteEngine: KeyboardEngine {
     static let callAgainLocked: TimeInterval = 30
     /// 点了状态点没连上，原因写多久
     static let noticeFor: TimeInterval = 4
-    /// 像是点了“发送”，等 App 做完要多久：两次通知隔过 0.03 到 0.11 秒
-    static let sentAfter: TimeInterval = 0.3
+    /// 像是点了“发送”，等 App 做完要多久才动框：隔 0.03 秒以内会让“信息”下一条发不出去，0.1 秒起就没事，留一点余量
+    static let sentAfter: TimeInterval = 0.15
 
     public var onChange: (() -> Void)?
     /// 换了输入框的，内嵌的段留在原来那个里面
@@ -114,6 +114,8 @@ public final class RemoteEngine: KeyboardEngine {
     private let box: InlineBox
     /// 没上屏的字像是发出去了，等着清掉框里留下的那份
     private var sentTimer: Cancellable?
+    /// 等的时候按的打字键，清掉以后再打
+    private var afterSent: [KeyAction] = []
     /// 段的字已经在输入框里了，不用再插
     private var inPlace = false
     /// 上次照看到的上屏是什么时候：在那以前按的都在里面了，断线收回来的不再重来
@@ -214,6 +216,7 @@ public final class RemoteEngine: KeyboardEngine {
         s.receiving = receiving
         s.keysHidden = receiving && !keysWanted
         s.inline = showsInline
+        if sentTimer != nil { return s } // 像是发出去了：候选马上收起来，框里的等一会儿再清
         s.waiting = late + held.compactMap(\.text).joined()
         guard let state = state else { return s }
         s.parts = state.units.map { .init($0.display, locked: $0.locked, separated: $0.sep == true, converted: $0.keys != nil) }
@@ -259,8 +262,11 @@ public final class RemoteEngine: KeyboardEngine {
     }
 
     private func changed() {
-        let shown = showsInline ? look : ("", 0)
-        box.mark(shown.0, cursor: shown.1)
+        // 像是发出去了、App 还没做完时不动框，迟到的结果也不放进去
+        if sentTimer == nil {
+            let shown = showsInline ? look : ("", 0)
+            box.mark(shown.0, cursor: shown.1)
+        }
         onChange?()
         switchWhenIdle()
     }
@@ -297,9 +303,21 @@ public final class RemoteEngine: KeyboardEngine {
             sentTimer = nil
             leave(writing: false)
             changed()
+            typeAfterSent()
         } else if sentTimer == nil {
-            sentTimer = scheduler.after(RemoteEngine.sentAfter) { [weak self] in self?.finishSent() }
+            sentTimer = scheduler.after(RemoteEngine.sentAfter) { [weak self] in
+                guard let self = self else { return }
+                if !self.finishSent() { self.changed() } // 等的时候转了横屏，字不在框里了：照样显示
+                self.typeAfterSent()
+            }
+            onChange?()
         }
+    }
+
+    private func typeAfterSent() {
+        let keys = afterSent
+        afterSent = []
+        keys.forEach(press)
     }
 
     /// 等着清掉的马上清掉：那一段当作上屏了，照样学。
@@ -337,6 +355,7 @@ public final class RemoteEngine: KeyboardEngine {
 
     public func stop() {
         leave(writing: true)
+        afterSent = []
         startedAt = nil
         running = false
         hangUp()
@@ -489,14 +508,18 @@ public final class RemoteEngine: KeyboardEngine {
 
     public func press(_ key: KeyAction) {
         if key == .callComputer { return callNow() }
-        // 点了“发送”，系统不一定告诉键盘，所以每次按键也看
-        if finishSent() || letGoIfTaken() {
-            // 打字的键算新的一段；上屏、删除、选候选这些是冲着已经发出去的那段按的，不做
-            switch key {
-            case .letter, .symbol, .toggleLang, .showKeys: break
-            default: return
-            }
+        // 打字的键算新的一段；上屏、删除、选候选这些是冲着已经发出去的那段按的，不做
+        let isNew: Bool
+        switch key {
+        case .letter, .symbol, .toggleLang, .showKeys: isNew = true
+        default: isNew = false
         }
+        if sentTimer != nil {
+            if isNew { afterSent.append(key) }
+            return
+        }
+        // 点了“发送”，系统不一定告诉键盘，所以每次按键也看
+        if letGoIfTaken(), !isNew { return }
         // 电脑已经连好了：新的一段从第一个键起就用电脑的
         if case .letter = key, onPhone, let s = standby, s.isReady, !client.hasSegment, held.isEmpty, client.idle {
             switchTimer?.cancel()

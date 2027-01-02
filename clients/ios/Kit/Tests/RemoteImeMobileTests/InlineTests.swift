@@ -397,9 +397,10 @@ final class InlineTests: XCTestCase {
         }
         typeHello("s1")
         engine.boxChanged()
-        clock.advance(0.1)
+        clock.advance(0.05)
         engine.boxChanged()
         XCTAssertEqual(box.look, "(你好|)", "等 App 做完")
+        XCTAssertTrue(engine.snapshot.isEmpty, "键盘上的马上收起来")
         clock.advance(RemoteEngine.sentAfter)
         XCTAssertEqual(box.look, "|")
         XCTAssertFalse(box.marks.contains(""), "不能直接换成空的：“信息”里还记着原来的字，下一条会发错")
@@ -428,14 +429,21 @@ final class InlineTests: XCTestCase {
         XCTAssertEqual(box.look, "(你好|)", "新的一段不受影响")
     }
 
-    /// 上面那样，还没清掉就又按了键：打字的算新的一段，不带着发出去的；别的不做
+    /// 上面那样，还没清掉就又按了键：等清掉再打，算新的一段，不带着发出去的；别的不做
     func testKeysRightAfterSending() {
         box.left = ""
         typeHello()
         engine.boxChanged()
-        type("w")
+        let writes = box.marks.count
+        engine.press(.space)
+        type("wo")
+        XCTAssertEqual(box.marks.count, writes, "App 还没做完，不动框")
+        clock.advance(RemoteEngine.sentAfter)
         committed("你好")
+        XCTAssertEqual(server.last["type"] as? String, "seg.start")
         clock.advance(0)
+        reply([["kind": "pending", "text": "w"]], seg: "s2")
+        XCTAssertEqual(server.last["key"] as? String, "o")
         reply([hz("我", "wo")], seg: "s2")
         clock.advance(1)
         XCTAssertEqual(box.look, "(我|)")
@@ -445,6 +453,32 @@ final class InlineTests: XCTestCase {
         clock.advance(1)
         XCTAssertEqual(box.look, "|")
         XCTAssertTrue(engine.snapshot.isEmpty)
+    }
+
+    /// 上面那样，最后一个键的结果在发送以后才回来：不放进框里，App 还没做完时动框，它下一条会发不出去
+    func testALateAnswerAfterSending() {
+        box.left = ""
+        typeHello()
+        type("w")
+        let writes = box.marks.count
+        engine.boxChanged()
+        reply([hz("你", "ni"), hz("好", "hk"), hz("我", "wo")])
+        XCTAssertEqual(box.marks.count, writes)
+        XCTAssertTrue(engine.snapshot.isEmpty)
+        clock.advance(1)
+        XCTAssertEqual(box.look, "|")
+    }
+
+    /// 等着清的时候换成普通（转了横屏）：段还在，画在键盘上，不会一直藏着
+    func testChangingTheSettingWhileWaiting() {
+        typeHello()
+        engine.boxChanged()
+        engine.inline = false
+        var shown: [String] = []
+        engine.onChange = { [unowned self] in shown = engine.snapshot.parts.map(\.text) }
+        clock.advance(1)
+        XCTAssertEqual(shown, ["你", "好"])
+        XCTAssertEqual(box.look, "前文|")
     }
 
     /// 上面那样，还没清掉就收起键盘、换了框：不留在框里，也不带过去
