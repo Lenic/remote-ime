@@ -5,6 +5,8 @@
 //   vime.bin           VimeML 的权重，矩阵压成 INT8（每 32 个数共用一个比例），按 Kit 的 Local/VimeNet.swift 读的顺序排
 // “按一遍”的放进 App/Local/：
 //   practice.js        按双拼方案挑照着打的句子
+// “关于”里“开源许可”的也放进 App/Local/：
+//   license-<id>.txt   App/credits.json 里每一样的许可证全文
 // 用法：node clients/ios/Engine/build.mjs          VimeML 从 Hugging Face 固定的版本下载，核对 SHA-256
 
 import { execFileSync } from 'node:child_process';
@@ -15,6 +17,8 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+
+import { LICENSE_FILE, WANXIANG_DIR } from '../../../tools/src/wanxiang.ts';
 
 const here = import.meta.dirname;
 // 打包用设置页的 Vite 自带的那个 rolldown，不另外装
@@ -32,6 +36,8 @@ const table = Object.fromEntries(
 const READ = "readFileSync(new URL(`./layouts/${id}.txt`, import.meta.url), 'utf8')";
 /** JavaScriptCore 里没有的；引擎只拿它拷贝配置这种纯数据 */
 const POLYFILL = 'globalThis.structuredClone ??= (v) => JSON.parse(JSON.stringify(v));';
+/** 打进去的第三方包：名字 → 在哪个目录 */
+const packages = new Map();
 /** 打成一个文件，JavaScriptCore 直接跑 */
 async function bundle(input, file) {
   const b = await rolldown({
@@ -51,10 +57,17 @@ async function bundle(input, file) {
     resolve: { mainFields: ['module', 'main'] },
     onLog: (level, log) => level !== 'debug' && console.log(log.message),
   });
-  await b.write({ file, format: 'iife', name: 'exported', banner: POLYFILL, minify: false });
+  const { output } = await b.write({ file, format: 'iife', name: 'exported', banner: POLYFILL, minify: false });
+  for (const id of output.flatMap((o) => o.moduleIds ?? [])) {
+    const [, root, name] = /^(.*\/node_modules\/((?:@[^/]+\/)?[^/]+))\//.exec(id) ?? [];
+    if (name) packages.set(name, root);
+  }
 }
 await bundle('main.ts', join(out, 'engine.js'));
 await bundle('practice.ts', join(here, '../App/Local/practice.js'));
+const credits = JSON.parse(readFileSync(join(here, '../App/credits.json'), 'utf8')).map((c) => c.id);
+for (const name of packages.keys())
+  if (!credits.includes(name)) throw new Error(`引擎里打进了 ${name}，先把它写进 clients/ios/App/credits.json`);
 
 const REV = '4786b99ab42d2dfdc61d124927107e41c06f3cc0';
 const FILES = {
@@ -77,10 +90,8 @@ for (const [file, sha] of Object.entries(FILES)) {
   }
 }
 const vime = join(cache, REV);
-writeFileSync(
-  join(out, 'VimeML-LICENSE.txt'),
-  ['LICENSE-EXCEPTION', 'NOTICE.md', 'LICENSE'].map((f) => readFileSync(join(vime, f), 'utf8')).join('\n\n'),
-);
+const vimeLicense = ['LICENSE-EXCEPTION', 'NOTICE.md', 'LICENSE'].map((f) => readFileSync(join(vime, f), 'utf8'));
+writeFileSync(join(out, 'VimeML-LICENSE.txt'), vimeLicense.join('\n\n'));
 
 /** weights.pt 是一个 zip：data.pkl 里依次写着每个权重的名字和放在哪个文件，文件里就是一个个浮点数 */
 function weights(file) {
@@ -188,11 +199,27 @@ writeFileSync(
   }),
 );
 
-const sysdict = join(process.env.REMOTE_IME_DATA ?? join(homedir(), '.config/remote-ime'), 'sysdict.db');
+const data = process.env.REMOTE_IME_DATA ?? join(homedir(), '.config/remote-ime');
+const sysdict = join(data, 'sysdict.db');
 const db = new DatabaseSync(sysdict, { readOnly: true });
 // 没有它，手机上每个字要查几百次词库
 if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'prefix'").get())
   throw new Error('系统词库是旧的，先跑一次 pnpm data build');
 db.close();
 cpSync(sysdict, join(out, 'sysdict.db'));
+
+/** 不是 npm 包的几样，许可证在哪；包的就在它自己的目录里 */
+const licenses = {
+  wanxiang: () => readFileSync(join(data, WANXIANG_DIR, LICENSE_FILE), 'utf8'),
+  vimeml: () => vimeLicense.join('\n\n'),
+  // 说明是中文写的，全文在代码块里
+  librime: () => /```text\n([^]*?)```/.exec(readFileSync(join(layouts, '../LICENSE.md'), 'utf8'))[1],
+};
+for (const id of credits) {
+  const root = packages.get(id);
+  const file = root && readdirSync(root).find((f) => /^licen[cs]e(\.|$)/i.test(f));
+  const text = licenses[id]?.() ?? (file && readFileSync(join(root, file), 'utf8'));
+  if (!text) throw new Error(`找不到 ${id} 的许可证全文；不再用它的话，从 clients/ios/App/credits.json 里去掉`);
+  writeFileSync(join(here, `../App/Local/license-${id}.txt`), text);
+}
 console.log(`放进了 ${out}`);

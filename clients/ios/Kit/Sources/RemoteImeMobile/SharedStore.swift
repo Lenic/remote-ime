@@ -44,15 +44,16 @@ public struct ServerSettings: Codable, Equatable, Sendable {
     public var network = NetworkKind.urlSession
     /// 打字时不让 Wi-Fi 睡着（测试页的开关）。0.2 存下的设置里没有这一项，所以可以是 nil
     public var keepAwake: Bool?
-    /// 按着字母时在上面放大显示（首页的开关）；nil 是没动过，照旧显示
+    /// 按着字母时在上面放大显示（App 里的开关）；nil 是没动过，照旧显示
     public var keyPreview: Bool?
-    /// 纠正按偏的键（首页的开关）；nil 是没动过，开着
+    public var showsPreview: Bool { keyPreview ?? true }
+    /// 纠正按偏的键（App 里的开关）；nil 是没动过，开着
     public var correctsTouch: Bool?
     public var corrects: Bool { correctsTouch ?? true }
-    /// 没上屏的字放在输入框里（内嵌），不放就在键盘上方（普通）；首页的开关，nil 是没动过，放在输入框里
+    /// 没上屏的字放在输入框里（内嵌），不放就在键盘上方（普通）；App 里的开关，nil 是没动过，放在输入框里
     public var inlineSegment: Bool?
     public var inline: Bool { inlineSegment ?? true }
-    /// 连不上电脑时手机自己转换（首页的开关）；nil 是没动过，开着
+    /// 连不上电脑时手机自己转换（App 里的开关）；nil 是没动过，开着
     public var onPhone: Bool?
     public var convertsOnPhone: Bool { onPhone ?? true }
     /// 手机自己转换时用哪个双拼方案（服务端配置里的写法）；nil 是和电脑一样

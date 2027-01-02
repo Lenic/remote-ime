@@ -140,7 +140,7 @@ final class KeyboardSession {
 
     private func connect() {
         settings = store?.settings ?? ServerSettings()
-        view?.showsPreview = settings.keyPreview ?? true
+        view?.showsPreview = settings.showsPreview
         if corrects != settings.corrects { engine.resetRoundTrips() } // 开着、关着的分开数
         corrects = settings.corrects
         view?.corrects = corrects

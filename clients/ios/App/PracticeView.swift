@@ -98,7 +98,7 @@ private struct PracticeKeyboard: UIViewRepresentable {
         (s.semicolonKey, s.scheme, s.inline, s.freshness) = (script.semicolon, script.scheme, settings.inline, .unset)
         view.show(s, status: .ready)
         view.corrects = false
-        view.showsPreview = settings.keyPreview ?? true
+        view.showsPreview = settings.showsPreview
         // 靠近屏幕边缘的触摸，系统会先扣下来看是不是边缘手势；和键盘外壳一样关掉
         DispatchQueue.main.async { view.window?.gestureRecognizers?.forEach { $0.delaysTouchesBegan = false } }
         return view
