@@ -1072,6 +1072,61 @@ final class KeyboardViewTests: XCTestCase {
         XCTAssertFalse(labels(view).contains { $0.contains("照看到的") })
     }
 
+    /// 点状态点重连：紫的、红的能点，旁边空着的也算；有字时不占改法和撤销的地方。键盘三种样子都试
+    func testTapTheDot() {
+        var s = SegmentSnapshot()
+        s.freshness = .phone
+        func hits(_ p: CGPoint) -> Bool { view.hitTest(p, with: nil) === dot }
+        for (inline, width) in [(false, 393), (true, 393), (false, 724)] as [(Bool, CGFloat)] {
+            s.inline = inline
+            s.parts = []
+            view.frame.size.width = width
+            view.show(s, status: .ready)
+            view.layoutIfNeeded()
+            let f = dot.frame, area = view.dotArea
+            XCTAssertTrue(hits(CGPoint(x: f.midX, y: f.midY)))
+            XCTAssertTrue(hits(CGPoint(x: f.minX - 20, y: f.maxY + 6)), "旁边空着的也算")
+            let keys = KeyLayout(width: width, globe: false).keys.map { $0.frame.offsetBy(dx: 0, dy: view.keysTop) }
+            XCTAssertFalse(keys.contains { $0.intersects(area) }, "不挡按键")
+            s.parts = [.init("你")]
+            view.show(s, status: .ready)
+            view.layoutIfNeeded()
+            XCTAssertTrue(hits(CGPoint(x: f.midX, y: f.midY)))
+            XCTAssertFalse(hits(CGPoint(x: f.minX - 20, y: f.midY)), "让给改法")
+            XCTAssertFalse(hits(CGPoint(x: f.midX, y: f.maxY + 6)), "让给下面一行")
+        }
+        XCTAssertTrue(dot.accessibilityActivate())
+        XCTAssertEqual(pressed, [.callComputer])
+        for other in [.latest, .waiting, .unset] as [SegmentSnapshot.Freshness] {
+            s.freshness = other
+            view.show(s, status: .ready)
+            XCTAssertFalse(dot.accessibilityActivate())
+        }
+        XCTAssertEqual(pressed, [.callComputer], "别的颜色点了没事")
+    }
+
+    /// 点了以后：正在连时说得出来；没连上，原因写在改法那一行，写完改法回来
+    func testCallingAndNotice() {
+        var s = SegmentSnapshot()
+        s.freshness = .phone
+        s.calling = true
+        view.show(s, status: .ready)
+        XCTAssertEqual(dot.accessibilityLabel, "手机自己转换，正在连电脑")
+        s.calling = false
+        s.notice = "电脑没有回应"
+        s.parts = [.init("玩"), .init("到")]
+        s.changes = [.init("晚到")]
+        view.show(s, status: .ready)
+        XCTAssertEqual(dot.accessibilityLabel, "手机自己转换")
+        XCTAssertTrue(texts(view).contains("电脑没有回应"))
+        XCTAssertFalse(texts(view).contains("晚到"))
+        s.notice = ""
+        view.show(s, status: .ready)
+        view.layoutIfNeeded() // 按钮上的字排版时才写上
+        XCTAssertFalse(texts(view).contains("电脑没有回应"))
+        XCTAssertTrue(texts(view).contains("晚到"))
+    }
+
     /// 内嵌：没上屏的字在输入框里，键盘少一行。候选和改法还在，按键跟着往上挪，字不进圆角
     func testInlineHasNoSegmentRow() {
         resizeLikeTheShell()
@@ -1336,9 +1391,13 @@ final class KeyboardViewTests: XCTestCase {
             try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("keyboard-\(name).png"))
             view.cancelTouches()
         }
+        var calling = SegmentSnapshot() // 点了紫点：正在连；没连上
+        (calling.inline, calling.freshness, calling.calling) = (true, .phone, true)
+        var notice = calling
+        (notice.calling, notice.notice) = (false, "电脑没有回应")
         for (name, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
             for (what, snapshot, status) in [("typing", s, EngineStatus.ready), ("picking", picking, .ready), ("moving", picking, .ready), ("numbers", picking, .ready), ("symbols", s, .ready), ("english", english, .ready), ("variants", picking, .ready), ("variants-row3", s, .ready), ("long", long, .ready), ("offline", lost, .unavailable(why)), ("stuck", stuck, .unavailable(why)),
-                                             ("inline", inline, .ready), ("inline-variants", inline, .ready), ("inline-offline", inlineLost, .unavailable(why)),
+                                             ("calling", calling, .ready), ("notice", notice, .ready), ("inline", inline, .ready), ("inline-variants", inline, .ready), ("inline-offline", inlineLost, .unavailable(why)),
                                              ("receiving", receiving, .ready), ("receiving-nothing", receivingNothing, .ready), ("receiving-long", receivingLong, .ready),
                                              ("receiving-offline", receivingNothing, .unavailable(why)), ("receiving-keys", receivingKeys, .ready)] {
                 view.show(snapshot, status: status) // 先定下多高

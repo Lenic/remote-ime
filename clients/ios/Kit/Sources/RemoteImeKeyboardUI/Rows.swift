@@ -256,17 +256,27 @@ final class SegmentRow: UIScrollView, UIScrollViewDelegate {
 
 /// 状态点。颜色之外形状也不一样，分不清红绿的人也认得出来：
 /// 绿色实心是连着、显示的是最新的结果，橙色转圈是在等，红色空心是没连上，灰色空心是还没设好。
+/// 紫的和红的点一下就再连一次电脑；紫的正在连时外面转一圈。
 final class StatusDot: UIView {
     static let width: CGFloat = 16
     private let ring = CAShapeLayer()
+    /// 紫点外面转的那一圈
+    private let halo = CAShapeLayer()
     private(set) var shown = SegmentSnapshot.Freshness.latest
+    private(set) var calling = false
+    var onTap: (() -> Void)?
+    var canTap: Bool { shown == .phone || shown == .offline }
 
     init() {
         super.init(frame: .zero)
         isAccessibilityElement = true
         accessibilityIdentifier = "status"
         ring.lineWidth = 1.75
-        layer.addSublayer(ring)
+        halo.lineWidth = 1.5
+        halo.fillColor = nil
+        halo.path = UIBezierPath(arcCenter: .zero, radius: 7, startAngle: 0, endAngle: .pi * 1.3, clockwise: true).cgPath
+        for l in [ring, halo] { layer.addSublayer(l) }
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (dot: StatusDot, _: UITraitCollection) in dot.draw() }
         draw()
     }
@@ -274,10 +284,18 @@ final class StatusDot: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ f: SegmentSnapshot.Freshness) {
-        guard f != shown else { return }
-        shown = f
+    func show(_ f: SegmentSnapshot.Freshness, calling: Bool = false) {
+        guard f != shown || calling != self.calling else { return }
+        (shown, self.calling) = (f, calling)
         draw()
+    }
+
+    @objc private func tapped() { _ = accessibilityActivate() }
+
+    override func accessibilityActivate() -> Bool {
+        guard canTap else { return false }
+        onTap?()
+        return true
     }
 
     /// 绿的大部分时间都亮着，比系统的暗一些，不抢眼
@@ -304,13 +322,20 @@ final class StatusDot: UIView {
         let look = StatusDot.look(shown), color = look.color.resolvedColor(with: traitCollection).cgColor
         ring.strokeColor = color
         ring.fillColor = shown == .latest || shown == .phone ? color : nil
+        let around = calling && shown == .phone
+        halo.strokeColor = color
+        halo.isHidden = !around
         CATransaction.commit()
-        accessibilityLabel = look.label
-        spin(waiting)
+        accessibilityLabel = around ? "手机自己转换，正在连电脑" : look.label
+        accessibilityHint = canTap ? "点一下重新连电脑" : nil
+        accessibilityTraits = canTap ? .button : .none
+        spin(ring, waiting)
+        spin(halo, around)
     }
 
-    private func spin(_ on: Bool) {
+    private func spin(_ ring: CALayer, _ on: Bool) {
         guard on else { return ring.removeAnimation(forKey: "spin") }
+        guard ring.animation(forKey: "spin") == nil else { return }
         let a = CABasicAnimation(keyPath: "transform.rotation.z")
         a.toValue = CGFloat.pi * 2
         a.duration = 0.8
@@ -323,7 +348,7 @@ final class StatusDot: UIView {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        ring.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        for l in [ring, halo] { l.position = CGPoint(x: bounds.midX, y: bounds.midY) }
         CATransaction.commit()
     }
 }

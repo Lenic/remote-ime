@@ -130,12 +130,11 @@ final class TwoLinesTests: XCTestCase {
         computer.drop("连不上")
         XCTAssertEqual(engine.computerProblem, "连不上")
         XCTAssertEqual(engine.status, .ready, "手机照样能打")
-        for wait in [0.5, 1, 2, 5, 5] as [TimeInterval] {
-            let before = computers.count
-            run(wait)
-            XCTAssertEqual(computers.count, before + 1)
-            computer.drop("连不上")
-        }
+        failAllTries()
+        XCTAssertEqual(engine.computerProblem, "连不上", "停了也还说得出为什么")
+        engine.networkIsBack()
+        computer.drop("连不上")
+        failAllTries()
         let n = computers.count
         engine.networkIsBack()
         XCTAssertEqual(computers.count, n + 1, "网络回来了马上试")
@@ -145,6 +144,121 @@ final class TwoLinesTests: XCTestCase {
         run(60)
         XCTAssertEqual(computers.count, n + 1, "密码不对不再试，免得被锁")
         XCTAssertTrue(engine.onPhone)
+    }
+
+    /// 刚断了一次以后：隔得越来越久地再试 6 次，就停下
+    private func failAllTries(file: StaticString = #filePath, line: UInt = #line) {
+        for wait in [0.5, 1, 2, 5, 15, 30] as [TimeInterval] {
+            let before = computers.count
+            run(wait - 0.25)
+            XCTAssertEqual(computers.count, before, "还没到 \(wait) 秒", file: file, line: line)
+            run(0.25)
+            XCTAssertEqual(computers.count, before + 1, file: file, line: line)
+            computer.drop("连不上")
+        }
+        let n = computers.count
+        run(600)
+        XCTAssertEqual(computers.count, n, "试够了就停", file: file, line: line)
+    }
+
+    /// 点状态点：马上连，连着的时候转圈，没连上写几秒原因，又有 6 次
+    func testTappingTheDotCallsAgain() {
+        begin()
+        computer.drop("连不上")
+        failAllTries()
+        let n = computers.count
+        engine.press(.callComputer)
+        XCTAssertEqual(computers.count, n + 1)
+        XCTAssertTrue(engine.snapshot.calling)
+        XCTAssertEqual(engine.snapshot.freshness, .phone)
+        engine.press(.callComputer)
+        XCTAssertEqual(computers.count, n + 1, "正在连，再点不算")
+        type("n", on: phone, shows: [["kind": "pending", "text": "n"]])
+        computer.drop("连不上")
+        XCTAssertFalse(engine.snapshot.calling)
+        XCTAssertEqual(engine.snapshot.notice, "连不上")
+        XCTAssertEqual(engine.snapshot.parts.count, 1, "打着的段不受影响")
+        clock.advance(0)
+        failAllTries()
+        XCTAssertEqual(engine.snapshot.notice, "", "写几秒就没了")
+        engine.press(.callComputer)
+        login(computer, scheme: "微软")
+        XCTAssertFalse(engine.snapshot.calling)
+        XCTAssertTrue(engine.onPhone, "打着的段用手机打完")
+        engine.press(.cancel)
+        phone.reply(["type": "seg.cancelled", "seq": phone.lastSeq, "segId": "s1"])
+        clock.advance(RemoteEngine.switchAfter)
+        XCTAssertFalse(engine.onPhone)
+        let connected = computers.count
+        engine.press(.callComputer)
+        XCTAssertEqual(computers.count, connected, "连着时点了没事")
+        XCTAssertEqual(engine.status, .ready)
+    }
+
+    /// 连上过再断，又有 6 次；收起再弹出也是
+    func testTriesStartOver() {
+        begin()
+        computer.drop("连不上")
+        run(0.5)
+        computer.drop("连不上")
+        run(1)
+        login(computer, scheme: "微软")
+        run(RemoteEngine.switchAfter)
+        XCTAssertFalse(engine.onPhone)
+        computer.drop()
+        clock.advance(0.1)
+        login(phone, scheme: "微软")
+        computer.drop("连不上")
+        failAllTries()
+        engine.stop()
+        let n = computers.count
+        begin()
+        XCTAssertEqual(computers.count, n + 1)
+        computer.drop("连不上")
+        failAllTries()
+    }
+
+    func testTappingWithWrongPasswordOrNoComputer() {
+        begin()
+        let refuse = { [unowned self] in
+            computer.open()
+            computer.reply(["type": "hello.err", "seq": 0, "code": "bad_password", "message": "密码不对"])
+        }
+        refuse()
+        XCTAssertEqual(engine.snapshot.notice, "", "没点过不打扰")
+        engine.press(.callComputer)
+        XCTAssertEqual(computers.count, 2)
+        refuse()
+        XCTAssertTrue(engine.snapshot.notice.contains("密码不对"))
+        run(60)
+        XCTAssertEqual(computers.count, 2, "点一下只试一次")
+        hasComputer = false
+        engine.press(.callComputer)
+        XCTAssertTrue(engine.snapshot.notice.contains("还没添加电脑"))
+        XCTAssertFalse(engine.snapshot.calling)
+    }
+
+    /// 手机转换不了：连不上就打不了字，一直试；点状态点不等下一次
+    func testKeepsTryingWithoutThePhone() {
+        phoneWorks = false
+        engine.start()
+        for _ in 0..<20 {
+            computer.drop("连不上")
+            let n = computers.count
+            clock.advance(1)
+            XCTAssertEqual(computers.count, n + 1)
+        }
+        computer.drop("连不上")
+        let n = computers.count
+        engine.press(.callComputer)
+        XCTAssertEqual(computers.count, n + 1)
+        computer.open()
+        computer.reply(["type": "hello.err", "seq": computer.lastSeq, "code": "bad_password", "message": "密码不对"])
+        clock.advance(10)
+        XCTAssertEqual(computers.count, n + 1)
+        engine.press(.callComputer)
+        login(computer, scheme: "微软")
+        XCTAssertEqual(engine.status, .ready)
     }
 
     /// 网刚断时：连接不成也不报错，或者连上了不回登录

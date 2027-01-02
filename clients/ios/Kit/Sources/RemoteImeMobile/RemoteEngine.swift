@@ -42,9 +42,12 @@ public final class RemoteEngine: KeyboardEngine {
     static let awakeEvery: TimeInterval = 0.04
     /// 最后一个键以后停这么久才从手机换到电脑：刚上屏又退格，还要告诉学了它的那一边
     static let switchAfter: TimeInterval = 1
-    /// 没连上电脑，隔多久再试；密码输错太多次被锁了，试得慢些
-    static let callAgain: [TimeInterval] = [0.5, 1, 2, 5]
+    /// 手机自己在转换时，没连上电脑隔多久再试。试完这几次就停，省电：换了网、重新弹出来、点了状态点再从头来。
+    /// 密码输错太多次被锁了，试得慢些
+    static let callAgain: [TimeInterval] = [0.5, 1, 2, 5, 15, 30]
     static let callAgainLocked: TimeInterval = 30
+    /// 点了状态点没连上，原因写多久
+    static let noticeFor: TimeInterval = 4
 
     public var onChange: (() -> Void)?
     /// 换了输入框的，内嵌的段留在原来那个里面
@@ -93,6 +96,12 @@ public final class RemoteEngine: KeyboardEngine {
     private var standby: Standby?
     private var callTimer: Cancellable?
     private var calls = 0
+    /// 试够次数停下了，不是要人来改的那种
+    private var gaveUp = false
+    /// 人点了状态点，等着这一次连得上连不上
+    private var asked = false
+    private var notice = ""
+    private var noticeTimer: Cancellable?
     /// 弹出来了、还没收起
     private var running = false
     private var pressedAt: TimeInterval = -.infinity
@@ -196,6 +205,8 @@ public final class RemoteEngine: KeyboardEngine {
         s.semicolonKey = semicolonKey
         s.scheme = scheme
         s.freshness = freshness
+        s.calling = asked
+        s.notice = notice
         s.receiving = receiving
         s.keysHidden = receiving && !keysWanted
         s.inline = showsInline
@@ -310,11 +321,42 @@ public final class RemoteEngine: KeyboardEngine {
     public func networkIsBack() {
         client.retryNow()
         // 网络换了，正连到一半的那次多半走的是原来的网，不等它超时；已经连好的不动，断没断它自己会发现
-        if let s = standby, !s.isReady {
-            s.close()
-            standby = nil
-            callComputer()
-        } else if callTimer != nil { callComputer() }
+        if standby.map({ !$0.isReady }) ?? (callTimer != nil || gaveUp) { callAfresh() }
+    }
+
+    /// 从头来一轮：马上连，没连上再试那几次。
+    private func callAfresh() {
+        standby?.close()
+        standby = nil
+        calls = 0
+        callComputer()
+    }
+
+    /// 人点了状态点。手机自己在转换时在后台连，不耽误打字；手机转换不了时本来就一直在试，只是不等下一次。
+    private func callNow() {
+        guard running else { return }
+        if onPhone {
+            guard !asked, standby?.isReady != true else { return }
+            tell("")
+            guard hasComputer() else { return tell("还没添加电脑：打开 remote-ime 这个 App") }
+            asked = true
+            callAfresh()
+            changed()
+        } else if client.link != .online {
+            // 密码不对这种不会自己再试的，也照人说的试一次
+            if client.retrying { client.retryNow() } else { client.reconnect() }
+            down(since: scheduler.now())
+            changed()
+        }
+    }
+
+    /// 点状态点的结果：没连上就写几秒原因，连上了是空的。
+    private func tell(_ why: String) {
+        asked = false
+        notice = why
+        noticeTimer?.cancel()
+        noticeTimer = why.isEmpty ? nil : scheduler.after(RemoteEngine.noticeFor) { [weak self] in self?.tell("") }
+        changed()
     }
 
     public func resetRoundTrips() { (roundTrips, phoneTrips) = (RoundTrips(), RoundTrips()) }
@@ -336,9 +378,11 @@ public final class RemoteEngine: KeyboardEngine {
     private func callComputer() {
         callTimer?.cancel()
         callTimer = nil
+        gaveUp = false
         guard running, onPhone, standby == nil, hasComputer() else { return }
         guard let pw = password(), !pw.isEmpty else {
             computerProblem = "还没设密码：\(options.whereToSet)"
+            if asked { tell(computerProblem) }
             return
         }
         let hello = ClientMessage.hello(password: pw, clientVersion: options.version, client: options.name, device: options.device?())
@@ -347,15 +391,18 @@ public final class RemoteEngine: KeyboardEngine {
         s.onReady = { [weak self] in
             self?.calls = 0
             self?.computerProblem = ""
+            if self?.asked == true { self?.tell("") }
             self?.switchWhenIdle()
         }
         s.onFail = { [weak self] why, code in
             guard let self = self else { return }
             self.standby = nil
             self.computerProblem = code == "bad_password" ? "密码不对：\(self.options.whereToSet)" : why
+            if self.asked { self.tell(self.computerProblem) }
             // 要人来改的不再试，下次弹出来、改了设置再说
             if why == WebSocketTransport.refusedCertificate || code.map({ $0 != "locked_out" && $0 != "timeout" }) ?? false { return }
-            let wait = code == "locked_out" ? RemoteEngine.callAgainLocked : RemoteEngine.callAgain[min(self.calls, RemoteEngine.callAgain.count - 1)]
+            guard self.calls < RemoteEngine.callAgain.count else { return self.gaveUp = true }
+            let wait = code == "locked_out" ? RemoteEngine.callAgainLocked : RemoteEngine.callAgain[self.calls]
             self.calls += 1
             self.callTimer = self.scheduler.after(wait) { [weak self] in self?.callComputer() }
         }
@@ -370,7 +417,12 @@ public final class RemoteEngine: KeyboardEngine {
         switchTimer?.cancel()
         switchTimer = nil
         calls = 0
+        gaveUp = false
         computerProblem = ""
+        asked = false
+        notice = ""
+        noticeTimer?.cancel()
+        noticeTimer = nil
     }
 
     /// 电脑连好了：手上没有在打的就换过去。电脑上有人要往这里打字时马上换，打到一半的段带过去接着打。
@@ -409,6 +461,7 @@ public final class RemoteEngine: KeyboardEngine {
     }
 
     public func press(_ key: KeyAction) {
+        if key == .callComputer { return callNow() }
         // 点了“发送”，系统不一定告诉键盘，所以每次按键也看
         if letGoIfTaken() {
             // 打字的键算新的一段；上屏、删除、选候选这些是冲着已经发出去的那段按的，不做
@@ -700,7 +753,7 @@ public final class RemoteEngine: KeyboardEngine {
         case .pageNext: return KeyPress(mods: [], base: "<next>", op: "pageNext")
         case .pagePrev: return KeyPress(mods: [], base: "<prior>", op: "pagePrev")
         case .toggleLang: return KeyPress(mods: [], base: "<lang>", op: "toggleLang")
-        case .move, .showKeys: return nil // 见 move()、press()
+        case .move, .showKeys, .callComputer: return nil // 见 move()、press()
         }
     }
 }
