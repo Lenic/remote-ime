@@ -9,6 +9,9 @@
 //
 // 点一下输入框，带标记的字会整个消失，系统也不告诉键盘。每次放的都是整段，所以再按一个键就全部回来，不丢也不重复。
 // 框里原来就没有别的字时，这和点了“发送”分不出来，当作发出去了，不再回来：重复发一遍更常见。
+//
+// 点了“发送”以后，“信息”有时把字发出去了，系统却把带标记的又留在框里：框不空，前后的字也没变。这时只有一个通知能看出来，
+// 见 RemoteEngine.boxChanged。
 
 import Foundation
 import RemoteImeCore
@@ -45,6 +48,8 @@ final class InlineBox {
     private enum Write {
         case mark(String, Int)
         case commit(String)
+        /// 删掉刚放进这个框的空格：这时可能已经换了框
+        case erase(TextDocument)
         case insert(String)
         case delete
         case move(Int)
@@ -62,7 +67,7 @@ final class InlineBox {
             switch write {
             case .mark: return text
             case let .commit(s), let .insert(s): return text.map { $0 + s }
-            case .delete: return text.map { String($0.dropLast()) }
+            case .delete, .erase: return text.map { String($0.dropLast()) }
             case .move: return nil
             }
         }
@@ -101,6 +106,21 @@ final class InlineBox {
         guard !marked.isEmpty, let now = document?.place else { return false }
         if now.hasText { seen = true }
         return seen && !now.hasText
+    }
+
+    /// 还是那个框，开始放时光标前后有字，现在都没了，带标记的却还在：别的字发出去了，这些是系统留下的。
+    var isLeftover: Bool {
+        guard !marked.isEmpty, let now = document?.place, let place = place, now.box == place.box else { return false }
+        return now.hasText && now.before == nil && now.after == nil && (place.before != nil || place.after != nil)
+    }
+
+    /// 带标记的字已经发出去了，框里留下的这份不要了：换成一个空格上屏，下一轮再删掉。
+    /// 不能直接换成空的：框看着空了，“信息”里却还记着原来的字，下一条打什么，发出去的都是上一条。
+    func wipe() {
+        queue = []
+        guard !marked.isEmpty, let document = document else { return }
+        add(.commit(" "))
+        add(.erase(document))
     }
 
     /// 排着的不等了，马上做完：键盘要收起来了。
@@ -160,6 +180,7 @@ final class InlineBox {
             marked = ""
             cursor = 0
             wait()
+        case let .erase(from): from.deleteBackward()
         case let .insert(text): document?.insert(text)
         case .delete: document?.deleteBackward()
         case let .move(n): document?.moveCursor(n)
